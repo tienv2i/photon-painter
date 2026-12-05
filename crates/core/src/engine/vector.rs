@@ -2,7 +2,8 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use painter_protocol::BlendMode;
+use painter_protocol::{BlendMode, SelectionOp};
+use serde::{Deserialize, Serialize};
 
 use crate::engine::blend::composite_stroke_pixel;
 use crate::engine::selection::SelectionMask;
@@ -13,7 +14,7 @@ const KAPPA: f32 = 0.552_284_8;
 
 /// Single anchor node of a cubic Bézier path in document coordinates.
 /// For sharp corner nodes, `handle_in == pos` and `handle_out == pos`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BezierNode {
     pub pos: [f32; 2],
     pub handle_in: [f32; 2],
@@ -33,8 +34,90 @@ impl BezierNode {
     }
 }
 
-/// Parametric shape or editable cubic Bézier path item for rasterization or Vector Layers.
-#[derive(Debug, Clone, PartialEq)]
+/// Horizontal text alignment for editable [`VectorTextData`] objects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorTextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+fn default_text_line_height() -> f32 {
+    1.25
+}
+
+/// Editable non-destructive Text Object payload stored inside a [`VectorShapeItem`] on a
+/// `LayerNodeKind::Vector` layer (Krita-style unified Vector Layer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VectorTextData {
+    pub content: String,
+    /// Font identifier matching `EmbeddedFont::serde_key` (e.g. `"noto_sans"`, `"roboto"`).
+    pub font_key: String,
+    pub font_size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub align: VectorTextAlign,
+    /// Optional fixed text box width for word wrapping (`None` = auto width from longest line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_width: Option<f32>,
+    /// Line-height multiplier (defaults to `1.25`).
+    #[serde(default = "default_text_line_height")]
+    pub line_height: f32,
+    /// Document-space top-left origin of the unrotated text bounding box.
+    pub anchor: [f32; 2],
+    /// Non-destructive rotation in radians around the text box center.
+    #[serde(default)]
+    pub rotation_rad: f32,
+    /// Cached unrotated layout size `[width, height]` in document pixels.
+    #[serde(default)]
+    pub layout_size: [f32; 2],
+}
+
+impl VectorTextData {
+    /// Center of the text box in document coordinates.
+    pub fn center(&self) -> [f32; 2] {
+        [
+            self.anchor[0] + self.layout_size[0] * 0.5,
+            self.anchor[1] + self.layout_size[1] * 0.5,
+        ]
+    }
+
+    /// Four oriented bounding-box corners (TL, TR, BR, BL) rotated around [`Self::center`].
+    pub fn oriented_corners(&self) -> [[f32; 2]; 4] {
+        let x0 = self.anchor[0];
+        let y0 = self.anchor[1];
+        let x1 = x0 + self.layout_size[0].max(8.0);
+        let y1 = y0 + self.layout_size[1].max(8.0);
+        let raw = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        if self.rotation_rad.abs() < 1e-6 {
+            return raw;
+        }
+        let c = self.center();
+        let (sin, cos) = self.rotation_rad.sin_cos();
+        [
+            rotate_point_around(raw[0], c, sin, cos),
+            rotate_point_around(raw[1], c, sin, cos),
+            rotate_point_around(raw[2], c, sin, cos),
+            rotate_point_around(raw[3], c, sin, cos),
+        ]
+    }
+}
+
+/// Straight RGBA8 bitmap produced by an external text rasterizer callback (e.g. `usvg`/`resvg`
+/// in `painter-gui`) for compositing a Text Object onto a Vector Layer buffer.
+#[derive(Debug, Clone)]
+pub struct RasterizedTextBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub rgba: Vec<u8>,
+}
+
+/// Parametric shape, editable cubic Bézier path, or live editable Text Object for Vector Layers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VectorShapeItem {
     pub id: u64,
     pub closed: bool,
@@ -42,6 +125,11 @@ pub struct VectorShapeItem {
     pub fill: Option<[u8; 4]>,
     pub stroke: Option<[u8; 4]>,
     pub stroke_width: f32,
+    /// When `Some`, this vector item is a live editable Text Object.
+    /// `fill` stores the text fill RGBA, `stroke`/`stroke_width` store the optional outline, and
+    /// `nodes` stores the 4 oriented bounding-box corners for unified `SelectShape` hit-testing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<VectorTextData>,
 }
 
 impl VectorShapeItem {
@@ -60,6 +148,7 @@ impl VectorShapeItem {
             fill: None,
             stroke: Some(stroke),
             stroke_width,
+            text: None,
         }
     }
 
@@ -160,6 +249,7 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            text: None,
         }
     }
 
@@ -224,6 +314,7 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            text: None,
         }
     }
 
@@ -256,6 +347,7 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            text: None,
         }
     }
 
@@ -298,7 +390,72 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            text: None,
         }
+    }
+
+    /// Live editable Text Object item backed by [`VectorTextData`].
+    pub fn from_text(
+        id: u64,
+        text: VectorTextData,
+        fill: [u8; 4],
+        stroke: Option<[u8; 4]>,
+        stroke_width: f32,
+    ) -> Self {
+        let mut item = Self {
+            id,
+            closed: true,
+            nodes: Vec::with_capacity(4),
+            fill: Some(fill),
+            stroke,
+            stroke_width,
+            text: Some(text),
+        };
+        item.sync_text_nodes();
+        item
+    }
+
+    /// True when this vector item is a live editable Text Object rather than a Bézier path.
+    pub const fn is_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// Synchronize the 4 oriented bounding-box corner nodes from `self.text` so all `SelectShape`
+    /// bounds, hit-testing, marquee selection, and transform handles stay aligned.
+    pub fn sync_text_nodes(&mut self) {
+        if let Some(t) = &self.text {
+            let corners = t.oriented_corners();
+            self.closed = true;
+            self.nodes = corners.into_iter().map(BezierNode::corner).collect();
+        }
+    }
+
+    /// Tight AABB `[min_x, min_y, max_x, max_y]` in document coordinates, computed from the
+    /// flattened polyline and padded by half the `stroke_width` when a visible stroke is set.
+    pub fn bounds(&self) -> Option<[f32; 4]> {
+        let pts = flatten_bezier_path(self, 24);
+        if pts.is_empty() {
+            return None;
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for &[px, py] in &pts {
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return None;
+        }
+        let pad = if self.stroke.is_some() && self.stroke_width > 0.0 {
+            self.stroke_width * 0.5
+        } else {
+            0.0
+        };
+        Some([min_x - pad, min_y - pad, max_x + pad, max_y + pad])
     }
 }
 
@@ -734,16 +891,329 @@ pub fn rasterize_vector_item_rgba(
     })
 }
 
+/// Composite a straight RGBA8 bitmap onto a destination RGBA8 layer buffer using normal alpha blend.
+fn composite_bitmap_onto_buf(buf: &mut [u8], w: u32, h: u32, bmp: &RasterizedTextBitmap) {
+    if bmp.width == 0 || bmp.height == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let expected = (bmp.width as usize)
+        .saturating_mul(bmp.height as usize)
+        .saturating_mul(4);
+    if bmp.rgba.len() < expected {
+        return;
+    }
+    for sy in 0..bmp.height {
+        let dy = bmp.origin_y + sy as i32;
+        if dy < 0 || dy >= h as i32 {
+            continue;
+        }
+        for sx in 0..bmp.width {
+            let dx = bmp.origin_x + sx as i32;
+            if dx < 0 || dx >= w as i32 {
+                continue;
+            }
+            let src_off = ((sy as usize) * (bmp.width as usize) + (sx as usize)) * 4;
+            let a = bmp.rgba[src_off + 3];
+            if a == 0 {
+                continue;
+            }
+            let dst_off = ((dy as usize) * (w as usize) + (dx as usize)) * 4;
+            let dst = [
+                buf[dst_off],
+                buf[dst_off + 1],
+                buf[dst_off + 2],
+                buf[dst_off + 3],
+            ];
+            let src_rgb = [
+                bmp.rgba[src_off],
+                bmp.rgba[src_off + 1],
+                bmp.rgba[src_off + 2],
+            ];
+            let out = composite_stroke_pixel(
+                dst,
+                src_rgb,
+                a as f32 / 255.0,
+                BlendMode::Normal,
+                false,
+                false,
+            );
+            buf[dst_off..dst_off + 4].copy_from_slice(&out);
+        }
+    }
+}
+
 /// Render all [`VectorShapeItem`]s cleanly onto a fresh transparent RGBA8 buffer for
-/// `LayerNodeKind::Vector` display.
-pub fn render_vector_layer_rgba(items: &[VectorShapeItem], w: u32, h: u32) -> Vec<u8> {
+/// `LayerNodeKind::Vector` display, invoking `rasterize_text` for Text Objects in exact z-order.
+pub fn render_vector_layer_rgba_with_text<F>(
+    items: &[VectorShapeItem],
+    w: u32,
+    h: u32,
+    mut rasterize_text: F,
+) -> Vec<u8>
+where
+    F: FnMut(&VectorShapeItem) -> Option<RasterizedTextBitmap>,
+{
     let len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
     let mut buf = vec![0u8; len];
     if w == 0 || h == 0 {
         return buf;
     }
     for item in items {
-        let _ = rasterize_vector_item_into(item, &mut buf, w, h, None, false);
+        if item.is_text() {
+            if let Some(bmp) = rasterize_text(item) {
+                composite_bitmap_onto_buf(&mut buf, w, h, &bmp);
+            }
+        } else {
+            let _ = rasterize_vector_item_into(item, &mut buf, w, h, None, false);
+        }
     }
     buf
+}
+
+/// Render all [`VectorShapeItem`]s cleanly onto a fresh transparent RGBA8 buffer for
+/// `LayerNodeKind::Vector` display (Bézier paths only; use [`render_vector_layer_rgba_with_text`]
+/// when rendering layers that may contain Text Objects).
+pub fn render_vector_layer_rgba(items: &[VectorShapeItem], w: u32, h: u32) -> Vec<u8> {
+    render_vector_layer_rgba_with_text(items, w, h, |_| None)
+}
+
+/// Union AABB `[min_x, min_y, max_x, max_y]` of the selected shapes. Shapes whose `id` is not
+/// present in `selected_ids` are ignored; `None` means no selected shape has usable geometry.
+pub fn combined_vector_bounds(items: &[VectorShapeItem], selected_ids: &[u64]) -> Option<[f32; 4]> {
+    let mut acc: Option<[f32; 4]> = None;
+    for item in items.iter().filter(|it| selected_ids.contains(&it.id)) {
+        if let Some(b) = item.bounds() {
+            acc = Some(match acc {
+                None => b,
+                Some([min_x, min_y, max_x, max_y]) => [
+                    min_x.min(b[0]),
+                    min_y.min(b[1]),
+                    max_x.max(b[2]),
+                    max_y.max(b[3]),
+                ],
+            });
+        }
+    }
+    acc
+}
+
+/// Even-odd ray-casting hit test against the filled area of a closed shape. Returns `false`
+/// immediately for open paths or items without a fill (stroke-only shapes are hit-tested via
+/// `item_intersects_rect` / a stroke-distance check in the GUI).
+pub fn point_in_vector_item_fill(item: &VectorShapeItem, doc_pt: [f32; 2]) -> bool {
+    if !item.closed || item.fill.is_none() {
+        return false;
+    }
+    let pts = flatten_bezier_path(item, 24);
+    if pts.len() < 3 {
+        return false;
+    }
+    let (px, py) = (doc_pt[0], doc_pt[1]);
+    let mut inside = false;
+    for seg in pts.windows(2) {
+        let (y0, y1) = (seg[0][1], seg[1][1]);
+        if (y0 > py) != (y1 > py) {
+            let ix = seg[0][0] + (py - y0) * (seg[1][0] - seg[0][0]) / (y1 - y0);
+            if px < ix {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// True when a vector shape's geometry overlaps the document-space marquee rectangle
+/// `[min_x, min_y, max_x, max_y]`. Used by rubber-band shape selection.
+pub fn item_intersects_rect(item: &VectorShapeItem, rect: [f32; 4]) -> bool {
+    if rect[2] <= rect[0] || rect[3] <= rect[1] {
+        return false;
+    }
+    let Some(bounds) = item.bounds() else {
+        return false;
+    };
+    if bounds[2] < rect[0] || bounds[0] > rect[2] || bounds[3] < rect[1] || bounds[1] > rect[3] {
+        return false;
+    }
+
+    let pts = flatten_bezier_path(item, 24);
+    if pts.is_empty() {
+        return false;
+    }
+    // Any flattened sample inside the marquee counts as an overlap.
+    if pts
+        .iter()
+        .any(|&[px, py]| px >= rect[0] && px <= rect[2] && py >= rect[1] && py <= rect[3])
+    {
+        return true;
+    }
+    // A segment may cross the marquee with both endpoints outside it.
+    for seg in pts.windows(2) {
+        if point_to_segment_dist_bbox_intersects(seg[0], seg[1], rect) {
+            return true;
+        }
+    }
+    // A large filled shape can contain the whole marquee without any edge crossing it.
+    let corners = [
+        [rect[0], rect[1]],
+        [rect[2], rect[1]],
+        [rect[2], rect[3]],
+        [rect[0], rect[3]],
+    ];
+    corners.iter().any(|&c| point_in_vector_item_fill(item, c))
+}
+
+/// Segment vs axis-aligned rectangle overlap (Liang–Barsky style slab clipping).
+fn point_to_segment_dist_bbox_intersects(a: [f32; 2], b: [f32; 2], rect: [f32; 4]) -> bool {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    for (p, q) in [
+        (-dx, a[0] - rect[0]),
+        (dx, rect[2] - a[0]),
+        (-dy, a[1] - rect[1]),
+        (dy, rect[3] - a[1]),
+    ] {
+        if p.abs() < 1e-12 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Translate `pos`, `handle_in` and `handle_out` of every node by `(dx, dy)` (and text anchor
+/// when `item` is a Text Object).
+pub fn translate_vector_item(item: &mut VectorShapeItem, dx: f32, dy: f32) {
+    if let Some(t) = &mut item.text {
+        t.anchor = [t.anchor[0] + dx, t.anchor[1] + dy];
+        item.sync_text_nodes();
+        return;
+    }
+    for node in &mut item.nodes {
+        node.pos = [node.pos[0] + dx, node.pos[1] + dy];
+        node.handle_in = [node.handle_in[0] + dx, node.handle_in[1] + dy];
+        node.handle_out = [node.handle_out[0] + dx, node.handle_out[1] + dy];
+    }
+}
+
+/// Scale all node anchors and Bézier handles around `pivot`, keeping handles aligned with the
+/// same relative geometry after the transform. For Text Objects, scales `font_size` and layout
+/// dimensions non-destructively so glyphs re-rasterize crisply at any size.
+pub fn scale_vector_item(item: &mut VectorShapeItem, pivot: [f32; 2], sx: f32, sy: f32) {
+    if let Some(t) = &mut item.text {
+        let old_center = t.center();
+        let new_center = scale_point_around(old_center, pivot, sx, sy);
+        let ax = sx.abs();
+        let ay = sy.abs();
+        let font_scale = if ax > 1e-4 && ay > 1e-4 {
+            (ax + ay) * 0.5
+        } else {
+            ax.max(ay)
+        };
+        t.font_size = (t.font_size * font_scale).clamp(6.0, 512.0);
+        t.layout_size = [
+            (t.layout_size[0] * ax).max(8.0),
+            (t.layout_size[1] * ay).max(8.0),
+        ];
+        if let Some(bw) = &mut t.box_width {
+            *bw = (*bw * ax).max(24.0);
+        }
+        t.anchor = [
+            new_center[0] - t.layout_size[0] * 0.5,
+            new_center[1] - t.layout_size[1] * 0.5,
+        ];
+        item.sync_text_nodes();
+        return;
+    }
+    for node in &mut item.nodes {
+        node.pos = scale_point_around(node.pos, pivot, sx, sy);
+        node.handle_in = scale_point_around(node.handle_in, pivot, sx, sy);
+        node.handle_out = scale_point_around(node.handle_out, pivot, sx, sy);
+    }
+}
+
+#[inline]
+fn scale_point_around(p: [f32; 2], pivot: [f32; 2], sx: f32, sy: f32) -> [f32; 2] {
+    [
+        pivot[0] + (p[0] - pivot[0]) * sx,
+        pivot[1] + (p[1] - pivot[1]) * sy,
+    ]
+}
+
+/// Rotate all node anchors and Bézier handles around `pivot` by `angle_rad` (counter-clockwise).
+/// For Text Objects, rotates the box center around `pivot` and accumulates `rotation_rad`.
+pub fn rotate_vector_item(item: &mut VectorShapeItem, pivot: [f32; 2], angle_rad: f32) {
+    let (sin, cos) = angle_rad.sin_cos();
+    if let Some(t) = &mut item.text {
+        let old_center = t.center();
+        let new_center = rotate_point_around(old_center, pivot, sin, cos);
+        t.rotation_rad += angle_rad;
+        t.anchor = [
+            new_center[0] - t.layout_size[0] * 0.5,
+            new_center[1] - t.layout_size[1] * 0.5,
+        ];
+        item.sync_text_nodes();
+        return;
+    }
+    for node in &mut item.nodes {
+        node.pos = rotate_point_around(node.pos, pivot, sin, cos);
+        node.handle_in = rotate_point_around(node.handle_in, pivot, sin, cos);
+        node.handle_out = rotate_point_around(node.handle_out, pivot, sin, cos);
+    }
+}
+
+#[inline]
+fn rotate_point_around(p: [f32; 2], pivot: [f32; 2], sin: f32, cos: f32) -> [f32; 2] {
+    let dx = p[0] - pivot[0];
+    let dy = p[1] - pivot[1];
+    [
+        pivot[0] + dx * cos - dy * sin,
+        pivot[1] + dx * sin + dy * cos,
+    ]
+}
+
+/// Rasterize the alpha coverage of `items` (including Text Objects via `rasterize_text`) into a
+/// fresh 8-bit [`SelectionMask`] of size `w × h`.
+pub fn rasterize_vector_items_to_selection_mask_with_text<F>(
+    items: &[VectorShapeItem],
+    w: u32,
+    h: u32,
+    rasterize_text: F,
+) -> SelectionMask
+where
+    F: FnMut(&VectorShapeItem) -> Option<RasterizedTextBitmap>,
+{
+    let mut mask = SelectionMask::new_empty(w, h);
+    if w == 0 || h == 0 {
+        return mask;
+    }
+    let len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    let rgba = render_vector_layer_rgba_with_text(items, w, h, rasterize_text);
+    if rgba.len() == len && len.is_multiple_of(4) {
+        let alphas: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect();
+        mask.combine_mask(&alphas, SelectionOp::Replace);
+    }
+    mask
+}
+
+/// Rasterize the alpha coverage of `items` into a fresh 8-bit [`SelectionMask`] of size `w × h`
+/// (the "Convert Vector Shapes to Pixel Selection" operation).
+pub fn rasterize_vector_items_to_selection_mask(
+    items: &[VectorShapeItem],
+    w: u32,
+    h: u32,
+) -> SelectionMask {
+    rasterize_vector_items_to_selection_mask_with_text(items, w, h, |_| None)
 }

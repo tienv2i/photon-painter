@@ -8,9 +8,11 @@ rust-version.workspace = true
 [dependencies]
 fw-ipc = { workspace = true, features = ["server"] }
 fw-observe = { workspace = true, features = ["router", "subscriber"] }
+fw-protocol = { workspace = true }
 fw-runtime = { workspace = true }
 fw-shell = { workspace = true }
 fw-storage = { workspace = true }
 painter-core = { workspace = true }
 painter-protocol = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }

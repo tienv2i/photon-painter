@@ -113,6 +113,7 @@ pub enum ToolId {
     Clone,
     Blur,
     Dodge,
+    SelectShape,
     Pen,
     Text,
     Shape,
@@ -122,7 +123,7 @@ pub enum ToolId {
 }
 
 impl ToolId {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Move,
         Self::MarqueeRect,
         Self::Lasso,
@@ -136,6 +137,7 @@ impl ToolId {
         Self::Clone,
         Self::Blur,
         Self::Dodge,
+        Self::SelectShape,
         Self::Pen,
         Self::Text,
         Self::Shape,
@@ -159,6 +161,7 @@ impl ToolId {
             Self::Clone => "S",
             Self::Blur => "Shift+R",
             Self::Dodge => "O",
+            Self::SelectShape => "A",
             Self::Pen => "P",
             Self::Text => "T",
             Self::Shape => "U",
@@ -645,15 +648,21 @@ pub enum ResampleFilter {
     Bilinear,
     #[default]
     Bicubic,
+    BicubicSmoother,
+    BicubicSharper,
+    BicubicAutomatic,
     Gaussian,
     Lanczos,
 }
 
 impl ResampleFilter {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Nearest,
         Self::Bilinear,
         Self::Bicubic,
+        Self::BicubicSmoother,
+        Self::BicubicSharper,
+        Self::BicubicAutomatic,
         Self::Gaussian,
         Self::Lanczos,
     ];
@@ -663,6 +672,9 @@ impl ResampleFilter {
             Self::Nearest => "Nearest Neighbor",
             Self::Bilinear => "Bilinear",
             Self::Bicubic => "Bicubic",
+            Self::BicubicSmoother => "Bicubic Smoother",
+            Self::BicubicSharper => "Bicubic Sharper",
+            Self::BicubicAutomatic => "Bicubic Automatic",
             Self::Gaussian => "Gaussian",
             Self::Lanczos => "Lanczos3",
         }

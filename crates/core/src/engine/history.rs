@@ -4,6 +4,7 @@
 //! into atomic `HistoryTransaction` records capped at `MAX_HISTORY_TRANSACTIONS`.
 
 use crate::engine::surface::PixelPatchUndo;
+use crate::engine::vector::VectorShapeItem;
 
 /// Maximum number of transactions retained in the undo stack.
 pub const MAX_HISTORY_TRANSACTIONS: usize = 64;
@@ -31,6 +32,14 @@ pub enum UndoDelta {
         layers: Vec<(u64, Vec<u8>, Vec<u8>)>,
         selection_before: Option<Vec<u8>>,
         selection_after: Option<Vec<u8>>,
+    },
+    /// Full `Vec<VectorShapeItem>` snapshot swap for a Vector Layer so geometry (not just
+    /// pixels) stays authoritative across Undo/Redo.
+    VectorLayerPatch {
+        doc_id: u64,
+        layer_id: u64,
+        before: Vec<VectorShapeItem>,
+        after: Vec<VectorShapeItem>,
     },
 }
 

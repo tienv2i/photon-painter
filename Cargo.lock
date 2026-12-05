@@ -545,6 +545,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "comp-egui-viewport"
+version = "0.1.7-dev"
+source = "git+https://github.com/tienv2i/photon-framework.git#50e962563e598f65363253b20845287270fee549"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "comp-image"
 version = "0.1.7-dev"
 dependencies = [
@@ -2551,6 +2559,7 @@ dependencies = [
  "fw-protocol",
  "fw-runtime",
  "painter-protocol",
+ "serde",
  "serde_json",
 ]
 
@@ -2558,8 +2567,10 @@ dependencies = [
 name = "painter-gui"
 version = "0.1.0-dev"
 dependencies = [
+ "arboard",
  "clap",
  "comp-egui-kit",
+ "comp-egui-viewport",
  "comp-image",
  "comp-open",
  "eframe",
@@ -2571,9 +2582,11 @@ dependencies = [
  "painter-host",
  "painter-protocol",
  "painter-ui-components",
+ "resvg",
  "roxmltree",
  "serde_json",
  "tokio",
+ "usvg",
  "zip",
 ]
 
@@ -2593,11 +2606,13 @@ version = "0.1.0-dev"
 dependencies = [
  "fw-ipc",
  "fw-observe",
+ "fw-protocol",
  "fw-runtime",
  "fw-shell",
  "fw-storage",
  "painter-core",
  "painter-protocol",
+ "serde_json",
  "tokio",
 ]
 

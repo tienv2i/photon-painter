@@ -10,20 +10,29 @@ use egui::{
     CentralPanel, Color32, ColorImage, Context, CornerRadius, Frame, Key, Margin, Pos2, Rect,
     Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
-use fw_protocol::{ClientKind, Envelope};
+use fw_observe::{GuiActionRequest, GuiDebugReceiver};
+use fw_protocol::{ClientKind, Envelope, ProtocolError};
 use painter_core::engine::{
-    ApplyOptions, ApplyTarget, AutoColorFilter, AutoContrastFilter, AutoLevelsFilter,
-    BUILTIN_BRUSH_PRESETS, BezierNode, BrushMaskStrokeSession, BrushStrokeParams,
-    BrushStrokeSession, DesaturateFilter, EditBlockReason, FillParams, FilterPreviewSession,
-    FloatingTransformSession, Histogram256, HistoryTransaction, InvertFilter, OperationKind,
-    PixelFilter, PixelPatchUndo, PixelRect, QuickTransformKind, SelectionMask, UndoDelta,
-    VectorShapeItem, apply_quick_transform_to_layer, apply_rgba_patch, canvas_anchor_offset,
-    clear_surface_pixels, compute_histogram_mask, compute_histogram_rgba, crop_mask, crop_rgba,
-    default_apply_options, extract_rgba_patch, find_builtin_preset, flood_fill_rgba,
+    AlignEdge, AlignmentUnit, ApplyOptions, ApplyTarget, AutoColorFilter, AutoContrastFilter,
+    AutoLevelsFilter, BUILTIN_BRUSH_PRESETS, BezierNode, BlurBrushParams, BlurBrushSession,
+    BrushMaskStrokeSession, BrushStrokeParams, BrushStrokeSession, CloneStampParams,
+    CloneStampSession, DesaturateFilter, DistributeMode, DodgeBurnParams, DodgeBurnSession,
+    EditBlockReason, FillParams, FilterPreviewSession, FloatingTransformSession, Histogram256,
+    HistoryTransaction, InvertFilter, OperationKind, PixelFilter, PixelPatchUndo, PixelRect,
+    QuickTransformKind, SavedChannel, SelectionMask, TransformMode, UndoDelta, VectorShapeItem,
+    WarpPreset, apply_quick_transform_to_layer, apply_rgba_patch, canvas_anchor_offset,
+    channel_mask_to_grayscale_rgba, clear_surface_pixels, combined_vector_bounds,
+    compute_align_deltas, compute_distribute_deltas, compute_histogram_mask,
+    compute_histogram_rgba, copy_region_rgba, crop_mask, crop_rgba, default_apply_options,
+    extract_channel_mask, extract_rgba_patch, fill_solid_rgba, find_builtin_preset,
+    flood_fill_rgba, item_intersects_rect, non_transparent_bounds, paste_rgba_onto_layer,
     proportional_brush_size, push_history_transaction, quick_transform_mask, quick_transform_rgba,
-    rasterize_vector_item_rgba, render_gradient_mask, render_gradient_rgba,
-    render_vector_layer_rgba, resize_canvas_mask, resize_canvas_rgba, resize_image_mask,
-    resize_image_rgba, resolve_apply_targets, sample_color_average, split_segment_at_midpoint,
+    rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask_with_text,
+    render_channel_view_rgba, render_gradient_mask, render_gradient_rgba,
+    render_saved_channel_overlay_rgba, render_vector_layer_rgba_with_text, resize_canvas_mask,
+    resize_canvas_rgba, resize_image_mask, resize_image_rgba, resolve_apply_targets,
+    rotate_vector_item, sample_color_average, scale_vector_item, split_segment_at_midpoint,
+    translate_vector_item, union_alignment_bounds,
 };
 use painter_host::StartedHost;
 use painter_protocol::{
@@ -33,14 +42,20 @@ use painter_protocol::{
     ResampleFilter, SelectionOp, ShapeKind, ThemePref, ToolId,
 };
 
+use crate::clipboard_io::AppClipboard;
+use crate::crash;
+use crate::debug_hooks::{GuiDebugBridge, UiTreeContext};
 use crate::drawing_tools::{
     EyedropperToolState, FillToolState, GradientToolState, PenNodeDragTarget, PenToolMode,
-    PenToolState, ShapeToolState, compute_quick_brush_size, hit_test_vector_item,
+    PenToolState, ScaleHandle, SelectShapeDragMode, SelectShapeInspectorAction,
+    SelectShapeToolState, ShapeToolState, TransformHandle, compute_quick_brush_size,
+    cursor_for_transform_handle, hit_test_selection_handles, hit_test_vector_item,
     hit_test_vector_node_or_handle, is_brush_resize_tool, is_quick_sampler_host_tool,
     move_vector_node_or_handle, paint_gradient_drag_preview, paint_pen_draft_overlay,
-    paint_vector_edit_overlay, paint_vector_item_preview, render_eyedropper_options,
-    render_fill_options, render_gradient_options, render_pen_options, render_shape_options,
-    shape_kind_label, snap_angle_15_deg, toggle_node_smooth,
+    paint_select_shape_overlay, paint_vector_edit_overlay, paint_vector_item_preview,
+    render_eyedropper_options, render_fill_options, render_gradient_options, render_pen_options,
+    render_select_shape_options, render_shape_options, shape_kind_label, snap_angle_15_deg,
+    toggle_node_smooth,
 };
 
 use crate::filters::{
@@ -50,6 +65,17 @@ use crate::filters::{
 use crate::io::{
     OraLayerExport, composite_flat_rgba8, export_raster_atomic, open_document_path, save_ora_atomic,
 };
+use crate::liquify_dialog::{LiquifyDialog, LiquifyOutcome};
+use crate::move_tool::{
+    MoveAutoSelectTarget, MoveToolState, MoveToolbarAction, MultiLayerMoveDrag,
+    paint_move_hover_outline, paint_move_marquee_overlay, paint_passive_transform_controls,
+    passive_transform_screen_corners, render_move_toolbar,
+};
+use crate::retouch_text_tools::{
+    BlurBrushToolState, CloneToolState, DodgeToolState, TextToolState, paint_clone_source_overlay,
+    paint_text_draft_overlay, rasterize_vector_text_item, render_blur_brush_toolbar,
+    render_clone_toolbar, render_dodge_toolbar, render_text_toolbar,
+};
 use crate::screen_picker::PendingScreenColorPick;
 use crate::selection_ui::{
     SelectionModifyDialog, SelectionModifyKind, TOOL_RAIL_GROUPS, compute_marquee_rect,
@@ -58,16 +84,18 @@ use crate::selection_ui::{
 use crate::size_dialogs::{
     CanvasSizeDialog, CropAspectMode, CropHandle, CropToolState, FreeTransformState,
     ImageResizeMode, ImageSizeDialog, MoveToolDragState, SizeDialogColorTarget, TransformDragMode,
-    apply_crop_handle_drag, apply_transform_drag, cursor_for_crop_handle,
-    cursor_for_transform_mode, hit_test_crop_handle, hit_test_transform_handle,
-    paint_canvas_size_preview, paint_image_size_preview, rect_from_new_crop_drag,
+    apply_crop_handle_drag, apply_quad_transform_drag, apply_transform_drag,
+    cursor_for_crop_handle, cursor_for_transform_mode, hit_test_crop_handle,
+    hit_test_passive_transform_handle, hit_test_transform_handle, hit_test_warp_control_point,
+    paint_canvas_size_preview, paint_image_size_preview, paint_warp_overlay,
+    rect_from_new_crop_drag,
 };
 use painter_ui_components::{
-    BrushPresetUiItem, ButtonVariant, CanvasViewState, ColorPickTarget, ColorPickerDialogState,
-    DocBgMode, DocBitDepth, DocColorModel, DocColorProfile, DocTabItem, DocUnit, EmbeddedFont,
-    EmbeddedFontManager, KritaLayerRowSpec, NewDocumentDialogState, NewDocumentDraft,
-    NewDocumentPersistence, PainterIcon, PanelTabSpec, SharpDialogSpec, SharpDialogState,
-    SharpThemeController, Strings, UiAnchor3x3, UiLocale, ZOOM_CLICK_SLOP_PX,
+    BrushPresetUiItem, ButtonVariant, CanvasViewState, CanvasViewTransform, ColorPickTarget,
+    ColorPickerDialogState, DocBgMode, DocBitDepth, DocColorModel, DocColorProfile, DocTabItem,
+    DocUnit, EmbeddedFont, EmbeddedFontManager, KritaLayerRowSpec, NewDocumentDialogState,
+    NewDocumentDraft, NewDocumentPersistence, PainterIcon, PanelTabSpec, SharpDialogSpec,
+    SharpDialogState, SharpThemeController, Strings, UiAnchor3x3, UiLocale, ZOOM_CLICK_SLOP_PX,
     ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_picker, color_channel_slider,
     color_cube_picker, display_texture_filter, dock_panel, dock_panel_flex,
     dock_panel_with_header_action, dock_sidebar_right, dock_tool_rail_left_with_toggle,
@@ -76,9 +104,10 @@ use painter_ui_components::{
     paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud, paint_crop_overlay,
     paint_doc_quad, paint_dynamic_rulers, paint_eyedropper_ring, paint_pixel_grid,
     paint_selection_marching_ants, paint_svg_icon, paint_transform_overlay, rgb_to_hsv,
-    setting_row, sharp_button, sharp_checkbox, sharp_dropdown, sharp_icon_button,
-    sharp_inline_slider_row, sharp_menu, sharp_menu_item, sharp_menu_selectable_item,
-    sharp_menu_separator, sharp_modal_dialog, sharp_palette, sharp_scrubber,
+    setting_row, sharp_button, sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped,
+    sharp_icon_button, sharp_inline_slider_row, sharp_menu, sharp_menu_item,
+    sharp_menu_selectable_item, sharp_menu_selectable_item_shortcut, sharp_menu_separator,
+    sharp_modal_dialog, sharp_modal_dialog_with_left_footer, sharp_palette, sharp_scrubber,
     sharp_segmented_control, sharp_tool_button_flyout, sharp_value_toggle_button,
     show_color_picker_dialog, show_new_document_dialog, status_bar_strip, status_zoom_control,
     tool_rail_group_divider, toolbar_divider, toolbar_strip, vertical_spring_reserved,
@@ -133,6 +162,24 @@ enum ColorPanelView {
     CmykSliders,
 }
 
+/// Snapshot payload for an in-flight `SelectShape` / vector `Move` drag. The enum itself only
+/// records which gesture is active; everything needed to apply/commit it lives here.
+#[derive(Debug, Clone)]
+struct SelectShapeDragSession {
+    mode: SelectShapeDragMode,
+    doc_id: u64,
+    layer_id: u64,
+    start_doc: [f32; 2],
+    before_items: Vec<VectorShapeItem>,
+    start_bounds: [f32; 4],
+    pivot: [f32; 2],
+    start_angle: f32,
+    scale_axis: (bool, bool),
+    handle: Option<TransformHandle>,
+    additive: bool,
+    marquee: Option<[f32; 4]>,
+}
+
 pub struct PainterGuiApp {
     rt: tokio::runtime::Handle,
     host: StartedHost,
@@ -152,6 +199,14 @@ pub struct PainterGuiApp {
     channel_visible: [bool; 4],
     channel_locked: [bool; 4],
     active_channel_idx: usize,
+    channel_solo: Option<usize>,
+    saved_channels_by_doc: HashMap<u64, Vec<SavedChannel>>,
+    next_saved_channel_id: u64,
+    active_saved_channel_id: Option<u64>,
+    channel_view_texture: Option<TextureHandle>,
+    saved_channel_overlay_tex: Option<TextureHandle>,
+    selection_move_drag: Option<(u64, Pos2, Vec<u8>)>,
+    active_liquify_dialog: Option<LiquifyDialog>,
     paths_list: Vec<PathItem>,
     next_path_id: u64,
     active_path_idx: usize,
@@ -235,6 +290,7 @@ pub struct PainterGuiApp {
     crop_tool: CropToolState,
     free_transform: Option<FreeTransformState>,
     move_drag: Option<MoveToolDragState>,
+    move_tool: MoveToolState,
     vector_layers: HashMap<u64, Vec<VectorShapeItem>>,
     next_vector_item_id: u64,
     eyedropper_tool: EyedropperToolState,
@@ -242,6 +298,45 @@ pub struct PainterGuiApp {
     gradient_tool: GradientToolState,
     shape_tool: ShapeToolState,
     pen_tool: PenToolState,
+    select_shape_tool: SelectShapeToolState,
+    select_shape_drag: Option<SelectShapeDragSession>,
+    /// Internal Vector clipboard (shape snapshots) shared by Ctrl+C / Ctrl+X / Ctrl+V on Vector
+    /// Layers. Independent from the raster `AppClipboard`.
+    vector_clipboard: Vec<VectorShapeItem>,
+    /// Coalesces continuous Inspector Stroke Width scrubbing into one Undo transaction:
+    /// `(doc_id, layer_id, before_items)`.
+    vector_width_undo: Option<(u64, u64, Vec<VectorShapeItem>)>,
+    /// Right-clicked document tab `(doc_id, screen_pos)` for tab context menu popup.
+    tab_context_menu: Option<(u64, Pos2)>,
+    /// Queue of document IDs pending close (prompts on dirty documents one by one).
+    pending_close_queue: Vec<u64>,
+    /// Dialog state for the unsaved-changes close confirmation.
+    unsaved_dialog_state: SharpDialogState,
+    /// Whether to quit the application once `pending_close_queue` finishes closing.
+    pending_close_quit: bool,
+    /// Document ID currently waiting for an async OS Save `.ora` dialog before closing.
+    pending_save_then_close_doc_id: Option<u64>,
+    /// Set once the user confirms quitting so `close_requested()` is not re-intercepted.
+    confirmed_quit: bool,
+    clone_tool: CloneToolState,
+    blur_tool: BlurBrushToolState,
+    dodge_tool: DodgeToolState,
+    text_tool: TextToolState,
+    clipboard: AppClipboard,
+    recent_files: Vec<PathBuf>,
+    show_tool_rail: bool,
+    show_toolbar: bool,
+    show_right_sidebar: bool,
+    show_statusbar: bool,
+    canvas_only_mode: bool,
+    is_fullscreen: bool,
+    shortcuts_open: bool,
+    shortcuts_dialog_state: SharpDialogState,
+    crash_log_open: bool,
+    crash_log_dialog_state: SharpDialogState,
+    last_recovered_panic: Option<String>,
+    nav_drag_active: bool,
+    debug_bridge: GuiDebugBridge,
     status_notice: Option<String>,
 }
 
@@ -251,15 +346,27 @@ impl PainterGuiApp {
         rt: tokio::runtime::Handle,
         host: StartedHost,
         is_dev: bool,
+        debug_rx: Option<GuiDebugReceiver>,
     ) -> Self {
-        Self::from_ctx(&cc.egui_ctx, rt, host, is_dev)
+        Self::from_ctx_with_debug(&cc.egui_ctx, rt, host, is_dev, debug_rx)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_ctx(
         egui_ctx: &Context,
         rt: tokio::runtime::Handle,
         host: StartedHost,
         is_dev: bool,
+    ) -> Self {
+        Self::from_ctx_with_debug(egui_ctx, rt, host, is_dev, None)
+    }
+
+    pub fn from_ctx_with_debug(
+        egui_ctx: &Context,
+        rt: tokio::runtime::Handle,
+        host: StartedHost,
+        is_dev: bool,
+        debug_rx: Option<GuiDebugReceiver>,
     ) -> Self {
         enable_svg_icons(egui_ctx);
         let initial = host.core.latest_snapshot();
@@ -268,6 +375,7 @@ impl PainterGuiApp {
             initial.fg_color[0], initial.fg_color[1], initial.fg_color[2]
         );
         let new_doc_persistence = load_new_doc_persistence(&host.paths.config_dir);
+        let screenshot_dir = host.paths.screenshot_dir.clone();
         Self {
             rt,
             host,
@@ -285,6 +393,14 @@ impl PainterGuiApp {
             channel_visible: [true; 4],
             channel_locked: [false; 4],
             active_channel_idx: 0,
+            channel_solo: None,
+            saved_channels_by_doc: HashMap::new(),
+            next_saved_channel_id: 1,
+            active_saved_channel_id: None,
+            channel_view_texture: None,
+            saved_channel_overlay_tex: None,
+            selection_move_drag: None,
+            active_liquify_dialog: None,
             paths_list: vec![PathItem {
                 id: 1,
                 name: "Work Path".to_owned(),
@@ -367,6 +483,7 @@ impl PainterGuiApp {
             crop_tool: CropToolState::default(),
             free_transform: None,
             move_drag: None,
+            move_tool: MoveToolState::default(),
             vector_layers: HashMap::new(),
             next_vector_item_id: 1,
             eyedropper_tool: EyedropperToolState::default(),
@@ -374,6 +491,44 @@ impl PainterGuiApp {
             gradient_tool: GradientToolState::new(initial.fg_color, initial.bg_color),
             shape_tool: ShapeToolState::default(),
             pen_tool: PenToolState::default(),
+            select_shape_tool: SelectShapeToolState::default(),
+            select_shape_drag: None,
+            vector_clipboard: Vec::new(),
+            vector_width_undo: None,
+            tab_context_menu: None,
+            pending_close_queue: Vec::new(),
+            unsaved_dialog_state: SharpDialogState::new(
+                Vec2::new(460.0, 160.0),
+                Vec2::new(440.0, 140.0),
+            ),
+            pending_close_quit: false,
+            pending_save_then_close_doc_id: None,
+            confirmed_quit: false,
+            clone_tool: CloneToolState::default(),
+            blur_tool: BlurBrushToolState::default(),
+            dodge_tool: DodgeToolState::default(),
+            text_tool: TextToolState::default(),
+            clipboard: AppClipboard::default(),
+            recent_files: Vec::new(),
+            show_tool_rail: true,
+            show_toolbar: true,
+            show_right_sidebar: true,
+            show_statusbar: true,
+            canvas_only_mode: false,
+            is_fullscreen: false,
+            shortcuts_open: false,
+            shortcuts_dialog_state: SharpDialogState::new(
+                Vec2::new(560.0, 440.0),
+                Vec2::new(420.0, 300.0),
+            ),
+            crash_log_open: false,
+            crash_log_dialog_state: SharpDialogState::new(
+                Vec2::new(680.0, 460.0),
+                Vec2::new(480.0, 320.0),
+            ),
+            last_recovered_panic: None,
+            nav_drag_active: false,
+            debug_bridge: GuiDebugBridge::new(debug_rx, screenshot_dir),
             status_notice: None,
         }
     }
@@ -382,7 +537,12 @@ impl PainterGuiApp {
         let req_id = format!("gui-{}", REQ_SEQ.fetch_add(1, Ordering::Relaxed));
         let env = Envelope::new(req_id, ClientKind::Gui, cmd);
         let core = self.host.core.clone();
-        let _ = self.rt.block_on(core.dispatch(env));
+        match self.rt.block_on(core.dispatch(env.clone())) {
+            Ok(resp) => self.host.record_dispatch(&env, &resp),
+            Err(err) => self
+                .host
+                .record_error(format!("dispatch_error {}: {}", err.code, err.message)),
+        }
     }
 
     fn open_preferences(&mut self, state: &AppState) {
@@ -502,6 +662,7 @@ impl PainterGuiApp {
     fn open_path_into_workspace(&mut self, path: &Path) {
         match open_document_path(path) {
             Ok(loaded) => {
+                self.record_recent_file(&loaded.source_path);
                 let path_str = loaded.source_path.to_string_lossy().into_owned();
                 let (file_path, import_path) = if loaded.is_ora {
                     (Some(path_str.clone()), None)
@@ -512,8 +673,12 @@ impl PainterGuiApp {
                     .layers
                     .iter()
                     .map(|l| {
-                        let mut item =
-                            LayerItem::new_of_kind(0, LayerNodeKind::Paint, l.name.clone(), None);
+                        let kind = if l.is_vector {
+                            LayerNodeKind::Vector
+                        } else {
+                            LayerNodeKind::Paint
+                        };
+                        let mut item = LayerItem::new_of_kind(0, kind, l.name.clone(), None);
                         item.visible = l.visible;
                         item.opacity_pct = l.opacity_pct;
                         item.blend_mode = l.blend_mode;
@@ -530,10 +695,25 @@ impl PainterGuiApp {
                     background_rgba: Some(loaded.background_rgba),
                     layers: layer_items,
                 });
-                // Associate decoded RGBA8 pixel buffers with the newly assigned core layer IDs
+                // Associate decoded RGBA8 pixel buffers + Vector/Text objects with newly assigned IDs
                 let next_state = self.host.core.latest_snapshot();
                 if let Some(doc) = next_state.active_document() {
                     for (item, pix) in doc.layers.iter().zip(loaded.layers) {
+                        if pix.is_vector
+                            && let Some(vjson) = pix.vector_json.as_deref()
+                            && let Ok(mut vec_items) =
+                                serde_json::from_str::<Vec<VectorShapeItem>>(vjson)
+                        {
+                            for vi in &mut vec_items {
+                                if vi.id >= self.next_vector_item_id {
+                                    self.next_vector_item_id = vi.id.saturating_add(1);
+                                }
+                                if vi.is_text() {
+                                    vi.sync_text_nodes();
+                                }
+                            }
+                            self.vector_layers.insert(item.id, vec_items);
+                        }
                         self.layer_pixels
                             .insert(item.id, (pix.width, pix.height, pix.rgba8));
                         self.layer_textures.remove(&item.id);
@@ -547,10 +727,11 @@ impl PainterGuiApp {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn build_doc_layer_buffers(
         &self,
         doc: &DocumentTab,
-    ) -> Vec<(String, bool, u8, BlendMode, Vec<u8>)> {
+    ) -> Vec<(String, bool, u8, BlendMode, Vec<u8>, Option<String>)> {
         let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
         let mut result = Vec::with_capacity(doc.layers.len());
         for layer in &doc.layers {
@@ -579,12 +760,24 @@ impl PainterGuiApp {
                 vec![0u8; byte_len]
             };
 
+            let vector_json = if layer.kind == LayerNodeKind::Vector {
+                let items = self
+                    .vector_layers
+                    .get(&layer.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                serde_json::to_string(items).ok()
+            } else {
+                None
+            };
+
             result.push((
                 layer.name.clone(),
                 is_layer_effectively_visible(&doc.layers, layer),
                 layer.opacity_pct,
                 layer.blend_mode,
                 buf,
+                vector_json,
             ));
         }
         result
@@ -600,12 +793,13 @@ impl PainterGuiApp {
         let owned_layers = self.build_doc_layer_buffers(doc);
         let exports: Vec<OraLayerExport<'_>> = owned_layers
             .iter()
-            .map(|(name, vis, op, bm, buf)| OraLayerExport {
+            .map(|(name, vis, op, bm, buf, vjson)| OraLayerExport {
                 name,
                 visible: *vis,
                 opacity_pct: *op,
                 blend_mode: *bm,
                 rgba8: buf,
+                vector_json: vjson.as_deref(),
             })
             .collect();
         composite_flat_rgba8(doc.width, doc.height, doc.background_rgba, &exports)
@@ -715,44 +909,849 @@ impl PainterGuiApp {
             .unwrap_or_else(|| vec![0u8; byte_len])
     }
 
+    /// Re-render a Vector Layer after its `VectorShapeItem`s changed and commit a
+    /// `UndoDelta::VectorLayerPatch` so Undo/Redo restores the geometry itself (not just pixels).
     fn rerender_vector_layer(
         &mut self,
         doc: &DocumentTab,
         layer_id: u64,
-        before_pixels: Option<Vec<u8>>,
+        before_items: Option<Vec<VectorShapeItem>>,
         undo_label: Option<&str>,
     ) {
-        let items = self
+        let after_items = self
             .vector_layers
             .get(&layer_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let rendered = render_vector_layer_rgba(items, doc.width, doc.height);
+            .cloned()
+            .unwrap_or_default();
+        let editing_hidden_id = self
+            .text_tool
+            .editing_target
+            .and_then(|(lid, iid)| (lid == layer_id).then_some(iid));
+        let rendered = if let Some(hidden_id) = editing_hidden_id {
+            let visible_items: Vec<VectorShapeItem> = after_items
+                .iter()
+                .filter(|it| it.id != hidden_id)
+                .cloned()
+                .collect();
+            render_vector_layer_rgba_with_text(
+                &visible_items,
+                doc.width,
+                doc.height,
+                rasterize_vector_text_item,
+            )
+        } else {
+            render_vector_layer_rgba_with_text(
+                &after_items,
+                doc.width,
+                doc.height,
+                rasterize_vector_text_item,
+            )
+        };
         self.layer_pixels
-            .insert(layer_id, (doc.width, doc.height, rendered.clone()));
+            .insert(layer_id, (doc.width, doc.height, rendered));
         self.reupload_layer_texture_full(layer_id);
 
-        if let (Some(before), Some(label)) = (before_pixels, undo_label)
-            && before != rendered
+        if let (Some(before), Some(label)) = (before_items, undo_label)
+            && before != after_items
         {
-            let rect = PixelRect {
-                x0: 0,
-                y0: 0,
-                x1: doc.width,
-                y1: doc.height,
-            };
-            self.push_pixel_undo(
-                label,
-                PixelPatchUndo {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: label.into(),
+                deltas: vec![UndoDelta::VectorLayerPatch {
                     doc_id: doc.id,
                     layer_id,
-                    rect,
                     before,
-                    after: rendered,
-                },
-            );
+                    after: after_items,
+                }],
+            });
             self.dispatch(AppCommand::MarkDirty { id: doc.id });
         }
+    }
+
+    fn snapshot_vector_items(&self, layer_id: u64) -> Vec<VectorShapeItem> {
+        self.vector_layers
+            .get(&layer_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Restore a Vector Layer from an `UndoDelta::VectorLayerPatch` snapshot: swap the
+    /// authoritative geometry, re-render the RGBA layer, reupload the GPU texture, and drop any
+    /// Pen node-edit selection that no longer references a valid shape/node.
+    fn restore_vector_layer_snapshot(
+        &mut self,
+        layer_id: u64,
+        w: u32,
+        h: u32,
+        items: Vec<VectorShapeItem>,
+    ) {
+        self.vector_layers.insert(layer_id, items.clone());
+        let rendered = render_vector_layer_rgba_with_text(&items, w, h, rasterize_vector_text_item);
+        self.layer_pixels.insert(layer_id, (w, h, rendered));
+        self.reupload_layer_texture_full(layer_id);
+
+        // Drop stale Pen node-edit selections against the restored snapshot.
+        if self
+            .pen_tool
+            .selected_item_idx
+            .is_some_and(|idx| idx >= items.len())
+        {
+            self.pen_tool.selected_item_idx = None;
+            self.pen_tool.selected_node_idx = None;
+            self.pen_tool.node_menu = None;
+            self.pen_tool.drag_target = PenNodeDragTarget::None;
+            self.pen_tool.drag_before_items = None;
+        } else if let (Some(idx), Some(node_idx)) = (
+            self.pen_tool.selected_item_idx,
+            self.pen_tool.selected_node_idx,
+        ) && items
+            .get(idx)
+            .is_some_and(|item| node_idx >= item.nodes.len())
+        {
+            self.pen_tool.selected_node_idx = None;
+        }
+
+        // Drop stale object-level (SelectShape) selections against the restored snapshot.
+        if self.select_shape_tool.active_layer_id == Some(layer_id) {
+            let live_ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+            self.select_shape_tool.prune(&live_ids);
+        }
+    }
+
+    /// Keep the object-level selection scoped to the active document/layer; switching either
+    /// clears the selection so ids never leak across documents or layers.
+    fn sync_select_shape_scope(&mut self, doc: &DocumentTab) {
+        if self.select_shape_tool.active_doc_id != Some(doc.id)
+            || self.select_shape_tool.active_layer_id != Some(doc.active_layer_id)
+        {
+            self.select_shape_tool.active_doc_id = Some(doc.id);
+            self.select_shape_tool.active_layer_id = Some(doc.active_layer_id);
+            self.select_shape_tool.clear();
+            self.select_shape_drag = None;
+        }
+    }
+
+    /// Apply a rebuilt `Vec<VectorShapeItem>` to `layer_id` with a live re-render and a single
+    /// `UndoDelta::VectorLayerPatch` transaction when `before` is supplied and differs.
+    fn commit_vector_items(
+        &mut self,
+        doc: &DocumentTab,
+        layer_id: u64,
+        after_items: Vec<VectorShapeItem>,
+        before_items: Option<Vec<VectorShapeItem>>,
+        undo_label: Option<&str>,
+    ) {
+        self.vector_layers.insert(layer_id, after_items);
+        self.rerender_vector_layer(doc, layer_id, before_items, undo_label);
+    }
+
+    /// Live preview during a SelectShape drag: re-render without touching history.
+    fn preview_vector_items(
+        &mut self,
+        doc: &DocumentTab,
+        layer_id: u64,
+        items: Vec<VectorShapeItem>,
+    ) {
+        self.commit_vector_items(doc, layer_id, items, None, None);
+    }
+
+    /// Delete every shape in `selected_ids` on the active Vector Layer as one Undo transaction.
+    fn delete_selected_vector_shapes(&mut self, state: &AppState, s: &Strings) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        self.sync_select_shape_scope(doc);
+        if self.select_shape_tool.selected_ids.is_empty() {
+            return;
+        }
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            self.status_notice =
+                Some(block_reason_message(s, EditBlockReason::NonRasterLayer).to_owned());
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let selected = self.select_shape_tool.selected_ids.clone();
+        let after: Vec<VectorShapeItem> = before
+            .iter()
+            .filter(|item| !selected.contains(&item.id))
+            .cloned()
+            .collect();
+        self.select_shape_tool.selected_ids.clear();
+        self.select_shape_tool.drag_mode = SelectShapeDragMode::None;
+        self.select_shape_drag = None;
+        self.pen_tool.selected_item_idx = None;
+        self.pen_tool.selected_node_idx = None;
+        self.commit_vector_items(doc, lid, after, Some(before), Some("Delete Vector Shapes"));
+    }
+
+    /// Ctrl+A on a Vector Layer with SelectShape active: select every shape.
+    fn select_all_vector_shapes(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        self.sync_select_shape_scope(doc);
+        if self.check_vector_edit_target(doc).is_err() {
+            return;
+        }
+        let lid = doc.active_layer_id;
+        let ids: Vec<u64> = self
+            .vector_layers
+            .get(&lid)
+            .map(|items| items.iter().map(|item| item.id).collect())
+            .unwrap_or_default();
+        self.select_shape_tool.selected_ids = ids;
+    }
+
+    /// Ctrl+D: duplicate the selected shapes (+12, +12), select the copies, one Undo transaction.
+    fn duplicate_selected_vector_shapes(&mut self, state: &AppState, s: &Strings) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        self.sync_select_shape_scope(doc);
+        if self.select_shape_tool.selected_ids.is_empty() {
+            return;
+        }
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            self.status_notice =
+                Some(block_reason_message(s, EditBlockReason::NonRasterLayer).to_owned());
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let selected = self.select_shape_tool.selected_ids.clone();
+        let mut copies: Vec<VectorShapeItem> = Vec::new();
+        let mut new_ids: Vec<u64> = Vec::new();
+        for item in before.iter().filter(|item| selected.contains(&item.id)) {
+            let id = self.alloc_vector_item_id();
+            let mut dup = item.clone();
+            dup.id = id;
+            translate_vector_item(&mut dup, 12.0, 12.0);
+            new_ids.push(id);
+            copies.push(dup);
+        }
+        let mut after = before.clone();
+        after.extend(copies);
+        self.select_shape_tool.selected_ids = new_ids;
+        self.commit_vector_items(
+            doc,
+            lid,
+            after,
+            Some(before),
+            Some("Duplicate Vector Shapes"),
+        );
+    }
+
+    /// Arrow-key nudge (1 px, or 10 px with Shift) of every selected shape, one Undo transaction.
+    fn nudge_selected_vector_shapes(&mut self, state: &AppState, dx: f32, dy: f32) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        self.sync_select_shape_scope(doc);
+        if self.select_shape_tool.selected_ids.is_empty() {
+            return;
+        }
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let selected = self.select_shape_tool.selected_ids.clone();
+        let mut after = before.clone();
+        for item in after.iter_mut().filter(|item| selected.contains(&item.id)) {
+            translate_vector_item(item, dx, dy);
+        }
+        self.commit_vector_items(doc, lid, after, Some(before), Some("Nudge Vector Shapes"));
+    }
+
+    /// Apply an Inspector action (Fill / Stroke / Width / Arrange / Duplicate / Delete /
+    /// To Selection) to every selected shape as one undoable Vector Layer patch.
+    fn apply_select_shape_inspector_action(
+        &mut self,
+        state: &AppState,
+        s: &Strings,
+        action: SelectShapeInspectorAction,
+    ) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        self.sync_select_shape_scope(doc);
+        if self.select_shape_tool.selected_ids.is_empty() {
+            return;
+        }
+        let lid = match self.check_vector_edit_target(doc) {
+            Ok(lid) => lid,
+            Err(reason) => {
+                self.status_notice = Some(block_reason_message(s, reason).to_owned());
+                return;
+            }
+        };
+        if !matches!(action, SelectShapeInspectorAction::SetStrokeWidth(_)) {
+            // Commit any in-flight Stroke Width scrub first so it cannot be folded into a
+            // different undo transaction (e.g. a delete committed in the same interaction).
+            self.flush_vector_width_undo(state);
+        }
+        match action {
+            SelectShapeInspectorAction::Duplicate => {
+                self.duplicate_selected_vector_shapes(state, s)
+            }
+            SelectShapeInspectorAction::Delete => self.delete_selected_vector_shapes(state, s),
+            SelectShapeInspectorAction::ToSelection => self.vector_shapes_to_selection(state),
+            SelectShapeInspectorAction::SetStrokeWidth(width) => {
+                self.apply_selected_vector_stroke_width(doc, lid, width);
+            }
+            SelectShapeInspectorAction::SetFill(fill) => {
+                self.apply_selected_vector_style(doc, lid, "Vector Fill", |item| item.fill = fill);
+            }
+            SelectShapeInspectorAction::SetStroke(stroke) => {
+                self.apply_selected_vector_style(doc, lid, "Vector Stroke", |item| {
+                    item.stroke = stroke;
+                });
+            }
+            SelectShapeInspectorAction::BringToFront
+            | SelectShapeInspectorAction::Raise
+            | SelectShapeInspectorAction::Lower
+            | SelectShapeInspectorAction::SendToBack => {
+                self.arrange_selected_vector_shapes(doc, lid, action);
+            }
+        }
+    }
+
+    /// Rebuild the selected shapes with `apply` and commit one `VectorLayerPatch` transaction.
+    fn apply_selected_vector_style(
+        &mut self,
+        doc: &DocumentTab,
+        layer_id: u64,
+        label: &str,
+        mut apply: impl FnMut(&mut VectorShapeItem),
+    ) {
+        let before = self.snapshot_vector_items(layer_id);
+        let selected = self.select_shape_tool.selected_ids.clone();
+        let mut after = before.clone();
+        for item in after.iter_mut().filter(|item| selected.contains(&item.id)) {
+            apply(item);
+        }
+        self.commit_vector_items(doc, layer_id, after, Some(before), Some(label));
+    }
+
+    /// Inspector Z-order reordering; the relative order inside the selected group is preserved.
+    fn arrange_selected_vector_shapes(
+        &mut self,
+        doc: &DocumentTab,
+        layer_id: u64,
+        action: SelectShapeInspectorAction,
+    ) {
+        let before = self.snapshot_vector_items(layer_id);
+        let selected = self.select_shape_tool.selected_ids.clone();
+        let mut after = before.clone();
+        match action {
+            SelectShapeInspectorAction::BringToFront => {
+                let (chosen, rest): (Vec<VectorShapeItem>, Vec<VectorShapeItem>) = after
+                    .into_iter()
+                    .partition(|item| selected.contains(&item.id));
+                after = rest;
+                after.extend(chosen);
+            }
+            SelectShapeInspectorAction::SendToBack => {
+                let (chosen, rest): (Vec<VectorShapeItem>, Vec<VectorShapeItem>) = after
+                    .into_iter()
+                    .partition(|item| selected.contains(&item.id));
+                after = chosen;
+                after.extend(rest);
+            }
+            SelectShapeInspectorAction::Raise => {
+                for i in (0..after.len().saturating_sub(1)).rev() {
+                    if selected.contains(&after[i].id) && !selected.contains(&after[i + 1].id) {
+                        after.swap(i, i + 1);
+                    }
+                }
+            }
+            SelectShapeInspectorAction::Lower => {
+                for i in 1..after.len() {
+                    if selected.contains(&after[i].id) && !selected.contains(&after[i - 1].id) {
+                        after.swap(i - 1, i);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.commit_vector_items(
+            doc,
+            layer_id,
+            after,
+            Some(before),
+            Some("Arrange Vector Shapes"),
+        );
+    }
+
+    /// Live Stroke Width edit; coalesced into one undo entry via [`Self::flush_vector_width_undo`].
+    fn apply_selected_vector_stroke_width(&mut self, doc: &DocumentTab, layer_id: u64, width: f32) {
+        let width = width.clamp(1.0, 64.0);
+        if self
+            .vector_width_undo
+            .as_ref()
+            .is_none_or(|(doc_id, lid, _)| *doc_id != doc.id || *lid != layer_id)
+        {
+            let before = self.snapshot_vector_items(layer_id);
+            self.vector_width_undo = Some((doc.id, layer_id, before));
+        }
+        let selected = self.select_shape_tool.selected_ids.clone();
+        let mut after = self.snapshot_vector_items(layer_id);
+        for item in after.iter_mut().filter(|item| selected.contains(&item.id)) {
+            item.stroke_width = width;
+        }
+        self.preview_vector_items(doc, layer_id, after);
+    }
+
+    /// Commit an in-flight Stroke Width scrub as a single Undo transaction once the pointer is up.
+    fn flush_vector_width_undo(&mut self, state: &AppState) {
+        let Some((doc_id, layer_id, before)) = self.vector_width_undo.take() else {
+            return;
+        };
+        let Some(doc) = state.active_document().filter(|doc| doc.id == doc_id) else {
+            return;
+        };
+        let after = self.snapshot_vector_items(layer_id);
+        self.commit_vector_items(
+            doc,
+            layer_id,
+            after,
+            Some(before),
+            Some("Vector Stroke Width"),
+        );
+    }
+
+    /// "To Selection": rasterize the selected shapes into the pixel `SelectionMask` (undoable).
+    fn vector_shapes_to_selection(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let selected = self.select_shape_tool.selected_ids.clone();
+        let picked: Vec<VectorShapeItem> = self
+            .snapshot_vector_items(lid)
+            .into_iter()
+            .filter(|item| selected.contains(&item.id))
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        let mask = rasterize_vector_items_to_selection_mask_with_text(
+            &picked,
+            doc.width,
+            doc.height,
+            rasterize_vector_text_item,
+        );
+        let before = self
+            .selections_by_doc
+            .get(&doc.id)
+            .map(|mask| mask.raw_mask().to_vec());
+        let after = Some(mask.raw_mask().to_vec());
+        self.selections_by_doc.insert(doc.id, mask);
+        self.last_deselected_by_doc.remove(&doc.id);
+        self.invalidate_quick_mask_texture(doc.id);
+        self.push_selection_undo(
+            doc.id,
+            "Vector Shapes to Selection",
+            doc.width,
+            doc.height,
+            before,
+            after,
+        );
+    }
+
+    /// Ctrl+C on a Vector Layer: snapshot the selected shapes into the internal clipboards.
+    fn copy_selected_vector_shapes(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        self.sync_select_shape_scope(doc);
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let selected = self.select_shape_tool.selected_ids.clone();
+        self.vector_clipboard = self
+            .snapshot_vector_items(lid)
+            .into_iter()
+            .filter(|item| selected.contains(&item.id))
+            .collect();
+    }
+
+    /// Ctrl+X on a Vector Layer: copy into the vector clipboard, then delete (single Undo).
+    fn cut_selected_vector_shapes(&mut self, state: &AppState, s: &Strings) {
+        self.copy_selected_vector_shapes(state);
+        self.delete_selected_vector_shapes(state, s);
+    }
+
+    /// Ctrl+V on a Vector Layer: clone the vector clipboard with fresh ids (+12, +12) and select
+    /// the pasted copies as one Undo transaction.
+    fn paste_vector_shapes(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        self.sync_select_shape_scope(doc);
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        if self.vector_clipboard.is_empty() {
+            return;
+        }
+        let before = self.snapshot_vector_items(lid);
+        let clipboard = self.vector_clipboard.clone();
+        let mut after = before.clone();
+        let mut new_ids = Vec::with_capacity(clipboard.len());
+        for source in clipboard {
+            let id = self.alloc_vector_item_id();
+            let mut copy = source;
+            copy.id = id;
+            translate_vector_item(&mut copy, 12.0, 12.0);
+            new_ids.push(id);
+            after.push(copy);
+        }
+        self.select_shape_tool.selected_ids = new_ids;
+        self.commit_vector_items(doc, lid, after, Some(before), Some("Paste Vector Shapes"));
+    }
+
+    /// Live marquee selection during a rubber-band drag (updates the selection optimistically).
+    fn apply_select_shape_marquee(&mut self, doc: &DocumentTab, rect: [f32; 4], additive: bool) {
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let Some(items) = self.vector_layers.get(&lid) else {
+            return;
+        };
+        let hits: Vec<u64> = items
+            .iter()
+            .filter(|item| item_intersects_rect(item, rect))
+            .map(|item| item.id)
+            .collect();
+        if additive {
+            for id in hits {
+                if !self.select_shape_tool.selected_ids.contains(&id) {
+                    self.select_shape_tool.selected_ids.push(id);
+                }
+            }
+        } else {
+            self.select_shape_tool.selected_ids = hits;
+        }
+    }
+
+    /// Commit (or cancel) the in-flight SelectShape/vector-Move drag at mouse-up.
+    fn finish_select_shape_drag(&mut self, state: &AppState, s: &Strings) {
+        let Some(sess) = self.select_shape_drag.take() else {
+            self.select_shape_tool.drag_mode = SelectShapeDragMode::None;
+            return;
+        };
+        self.select_shape_tool.drag_mode = SelectShapeDragMode::None;
+        let Some(doc) = state.active_document().filter(|doc| doc.id == sess.doc_id) else {
+            return;
+        };
+        match sess.mode {
+            SelectShapeDragMode::MarqueeSelect => {
+                // Rubber-band selection is applied live; re-apply once with the final
+                // pointer position so the drop-frame movement is not lost.
+                if let Some(cur) = self.cursor_canvas_pos {
+                    let rect = [
+                        sess.start_doc[0].min(cur.x),
+                        sess.start_doc[1].min(cur.y),
+                        sess.start_doc[0].max(cur.x),
+                        sess.start_doc[1].max(cur.y),
+                    ];
+                    self.apply_select_shape_marquee(doc, rect, sess.additive);
+                }
+            }
+            SelectShapeDragMode::Move
+            | SelectShapeDragMode::Scale
+            | SelectShapeDragMode::Rotate => {
+                let after_items = self
+                    .vector_layers
+                    .get(&sess.layer_id)
+                    .cloned()
+                    .unwrap_or_default();
+                if after_items != sess.before_items {
+                    let label = match sess.mode {
+                        SelectShapeDragMode::Move => "Move Vector Shapes",
+                        SelectShapeDragMode::Scale => "Scale Vector Shapes",
+                        SelectShapeDragMode::Rotate => "Rotate Vector Shapes",
+                        _ => "Transform Vector Shapes",
+                    };
+                    self.commit_vector_items(
+                        doc,
+                        sess.layer_id,
+                        after_items,
+                        Some(sess.before_items),
+                        Some(label),
+                    );
+                }
+            }
+            SelectShapeDragMode::None => {}
+        }
+        let _ = s;
+    }
+
+    /// Hover cursor for the SelectShape tool over a Vector Layer.
+    fn select_shape_hover_cursor(
+        &self,
+        doc: &DocumentTab,
+        tf: &CanvasViewTransform,
+        pointer: Pos2,
+        dragging: bool,
+    ) -> egui::CursorIcon {
+        use egui::CursorIcon;
+        if self.check_vector_edit_target(doc).is_err() {
+            return CursorIcon::NotAllowed;
+        }
+        if let Some(sess) = self.select_shape_drag.as_ref() {
+            if let Some(handle) = sess.handle {
+                return cursor_for_transform_handle(handle);
+            }
+            return CursorIcon::Grabbing;
+        }
+        let lid = doc.active_layer_id;
+        let selected = &self.select_shape_tool.selected_ids;
+        if !selected.is_empty()
+            && let Some(items) = self.vector_layers.get(&lid)
+            && let Some(bounds) = combined_vector_bounds(items, selected)
+            && let Some(handle) = hit_test_selection_handles(tf, bounds, pointer, 9.0)
+        {
+            return cursor_for_transform_handle(handle);
+        }
+        if let Some(items) = self.vector_layers.get(&lid)
+            && hit_test_vector_item(tf, items, pointer, 9.0).is_some()
+        {
+            return if dragging {
+                CursorIcon::Grabbing
+            } else {
+                CursorIcon::Grab
+            };
+        }
+        CursorIcon::Default
+    }
+
+    /// Begin a SelectShape drag (scale / rotate / move / marquee) on mouse-down.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_select_shape_drag(
+        &mut self,
+        doc: &DocumentTab,
+        tf: &CanvasViewTransform,
+        pointer: Pos2,
+        doc_pt: [f32; 2],
+        shift_down: bool,
+        alt_down: bool,
+        s: &Strings,
+    ) {
+        self.sync_select_shape_scope(doc);
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            self.status_notice =
+                Some(block_reason_message(s, EditBlockReason::NonRasterLayer).to_owned());
+            return;
+        };
+        let selected = self.select_shape_tool.selected_ids.clone();
+        let items_snapshot = self.snapshot_vector_items(lid);
+
+        // 1. Transform handles of the shared bounding box win over shape bodies.
+        if !selected.is_empty()
+            && let Some(bounds) = combined_vector_bounds(&items_snapshot, &selected)
+            && let Some(handle) = hit_test_selection_handles(tf, bounds, pointer, 9.0)
+        {
+            let (min_x, min_y, max_x, max_y) = (bounds[0], bounds[1], bounds[2], bounds[3]);
+            let center: [f32; 2] = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5];
+            let (mode, pivot, scale_axis) = match handle {
+                TransformHandle::Rotate => {
+                    self.select_shape_tool.drag_mode = SelectShapeDragMode::Rotate;
+                    (SelectShapeDragMode::Rotate, center, (true, true))
+                }
+                TransformHandle::Scale(scale_handle) => {
+                    // Alt scales from the bounds center, otherwise from the opposite handle.
+                    let pivot = if alt_down {
+                        center
+                    } else {
+                        let opposite = match scale_handle {
+                            ScaleHandle::N => ScaleHandle::S,
+                            ScaleHandle::NE => ScaleHandle::SW,
+                            ScaleHandle::E => ScaleHandle::W,
+                            ScaleHandle::SE => ScaleHandle::NW,
+                            ScaleHandle::S => ScaleHandle::N,
+                            ScaleHandle::SW => ScaleHandle::NE,
+                            ScaleHandle::W => ScaleHandle::E,
+                            ScaleHandle::NW => ScaleHandle::SE,
+                        };
+                        opposite.point(bounds)
+                    };
+                    self.select_shape_tool.drag_mode = SelectShapeDragMode::Scale;
+                    (SelectShapeDragMode::Scale, pivot, scale_handle.axis())
+                }
+            };
+            self.select_shape_drag = Some(SelectShapeDragSession {
+                mode,
+                doc_id: doc.id,
+                layer_id: lid,
+                start_doc: doc_pt,
+                before_items: items_snapshot,
+                start_bounds: bounds,
+                pivot,
+                start_angle: (doc_pt[1] - pivot[1]).atan2(doc_pt[0] - pivot[0]),
+                scale_axis,
+                handle: Some(handle),
+                additive: shift_down,
+                marquee: None,
+            });
+            return;
+        }
+
+        // 2. Shape body: select (Shift toggles) and start a Move drag.
+        if let Some(idx) = hit_test_vector_item(tf, &items_snapshot, pointer, 9.0) {
+            let Some(hit_item) = items_snapshot.get(idx) else {
+                return;
+            };
+            let hit_id = hit_item.id;
+            if shift_down {
+                if let Some(pos) = selected.iter().position(|&id| id == hit_id) {
+                    self.select_shape_tool.selected_ids.remove(pos);
+                    return;
+                }
+                self.select_shape_tool.selected_ids.push(hit_id);
+            } else if !selected.contains(&hit_id) {
+                self.select_shape_tool.selected_ids = vec![hit_id];
+            }
+            self.select_shape_tool.drag_mode = SelectShapeDragMode::Move;
+            self.select_shape_drag = Some(SelectShapeDragSession {
+                mode: SelectShapeDragMode::Move,
+                doc_id: doc.id,
+                layer_id: lid,
+                start_doc: doc_pt,
+                before_items: items_snapshot,
+                start_bounds: [0.0; 4],
+                pivot: [0.0, 0.0],
+                start_angle: 0.0,
+                scale_axis: (true, true),
+                handle: None,
+                additive: false,
+                marquee: None,
+            });
+            return;
+        }
+
+        // 3. Empty canvas: rubber-band marquee select.
+        if !shift_down {
+            self.select_shape_tool.selected_ids.clear();
+        }
+        self.select_shape_tool.drag_mode = SelectShapeDragMode::MarqueeSelect;
+        self.select_shape_drag = Some(SelectShapeDragSession {
+            mode: SelectShapeDragMode::MarqueeSelect,
+            doc_id: doc.id,
+            layer_id: lid,
+            start_doc: doc_pt,
+            before_items: items_snapshot,
+            start_bounds: [0.0; 4],
+            pivot: [0.0, 0.0],
+            start_angle: 0.0,
+            scale_axis: (true, true),
+            handle: None,
+            additive: shift_down,
+            marquee: Some([doc_pt[0], doc_pt[1], doc_pt[0], doc_pt[1]]),
+        });
+    }
+
+    /// Apply one frame of an in-flight SelectShape drag (scale / rotate / move / marquee).
+    fn update_select_shape_drag(&mut self, doc: &DocumentTab, doc_pt: [f32; 2], shift_down: bool) {
+        let Some(sess) = self.select_shape_drag.as_ref() else {
+            return;
+        };
+        let mode = sess.mode;
+        let layer_id = sess.layer_id;
+        let pivot = sess.pivot;
+        let start_doc = sess.start_doc;
+        let start_bounds = sess.start_bounds;
+        let start_angle = sess.start_angle;
+        let scale_axis = sess.scale_axis;
+        let additive = sess.additive;
+        let before = sess.before_items.clone();
+        let selected = self.select_shape_tool.selected_ids.clone();
+
+        if mode == SelectShapeDragMode::MarqueeSelect {
+            let rect = [
+                start_doc[0].min(doc_pt[0]),
+                start_doc[1].min(doc_pt[1]),
+                start_doc[0].max(doc_pt[0]),
+                start_doc[1].max(doc_pt[1]),
+            ];
+            if let Some(sess_mut) = self.select_shape_drag.as_mut() {
+                sess_mut.marquee = Some(rect);
+            }
+            self.apply_select_shape_marquee(doc, rect, additive);
+            return;
+        }
+        if mode == SelectShapeDragMode::None {
+            return;
+        }
+
+        // Derive the transformed item set from the drag-start snapshot (idempotent per frame).
+        let mut computed = before.clone();
+        for item in computed.iter_mut() {
+            if !selected.contains(&item.id) {
+                continue;
+            }
+            match mode {
+                SelectShapeDragMode::Move => {
+                    let mut dx = doc_pt[0] - start_doc[0];
+                    let mut dy = doc_pt[1] - start_doc[1];
+                    if shift_down {
+                        if dx.abs() >= dy.abs() {
+                            dy = 0.0;
+                        } else {
+                            dx = 0.0;
+                        }
+                    }
+                    translate_vector_item(item, dx, dy);
+                }
+                SelectShapeDragMode::Scale => {
+                    let mut sx = (doc_pt[0] - pivot[0]) / (start_doc[0] - pivot[0]);
+                    let mut sy = (doc_pt[1] - pivot[1]) / (start_doc[1] - pivot[1]);
+                    if !sx.is_finite() || sx.abs() < 0.01 {
+                        sx = 0.01;
+                    }
+                    if !sy.is_finite() || sy.abs() < 0.01 {
+                        sy = 0.01;
+                    }
+                    // Shift keeps the original aspect ratio (uniform scale).
+                    if shift_down {
+                        let w = (start_bounds[2] - start_bounds[0]).abs();
+                        let h = (start_bounds[3] - start_bounds[1]).abs();
+                        let uniform = if !scale_axis.0 {
+                            sy
+                        } else if !scale_axis.1 || w >= h {
+                            sx
+                        } else {
+                            sy
+                        };
+                        sx = uniform;
+                        sy = uniform;
+                    } else {
+                        // Edge handles only resize their own axis.
+                        if !scale_axis.0 {
+                            sx = 1.0;
+                        }
+                        if !scale_axis.1 {
+                            sy = 1.0;
+                        }
+                    }
+                    scale_vector_item(item, pivot, sx, sy);
+                }
+                SelectShapeDragMode::Rotate => {
+                    let mut angle =
+                        (doc_pt[1] - pivot[1]).atan2(doc_pt[0] - pivot[0]) - start_angle;
+                    if shift_down {
+                        let step = std::f32::consts::PI / 12.0; // 15°
+                        angle = (angle / step).round() * step;
+                    }
+                    rotate_vector_item(item, pivot, angle);
+                }
+                SelectShapeDragMode::MarqueeSelect | SelectShapeDragMode::None => {}
+            }
+        }
+
+        // Live preview (no history entry); the drag-stop handler commits the Undo patch.
+        self.preview_vector_items(doc, layer_id, computed);
     }
 
     fn commit_vector_or_paint_item(
@@ -768,12 +1767,18 @@ impl PainterGuiApp {
             }
             Ok(LayerNodeKind::Vector) => {
                 let lid = doc.active_layer_id;
-                let before = self.snapshot_layer_pixels(doc, lid);
+                let before = self.snapshot_vector_items(lid);
                 let items = self.vector_layers.entry(lid).or_default();
                 items.push(item);
                 let new_idx = items.len().saturating_sub(1);
+                let new_id = items[new_idx].id;
                 self.pen_tool.selected_item_idx = Some(new_idx);
                 self.pen_tool.selected_node_idx = None;
+                // Keep the object-level selection in sync with the freshly committed shape.
+                self.select_shape_tool.active_doc_id = Some(doc.id);
+                self.select_shape_tool.active_layer_id = Some(lid);
+                self.select_shape_tool.selected_ids = vec![new_id];
+                self.select_shape_tool.drag_mode = SelectShapeDragMode::None;
                 self.rerender_vector_layer(doc, lid, Some(before), Some(label));
             }
             Ok(LayerNodeKind::Paint) => {
@@ -823,6 +1828,1471 @@ impl PainterGuiApp {
         }
     }
 
+    fn record_recent_file(&mut self, path: &Path) {
+        let pb = path.to_path_buf();
+        self.recent_files.retain(|p| p != &pb);
+        self.recent_files.insert(0, pb);
+        self.recent_files.truncate(10);
+    }
+
+    fn copy_active(&mut self, state: &AppState, merged: bool, s: &Strings) -> bool {
+        let Some(doc) = state.active_document() else {
+            return false;
+        };
+        let sel = self
+            .selections_by_doc
+            .get(&doc.id)
+            .filter(|m| !m.is_empty());
+        let src_buf = if merged {
+            self.composite_doc_buffer(doc)
+        } else {
+            self.snapshot_layer_pixels(doc, doc.active_layer_id)
+        };
+        if let Some(clip) = copy_region_rgba(&src_buf, doc.width, doc.height, sel) {
+            self.clipboard.set_image(clip);
+            self.status_notice = Some(if merged {
+                s.menu_copy_merged.to_owned()
+            } else {
+                s.menu_copy.to_owned()
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cut_active(&mut self, state: &AppState, s: &Strings) {
+        if self.copy_active(state, false, s) {
+            self.clear_active_layer_pixels(state, s);
+        }
+    }
+
+    fn paste_from_clipboard(&mut self, state: &AppState, into_selection: bool, s: &Strings) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Some(clip) = self.clipboard.get_image() else {
+            self.status_notice = Some(s.clipboard_empty.to_owned());
+            return;
+        };
+        if into_selection {
+            let has_sel = self.has_active_selection(doc.id);
+            match resolve_apply_targets(
+                doc,
+                default_apply_options(has_sel, false),
+                OperationKind::PixelPaint,
+                has_sel,
+                false,
+            ) {
+                Err(reason) => {
+                    self.status_notice = Some(block_reason_message(s, reason).to_owned());
+                    return;
+                }
+                Ok(_) => {
+                    let lid = doc.active_layer_id;
+                    let alpha_locked = doc
+                        .layers
+                        .iter()
+                        .find(|l| l.id == lid)
+                        .is_some_and(|l| l.alpha_locked);
+                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                    let buf = &mut self
+                        .layer_pixels
+                        .entry(lid)
+                        .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+                        .2;
+                    let sel_ref = self.selections_by_doc.get(&doc.id);
+                    let (ox, oy) = if let Some(b) = sel_ref.and_then(|m| m.bounds()) {
+                        (
+                            b.x0 as i32 + (b.width() as i32 - clip.width as i32) / 2,
+                            b.y0 as i32 + (b.height() as i32 - clip.height as i32) / 2,
+                        )
+                    } else {
+                        (clip.origin_x, clip.origin_y)
+                    };
+                    if let Some(undo) = paste_rgba_onto_layer(
+                        doc.id,
+                        lid,
+                        buf,
+                        doc.width,
+                        doc.height,
+                        &clip,
+                        ox,
+                        oy,
+                        sel_ref,
+                        alpha_locked,
+                    ) {
+                        let dirty = undo.rect;
+                        self.update_layer_texture_partial(lid, dirty);
+                        self.push_pixel_undo(s.menu_paste_into_selection, undo);
+                        self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                    }
+                }
+            }
+            return;
+        }
+
+        // Standard Paste: create a new Paint layer and composite the clipboard image onto it
+        self.dispatch(AppCommand::AddLayer {
+            name: Some("Pasted Layer".to_owned()),
+        });
+        let updated = self.host.core.latest_snapshot();
+        if let Some(udoc) = updated.active_document() {
+            let new_lid = udoc.active_layer_id;
+            let byte_len = (udoc.width as usize) * (udoc.height as usize) * 4;
+            let buf = &mut self
+                .layer_pixels
+                .entry(new_lid)
+                .or_insert_with(|| (udoc.width, udoc.height, vec![0u8; byte_len]))
+                .2;
+            let (ox, oy) = if clip.origin_x == 0
+                && clip.origin_y == 0
+                && (clip.width != udoc.width || clip.height != udoc.height)
+            {
+                (
+                    (udoc.width as i32 - clip.width as i32) / 2,
+                    (udoc.height as i32 - clip.height as i32) / 2,
+                )
+            } else {
+                (clip.origin_x, clip.origin_y)
+            };
+            if let Some(undo) = paste_rgba_onto_layer(
+                udoc.id,
+                new_lid,
+                buf,
+                udoc.width,
+                udoc.height,
+                &clip,
+                ox,
+                oy,
+                None,
+                false,
+            ) {
+                let dirty = undo.rect;
+                self.update_layer_texture_partial(new_lid, dirty);
+                self.push_pixel_undo(s.menu_paste, undo);
+                self.dispatch(AppCommand::MarkDirty { id: udoc.id });
+            }
+        }
+    }
+
+    fn new_document_from_clipboard(&mut self, ctx: &Context, s: &Strings) {
+        let Some(clip) = self.clipboard.get_image() else {
+            self.status_notice = Some(s.clipboard_empty.to_owned());
+            return;
+        };
+        let layer = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Clipboard", None);
+        self.dispatch(AppCommand::OpenDocument {
+            title: "Clipboard".to_owned(),
+            width: clip.width,
+            height: clip.height,
+            dpi: 72,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some([0, 0, 0, 0]),
+            layers: vec![layer],
+        });
+        let updated = self.host.core.latest_snapshot();
+        if let Some(doc) = updated.active_document() {
+            let lid = doc.active_layer_id;
+            self.layer_pixels
+                .insert(lid, (clip.width, clip.height, clip.rgba));
+            self.reupload_layer_texture_full(lid);
+            self.fit_doc_to_size(ctx, doc.id, clip.width, clip.height);
+        }
+    }
+
+    fn fill_active_with_color(&mut self, state: &AppState, rgb: [u8; 3], label: &str, s: &Strings) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let has_sel = self.has_active_selection(doc.id);
+        match resolve_apply_targets(
+            doc,
+            default_apply_options(has_sel, state.quick_mask),
+            OperationKind::PixelPaint,
+            has_sel,
+            state.quick_mask,
+        ) {
+            Err(reason) => {
+                self.status_notice = Some(block_reason_message(s, reason).to_owned());
+            }
+            Ok(_) => {
+                let lid = doc.active_layer_id;
+                let alpha_locked = doc
+                    .layers
+                    .iter()
+                    .find(|l| l.id == lid)
+                    .is_some_and(|l| l.alpha_locked);
+                let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                let buf = &mut self
+                    .layer_pixels
+                    .entry(lid)
+                    .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+                    .2;
+                let sel_ref = self.selections_by_doc.get(&doc.id);
+                if let Some(undo) = fill_solid_rgba(
+                    doc.id,
+                    lid,
+                    buf,
+                    doc.width,
+                    doc.height,
+                    [rgb[0], rgb[1], rgb[2], 255],
+                    sel_ref,
+                    alpha_locked,
+                ) {
+                    let dirty = undo.rect;
+                    self.update_layer_texture_partial(lid, dirty);
+                    self.push_pixel_undo(label, undo);
+                    self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                }
+            }
+        }
+    }
+
+    fn selection_to_new_layer(&mut self, state: &AppState, s: &Strings) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let sel = self
+            .selections_by_doc
+            .get(&doc.id)
+            .filter(|m| !m.is_empty());
+        let src_buf = self.snapshot_layer_pixels(doc, doc.active_layer_id);
+        let Some(clip) = copy_region_rgba(&src_buf, doc.width, doc.height, sel) else {
+            return;
+        };
+        self.dispatch(AppCommand::AddLayer {
+            name: Some("Layer via Copy".to_owned()),
+        });
+        let updated = self.host.core.latest_snapshot();
+        if let Some(udoc) = updated.active_document() {
+            let new_lid = udoc.active_layer_id;
+            let byte_len = (udoc.width as usize) * (udoc.height as usize) * 4;
+            let buf = &mut self
+                .layer_pixels
+                .entry(new_lid)
+                .or_insert_with(|| (udoc.width, udoc.height, vec![0u8; byte_len]))
+                .2;
+            if let Some(undo) = paste_rgba_onto_layer(
+                udoc.id,
+                new_lid,
+                buf,
+                udoc.width,
+                udoc.height,
+                &clip,
+                clip.origin_x,
+                clip.origin_y,
+                None,
+                false,
+            ) {
+                let dirty = undo.rect;
+                self.update_layer_texture_partial(new_lid, dirty);
+                self.push_pixel_undo(s.menu_sel_to_new_layer, undo);
+                self.dispatch(AppCommand::MarkDirty { id: udoc.id });
+            }
+        }
+    }
+
+    fn trim_transparent_pixels(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let comp = self.composite_doc_buffer(doc);
+        if let Some(bounds) = non_transparent_bounds(&comp, doc.width, doc.height) {
+            if bounds.x0 == 0 && bounds.y0 == 0 && bounds.x1 == doc.width && bounds.y1 == doc.height
+            {
+                return;
+            }
+            self.apply_document_crop(ctx, state, bounds, s.menu_trim_transparent);
+        }
+    }
+
+    fn duplicate_active_document(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let old_buffers: Vec<(u64, Vec<u8>)> = doc
+            .layers
+            .iter()
+            .map(|l| (l.id, self.snapshot_layer_pixels(doc, l.id)))
+            .collect();
+        let new_layers = doc.layers.clone();
+        self.dispatch(AppCommand::OpenDocument {
+            title: format!("{} Copy", doc.title),
+            width: doc.width,
+            height: doc.height,
+            dpi: doc.dpi,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some(doc.background_rgba),
+            layers: new_layers,
+        });
+        let updated = self.host.core.latest_snapshot();
+        if let Some(new_doc) = updated.active_document() {
+            for (new_l, (_, buf)) in new_doc.layers.iter().zip(old_buffers) {
+                self.layer_pixels
+                    .insert(new_l.id, (new_doc.width, new_doc.height, buf));
+                self.reupload_layer_texture_full(new_l.id);
+            }
+        }
+    }
+
+    fn revert_active_document(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Some(path_str) = doc
+            .file_path
+            .as_deref()
+            .or(doc.import_path.as_deref())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let doc_id = doc.id;
+        self.dispatch(AppCommand::CloseDocument { id: doc_id });
+        self.open_path_into_workspace(Path::new(&path_str));
+    }
+
+    fn merge_visible_layers(&mut self, state: &AppState, flatten: bool) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let mut comp = self.composite_doc_buffer(doc);
+        if flatten {
+            // Composite over document background_rgba so flattened image has opaque canvas backdrop
+            let bg = doc.background_rgba;
+            let br = bg[0] as f32 / 255.0;
+            let bg_g = bg[1] as f32 / 255.0;
+            let bb = bg[2] as f32 / 255.0;
+            let ba = bg[3] as f32 / 255.0;
+            for px in comp.as_chunks_mut::<4>().0 {
+                let sa = px[3] as f32 / 255.0;
+                let out_a = sa + ba * (1.0 - sa);
+                if out_a > 1e-5 {
+                    px[0] = (((px[0] as f32 / 255.0 * sa + br * ba * (1.0 - sa)) / out_a)
+                        .clamp(0.0, 1.0)
+                        * 255.0)
+                        .round() as u8;
+                    px[1] = (((px[1] as f32 / 255.0 * sa + bg_g * ba * (1.0 - sa)) / out_a)
+                        .clamp(0.0, 1.0)
+                        * 255.0)
+                        .round() as u8;
+                    px[2] = (((px[2] as f32 / 255.0 * sa + bb * ba * (1.0 - sa)) / out_a)
+                        .clamp(0.0, 1.0)
+                        * 255.0)
+                        .round() as u8;
+                    px[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+        }
+        let name = if flatten {
+            "Flattened"
+        } else {
+            "Merged Visible"
+        };
+        let old_ids: Vec<u64> = doc.layers.iter().map(|l| l.id).collect();
+        self.dispatch(AppCommand::AddLayer {
+            name: Some(name.to_owned()),
+        });
+        let updated = self.host.core.latest_snapshot();
+        if let Some(udoc) = updated.active_document() {
+            let new_lid = udoc.active_layer_id;
+            self.layer_pixels
+                .insert(new_lid, (udoc.width, udoc.height, comp));
+            self.reupload_layer_texture_full(new_lid);
+            if flatten {
+                for oid in old_ids {
+                    if oid != new_lid {
+                        self.dispatch(AppCommand::RemoveLayer { id: oid });
+                    }
+                }
+            }
+            self.dispatch(AppCommand::MarkDirty { id: udoc.id });
+        }
+    }
+
+    fn cancel_text_draft(&mut self, doc: &DocumentTab) {
+        let prev_edit = self.text_tool.editing_target;
+        self.text_tool.clear_draft();
+        if let Some((lid, _)) = prev_edit {
+            self.rerender_vector_layer(doc, lid, None, None);
+        }
+    }
+
+    fn commit_text_draft(&mut self, doc: &DocumentTab, state: &AppState, s: &Strings) {
+        if self.text_tool.anchor_doc.is_none() {
+            self.cancel_text_draft(doc);
+            return;
+        }
+
+        // Case 1: Updating an existing live Text Object on a Vector Layer in place.
+        if let Some((lid, item_id)) = self.text_tool.editing_target {
+            let updated =
+                self.text_tool
+                    .build_vector_text_item(item_id, state.fg_color, state.bg_color);
+            let before = self.snapshot_vector_items(lid);
+            let mut after = before.clone();
+            if let Some(new_item) = updated {
+                if let Some(slot) = after.iter_mut().find(|it| it.id == item_id) {
+                    *slot = new_item;
+                } else {
+                    after.push(new_item);
+                }
+                self.select_shape_tool.selected_ids = vec![item_id];
+            } else {
+                // Empty text deletes the Text Object cleanly (undoable).
+                after.retain(|it| it.id != item_id);
+                self.select_shape_tool
+                    .selected_ids
+                    .retain(|&id| id != item_id);
+            }
+            self.text_tool.clear_draft();
+            self.commit_vector_items(doc, lid, after, Some(before), Some(s.tool_text));
+            return;
+        }
+
+        // Case 2: Creating a brand-new live Text Object on a Vector Layer.
+        let new_id = self.alloc_vector_item_id();
+        let Some(new_item) =
+            self.text_tool
+                .build_vector_text_item(new_id, state.fg_color, state.bg_color)
+        else {
+            self.text_tool.clear_draft();
+            return;
+        };
+
+        // Reuse the active Vector Layer if editable; otherwise auto-create a new Vector Layer
+        // named after the text snippet (Krita-style unified Vector Layer workflow).
+        let (target_doc, target_lid) = if let Ok(lid) = self.check_vector_edit_target(doc) {
+            (doc.clone(), lid)
+        } else {
+            let first_line = self
+                .text_tool
+                .content
+                .lines()
+                .next()
+                .unwrap_or("Text")
+                .trim();
+            let snippet: String = first_line.chars().take(24).collect();
+            let layer_name = if snippet.is_empty() {
+                "Text".to_owned()
+            } else {
+                format!("Text: {snippet}")
+            };
+            self.dispatch(AppCommand::AddLayerOfKind {
+                kind: LayerNodeKind::Vector,
+                name: Some(layer_name),
+                parent_id: None,
+            });
+            let next_state = self.host.core.latest_snapshot();
+            let Some(next_doc) = next_state.active_document().cloned() else {
+                self.text_tool.clear_draft();
+                return;
+            };
+            let lid = next_doc.active_layer_id;
+            (next_doc, lid)
+        };
+
+        let before = self.snapshot_vector_items(target_lid);
+        let mut after = before.clone();
+        after.push(new_item);
+        self.text_tool.clear_draft();
+        self.commit_vector_items(
+            &target_doc,
+            target_lid,
+            after,
+            Some(before),
+            Some(s.tool_text),
+        );
+        self.select_shape_tool.active_doc_id = Some(target_doc.id);
+        self.select_shape_tool.active_layer_id = Some(target_lid);
+        self.select_shape_tool.selected_ids = vec![new_id];
+    }
+
+    // -----------------------------------------------------------------------
+    // Unified Move Tool (`V`): Auto-Select, Marquee, Passive Transform Controls,
+    // Multi-Layer Drag, Alt-Duplicate, Nudge, Right-Click Layer Stack, Align & Distribute.
+    // -----------------------------------------------------------------------
+
+    fn sync_move_tool_scope(&mut self, doc: &DocumentTab) {
+        let valid_ids: Vec<u64> = doc.layers.iter().map(|l| l.id).collect();
+        self.move_tool
+            .sync_doc(doc.id, doc.active_layer_id, &valid_ids);
+    }
+
+    fn is_layer_effectively_locked_in(layers: &[LayerItem], layer: &LayerItem) -> bool {
+        if layer.locked {
+            return true;
+        }
+        let mut parent = layer.parent_id;
+        while let Some(pid) = parent {
+            let Some(p) = layers.iter().find(|l| l.id == pid) else {
+                break;
+            };
+            if p.locked {
+                return true;
+            }
+            parent = p.parent_id;
+        }
+        false
+    }
+
+    fn layer_content_bounds(&self, doc: &DocumentTab, layer_id: u64) -> Option<[f32; 4]> {
+        let layer = doc.layers.iter().find(|l| l.id == layer_id)?;
+        if !is_layer_effectively_visible(&doc.layers, layer) {
+            return None;
+        }
+        match layer.kind {
+            LayerNodeKind::Group => {
+                let mut acc: Option<[f32; 4]> = None;
+                for child in doc
+                    .layers
+                    .iter()
+                    .filter(|l| l.parent_id == Some(layer_id) && !l.kind.is_mask())
+                {
+                    if let Some(b) = self.layer_content_bounds(doc, child.id) {
+                        acc = Some(match acc {
+                            None => b,
+                            Some(a) => [
+                                a[0].min(b[0]),
+                                a[1].min(b[1]),
+                                a[2].max(b[2]),
+                                a[3].max(b[3]),
+                            ],
+                        });
+                    }
+                }
+                acc
+            }
+            LayerNodeKind::Vector => {
+                let items = self.vector_layers.get(&layer_id)?;
+                let mut acc: Option<[f32; 4]> = None;
+                for item in items {
+                    if let Some(b) = item.bounds() {
+                        acc = Some(match acc {
+                            None => b,
+                            Some(a) => [
+                                a[0].min(b[0]),
+                                a[1].min(b[1]),
+                                a[2].max(b[2]),
+                                a[3].max(b[3]),
+                            ],
+                        });
+                    }
+                }
+                acc
+            }
+            LayerNodeKind::Paint => {
+                let (w, h, buf) = self.layer_pixels.get(&layer_id)?;
+                let r = non_transparent_bounds(buf, *w, *h)?;
+                Some([r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32])
+            }
+            _ => None,
+        }
+    }
+
+    fn move_target_leaf_ids(&self, doc: &DocumentTab, root_ids: &[u64]) -> Vec<u64> {
+        let mut leaves = Vec::new();
+        let mut stack: Vec<u64> = root_ids.to_vec();
+        while let Some(id) = stack.pop() {
+            let Some(layer) = doc.layers.iter().find(|l| l.id == id) else {
+                continue;
+            };
+            if Self::is_layer_effectively_locked_in(&doc.layers, layer)
+                || !is_layer_effectively_visible(&doc.layers, layer)
+            {
+                continue;
+            }
+            match layer.kind {
+                LayerNodeKind::Group => {
+                    for child in doc
+                        .layers
+                        .iter()
+                        .filter(|l| l.parent_id == Some(id) && !l.kind.is_mask())
+                    {
+                        stack.push(child.id);
+                    }
+                }
+                LayerNodeKind::Paint | LayerNodeKind::Vector if !leaves.contains(&id) => {
+                    leaves.push(id);
+                }
+                _ => {}
+            }
+        }
+        leaves
+    }
+
+    fn layer_hierarchy_path(layers: &[LayerItem], layer: &LayerItem) -> String {
+        let mut parts = vec![layer.name.clone()];
+        let mut parent = layer.parent_id;
+        while let Some(pid) = parent {
+            let Some(p) = layers.iter().find(|l| l.id == pid) else {
+                break;
+            };
+            parts.push(p.name.clone());
+            parent = p.parent_id;
+        }
+        parts.reverse();
+        parts.join(" / ")
+    }
+
+    /// Top-to-bottom list of visible layers whose artwork lies under `doc_pt`.
+    fn hit_test_layers_at(&self, doc: &DocumentTab, doc_pt: Pos2) -> Vec<(u64, String)> {
+        let mut hits = Vec::new();
+        let px = doc_pt.x.floor() as i32;
+        let py = doc_pt.y.floor() as i32;
+        for layer in &doc.layers {
+            if layer.kind.is_group()
+                || layer.kind.is_mask()
+                || layer.opacity_pct == 0
+                || !is_layer_effectively_visible(&doc.layers, layer)
+            {
+                continue;
+            }
+            let hit = match layer.kind {
+                LayerNodeKind::Vector => self.vector_layers.get(&layer.id).is_some_and(|items| {
+                    items.iter().rev().any(|it| {
+                        if let Some(b) = it.bounds() {
+                            doc_pt.x >= b[0] - 4.0
+                                && doc_pt.x <= b[2] + 4.0
+                                && doc_pt.y >= b[1] - 4.0
+                                && doc_pt.y <= b[3] + 4.0
+                        } else {
+                            false
+                        }
+                    })
+                }),
+                LayerNodeKind::Paint if px >= 0 && py >= 0 => {
+                    self.layer_pixels.get(&layer.id).is_some_and(|(w, h, buf)| {
+                        let (ux, uy) = (px as u32, py as u32);
+                        if ux < *w && uy < *h {
+                            let off = ((uy as usize) * (*w as usize) + (ux as usize)) * 4;
+                            buf.get(off + 3).copied().unwrap_or(0) >= 8
+                        } else {
+                            false
+                        }
+                    })
+                }
+                _ => false,
+            };
+            if hit {
+                hits.push((layer.id, Self::layer_hierarchy_path(&doc.layers, layer)));
+            }
+        }
+        hits
+    }
+
+    /// Patchy / Photoshop 3-pass Move hit-test (`topmost_move_layer_at`):
+    /// 1. Pixel-precise hit on the topmost visible layer (`alpha >= 8` or vector/text item).
+    /// 2. Bounding box ("Move rect") of the currently selected layer(s), so clicking on a
+    ///    transparent gap near a thin stroke or inside a hollow shape moves the selected object
+    ///    instead of starting a marquee selection box.
+    /// 3. Bounding box of any visible unlocked layer top-to-bottom.
+    fn topmost_move_layer_at(&self, doc: &DocumentTab, doc_pt: Pos2) -> Option<u64> {
+        // Pass 1: pixel-precise hit
+        if let Some(&(leaf_id, _)) = self.hit_test_layers_at(doc, doc_pt).first() {
+            return Some(leaf_id);
+        }
+        let rect_contains = |b: [f32; 4]| -> bool {
+            let pad = 4.0;
+            doc_pt.x >= b[0] - pad
+                && doc_pt.x <= b[2] + pad
+                && doc_pt.y >= b[1] - pad
+                && doc_pt.y <= b[3] + pad
+        };
+        // Pass 2: bounding box of currently selected layer(s) (keeps visible transform box winning)
+        for &sel_id in &self.move_tool.selected_layer_ids {
+            if let Some(layer) = doc.layers.iter().find(|l| l.id == sel_id)
+                && !Self::is_layer_effectively_locked_in(&doc.layers, layer)
+                && let Some(b) = self.layer_content_bounds(doc, sel_id)
+                && rect_contains(b)
+            {
+                return Some(sel_id);
+            }
+        }
+        // Pass 3: bounding box of any visible unlocked leaf layer, top-to-bottom
+        for layer in &doc.layers {
+            if layer.kind.is_group()
+                || layer.kind.is_mask()
+                || layer.opacity_pct == 0
+                || !is_layer_effectively_visible(&doc.layers, layer)
+                || Self::is_layer_effectively_locked_in(&doc.layers, layer)
+            {
+                continue;
+            }
+            if let Some(b) = self.layer_content_bounds(doc, layer.id)
+                && rect_contains(b)
+            {
+                return Some(layer.id);
+            }
+        }
+        None
+    }
+
+    /// Patchy Auto-Select Group resolution: under `Group` mode, climb to outermost ancestor group
+    /// unless `favor_selected` and the clicked leaf itself is already explicitly selected.
+    fn resolve_auto_select_target(
+        &self,
+        doc: &DocumentTab,
+        leaf_id: u64,
+        favor_selected: bool,
+    ) -> u64 {
+        if self.move_tool.auto_select_target != MoveAutoSelectTarget::Group {
+            return leaf_id;
+        }
+        if favor_selected && self.move_tool.selected_layer_ids.contains(&leaf_id) {
+            return leaf_id;
+        }
+        let mut outermost = leaf_id;
+        let mut cur = doc.layers.iter().find(|l| l.id == leaf_id);
+        while let Some(layer) = cur {
+            let Some(pid) = layer.parent_id else {
+                break;
+            };
+            let Some(parent) = doc.layers.iter().find(|l| l.id == pid) else {
+                break;
+            };
+            if parent.kind == LayerNodeKind::Group {
+                outermost = parent.id;
+            }
+            cur = Some(parent);
+        }
+        outermost
+    }
+
+    fn collect_move_marquee_matches(
+        &self,
+        doc: &DocumentTab,
+        a: Pos2,
+        b: Pos2,
+    ) -> Vec<(u64, [f32; 4])> {
+        let min_x = a.x.min(b.x);
+        let min_y = a.y.min(b.y);
+        let max_x = a.x.max(b.x);
+        let max_y = a.y.max(b.y);
+        if max_x - min_x < 1.0 || max_y - min_y < 1.0 {
+            return Vec::new();
+        }
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        for layer in &doc.layers {
+            if layer.kind.is_group()
+                || layer.kind.is_mask()
+                || layer.opacity_pct == 0
+                || !is_layer_effectively_visible(&doc.layers, layer)
+                || Self::is_layer_effectively_locked_in(&doc.layers, layer)
+            {
+                continue;
+            }
+            let target_id = self.resolve_auto_select_target(doc, layer.id, false);
+            if seen.contains(&target_id) {
+                continue;
+            }
+            if let Some(bounds) = self.layer_content_bounds(doc, target_id)
+                && bounds[2] >= min_x
+                && bounds[0] <= max_x
+                && bounds[3] >= min_y
+                && bounds[1] <= max_y
+            {
+                seen.push(target_id);
+                out.push((target_id, bounds));
+            }
+        }
+        out
+    }
+
+    fn move_passive_transform_bounds(&self, doc: &DocumentTab) -> Option<[f32; 4]> {
+        let ids: Vec<u64> = if self.move_tool.selected_layer_ids.is_empty() {
+            vec![doc.active_layer_id]
+        } else {
+            self.move_tool.selected_layer_ids.clone()
+        };
+        let mut acc: Option<[f32; 4]> = None;
+        for id in ids {
+            if let Some(b) = self.layer_content_bounds(doc, id) {
+                acc = Some(match acc {
+                    None => b,
+                    Some(a) => [
+                        a[0].min(b[0]),
+                        a[1].min(b[1]),
+                        a[2].max(b[2]),
+                        a[3].max(b[3]),
+                    ],
+                });
+            }
+        }
+        acc
+    }
+
+    fn move_alignment_units(&self, doc: &DocumentTab) -> Vec<AlignmentUnit> {
+        // If a single Vector Layer is active and >= 2 shapes are selected on it, align/distribute
+        // those vector/text objects directly; otherwise align/distribute selected root layers.
+        if self.move_tool.selected_layer_ids.len() <= 1
+            && self.select_shape_tool.selected_ids.len() >= 2
+            && let Some(active) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
+            && active.kind == LayerNodeKind::Vector
+            && let Some(items) = self.vector_layers.get(&active.id)
+        {
+            return items
+                .iter()
+                .filter(|it| self.select_shape_tool.selected_ids.contains(&it.id))
+                .filter_map(|it| {
+                    it.bounds()
+                        .map(|bounds| AlignmentUnit { id: it.id, bounds })
+                })
+                .collect();
+        }
+        let roots: Vec<u64> = if self.move_tool.selected_layer_ids.is_empty() {
+            vec![doc.active_layer_id]
+        } else {
+            self.move_tool.selected_layer_ids.clone()
+        };
+        roots
+            .into_iter()
+            .filter_map(|id| {
+                let layer = doc.layers.iter().find(|l| l.id == id)?;
+                if Self::is_layer_effectively_locked_in(&doc.layers, layer) {
+                    return None;
+                }
+                self.layer_content_bounds(doc, id)
+                    .map(|bounds| AlignmentUnit { id, bounds })
+            })
+            .collect()
+    }
+
+    /// Translate multiple root layers (Paint + Vector/Text) by per-root `(dx, dy)` in ONE Undo
+    /// transaction. Used by Align, Distribute, and Arrow-Key Nudge.
+    fn offset_root_layers_with_undo(
+        &mut self,
+        doc: &DocumentTab,
+        root_offsets: &[(u64, f32, f32)],
+        undo_label: &str,
+    ) {
+        let mut deltas: Vec<UndoDelta> = Vec::new();
+        for &(root_id, dx, dy) in root_offsets {
+            if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
+                continue;
+            }
+            for lid in self.move_target_leaf_ids(doc, &[root_id]) {
+                let Some(layer) = doc.layers.iter().find(|l| l.id == lid) else {
+                    continue;
+                };
+                match layer.kind {
+                    LayerNodeKind::Vector => {
+                        let before = self.snapshot_vector_items(lid);
+                        if before.is_empty() {
+                            continue;
+                        }
+                        let mut after = before.clone();
+                        for it in &mut after {
+                            translate_vector_item(it, dx, dy);
+                        }
+                        self.vector_layers.insert(lid, after.clone());
+                        let rendered = render_vector_layer_rgba_with_text(
+                            &after,
+                            doc.width,
+                            doc.height,
+                            rasterize_vector_text_item,
+                        );
+                        self.layer_pixels
+                            .insert(lid, (doc.width, doc.height, rendered));
+                        self.reupload_layer_texture_full(lid);
+                        deltas.push(UndoDelta::VectorLayerPatch {
+                            doc_id: doc.id,
+                            layer_id: lid,
+                            before,
+                            after,
+                        });
+                    }
+                    LayerNodeKind::Paint => {
+                        let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                        let buf = &mut self
+                            .layer_pixels
+                            .entry(lid)
+                            .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+                            .2;
+                        if let Some(mut sess) = FloatingTransformSession::begin(
+                            doc.id, lid, doc.width, doc.height, buf, None,
+                        ) {
+                            sess.transform.center_x += dx.round();
+                            sess.transform.center_y += dy.round();
+                            let _ = sess.render_preview(buf, None);
+                            let tx = sess.commit_transaction(undo_label, buf, None);
+                            deltas.extend(tx.deltas);
+                            self.reupload_layer_texture_full(lid);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: undo_label.to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
+    }
+
+    fn apply_move_align(&mut self, doc: &DocumentTab, edge: AlignEdge) {
+        let units = self.move_alignment_units(doc);
+        if units.is_empty() {
+            return;
+        }
+        let sel_bounds = self
+            .selections_by_doc
+            .get(&doc.id)
+            .and_then(|m| m.bounds())
+            .map(|r| [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32]);
+        let reference = if !self.move_tool.align_to_canvas
+            && let Some(sb) = sel_bounds
+        {
+            sb
+        } else if self.move_tool.align_to_canvas || units.len() == 1 {
+            [0.0, 0.0, doc.width as f32, doc.height as f32]
+        } else {
+            union_alignment_bounds(&units).unwrap_or([
+                0.0,
+                0.0,
+                doc.width as f32,
+                doc.height as f32,
+            ])
+        };
+        let offsets = compute_align_deltas(&units, reference, edge);
+        if offsets.is_empty() {
+            return;
+        }
+        // Check if we aligned vector shapes inside a single Vector Layer
+        if self.move_tool.selected_layer_ids.len() <= 1
+            && self.select_shape_tool.selected_ids.len() >= 2
+            && let Some(active) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
+            && active.kind == LayerNodeKind::Vector
+        {
+            let before = self.snapshot_vector_items(active.id);
+            let mut after = before.clone();
+            for off in offsets {
+                if let Some(it) = after.iter_mut().find(|it| it.id == off.id) {
+                    translate_vector_item(it, off.dx, off.dy);
+                }
+            }
+            self.commit_vector_items(doc, active.id, after, Some(before), Some("Align Objects"));
+            return;
+        }
+        let pairs: Vec<(u64, f32, f32)> = offsets.into_iter().map(|o| (o.id, o.dx, o.dy)).collect();
+        self.offset_root_layers_with_undo(doc, &pairs, "Align Layers");
+    }
+
+    fn apply_move_distribute(&mut self, doc: &DocumentTab, mode: DistributeMode) {
+        let units = self.move_alignment_units(doc);
+        let offsets = compute_distribute_deltas(&units, mode);
+        if offsets.is_empty() {
+            return;
+        }
+        if self.move_tool.selected_layer_ids.len() <= 1
+            && self.select_shape_tool.selected_ids.len() >= 3
+            && let Some(active) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
+            && active.kind == LayerNodeKind::Vector
+        {
+            let before = self.snapshot_vector_items(active.id);
+            let mut after = before.clone();
+            for off in offsets {
+                if let Some(it) = after.iter_mut().find(|it| it.id == off.id) {
+                    translate_vector_item(it, off.dx, off.dy);
+                }
+            }
+            self.commit_vector_items(
+                doc,
+                active.id,
+                after,
+                Some(before),
+                Some("Distribute Objects"),
+            );
+            return;
+        }
+        let pairs: Vec<(u64, f32, f32)> = offsets.into_iter().map(|o| (o.id, o.dx, o.dy)).collect();
+        self.offset_root_layers_with_undo(doc, &pairs, "Distribute Layers");
+    }
+
+    fn duplicate_layers_for_alt_drag(
+        &mut self,
+        doc: &DocumentTab,
+        root_ids: &[u64],
+    ) -> (DocumentTab, Vec<u64>) {
+        let mut new_ids = Vec::new();
+        for &src_id in root_ids {
+            let src_pixels = self.layer_pixels.get(&src_id).cloned();
+            let src_vector = self.vector_layers.get(&src_id).cloned();
+            self.dispatch(AppCommand::DuplicateLayer { id: src_id });
+            let snap = self.host.core.latest_snapshot();
+            if let Some(d) = snap.active_document() {
+                let dup_id = d.active_layer_id;
+                if dup_id != src_id {
+                    if let Some(pix) = src_pixels {
+                        self.layer_pixels.insert(dup_id, pix);
+                        self.reupload_layer_texture_full(dup_id);
+                    }
+                    if let Some(mut vitems) = src_vector {
+                        for it in &mut vitems {
+                            it.id = self.alloc_vector_item_id();
+                        }
+                        self.vector_layers.insert(dup_id, vitems);
+                    }
+                    new_ids.push(dup_id);
+                }
+            }
+        }
+        let final_snap = self.host.core.latest_snapshot();
+        let next_doc = final_snap
+            .active_document()
+            .cloned()
+            .unwrap_or_else(|| doc.clone());
+        if new_ids.is_empty() {
+            (next_doc, root_ids.to_vec())
+        } else {
+            self.move_tool.selected_layer_ids = new_ids.clone();
+            (next_doc, new_ids)
+        }
+    }
+
+    fn begin_multi_layer_move_drag(
+        &mut self,
+        doc: &DocumentTab,
+        leaf_ids: &[u64],
+        start_doc: Pos2,
+        clip_to_selection: bool,
+    ) {
+        let mut paint_sessions = Vec::new();
+        let mut vector_layers = Vec::new();
+        for &lid in leaf_ids {
+            let Some(layer) = doc.layers.iter().find(|l| l.id == lid) else {
+                continue;
+            };
+            match layer.kind {
+                LayerNodeKind::Vector => {
+                    let before = self.snapshot_vector_items(lid);
+                    if !before.is_empty() {
+                        vector_layers.push((lid, before));
+                    }
+                }
+                LayerNodeKind::Paint => {
+                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                    let buf = &mut self
+                        .layer_pixels
+                        .entry(lid)
+                        .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+                        .2;
+                    let sel_ref = if clip_to_selection {
+                        self.selections_by_doc.get(&doc.id)
+                    } else {
+                        None
+                    };
+                    if let Some(sess) = FloatingTransformSession::begin(
+                        doc.id, lid, doc.width, doc.height, buf, sel_ref,
+                    ) {
+                        let start_center = (sess.transform.center_x, sess.transform.center_y);
+                        paint_sessions.push((sess, start_center));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !paint_sessions.is_empty() || !vector_layers.is_empty() {
+            self.move_tool.multi_drag = Some(MultiLayerMoveDrag {
+                doc_id: doc.id,
+                start_doc,
+                paint_sessions,
+                vector_layers,
+                moved: false,
+            });
+        }
+    }
+
+    fn update_multi_layer_move_drag(&mut self, doc: &DocumentTab, doc_pt: Pos2, shift_down: bool) {
+        let Some(mut drag) = self.move_tool.multi_drag.take() else {
+            return;
+        };
+        if drag.doc_id != doc.id {
+            self.move_tool.multi_drag = Some(drag);
+            return;
+        }
+        let mut dx = doc_pt.x - drag.start_doc.x;
+        let mut dy = doc_pt.y - drag.start_doc.y;
+        if shift_down {
+            if dx.abs() >= dy.abs() {
+                dy = 0.0;
+            } else {
+                dx = 0.0;
+            }
+        }
+        if dx.abs() >= 0.5 || dy.abs() >= 0.5 {
+            drag.moved = true;
+            self.move_tool.pending_collapse_layer = None;
+        }
+        for (sess, start_center) in &mut drag.paint_sessions {
+            sess.transform.center_x = start_center.0 + dx;
+            sess.transform.center_y = start_center.1 + dy;
+            let lid = sess.layer_id();
+            let has_sel = sess.has_selection();
+            if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid) {
+                let sel = if has_sel {
+                    self.selections_by_doc.get_mut(&doc.id)
+                } else {
+                    None
+                };
+                let _ = sess.render_preview(buf, sel);
+            }
+            self.reupload_layer_texture_full(lid);
+            if has_sel {
+                self.invalidate_quick_mask_texture(doc.id);
+            }
+        }
+        for (lid, before) in &drag.vector_layers {
+            let mut preview = before.clone();
+            for it in &mut preview {
+                translate_vector_item(it, dx, dy);
+            }
+            self.vector_layers.insert(*lid, preview.clone());
+            let rendered = render_vector_layer_rgba_with_text(
+                &preview,
+                doc.width,
+                doc.height,
+                rasterize_vector_text_item,
+            );
+            self.layer_pixels
+                .insert(*lid, (doc.width, doc.height, rendered));
+            self.reupload_layer_texture_full(*lid);
+        }
+        self.move_tool.multi_drag = Some(drag);
+    }
+
+    fn commit_multi_layer_move_drag(&mut self) {
+        let Some(drag) = self.move_tool.multi_drag.take() else {
+            return;
+        };
+        let doc_id = drag.doc_id;
+        let mut deltas: Vec<UndoDelta> = Vec::new();
+        for (sess, _) in drag.paint_sessions {
+            let lid = sess.layer_id();
+            if let Some((_, _, buf)) = self.layer_pixels.get(&lid) {
+                let sel_ref = if sess.has_selection() {
+                    self.selections_by_doc.get(&doc_id)
+                } else {
+                    None
+                };
+                let tx = sess.commit_transaction("Move", buf, sel_ref);
+                deltas.extend(tx.deltas);
+            }
+        }
+        for (lid, before) in drag.vector_layers {
+            let after = self.snapshot_vector_items(lid);
+            if before != after {
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id,
+                    layer_id: lid,
+                    before,
+                    after,
+                });
+            }
+        }
+        if drag.moved && !deltas.is_empty() {
+            let label = if deltas.len() >= 2 {
+                "Move Layers"
+            } else {
+                "Move"
+            };
+            self.push_history(HistoryTransaction {
+                doc_id,
+                label: label.to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc_id });
+        }
+    }
+
+    fn reset_active_view(&mut self, ctx: &Context, state: &AppState) {
+        self.set_active_rotation(state, 0.0);
+        if let Some(id) = state.active_doc_id
+            && let Some(v) = self.views_by_doc.get_mut(&id)
+        {
+            v.mirrored_x = false;
+        }
+        self.fit_active_doc(ctx, state);
+    }
+
+    fn toggle_fullscreen(&mut self, ctx: &Context) {
+        self.is_fullscreen = !self.is_fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
+    }
+
+    fn activate_crop_tool(&mut self, state: &AppState) {
+        if let Some(doc) = state.active_document() {
+            self.crop_tool.doc_id = Some(doc.id);
+            let sel_bounds = self.selections_by_doc.get(&doc.id).and_then(|m| m.bounds());
+            self.crop_tool.rect = sel_bounds;
+            self.crop_tool.drag_handle = CropHandle::None;
+        }
+        self.dispatch(AppCommand::SelectTool { tool: ToolId::Crop });
+    }
+
+    fn open_liquify_dialog(&mut self, state: &AppState, s: &Strings) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let has_sel = self.has_active_selection(doc.id);
+        match resolve_apply_targets(
+            doc,
+            default_apply_options(has_sel, false),
+            OperationKind::PixelPaint,
+            has_sel,
+            false,
+        ) {
+            Err(reason) => {
+                self.status_notice = Some(block_reason_message(s, reason).to_owned());
+            }
+            Ok(_) => {
+                let lid = doc.active_layer_id;
+                let alpha_locked = doc
+                    .layers
+                    .iter()
+                    .find(|l| l.id == lid)
+                    .is_some_and(|l| l.alpha_locked);
+                let src = self.snapshot_layer_pixels(doc, lid);
+                let sel_ref = self.selections_by_doc.get(&doc.id);
+                self.active_liquify_dialog = Some(LiquifyDialog::open(
+                    doc.id,
+                    lid,
+                    alpha_locked,
+                    &src,
+                    doc.width,
+                    doc.height,
+                    sel_ref,
+                ));
+            }
+        }
+    }
+
+    fn render_liquify_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
+        let Some(mut dlg) = self.active_liquify_dialog.take() else {
+            return;
+        };
+        match dlg.show(ctx, s) {
+            LiquifyOutcome::Open => {
+                self.active_liquify_dialog = Some(dlg);
+            }
+            LiquifyOutcome::Cancel => {}
+            LiquifyOutcome::Apply => {
+                if let Some(doc) = state.documents.iter().find(|d| d.id == dlg.doc_id) {
+                    let lid = dlg.layer_id;
+                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                    let buf = &mut self
+                        .layer_pixels
+                        .entry(lid)
+                        .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+                        .2;
+                    let sel_ref = self.selections_by_doc.get(&doc.id);
+                    if let Some(undo) = dlg.apply_to_full_layer(buf, sel_ref) {
+                        self.reupload_layer_texture_full(lid);
+                        self.push_pixel_undo(s.menu_liquify, undo);
+                        self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_channel_view_filtered(&self) -> bool {
+        self.channel_solo.is_some() || !self.channel_visible.iter().all(|&v| v)
+    }
+
+    fn channel_view_summary(&self) -> String {
+        if let Some(ch) = self.channel_solo {
+            return match ch {
+                0 => "Red",
+                1 => "Green",
+                2 => "Blue",
+                _ => "Alpha",
+            }
+            .to_owned();
+        }
+        let mut names = Vec::new();
+        for (i, n) in ["R", "G", "B", "A"].iter().enumerate() {
+            if self.channel_visible[i] {
+                names.push(*n);
+            }
+        }
+        if names.is_empty() {
+            "None".to_owned()
+        } else {
+            names.join("+")
+        }
+    }
+
+    fn reset_channel_view(&mut self) {
+        self.channel_solo = None;
+        self.channel_visible = [true; 4];
+        self.active_channel_idx = 0;
+        self.active_saved_channel_id = None;
+    }
+
+    fn load_channel_as_selection(
+        &mut self,
+        state: &AppState,
+        channel_opt: Option<usize>,
+        saved_id: Option<u64>,
+        op: SelectionOp,
+    ) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let incoming = if let Some(sid) = saved_id {
+            let Some(ch) = self
+                .saved_channels_by_doc
+                .get(&doc.id)
+                .and_then(|v| v.iter().find(|c| c.id == sid))
+            else {
+                return;
+            };
+            ch.mask.clone()
+        } else {
+            let comp = self.composite_doc_buffer(doc);
+            extract_channel_mask(&comp, channel_opt)
+        };
+        let before = self
+            .selections_by_doc
+            .get(&doc.id)
+            .map(|m| m.raw_mask().to_vec());
+        let sel = self
+            .selections_by_doc
+            .entry(doc.id)
+            .or_insert_with(|| SelectionMask::new_empty(doc.width, doc.height));
+        sel.combine_mask(&incoming, op);
+        let after = Some(sel.raw_mask().to_vec());
+        self.invalidate_quick_mask_texture(doc.id);
+        self.push_selection_undo(
+            doc.id,
+            "Load Channel as Selection",
+            doc.width,
+            doc.height,
+            before,
+            after,
+        );
+    }
+
+    fn save_selection_as_channel(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let mask = self
+            .selections_by_doc
+            .get(&doc.id)
+            .map(|m| m.raw_mask().to_vec())
+            .unwrap_or_else(|| vec![0u8; (doc.width as usize) * (doc.height as usize)]);
+        let id = self.next_saved_channel_id;
+        self.next_saved_channel_id += 1;
+        let list = self.saved_channels_by_doc.entry(doc.id).or_default();
+        let name = format!("Alpha {}", list.len() + 1);
+        list.push(SavedChannel::new(id, name, doc.width, doc.height, mask));
+        self.active_saved_channel_id = Some(id);
+    }
+
+    fn new_empty_alpha_channel(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let id = self.next_saved_channel_id;
+        self.next_saved_channel_id += 1;
+        let list = self.saved_channels_by_doc.entry(doc.id).or_default();
+        let name = format!("Alpha {}", list.len() + 1);
+        list.push(SavedChannel::new(
+            id,
+            name,
+            doc.width,
+            doc.height,
+            vec![0u8; (doc.width as usize) * (doc.height as usize)],
+        ));
+        self.active_saved_channel_id = Some(id);
+    }
+
+    fn new_layer_from_active_channel(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let (name, mask) = if let Some(sid) = self.active_saved_channel_id
+            && let Some(ch) = self
+                .saved_channels_by_doc
+                .get(&doc.id)
+                .and_then(|v| v.iter().find(|c| c.id == sid))
+        {
+            (format!("{} Channel", ch.name), ch.mask.clone())
+        } else {
+            let (lbl, ch_opt) = match self.active_channel_idx {
+                1 => ("Red", Some(0)),
+                2 => ("Green", Some(1)),
+                3 => ("Blue", Some(2)),
+                4 => ("Alpha", Some(3)),
+                _ => ("RGB", None),
+            };
+            let comp = self.composite_doc_buffer(doc);
+            (
+                format!("{lbl} Channel"),
+                extract_channel_mask(&comp, ch_opt),
+            )
+        };
+        let rgba = channel_mask_to_grayscale_rgba(&mask);
+        self.dispatch(AppCommand::AddLayer { name: Some(name) });
+        let updated = self.host.core.latest_snapshot();
+        if let Some(udoc) = updated.active_document() {
+            let new_lid = udoc.active_layer_id;
+            self.layer_pixels
+                .insert(new_lid, (udoc.width, udoc.height, rgba));
+            self.reupload_layer_texture_full(new_lid);
+            self.reset_channel_view();
+            self.dispatch(AppCommand::MarkDirty { id: udoc.id });
+        }
+    }
+
+    fn delete_active_saved_channel(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Some(sid) = self.active_saved_channel_id.take() else {
+            return;
+        };
+        if let Some(list) = self.saved_channels_by_doc.get_mut(&doc.id) {
+            list.retain(|c| c.id != sid);
+        }
+    }
+
+    fn nudge_selection(&mut self, state: &AppState, dx: i32, dy: i32) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        if !self.has_active_selection(doc.id) {
+            return;
+        }
+        let before = self
+            .selections_by_doc
+            .get(&doc.id)
+            .map(|m| m.raw_mask().to_vec());
+        if let Some(sel) = self.selections_by_doc.get_mut(&doc.id) {
+            sel.translate(dx, dy);
+            let after = Some(sel.raw_mask().to_vec());
+            self.invalidate_quick_mask_texture(doc.id);
+            self.push_selection_undo(
+                doc.id,
+                "Move Selection",
+                doc.width,
+                doc.height,
+                before,
+                after,
+            );
+        }
+    }
+
     fn save_document_to_ora(&mut self, doc: &DocumentTab, target: &Path) {
         let mut path = target.to_path_buf();
         if path.extension().is_none() {
@@ -831,12 +3301,13 @@ impl PainterGuiApp {
         let owned_layers = self.build_doc_layer_buffers(doc);
         let exports: Vec<OraLayerExport<'_>> = owned_layers
             .iter()
-            .map(|(name, vis, op, bm, buf)| OraLayerExport {
+            .map(|(name, vis, op, bm, buf, vjson)| OraLayerExport {
                 name,
                 visible: *vis,
                 opacity_pct: *op,
                 blend_mode: *bm,
                 rgba8: buf,
+                vector_json: vjson.as_deref(),
             })
             .collect();
         match save_ora_atomic(
@@ -848,6 +3319,7 @@ impl PainterGuiApp {
             &exports,
         ) {
             Ok(()) => {
+                self.record_recent_file(&path);
                 let title = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
                 self.dispatch(AppCommand::MarkSaved {
                     id: doc.id,
@@ -871,12 +3343,13 @@ impl PainterGuiApp {
         let owned_layers = self.build_doc_layer_buffers(doc);
         let exports: Vec<OraLayerExport<'_>> = owned_layers
             .iter()
-            .map(|(name, vis, op, bm, buf)| OraLayerExport {
+            .map(|(name, vis, op, bm, buf, vjson)| OraLayerExport {
                 name,
                 visible: *vis,
                 opacity_pct: *op,
                 blend_mode: *bm,
                 rgba8: buf,
+                vector_json: vjson.as_deref(),
             })
             .collect();
         let flat = composite_flat_rgba8(doc.width, doc.height, doc.background_rgba, &exports);
@@ -911,10 +3384,25 @@ impl PainterGuiApp {
                 self.open_path_into_workspace(&p);
             }
         }
-        if let Some(Some(path)) = self.save_ora_dialog.poll()
-            && let Some(doc) = state.active_document()
-        {
-            self.save_document_to_ora(doc, &path);
+        if let Some(path_opt) = self.save_ora_dialog.poll() {
+            let pending_close_id = self.pending_save_then_close_doc_id.take();
+            if let Some(path) = path_opt {
+                let target_doc = pending_close_id
+                    .and_then(|id| state.documents.iter().find(|d| d.id == id))
+                    .or_else(|| state.active_document());
+                if let Some(doc) = target_doc {
+                    self.save_document_to_ora(doc, &path);
+                }
+                if let Some(closed_id) = pending_close_id {
+                    self.pending_close_queue.retain(|&id| id != closed_id);
+                    self.dispatch(AppCommand::CloseDocument { id: closed_id });
+                    self.advance_pending_close_queue(ctx, state);
+                }
+            } else if pending_close_id.is_some() {
+                // User cancelled the Save dialog — abort closing the remaining queue.
+                self.pending_close_queue.clear();
+                self.pending_close_quit = false;
+            }
         }
         if let Some(Some(path)) = self.export_dialog.poll()
             && let Some(doc) = state.active_document()
@@ -1207,6 +3695,7 @@ impl PainterGuiApp {
             let tx = self.undo_stack.remove(pos);
             let mut dirty_layers: Vec<(u64, PixelRect)> = Vec::new();
             let mut sel_restores: Vec<(u64, u32, u32, Option<Vec<u8>>)> = Vec::new();
+            let mut vector_restores: Vec<(u64, Vec<VectorShapeItem>)> = Vec::new();
             for delta in tx.deltas.iter().rev() {
                 match delta {
                     UndoDelta::PixelPatch(entry) => {
@@ -1250,12 +3739,20 @@ impl PainterGuiApp {
                             selection_before.clone(),
                         ));
                     }
+                    UndoDelta::VectorLayerPatch {
+                        layer_id, before, ..
+                    } => {
+                        vector_restores.push((*layer_id, before.clone()));
+                    }
                 }
             }
             let label = tx.label.clone();
             self.redo_stack.push(tx);
             for (lid, rect) in dirty_layers {
                 self.update_layer_texture_partial(lid, rect);
+            }
+            for (lid, snapshot) in vector_restores {
+                self.restore_vector_layer_snapshot(lid, doc.width, doc.height, snapshot);
             }
             for (did, w, h, snap) in sel_restores {
                 self.apply_selection_snapshot(did, w, h, snap.as_deref());
@@ -1275,6 +3772,7 @@ impl PainterGuiApp {
             let tx = self.redo_stack.remove(pos);
             let mut dirty_layers: Vec<(u64, PixelRect)> = Vec::new();
             let mut sel_restores: Vec<(u64, u32, u32, Option<Vec<u8>>)> = Vec::new();
+            let mut vector_restores: Vec<(u64, Vec<VectorShapeItem>)> = Vec::new();
             for delta in &tx.deltas {
                 match delta {
                     UndoDelta::PixelPatch(entry) => {
@@ -1318,12 +3816,20 @@ impl PainterGuiApp {
                             selection_after.clone(),
                         ));
                     }
+                    UndoDelta::VectorLayerPatch {
+                        layer_id, after, ..
+                    } => {
+                        vector_restores.push((*layer_id, after.clone()));
+                    }
                 }
             }
             let label = tx.label.clone();
             self.undo_stack.push(tx);
             for (lid, rect) in dirty_layers {
                 self.update_layer_texture_partial(lid, rect);
+            }
+            for (lid, snapshot) in vector_restores {
+                self.restore_vector_layer_snapshot(lid, doc.width, doc.height, snapshot);
             }
             for (did, w, h, snap) in sel_restores {
                 self.apply_selection_snapshot(did, w, h, snap.as_deref());
@@ -1715,7 +4221,13 @@ impl PainterGuiApp {
     }
 
     fn begin_free_transform(&mut self, state: &AppState, s: &Strings) {
-        if self.free_transform.is_some() {
+        self.begin_free_transform_in_mode(state, s, TransformMode::Free);
+    }
+
+    fn begin_free_transform_in_mode(&mut self, state: &AppState, s: &Strings, mode: TransformMode) {
+        if let Some(ft) = self.free_transform.as_mut() {
+            ft.set_mode(mode);
+            self.update_free_transform_preview();
             return;
         }
         let Some(doc) = state.active_document() else {
@@ -1743,7 +4255,11 @@ impl PainterGuiApp {
         if let Some(sess) =
             FloatingTransformSession::begin(doc.id, lid, doc.width, doc.height, buf, sel_ref)
         {
-            self.free_transform = Some(FreeTransformState::new(sess));
+            let mut ft = FreeTransformState::new(sess);
+            if mode != TransformMode::Free {
+                ft.set_mode(mode);
+            }
+            self.free_transform = Some(ft);
             self.status_notice = Some(s.menu_free_transform.to_owned());
         } else {
             self.status_notice = Some("Active layer has no pixels to transform".to_owned());
@@ -2720,9 +5236,12 @@ impl PainterGuiApp {
     fn handle_shortcuts(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
         if self.pref_open
             || self.about_open
+            || self.shortcuts_open
+            || self.crash_log_open
             || self.new_doc_open
             || self.color_picker_open
             || self.active_filter_dialog.is_some()
+            || self.active_liquify_dialog.is_some()
             || self.active_canvas_size_dialog.is_some()
             || self.active_image_size_dialog.is_some()
             || self.active_selection_modify_dialog.is_some()
@@ -2732,6 +5251,9 @@ impl PainterGuiApp {
         }
         let input = ctx.input(|i| i.clone());
         let i = &input;
+        if self.vector_width_undo.is_some() && !i.pointer.any_down() {
+            self.flush_vector_width_undo(state);
+        }
         {
             // Active Free Transform modal shortcuts (Enter = Apply, Esc = Cancel)
             if self.free_transform.is_some() {
@@ -2742,6 +5264,72 @@ impl PainterGuiApp {
                 if i.key_pressed(Key::Escape) {
                     self.cancel_free_transform();
                     return;
+                }
+                if !i.modifiers.command
+                    && !i.modifiers.alt
+                    && (i.key_pressed(Key::ArrowLeft)
+                        || i.key_pressed(Key::ArrowRight)
+                        || i.key_pressed(Key::ArrowUp)
+                        || i.key_pressed(Key::ArrowDown))
+                {
+                    let step = if i.modifiers.shift { 10.0 } else { 1.0 };
+                    let (dx, dy) = if i.key_pressed(Key::ArrowLeft) {
+                        (-step, 0.0)
+                    } else if i.key_pressed(Key::ArrowRight) {
+                        (step, 0.0)
+                    } else if i.key_pressed(Key::ArrowUp) {
+                        (0.0, -step)
+                    } else {
+                        (0.0, step)
+                    };
+                    if let Some(ft) = self.free_transform.as_mut() {
+                        ft.session.transform.center_x += dx;
+                        ft.session.transform.center_y += dy;
+                    }
+                    self.update_free_transform_preview();
+                    return;
+                }
+                if !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift {
+                    let next_mode = if i.key_pressed(Key::Num1) {
+                        Some(TransformMode::Free)
+                    } else if i.key_pressed(Key::Num2) {
+                        Some(TransformMode::Skew)
+                    } else if i.key_pressed(Key::Num3) {
+                        Some(TransformMode::Distort)
+                    } else if i.key_pressed(Key::Num4) {
+                        Some(TransformMode::Perspective)
+                    } else if i.key_pressed(Key::Num5) {
+                        Some(TransformMode::Warp)
+                    } else {
+                        None
+                    };
+                    if let Some(m) = next_mode
+                        && let Some(ft) = self.free_transform.as_mut()
+                    {
+                        ft.set_mode(m);
+                        self.update_free_transform_preview();
+                        return;
+                    }
+                }
+                if i.modifiers.alt && !i.modifiers.command {
+                    let mut changed = false;
+                    if let Some(ft) = self.free_transform.as_mut() {
+                        if i.key_pressed(Key::H) {
+                            ft.session.transform.flip_h = !ft.session.transform.flip_h;
+                            changed = true;
+                        } else if i.key_pressed(Key::V) {
+                            ft.session.transform.flip_v = !ft.session.transform.flip_v;
+                            changed = true;
+                        } else if i.key_pressed(Key::R) {
+                            ft.session.transform.angle_rad += std::f32::consts::FRAC_PI_2;
+                            ft.session.custom_quad = None;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.update_free_transform_preview();
+                        return;
+                    }
                 }
             }
             // Active Crop Tool shortcuts (Enter = Apply, Esc = Clear crop rect)
@@ -2801,6 +5389,187 @@ impl PainterGuiApp {
             }
 
             let ctrl = i.modifiers.command || i.modifiers.ctrl;
+
+            // SelectShape (`A`) object-level shortcuts while the active layer is a Vector Layer.
+            if state.active_tool == ToolId::SelectShape
+                && let Some(doc) = state.active_document()
+                && self.check_vector_edit_target(doc).is_ok()
+            {
+                self.sync_select_shape_scope(doc);
+                if i.key_pressed(Key::Escape) {
+                    if !self.select_shape_tool.selected_ids.is_empty() {
+                        self.select_shape_tool.selected_ids.clear();
+                        return;
+                    }
+                } else if ctrl && !i.modifiers.shift && i.key_pressed(Key::A) {
+                    self.select_all_vector_shapes(state);
+                    return;
+                } else if ctrl && !i.modifiers.shift && i.key_pressed(Key::D) {
+                    self.duplicate_selected_vector_shapes(state, s);
+                    return;
+                } else if ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::C) {
+                    if !self.select_shape_tool.selected_ids.is_empty() {
+                        self.copy_selected_vector_shapes(state);
+                        return;
+                    }
+                } else if ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::X) {
+                    if !self.select_shape_tool.selected_ids.is_empty() {
+                        self.cut_selected_vector_shapes(state, s);
+                        return;
+                    }
+                } else if ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::V) {
+                    if !self.vector_clipboard.is_empty() {
+                        self.paste_vector_shapes(state);
+                        return;
+                    }
+                } else if !ctrl
+                    && !i.modifiers.alt
+                    && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+                {
+                    if !self.select_shape_tool.selected_ids.is_empty() {
+                        self.delete_selected_vector_shapes(state, s);
+                        return;
+                    }
+                } else if !ctrl
+                    && !i.modifiers.alt
+                    && (i.key_pressed(Key::ArrowLeft)
+                        || i.key_pressed(Key::ArrowRight)
+                        || i.key_pressed(Key::ArrowUp)
+                        || i.key_pressed(Key::ArrowDown))
+                    && !self.select_shape_tool.selected_ids.is_empty()
+                {
+                    let step = if i.modifiers.shift { 10.0 } else { 1.0 };
+                    let (dx, dy) = if i.key_pressed(Key::ArrowLeft) {
+                        (-step, 0.0)
+                    } else if i.key_pressed(Key::ArrowRight) {
+                        (step, 0.0)
+                    } else if i.key_pressed(Key::ArrowUp) {
+                        (0.0, -step)
+                    } else {
+                        (0.0, step)
+                    };
+                    self.nudge_selected_vector_shapes(state, dx, dy);
+                    return;
+                }
+            }
+
+            // Move Tool (`V`): Arrow-key nudge (1 px, Shift = 10 px) across all selected layers.
+            if state.active_tool == ToolId::Move
+                && self.free_transform.is_none()
+                && !ctrl
+                && !i.modifiers.alt
+                && (i.key_pressed(Key::ArrowLeft)
+                    || i.key_pressed(Key::ArrowRight)
+                    || i.key_pressed(Key::ArrowUp)
+                    || i.key_pressed(Key::ArrowDown))
+                && let Some(doc) = state.active_document()
+            {
+                let step = if i.modifiers.shift { 10.0 } else { 1.0 };
+                let (dx, dy) = if i.key_pressed(Key::ArrowLeft) {
+                    (-step, 0.0)
+                } else if i.key_pressed(Key::ArrowRight) {
+                    (step, 0.0)
+                } else if i.key_pressed(Key::ArrowUp) {
+                    (0.0, -step)
+                } else {
+                    (0.0, step)
+                };
+                self.sync_move_tool_scope(doc);
+                let roots: Vec<u64> = if self.move_tool.selected_layer_ids.is_empty() {
+                    vec![doc.active_layer_id]
+                } else {
+                    self.move_tool.selected_layer_ids.clone()
+                };
+                let pairs: Vec<(u64, f32, f32)> =
+                    roots.into_iter().map(|id| (id, dx, dy)).collect();
+                let label = if pairs.len() >= 2 {
+                    "Nudge Layers"
+                } else {
+                    "Nudge Layer"
+                };
+                self.offset_root_layers_with_undo(doc, &pairs, label);
+                return;
+            }
+
+            if i.key_pressed(Key::F11) {
+                self.toggle_fullscreen(ctx);
+                return;
+            }
+            if i.key_pressed(Key::F1) {
+                self.shortcuts_dialog_state.request_auto_fit();
+                self.shortcuts_open = true;
+                return;
+            }
+            if !ctrl && !i.modifiers.alt && i.key_pressed(Key::Tab) {
+                self.canvas_only_mode = !self.canvas_only_mode;
+                return;
+            }
+            if i.modifiers.alt && !ctrl && i.key_pressed(Key::Backspace) {
+                self.fill_active_with_color(state, state.fg_color, s.menu_fill_fg, s);
+                return;
+            }
+            if ctrl && !i.modifiers.alt && i.key_pressed(Key::Backspace) {
+                self.fill_active_with_color(state, state.bg_color, s.menu_fill_bg, s);
+                return;
+            }
+            if ctrl && i.modifiers.alt && i.key_pressed(Key::N) {
+                self.new_document_from_clipboard(ctx, s);
+                return;
+            }
+            if ctrl && i.modifiers.shift && i.key_pressed(Key::N) {
+                self.dispatch(AppCommand::AddLayer { name: None });
+                return;
+            }
+            if ctrl && i.modifiers.alt && i.key_pressed(Key::J) {
+                self.selection_to_new_layer(state, s);
+                return;
+            }
+            if ctrl && i.modifiers.shift && i.key_pressed(Key::X) {
+                self.open_liquify_dialog(state, s);
+                return;
+            }
+            if ctrl && i.key_pressed(Key::Num2) {
+                self.reset_channel_view();
+                return;
+            }
+            if ctrl && i.key_pressed(Key::Num3) {
+                self.channel_solo = Some(0);
+                self.active_channel_idx = 1;
+                self.active_saved_channel_id = None;
+                return;
+            }
+            if ctrl && i.key_pressed(Key::Num4) {
+                self.channel_solo = Some(1);
+                self.active_channel_idx = 2;
+                self.active_saved_channel_id = None;
+                return;
+            }
+            if ctrl && i.key_pressed(Key::Num5) {
+                self.channel_solo = Some(2);
+                self.active_channel_idx = 3;
+                self.active_saved_channel_id = None;
+                return;
+            }
+            if ctrl && i.key_pressed(Key::X) {
+                self.cut_active(state, s);
+                return;
+            }
+            if ctrl && i.modifiers.shift && i.key_pressed(Key::C) {
+                self.copy_active(state, true, s);
+                return;
+            }
+            if ctrl && !i.modifiers.alt && i.key_pressed(Key::C) {
+                self.copy_active(state, false, s);
+                return;
+            }
+            if ctrl && i.modifiers.shift && i.key_pressed(Key::V) {
+                self.paste_from_clipboard(state, true, s);
+                return;
+            }
+            if ctrl && i.key_pressed(Key::V) {
+                self.paste_from_clipboard(state, false, s);
+                return;
+            }
             if ctrl && i.modifiers.alt && i.key_pressed(Key::I) {
                 self.open_image_size_dialog(state);
                 return;
@@ -2855,6 +5624,10 @@ impl PainterGuiApp {
                 }
                 return;
             }
+            if ctrl && i.modifiers.alt && i.key_pressed(Key::E) {
+                self.merge_visible_layers(state, false);
+                return;
+            }
             if ctrl && i.key_pressed(Key::E) && !i.modifiers.shift {
                 if let Some(doc) = state.active_document() {
                     self.merge_layer_down_with_pixels(state, doc.active_layer_id);
@@ -2876,11 +5649,21 @@ impl PainterGuiApp {
                 }
                 return;
             }
+            if ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::Q) {
+                let ids: Vec<u64> = state.documents.iter().map(|d| d.id).collect();
+                self.request_close_documents(ctx, state, ids, true);
+                return;
+            }
+            if ctrl && i.modifiers.alt && i.key_pressed(Key::W) {
+                let ids: Vec<u64> = state.documents.iter().map(|d| d.id).collect();
+                self.request_close_documents(ctx, state, ids, false);
+                return;
+            }
             if ctrl
                 && i.key_pressed(Key::W)
                 && let Some(id) = state.active_doc_id
             {
-                self.dispatch(AppCommand::CloseDocument { id });
+                self.request_close_documents(ctx, state, vec![id], false);
                 return;
             }
             // Krita + universal Ctrl zoom / rotation / selection shortcuts
@@ -2890,6 +5673,10 @@ impl PainterGuiApp {
             }
             if ctrl && i.key_pressed(Key::Minus) {
                 self.step_active_zoom(ctx, state, false);
+                return;
+            }
+            if ctrl && i.modifiers.alt && i.key_pressed(Key::Num0) {
+                self.reset_active_view(ctx, state);
                 return;
             }
             if ctrl && i.key_pressed(Key::Num0) {
@@ -2949,9 +5736,19 @@ impl PainterGuiApp {
                 return;
             }
             if ctrl && i.key_pressed(Key::R) {
-                self.dispatch(AppCommand::SelectTool {
-                    tool: ToolId::MarqueeRect,
-                });
+                self.dispatch(AppCommand::ToggleRulers);
+                return;
+            }
+            if ctrl && i.key_pressed(Key::Quote) {
+                self.dispatch(AppCommand::ToggleGrid);
+                return;
+            }
+            if ctrl && i.key_pressed(Key::Semicolon) {
+                self.dispatch(AppCommand::ToggleGuides);
+                return;
+            }
+            if ctrl && i.modifiers.shift && i.key_pressed(Key::H) {
+                self.dispatch(AppCommand::ToggleExtras);
                 return;
             }
             if ctrl && i.key_pressed(Key::H) {
@@ -2999,7 +5796,7 @@ impl PainterGuiApp {
                             .and_then(|v| v.get(i_idx))
                             .is_some_and(|it| it.nodes.len() > 2 && node_idx < it.nodes.len())
                     {
-                        let before = self.snapshot_layer_pixels(doc, lid);
+                        let before = self.snapshot_vector_items(lid);
                         if let Some(items) = self.vector_layers.get_mut(&lid)
                             && let Some(item) = items.get_mut(i_idx)
                         {
@@ -3067,6 +5864,33 @@ impl PainterGuiApp {
                 return;
             }
 
+            // Selection nudge (Arrow = 1px, Shift+Arrow = 10px) when a selection tool & selection are active
+            let nudge_sel = matches!(
+                state.active_tool,
+                ToolId::MarqueeRect | ToolId::Lasso | ToolId::MagicWand
+            ) && state
+                .active_doc_id
+                .is_some_and(|id| self.has_active_selection(id));
+            if nudge_sel {
+                let step = if i.modifiers.shift { 10 } else { 1 };
+                if i.key_pressed(Key::ArrowLeft) {
+                    self.nudge_selection(state, -step, 0);
+                    return;
+                }
+                if i.key_pressed(Key::ArrowRight) {
+                    self.nudge_selection(state, step, 0);
+                    return;
+                }
+                if i.key_pressed(Key::ArrowUp) {
+                    self.nudge_selection(state, 0, -step);
+                    return;
+                }
+                if i.key_pressed(Key::ArrowDown) {
+                    self.nudge_selection(state, 0, step);
+                    return;
+                }
+            }
+
             // Krita keyboard panning (Arrows, Home/End, PageUp/PageDown)
             let pan_step = if i.modifiers.shift { 192.0 } else { 64.0 };
             if i.key_pressed(Key::ArrowLeft) {
@@ -3110,25 +5934,75 @@ impl PainterGuiApp {
                 return;
             }
 
-            // Krita / Patchy proportional brush size ([ / ]) & opacity (I / O)
+            // Layer navigation & alpha lock (Alt+[ / Alt+] select layer below/above, / toggle alpha lock)
+            if i.modifiers.alt && i.key_pressed(Key::OpenBracket) {
+                if let Some(doc) = state.active_document()
+                    && let Some(idx) = doc.layers.iter().position(|l| l.id == doc.active_layer_id)
+                    && idx > 0
+                {
+                    let target_id = doc.layers[idx - 1].id;
+                    self.dispatch(AppCommand::SelectLayer { id: target_id });
+                }
+                return;
+            }
+            if i.modifiers.alt && i.key_pressed(Key::CloseBracket) {
+                if let Some(doc) = state.active_document()
+                    && let Some(idx) = doc.layers.iter().position(|l| l.id == doc.active_layer_id)
+                    && idx + 1 < doc.layers.len()
+                {
+                    let target_id = doc.layers[idx + 1].id;
+                    self.dispatch(AppCommand::SelectLayer { id: target_id });
+                }
+                return;
+            }
+            if !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(Key::Slash) {
+                if let Some(doc) = state.active_document() {
+                    self.dispatch(AppCommand::ToggleLayerAlphaLock {
+                        id: doc.active_layer_id,
+                    });
+                }
+                return;
+            }
+
+            // Krita / Patchy proportional brush size ([ / ]) & hardness (Shift+[ / Shift+])
             if i.key_pressed(Key::OpenBracket) {
-                let next = proportional_brush_size(state.brush_size, false);
-                self.dispatch(AppCommand::SetBrushOptions {
-                    size: Some(next),
-                    hardness: None,
-                    opacity: None,
-                    flow: None,
-                });
+                if i.modifiers.shift {
+                    let next = state.brush_hardness.saturating_sub(10);
+                    self.dispatch(AppCommand::SetBrushOptions {
+                        size: None,
+                        hardness: Some(next),
+                        opacity: None,
+                        flow: None,
+                    });
+                } else {
+                    let next = proportional_brush_size(state.brush_size, false);
+                    self.dispatch(AppCommand::SetBrushOptions {
+                        size: Some(next),
+                        hardness: None,
+                        opacity: None,
+                        flow: None,
+                    });
+                }
                 return;
             }
             if i.key_pressed(Key::CloseBracket) {
-                let next = proportional_brush_size(state.brush_size, true);
-                self.dispatch(AppCommand::SetBrushOptions {
-                    size: Some(next),
-                    hardness: None,
-                    opacity: None,
-                    flow: None,
-                });
+                if i.modifiers.shift {
+                    let next = (state.brush_hardness + 10).min(100);
+                    self.dispatch(AppCommand::SetBrushOptions {
+                        size: None,
+                        hardness: Some(next),
+                        opacity: None,
+                        flow: None,
+                    });
+                } else {
+                    let next = proportional_brush_size(state.brush_size, true);
+                    self.dispatch(AppCommand::SetBrushOptions {
+                        size: Some(next),
+                        hardness: None,
+                        opacity: None,
+                        flow: None,
+                    });
+                }
                 return;
             }
             if i.key_pressed(Key::I) {
@@ -3138,12 +6012,8 @@ impl PainterGuiApp {
                 return;
             }
             if i.key_pressed(Key::O) {
-                let next = (state.brush_opacity + 10).min(100);
-                self.dispatch(AppCommand::SetBrushOptions {
-                    size: None,
-                    hardness: None,
-                    opacity: Some(next),
-                    flow: None,
+                self.dispatch(AppCommand::SelectTool {
+                    tool: ToolId::Dodge,
                 });
                 return;
             }
@@ -3174,10 +6044,16 @@ impl PainterGuiApp {
                 });
             } else if i.key_pressed(Key::P) {
                 self.dispatch(AppCommand::SelectTool { tool: ToolId::Pen });
-            } else if i.key_pressed(Key::T) || i.key_pressed(Key::V) {
+            } else if i.key_pressed(Key::A) {
+                self.dispatch(AppCommand::SelectTool {
+                    tool: ToolId::SelectShape,
+                });
+            } else if i.key_pressed(Key::T) {
+                self.dispatch(AppCommand::SelectTool { tool: ToolId::Text });
+            } else if i.key_pressed(Key::V) {
                 self.dispatch(AppCommand::SelectTool { tool: ToolId::Move });
             } else if i.key_pressed(Key::C) {
-                self.dispatch(AppCommand::SelectTool { tool: ToolId::Crop });
+                self.activate_crop_tool(state);
             } else if i.key_pressed(Key::L) {
                 if i.modifiers.shift {
                     self.lasso_polygonal_mode = !self.lasso_polygonal_mode;
@@ -3222,14 +6098,54 @@ impl PainterGuiApp {
                     self.open_new_document(state);
                     ui.close();
                 }
+                if sharp_menu_item(ui, s.menu_new_from_clipboard, Some("Ctrl+Alt+N")) {
+                    self.new_document_from_clipboard(&ctx, s);
+                    ui.close();
+                }
                 if sharp_menu_item(ui, s.open_file, Some("Ctrl+O")) {
                     self.trigger_open_dialog(&ctx);
                     ui.close();
                 }
+                sharp_menu(ui, s.menu_open_recent, |ui| {
+                    if self.recent_files.is_empty() {
+                        ui.add_enabled_ui(false, |ui| {
+                            let _ = sharp_menu_item(ui, "—", None);
+                        });
+                    } else {
+                        let recents = self.recent_files.clone();
+                        for path in recents {
+                            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                            if sharp_menu_item(ui, name, None) {
+                                self.open_path_into_workspace(&path);
+                                ui.close();
+                            }
+                        }
+                        sharp_menu_separator(ui);
+                        if sharp_menu_item(ui, s.menu_clear_recent, None) {
+                            self.recent_files.clear();
+                            ui.close();
+                        }
+                    }
+                });
+                sharp_menu_separator(ui);
+                let has_disk_path = state
+                    .active_document()
+                    .is_some_and(|d| d.file_path.is_some() || d.import_path.is_some());
+                ui.add_enabled_ui(has_disk_path, |ui| {
+                    if sharp_menu_item(ui, s.menu_revert, None) {
+                        self.revert_active_document(state);
+                        ui.close();
+                    }
+                });
                 if sharp_menu_item(ui, s.close_tab, Some("Ctrl+W")) {
                     if let Some(id) = state.active_doc_id {
-                        self.dispatch(AppCommand::CloseDocument { id });
+                        self.request_close_documents(&ctx, state, vec![id], false);
                     }
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_close_all, Some("Ctrl+Alt+W")) {
+                    let ids: Vec<u64> = state.documents.iter().map(|d| d.id).collect();
+                    self.request_close_documents(&ctx, state, ids, false);
                     ui.close();
                 }
                 sharp_menu_separator(ui);
@@ -3270,8 +6186,8 @@ impl PainterGuiApp {
                 }
                 sharp_menu_separator(ui);
                 if sharp_menu_item(ui, s.quit, Some("Ctrl+Q")) {
-                    let _ = self.host.quit_tx.send(true);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    let ids: Vec<u64> = state.documents.iter().map(|d| d.id).collect();
+                    self.request_close_documents(&ctx, state, ids, true);
                     ui.close();
                 }
             });
@@ -3283,6 +6199,40 @@ impl PainterGuiApp {
                 }
                 if sharp_menu_item(ui, s.redo, Some("Ctrl+Y")) {
                     self.redo_active_doc(state);
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_item(ui, s.menu_cut, Some("Ctrl+X")) {
+                    self.cut_active(state, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_copy, Some("Ctrl+C")) {
+                    self.copy_active(state, false, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_copy_merged, Some("Ctrl+Shift+C")) {
+                    self.copy_active(state, true, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_paste, Some("Ctrl+V")) {
+                    self.paste_from_clipboard(state, false, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_paste_into_selection, Some("Ctrl+Shift+V")) {
+                    self.paste_from_clipboard(state, true, s);
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_item(ui, s.menu_clear, Some("Del")) {
+                    self.clear_active_layer_pixels(state, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_fill_fg, Some("Alt+Bksp")) {
+                    self.fill_active_with_color(state, state.fg_color, s.menu_fill_fg, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_fill_bg, Some("Ctrl+Bksp")) {
+                    self.fill_active_with_color(state, state.bg_color, s.menu_fill_bg, s);
                     ui.close();
                 }
                 sharp_menu_separator(ui);
@@ -3309,6 +6259,14 @@ impl PainterGuiApp {
                 sharp_menu_separator(ui);
                 if sharp_menu_item(ui, s.menu_crop_to_selection, None) {
                     self.crop_to_selection(&ctx, state, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_trim_transparent, None) {
+                    self.trim_transparent_pixels(&ctx, state, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_duplicate_image, None) {
+                    self.duplicate_active_document(state);
                     ui.close();
                 }
                 sharp_menu_separator(ui);
@@ -3362,11 +6320,94 @@ impl PainterGuiApp {
                     self.dispatch(AppCommand::AddLayer { name: None });
                     ui.close();
                 }
-                if sharp_menu_item(ui, s.delete_layer, Some("Del")) {
+                if sharp_menu_item(ui, s.menu_new_vector_layer, None) {
+                    self.dispatch(AppCommand::AddLayerOfKind {
+                        kind: LayerNodeKind::Vector,
+                        name: None,
+                        parent_id: None,
+                    });
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_new_group, Some("Ctrl+G")) {
+                    if let Some(doc) = state.active_document() {
+                        self.dispatch(AppCommand::GroupSelectedLayer {
+                            id: doc.active_layer_id,
+                            clipping: false,
+                        });
+                    }
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_item(ui, s.menu_duplicate_layer, Some("Ctrl+J")) {
+                    if let Some(doc) = state.active_document() {
+                        self.duplicate_layer_with_pixels(doc.active_layer_id);
+                    }
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_rename_layer, Some("F2")) {
+                    if let Some(doc) = state.active_document()
+                        && let Some(layer) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
+                    {
+                        self.renaming_layer_id = Some(layer.id);
+                        self.renaming_layer_buf = layer.name.clone();
+                    }
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.delete_layer, None) {
                     if let Some(doc) = state.active_document() {
                         self.dispatch(AppCommand::RemoveLayer {
                             id: doc.active_layer_id,
                         });
+                    }
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_item(ui, s.menu_merge_down, Some("Ctrl+E")) {
+                    if let Some(doc) = state.active_document() {
+                        self.merge_layer_down_with_pixels(state, doc.active_layer_id);
+                    }
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_merge_visible, Some("Ctrl+Alt+E")) {
+                    self.merge_visible_layers(state, false);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.menu_flatten_image, None) {
+                    self.merge_visible_layers(state, true);
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
+                let active_layer = state
+                    .active_document()
+                    .and_then(|d| d.layers.iter().find(|l| l.id == d.active_layer_id));
+                if sharp_menu_selectable_item(
+                    ui,
+                    s.menu_toggle_visibility,
+                    active_layer.is_some_and(|l| l.visible),
+                ) {
+                    if let Some(l) = active_layer {
+                        self.dispatch(AppCommand::ToggleLayerVisibility { id: l.id });
+                    }
+                    ui.close();
+                }
+                if sharp_menu_selectable_item(
+                    ui,
+                    s.menu_toggle_lock,
+                    active_layer.is_some_and(|l| l.locked),
+                ) {
+                    if let Some(l) = active_layer {
+                        self.dispatch(AppCommand::ToggleLayerLock { id: l.id });
+                    }
+                    ui.close();
+                }
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.menu_toggle_alpha_lock,
+                    active_layer.is_some_and(|l| l.alpha_locked),
+                    Some("/"),
+                ) {
+                    if let Some(l) = active_layer {
+                        self.dispatch(AppCommand::ToggleLayerAlphaLock { id: l.id });
                     }
                     ui.close();
                 }
@@ -3432,6 +6473,30 @@ impl PainterGuiApp {
                     }
                     ui.close();
                 }
+                if sharp_menu_item(ui, s.menu_sel_to_new_layer, Some("Ctrl+Alt+J")) {
+                    self.selection_to_new_layer(state, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.chan_save_selection, None) {
+                    self.save_selection_as_channel(state);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, s.chan_load_selection, None) {
+                    let ch_opt = match self.active_channel_idx {
+                        1 => Some(0),
+                        2 => Some(1),
+                        3 => Some(2),
+                        4 => Some(3),
+                        _ => None,
+                    };
+                    self.load_channel_as_selection(
+                        state,
+                        ch_opt,
+                        self.active_saved_channel_id,
+                        SelectionOp::Replace,
+                    );
+                    ui.close();
+                }
                 sharp_menu_separator(ui);
                 sharp_menu(ui, s.menu_select_modify, |ui| {
                     if sharp_menu_item(ui, s.menu_sel_feather, Some("Shift+F6")) {
@@ -3456,15 +6521,21 @@ impl PainterGuiApp {
                     }
                 });
                 sharp_menu_separator(ui);
-                if sharp_menu_selectable_item(
+                if sharp_menu_selectable_item_shortcut(
                     ui,
-                    &format!("{}  (Ctrl+H)", s.menu_sel_show_edges),
+                    s.menu_sel_show_edges,
                     self.show_selection_edges,
+                    Some("Ctrl+H"),
                 ) {
                     self.show_selection_edges = !self.show_selection_edges;
                     ui.close();
                 }
-                if sharp_menu_selectable_item(ui, s.opt_quick_mask, state.quick_mask) {
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.opt_quick_mask,
+                    state.quick_mask,
+                    Some("Q"),
+                ) {
                     self.dispatch(AppCommand::ToggleQuickMask);
                     ui.close();
                 }
@@ -3533,6 +6604,11 @@ impl PainterGuiApp {
                         ui.close();
                     }
                 });
+                sharp_menu_separator(ui);
+                if sharp_menu_item(ui, s.menu_liquify, Some("Ctrl+Shift+X")) {
+                    self.open_liquify_dialog(state, s);
+                    ui.close();
+                }
             });
 
             sharp_menu(ui, s.menu_view, |ui| {
@@ -3556,6 +6632,10 @@ impl PainterGuiApp {
                     self.fill_active_doc(&ctx, state);
                     ui.close();
                 }
+                if sharp_menu_item(ui, s.menu_reset_view, Some("Ctrl+Alt+0")) {
+                    self.reset_active_view(&ctx, state);
+                    ui.close();
+                }
                 sharp_menu_separator(ui);
                 if sharp_menu_item(ui, s.rotate_left, Some("4")) {
                     self.rotate_active_by(state, -15.0);
@@ -3573,21 +6653,51 @@ impl PainterGuiApp {
                     .active_doc_id
                     .and_then(|id| self.views_by_doc.get(&id))
                     .is_some_and(|v| v.mirrored_x);
-                if sharp_menu_selectable_item(ui, "Mirror View (M)", mirrored) {
+                if sharp_menu_selectable_item_shortcut(ui, s.menu_mirror_view, mirrored, Some("M"))
+                {
                     self.toggle_active_mirror_x(state);
                     ui.close();
                 }
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.menu_fullscreen,
+                    self.is_fullscreen,
+                    Some("F11"),
+                ) {
+                    self.toggle_fullscreen(&ctx);
+                    ui.close();
+                }
                 sharp_menu_separator(ui);
-                if sharp_menu_selectable_item(ui, s.show_extras, state.show_extras) {
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.show_extras,
+                    state.show_extras,
+                    Some("Ctrl+Shift+H"),
+                ) {
                     self.dispatch(AppCommand::ToggleExtras);
                 }
-                if sharp_menu_selectable_item(ui, s.show_rulers, state.show_rulers) {
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.show_rulers,
+                    state.show_rulers,
+                    Some("Ctrl+R"),
+                ) {
                     self.dispatch(AppCommand::ToggleRulers);
                 }
-                if sharp_menu_selectable_item(ui, s.show_grid, state.show_grid) {
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.show_grid,
+                    state.show_grid,
+                    Some("Ctrl+'"),
+                ) {
                     self.dispatch(AppCommand::ToggleGrid);
                 }
-                if sharp_menu_selectable_item(ui, s.show_guides, state.show_guides) {
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.show_guides,
+                    state.show_guides,
+                    Some("Ctrl+;"),
+                ) {
                     self.dispatch(AppCommand::ToggleGuides);
                 }
                 if sharp_menu_selectable_item(ui, s.show_pixel_grid, state.show_pixel_grid) {
@@ -3625,6 +6735,38 @@ impl PainterGuiApp {
             });
 
             sharp_menu(ui, s.menu_window, |ui| {
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.menu_canvas_only,
+                    self.canvas_only_mode,
+                    Some("Tab"),
+                ) {
+                    self.canvas_only_mode = !self.canvas_only_mode;
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_selectable_item(ui, s.menu_panel_tool_rail, self.show_tool_rail) {
+                    self.show_tool_rail = !self.show_tool_rail;
+                }
+                if sharp_menu_selectable_item(ui, s.menu_panel_toolbar, self.show_toolbar) {
+                    self.show_toolbar = !self.show_toolbar;
+                }
+                if sharp_menu_selectable_item(ui, s.menu_panel_sidebar, self.show_right_sidebar) {
+                    self.show_right_sidebar = !self.show_right_sidebar;
+                }
+                if sharp_menu_selectable_item(ui, s.menu_panel_statusbar, self.show_statusbar) {
+                    self.show_statusbar = !self.show_statusbar;
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_selectable_item(
+                    ui,
+                    s.menu_tool_rail_two_cols,
+                    state.preferences.tool_rail_two_columns,
+                ) {
+                    let mut next = state.preferences.clone();
+                    next.tool_rail_two_columns = !next.tool_rail_two_columns;
+                    self.dispatch(AppCommand::UpdatePreferences { preferences: next });
+                }
                 if sharp_menu_selectable_item(
                     ui,
                     s.show_panel_titles,
@@ -3636,6 +6778,11 @@ impl PainterGuiApp {
                 }
                 sharp_menu_separator(ui);
                 if sharp_menu_item(ui, s.reset_workspace, None) {
+                    self.canvas_only_mode = false;
+                    self.show_tool_rail = true;
+                    self.show_toolbar = true;
+                    self.show_right_sidebar = true;
+                    self.show_statusbar = true;
                     self.color_panel_tab = 0;
                     self.color_panel_collapsed = false;
                     self.layers_group_tab = 0;
@@ -3645,9 +6792,30 @@ impl PainterGuiApp {
                     self.dispatch(AppCommand::SetRightSidebarWidth { width: 280 });
                     ui.close();
                 }
+                if !state.documents.is_empty() {
+                    sharp_menu_separator(ui);
+                    for doc in &state.documents {
+                        let is_act = state.active_doc_id == Some(doc.id);
+                        if sharp_menu_selectable_item(ui, &doc.title, is_act) {
+                            self.dispatch(AppCommand::SelectDocument { id: Some(doc.id) });
+                            ui.close();
+                        }
+                    }
+                }
             });
 
             sharp_menu(ui, s.menu_help, |ui| {
+                if sharp_menu_item(ui, s.menu_shortcuts, Some("F1")) {
+                    self.shortcuts_dialog_state.request_auto_fit();
+                    self.shortcuts_open = true;
+                    ui.close();
+                }
+                if sharp_menu_item(ui, "Crash Log...", None) {
+                    self.crash_log_dialog_state.request_auto_fit();
+                    self.crash_log_open = true;
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
                 if sharp_menu_item(ui, s.about, None) {
                     self.about_dialog_state.request_auto_fit();
                     self.about_open = true;
@@ -3659,115 +6827,232 @@ impl PainterGuiApp {
 
     fn render_toolbar(&mut self, ui: &mut Ui, state: &AppState, s: &Strings) {
         let ctx = ui.ctx().clone();
+        if self.vector_width_undo.is_some() && !ctx.input(|i| i.pointer.any_down()) {
+            self.flush_vector_width_undo(state);
+        }
         toolbar_strip(ui, |ui| {
             let p = sharp_palette(&ctx);
 
-            // Free Transform (`Ctrl+T`) interactive options bar takes priority while active
+            // Free Transform (`Ctrl+T`) interactive options bar (Patchy layout & icons)
             if self.free_transform.is_some() {
-                let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                paint_svg_icon(
-                    ui.painter(),
-                    ic_rect.shrink(2.0),
-                    PainterIcon::Move,
-                    p.accent_hover,
-                );
-                ui.label(s.menu_free_transform);
-                toolbar_divider(ui);
-
                 let mut changed = false;
                 let mut do_apply = false;
                 let mut do_cancel = false;
                 if let Some(ft) = self.free_transform.as_mut() {
-                    let base = ft.session.base_rect();
-                    let base_w = base.width().max(1) as f32;
-                    let base_h = base.height().max(1) as f32;
-                    let cw = ft.session.canvas_w().max(1) as f32;
-                    let ch = ft.session.canvas_h().max(1) as f32;
-
-                    let mut cur_w = (base_w * ft.session.transform.scale_x).max(1.0);
-                    let mut cur_h = (base_h * ft.session.transform.scale_y).max(1.0);
-                    let mut cur_x = ft.session.transform.center_x - cur_w * 0.5;
-                    let mut cur_y = ft.session.transform.center_y - cur_h * 0.5;
-                    let mut ang = ft.session.transform.angle_rad.to_degrees();
-
-                    if sharp_scrubber(ui, "X", &mut cur_x, -cw..=(cw * 2.0), "", 72.0) {
-                        ft.session.transform.center_x = cur_x + cur_w * 0.5;
-                        changed = true;
-                    }
-                    if sharp_scrubber(ui, "Y", &mut cur_y, -ch..=(ch * 2.0), "", 72.0) {
-                        ft.session.transform.center_y = cur_y + cur_h * 0.5;
-                        changed = true;
-                    }
-                    if sharp_scrubber(ui, "W", &mut cur_w, 1.0..=(cw * 4.0), "", 76.0) {
-                        ft.session.transform.scale_x = (cur_w / base_w).clamp(0.02, 32.0);
-                        changed = true;
-                    }
-                    if sharp_scrubber(ui, "H", &mut cur_h, 1.0..=(ch * 4.0), "", 76.0) {
-                        ft.session.transform.scale_y = (cur_h / base_h).clamp(0.02, 32.0);
-                        changed = true;
-                    }
-                    if sharp_scrubber(ui, s.transform_angle, &mut ang, -180.0..=180.0, "°", 88.0) {
-                        ft.session.transform.angle_rad = ang.to_radians();
-                        changed = true;
-                    }
-                    toolbar_divider(ui);
-                    if sharp_button(
-                        ui,
-                        "Flip H",
-                        None,
-                        if ft.session.transform.flip_h {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        },
-                        Vec2::new(50.0, 22.0),
-                    )
-                    .clicked()
-                    {
-                        ft.session.transform.flip_h = !ft.session.transform.flip_h;
-                        changed = true;
-                    }
-                    if sharp_button(
-                        ui,
-                        "Flip V",
-                        None,
-                        if ft.session.transform.flip_v {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        },
-                        Vec2::new(50.0, 22.0),
-                    )
-                    .clicked()
-                    {
-                        ft.session.transform.flip_v = !ft.session.transform.flip_v;
-                        changed = true;
+                    // Patchy rule: 4 checkable transform-type mode buttons lead the session row.
+                    // Clicking an active mode toggles back to plain Free Transform.
+                    let mode_specs = [
+                        (
+                            PainterIcon::TransformSkew,
+                            "Skew (2, press 1 for Free Transform)",
+                            TransformMode::Skew,
+                        ),
+                        (
+                            PainterIcon::TransformDistort,
+                            "Distort (3)",
+                            TransformMode::Distort,
+                        ),
+                        (
+                            PainterIcon::TransformPerspective,
+                            "Perspective (4)",
+                            TransformMode::Perspective,
+                        ),
+                        (
+                            PainterIcon::TransformWarp,
+                            "Warp Transform (5)",
+                            TransformMode::Warp,
+                        ),
+                    ];
+                    for (icon, tip, mode) in mode_specs {
+                        if sharp_icon_button(ui, icon, Vec2::new(26.0, 22.0), ft.mode == mode, tip)
+                            .clicked()
+                        {
+                            ft.set_mode(mode);
+                            changed = true;
+                        }
                     }
                     toolbar_divider(ui);
-                    ui.label(
-                        egui::RichText::new(s.transform_interp)
-                            .small()
-                            .color(p.text_secondary),
-                    );
-                    if sharp_segmented_control(
+
+                    if ft.mode == TransformMode::Warp {
+                        let preset_opts: Vec<(WarpPreset, &str)> =
+                            WarpPreset::ALL.iter().map(|&wp| (wp, wp.label())).collect();
+                        let prev_preset = ft.warp_preset;
+                        sharp_dropdown_tipped(
+                            ui,
+                            "warp_preset_dd",
+                            &mut ft.warp_preset,
+                            &preset_opts,
+                            88.0,
+                            "Warp preset style",
+                        );
+                        if ft.warp_preset != prev_preset {
+                            ft.apply_warp_preset();
+                            changed = true;
+                        }
+                        if ft.warp_preset != WarpPreset::Custom {
+                            ui.add_space(4.0);
+                            if sharp_scrubber(
+                                ui,
+                                "Bend",
+                                &mut ft.warp_bend,
+                                -100.0..=100.0,
+                                "%",
+                                92.0,
+                            ) {
+                                ft.apply_warp_preset();
+                                changed = true;
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if sharp_button(
+                            ui,
+                            "Reset",
+                            None,
+                            ButtonVariant::Secondary,
+                            Vec2::new(54.0, 22.0),
+                        )
+                        .on_hover_text("Reset warp mesh to flat")
+                        .clicked()
+                        {
+                            ft.warp_preset = WarpPreset::Custom;
+                            ft.warp_bend = 50.0;
+                            ft.apply_warp_preset();
+                            changed = true;
+                        }
+                    } else {
+                        let base = ft.session.base_rect();
+                        let base_w = base.width().max(1) as f32;
+                        let base_h = base.height().max(1) as f32;
+                        let cw = ft.session.canvas_w().max(1) as f32;
+                        let ch = ft.session.canvas_h().max(1) as f32;
+
+                        let mut cur_w = (base_w * ft.session.transform.scale_x).max(1.0);
+                        let mut cur_h = (base_h * ft.session.transform.scale_y).max(1.0);
+                        let mut cur_x = ft.session.transform.center_x - cur_w * 0.5;
+                        let mut cur_y = ft.session.transform.center_y - cur_h * 0.5;
+                        let mut ang = ft.session.transform.angle_rad.to_degrees();
+
+                        if sharp_scrubber(ui, "X", &mut cur_x, -cw..=(cw * 2.0), "", 62.0) {
+                            ft.session.transform.center_x = cur_x + cur_w * 0.5;
+                            ft.session.custom_quad = None;
+                            changed = true;
+                        }
+                        if sharp_scrubber(ui, "Y", &mut cur_y, -ch..=(ch * 2.0), "", 62.0) {
+                            ft.session.transform.center_y = cur_y + cur_h * 0.5;
+                            ft.session.custom_quad = None;
+                            changed = true;
+                        }
+                        if sharp_scrubber(ui, "W", &mut cur_w, 1.0..=(cw * 4.0), "", 66.0) {
+                            let new_sx = (cur_w / base_w).clamp(0.02, 32.0);
+                            if ft.aspect_lock {
+                                let ratio = ft.session.transform.scale_y.max(1e-4)
+                                    / ft.session.transform.scale_x.max(1e-4);
+                                ft.session.transform.scale_y = (new_sx * ratio).clamp(0.02, 32.0);
+                            }
+                            ft.session.transform.scale_x = new_sx;
+                            ft.session.custom_quad = None;
+                            changed = true;
+                        }
+                        if sharp_icon_button(
+                            ui,
+                            PainterIcon::LinkChain,
+                            Vec2::new(22.0, 22.0),
+                            ft.aspect_lock,
+                            "Maintain aspect ratio (hold Shift while dragging to toggle)",
+                        )
+                        .clicked()
+                        {
+                            ft.aspect_lock = !ft.aspect_lock;
+                        }
+                        if sharp_scrubber(ui, "H", &mut cur_h, 1.0..=(ch * 4.0), "", 66.0) {
+                            let new_sy = (cur_h / base_h).clamp(0.02, 32.0);
+                            if ft.aspect_lock {
+                                let ratio = ft.session.transform.scale_x.max(1e-4)
+                                    / ft.session.transform.scale_y.max(1e-4);
+                                ft.session.transform.scale_x = (new_sy * ratio).clamp(0.02, 32.0);
+                            }
+                            ft.session.transform.scale_y = new_sy;
+                            ft.session.custom_quad = None;
+                            changed = true;
+                        }
+                        if sharp_scrubber(
+                            ui,
+                            s.transform_angle,
+                            &mut ang,
+                            -180.0..=180.0,
+                            "°",
+                            74.0,
+                        ) {
+                            ft.session.transform.angle_rad = ang.to_radians();
+                            ft.session.custom_quad = None;
+                            changed = true;
+                        }
+                        toolbar_divider(ui);
+                        if sharp_icon_button(
+                            ui,
+                            PainterIcon::FlipHorizontal,
+                            Vec2::new(24.0, 22.0),
+                            ft.session.transform.flip_h,
+                            "Flip Horizontal (Alt+H)",
+                        )
+                        .clicked()
+                        {
+                            ft.session.transform.flip_h = !ft.session.transform.flip_h;
+                            changed = true;
+                        }
+                        if sharp_icon_button(
+                            ui,
+                            PainterIcon::FlipVertical,
+                            Vec2::new(24.0, 22.0),
+                            ft.session.transform.flip_v,
+                            "Flip Vertical (Alt+V)",
+                        )
+                        .clicked()
+                        {
+                            ft.session.transform.flip_v = !ft.session.transform.flip_v;
+                            changed = true;
+                        }
+                        if sharp_icon_button(
+                            ui,
+                            PainterIcon::RotateClockwise,
+                            Vec2::new(24.0, 22.0),
+                            false,
+                            "Rotate 90° Clockwise (Alt+R)",
+                        )
+                        .clicked()
+                        {
+                            ft.session.transform.angle_rad += std::f32::consts::FRAC_PI_2;
+                            ft.session.custom_quad = None;
+                            changed = true;
+                        }
+                    }
+
+                    toolbar_divider(ui);
+                    let interp_opts: Vec<(ResampleFilter, &str)> = ResampleFilter::ALL
+                        .iter()
+                        .map(|&f| (f, f.label()))
+                        .collect();
+                    let prev_filter = ft.session.filter;
+                    sharp_dropdown_tipped(
                         ui,
+                        "transform_interp_dd",
                         &mut ft.session.filter,
-                        &[
-                            (ResampleFilter::Bilinear, "Bilinear"),
-                            (ResampleFilter::Nearest, "Nearest"),
-                        ],
-                        22.0,
-                    ) {
+                        &interp_opts,
+                        132.0,
+                        "Resampling interpolation method",
+                    );
+                    if ft.session.filter != prev_filter {
                         changed = true;
                     }
                     toolbar_divider(ui);
                     if sharp_button(
                         ui,
                         s.apply_action,
-                        None,
+                        Some(PainterIcon::Check),
                         ButtonVariant::Primary,
-                        Vec2::new(62.0, 22.0),
+                        Vec2::new(68.0, 22.0),
                     )
+                    .on_hover_text("Apply Transform (Enter)")
                     .clicked()
                     {
                         do_apply = true;
@@ -3775,10 +7060,11 @@ impl PainterGuiApp {
                     if sharp_button(
                         ui,
                         s.dialog_cancel,
-                        None,
-                        ButtonVariant::Secondary,
-                        Vec2::new(62.0, 22.0),
+                        Some(PainterIcon::CancelCircle),
+                        ButtonVariant::Danger,
+                        Vec2::new(68.0, 22.0),
                     )
+                    .on_hover_text("Cancel Transform (Esc)")
                     .clicked()
                     {
                         do_cancel = true;
@@ -3798,7 +7084,12 @@ impl PainterGuiApp {
             let tool_icon = map_tool_icon(state.active_tool);
             let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
             paint_svg_icon(ui.painter(), ic_rect.shrink(2.0), tool_icon, p.accent_hover);
-            ui.label(format!("{:?}", state.active_tool));
+            ui.label(tool_display_name(
+                s,
+                state.active_tool,
+                self.marquee_ellipse_mode,
+                self.lasso_polygonal_mode,
+            ));
             toolbar_divider(ui);
 
             match state.active_tool {
@@ -3806,21 +7097,17 @@ impl PainterGuiApp {
                     let doc_dims = state.active_document().map(|d| (d.id, d.width, d.height));
                     if let Some((doc_id, dw, dh)) = doc_dims {
                         self.crop_tool.ensure_doc(doc_id);
-                        ui.label(
-                            egui::RichText::new(s.crop_aspect)
-                                .small()
-                                .color(p.text_secondary),
-                        );
                         let aspect_opts: Vec<(CropAspectMode, &str)> = CropAspectMode::ALL
                             .iter()
                             .map(|&m| (m, m.label(s)))
                             .collect();
-                        if sharp_dropdown(
+                        if sharp_dropdown_tipped(
                             ui,
                             "crop_aspect_dd",
                             &mut self.crop_tool.aspect_mode,
                             &aspect_opts,
-                            86.0,
+                            92.0,
+                            "Crop aspect ratio constraint",
                         ) && let Some(r) = self.crop_tool.rect
                             && let Some(ratio) = self.crop_tool.aspect_mode.ratio(dw, dh)
                         {
@@ -3852,7 +7139,7 @@ impl PainterGuiApp {
                             &mut x,
                             0.0..=(dw.saturating_sub(1) as f32),
                             "",
-                            68.0,
+                            64.0,
                         ) {
                             edited = true;
                         }
@@ -3862,17 +7149,17 @@ impl PainterGuiApp {
                             &mut y,
                             0.0..=(dh.saturating_sub(1) as f32),
                             "",
-                            68.0,
+                            64.0,
                         ) {
                             edited = true;
                         }
-                        if sharp_scrubber(ui, "W", &mut w, 1.0..=(dw as f32), "", 72.0) {
+                        if sharp_scrubber(ui, "W", &mut w, 1.0..=(dw as f32), "", 68.0) {
                             if let Some(ratio) = self.crop_tool.aspect_mode.ratio(dw, dh) {
                                 h = (w / ratio).clamp(1.0, dh as f32);
                             }
                             edited = true;
                         }
-                        if sharp_scrubber(ui, "H", &mut h, 1.0..=(dh as f32), "", 72.0) {
+                        if sharp_scrubber(ui, "H", &mut h, 1.0..=(dh as f32), "", 68.0) {
                             if let Some(ratio) = self.crop_tool.aspect_mode.ratio(dw, dh) {
                                 w = (h * ratio).clamp(1.0, dw as f32);
                             }
@@ -3896,10 +7183,11 @@ impl PainterGuiApp {
                             if sharp_button(
                                 ui,
                                 s.apply_action,
-                                None,
+                                Some(PainterIcon::Check),
                                 ButtonVariant::Primary,
-                                Vec2::new(62.0, 22.0),
+                                Vec2::new(68.0, 22.0),
                             )
+                            .on_hover_text("Apply Crop (Enter)")
                             .clicked()
                                 && let Some(rect) = self.crop_tool.rect
                             {
@@ -3908,10 +7196,11 @@ impl PainterGuiApp {
                             if sharp_button(
                                 ui,
                                 s.dialog_cancel,
-                                None,
-                                ButtonVariant::Secondary,
-                                Vec2::new(62.0, 22.0),
+                                Some(PainterIcon::CancelCircle),
+                                ButtonVariant::Danger,
+                                Vec2::new(68.0, 22.0),
                             )
+                            .on_hover_text("Cancel Crop (Esc)")
                             .clicked()
                             {
                                 self.crop_tool.clear();
@@ -3920,23 +7209,55 @@ impl PainterGuiApp {
                     }
                 }
                 ToolId::Move => {
-                    if sharp_button(
-                        ui,
-                        s.menu_free_transform,
-                        None,
-                        ButtonVariant::Secondary,
-                        Vec2::new(116.0, 22.0),
-                    )
-                    .clicked()
-                    {
-                        self.begin_free_transform(state, s);
+                    let unit_count = if let Some(doc) = state.active_document() {
+                        self.sync_move_tool_scope(doc);
+                        self.move_alignment_units(doc).len()
+                    } else {
+                        0
+                    };
+                    match render_move_toolbar(ui, s, &mut self.move_tool, unit_count) {
+                        MoveToolbarAction::None => {}
+                        MoveToolbarAction::StartTransform(mode) => {
+                            self.begin_free_transform_in_mode(state, s, mode);
+                        }
+                        MoveToolbarAction::FlipHorizontal => {
+                            self.apply_layer_quick_transform(
+                                state,
+                                s,
+                                QuickTransformKind::FlipHorizontal,
+                            );
+                        }
+                        MoveToolbarAction::FlipVertical => {
+                            self.apply_layer_quick_transform(
+                                state,
+                                s,
+                                QuickTransformKind::FlipVertical,
+                            );
+                        }
+                        MoveToolbarAction::Rotate90Cw => {
+                            self.apply_layer_quick_transform(
+                                state,
+                                s,
+                                QuickTransformKind::Rotate90Cw,
+                            );
+                        }
+                        MoveToolbarAction::Align(edge) => {
+                            if let Some(doc) = state.active_document() {
+                                self.apply_move_align(doc, edge);
+                            }
+                        }
+                        MoveToolbarAction::Distribute(mode) => {
+                            if let Some(doc) = state.active_document() {
+                                self.apply_move_distribute(doc, mode);
+                            }
+                        }
                     }
                 }
                 ToolId::Zoom => {
                     if sharp_icon_button(
                         ui,
                         PainterIcon::ZoomIn,
-                        Vec2::splat(24.0),
+                        Vec2::new(24.0, 22.0),
                         !state.zoom_tool_zooms_out,
                         s.zoom_in,
                     )
@@ -3950,7 +7271,7 @@ impl PainterGuiApp {
                     if sharp_icon_button(
                         ui,
                         PainterIcon::ZoomOut,
-                        Vec2::splat(24.0),
+                        Vec2::new(24.0, 22.0),
                         state.zoom_tool_zooms_out,
                         s.zoom_out,
                     )
@@ -3963,7 +7284,10 @@ impl PainterGuiApp {
                     }
                     toolbar_divider(ui);
                     let mut scrubby = state.zoom_scrubby;
-                    if sharp_checkbox(ui, &mut scrubby, s.scrubby_zoom).changed() {
+                    if sharp_checkbox(ui, &mut scrubby, s.scrubby_zoom)
+                        .on_hover_text("Drag left/right on canvas to zoom smoothly")
+                        .changed()
+                    {
                         self.dispatch(AppCommand::SetZoomToolOptions {
                             zooms_out: None,
                             scrubby: Some(scrubby),
@@ -3973,10 +7297,11 @@ impl PainterGuiApp {
                     if sharp_button(
                         ui,
                         "100%",
-                        None,
+                        Some(PainterIcon::ActualSize),
                         ButtonVariant::Secondary,
-                        Vec2::new(48.0, 22.0),
+                        Vec2::new(62.0, 22.0),
                     )
+                    .on_hover_text("Actual Pixels (Ctrl+1)")
                     .clicked()
                     {
                         self.set_active_zoom_pct(&ctx, state, 100.0);
@@ -3984,10 +7309,11 @@ impl PainterGuiApp {
                     if sharp_button(
                         ui,
                         s.fit_canvas,
-                        None,
+                        Some(PainterIcon::FitView),
                         ButtonVariant::Secondary,
-                        Vec2::new(78.0, 22.0),
+                        Vec2::new(82.0, 22.0),
                     )
+                    .on_hover_text("Fit Canvas on Screen (Ctrl+0)")
                     .clicked()
                     {
                         self.fit_active_doc(&ctx, state);
@@ -3995,10 +7321,11 @@ impl PainterGuiApp {
                     if sharp_button(
                         ui,
                         s.fill_canvas,
-                        None,
+                        Some(PainterIcon::FillScreen),
                         ButtonVariant::Secondary,
-                        Vec2::new(78.0, 22.0),
+                        Vec2::new(82.0, 22.0),
                     )
+                    .on_hover_text("Fill Screen with Canvas")
                     .clicked()
                     {
                         self.fill_active_doc(&ctx, state);
@@ -4008,10 +7335,11 @@ impl PainterGuiApp {
                     if sharp_button(
                         ui,
                         "100%",
-                        None,
+                        Some(PainterIcon::ActualSize),
                         ButtonVariant::Secondary,
-                        Vec2::new(48.0, 22.0),
+                        Vec2::new(62.0, 22.0),
                     )
+                    .on_hover_text("Actual Pixels (Ctrl+1)")
                     .clicked()
                     {
                         self.set_active_zoom_pct(&ctx, state, 100.0);
@@ -4019,10 +7347,11 @@ impl PainterGuiApp {
                     if sharp_button(
                         ui,
                         s.fit_canvas,
-                        None,
+                        Some(PainterIcon::FitView),
                         ButtonVariant::Secondary,
-                        Vec2::new(78.0, 22.0),
+                        Vec2::new(82.0, 22.0),
                     )
+                    .on_hover_text("Fit Canvas on Screen (Ctrl+0)")
                     .clicked()
                     {
                         self.fit_active_doc(&ctx, state);
@@ -4030,10 +7359,11 @@ impl PainterGuiApp {
                     if sharp_button(
                         ui,
                         s.fill_canvas,
-                        None,
+                        Some(PainterIcon::FillScreen),
                         ButtonVariant::Secondary,
-                        Vec2::new(78.0, 22.0),
+                        Vec2::new(82.0, 22.0),
                     )
+                    .on_hover_text("Fill Screen with Canvas")
                     .clicked()
                     {
                         self.fill_active_doc(&ctx, state);
@@ -4049,13 +7379,15 @@ impl PainterGuiApp {
                     if sharp_scrubber(ui, s.rotation_angle, &mut ang, -180.0..=180.0, "°", 112.0) {
                         self.set_active_rotation(state, ang as f64);
                     }
+                    toolbar_divider(ui);
                     if sharp_button(
                         ui,
                         s.reset_rotation,
-                        None,
+                        Some(PainterIcon::RotateView),
                         ButtonVariant::Secondary,
-                        Vec2::new(84.0, 22.0),
+                        Vec2::new(92.0, 22.0),
                     )
+                    .on_hover_text("Reset canvas view rotation to 0°")
                     .clicked()
                     {
                         self.set_active_rotation(state, 0.0);
@@ -4063,25 +7395,27 @@ impl PainterGuiApp {
                 }
                 ToolId::MarqueeRect | ToolId::Lasso | ToolId::MagicWand => {
                     if state.active_tool == ToolId::MarqueeRect {
-                        ui.allocate_ui(Vec2::new(240.0, 22.0), |ui| {
-                            sharp_segmented_control(
-                                ui,
-                                &mut self.marquee_ellipse_mode,
-                                &[(false, s.tool_marquee_rect), (true, s.tool_marquee_ellipse)],
-                                22.0,
-                            );
-                        });
+                        let opts = [(false, s.tool_marquee_rect), (true, s.tool_marquee_ellipse)];
+                        sharp_dropdown_tipped(
+                            ui,
+                            "marquee_mode_dd",
+                            &mut self.marquee_ellipse_mode,
+                            &opts,
+                            132.0,
+                            "Switch between Rectangular and Elliptical Marquee",
+                        );
                         toolbar_divider(ui);
                     } else if state.active_tool == ToolId::Lasso {
                         let prev = self.lasso_polygonal_mode;
-                        ui.allocate_ui(Vec2::new(196.0, 22.0), |ui| {
-                            sharp_segmented_control(
-                                ui,
-                                &mut self.lasso_polygonal_mode,
-                                &[(false, s.tool_lasso), (true, s.tool_lasso_poly)],
-                                22.0,
-                            );
-                        });
+                        let opts = [(false, s.tool_lasso), (true, s.tool_lasso_poly)];
+                        sharp_dropdown_tipped(
+                            ui,
+                            "lasso_mode_dd",
+                            &mut self.lasso_polygonal_mode,
+                            &opts,
+                            116.0,
+                            "Switch between Freehand and Polygonal Lasso",
+                        );
                         if self.lasso_polygonal_mode != prev {
                             self.polygonal_lasso_points.clear();
                             self.lasso_points.clear();
@@ -4090,44 +7424,51 @@ impl PainterGuiApp {
                     }
 
                     let mut op = state.selection_op;
-                    ui.allocate_ui(Vec2::new(220.0, 22.0), |ui| {
-                        if sharp_segmented_control(
-                            ui,
-                            &mut op,
-                            &[
-                                (SelectionOp::Replace, s.sel_op_replace),
-                                (SelectionOp::Add, s.sel_op_add),
-                                (SelectionOp::Subtract, s.sel_op_sub),
-                                (SelectionOp::Intersect, s.sel_op_intersect),
-                            ],
-                            22.0,
-                        ) {
-                            self.dispatch(AppCommand::SetSelectionOptions {
-                                op: Some(op),
-                                wand_tolerance: None,
-                            });
-                        }
-                    });
+                    let op_opts = [
+                        (SelectionOp::Replace, s.sel_op_replace),
+                        (SelectionOp::Add, s.sel_op_add),
+                        (SelectionOp::Subtract, s.sel_op_sub),
+                        (SelectionOp::Intersect, s.sel_op_intersect),
+                    ];
+                    if sharp_dropdown_tipped(
+                        ui,
+                        "sel_op_dd",
+                        &mut op,
+                        &op_opts,
+                        92.0,
+                        "Selection combination mode (Shift = Add, Alt = Subtract, Shift+Alt = Intersect)",
+                    ) {
+                        self.dispatch(AppCommand::SetSelectionOptions {
+                            op: Some(op),
+                            wand_tolerance: None,
+                        });
+                    }
 
                     toolbar_divider(ui);
                     if state.active_tool == ToolId::MagicWand {
                         let mut tol = state.wand_tolerance as f32;
-                        if sharp_scrubber(ui, s.sel_tolerance, &mut tol, 0.0..=255.0, "", 108.0) {
+                        if sharp_scrubber(ui, s.sel_tolerance, &mut tol, 0.0..=255.0, "", 104.0) {
                             self.dispatch(AppCommand::SetSelectionOptions {
                                 op: None,
                                 wand_tolerance: Some(tol.round() as u8),
                             });
                         }
                         toolbar_divider(ui);
-                        sharp_checkbox(ui, &mut self.wand_contiguous, s.sel_contiguous);
+                        sharp_checkbox(ui, &mut self.wand_contiguous, s.sel_contiguous)
+                            .on_hover_text("Select only adjacent connected pixels");
+                        ui.add_space(4.0);
                         sharp_checkbox(
                             ui,
                             &mut self.wand_sample_all_layers,
                             s.sel_sample_all_layers,
-                        );
-                        sharp_checkbox(ui, &mut self.selection_anti_alias, s.sel_anti_alias);
+                        )
+                        .on_hover_text("Sample colors across all visible layers");
+                        ui.add_space(4.0);
+                        sharp_checkbox(ui, &mut self.selection_anti_alias, s.sel_anti_alias)
+                            .on_hover_text("Smooth jagged diagonal and curved selection edges");
                     } else {
-                        sharp_checkbox(ui, &mut self.selection_anti_alias, s.sel_anti_alias);
+                        sharp_checkbox(ui, &mut self.selection_anti_alias, s.sel_anti_alias)
+                            .on_hover_text("Smooth jagged diagonal and curved selection edges");
                         toolbar_divider(ui);
                         sharp_scrubber(
                             ui,
@@ -4135,7 +7476,7 @@ impl PainterGuiApp {
                             &mut self.selection_feather_px,
                             0.0..=64.0,
                             " px",
-                            112.0,
+                            104.0,
                         );
                     }
 
@@ -4143,10 +7484,11 @@ impl PainterGuiApp {
                     if sharp_button(
                         ui,
                         s.sel_deselect,
-                        None,
+                        Some(PainterIcon::CancelCircle),
                         ButtonVariant::Secondary,
-                        Vec2::new(72.0, 22.0),
+                        Vec2::new(82.0, 22.0),
                     )
+                    .on_hover_text("Clear active selection (Ctrl+D)")
                     .clicked()
                     {
                         self.deselect_active(state);
@@ -4172,6 +7514,105 @@ impl PainterGuiApp {
                 }
                 ToolId::Pen => {
                     render_pen_options(ui, &mut self.pen_tool, s);
+                }
+                ToolId::Clone => {
+                    let mut sz = state.brush_size as f32;
+                    let mut hd = state.brush_hardness as f32;
+                    let mut op = state.brush_opacity as f32;
+                    let (sz_c, hd_c, op_c) = render_clone_toolbar(
+                        ui,
+                        s,
+                        &mut self.clone_tool,
+                        &mut sz,
+                        &mut hd,
+                        &mut op,
+                    );
+                    if sz_c || hd_c || op_c {
+                        self.dispatch(AppCommand::SetBrushOptions {
+                            size: sz_c.then_some(sz.round() as u16),
+                            hardness: hd_c.then_some(hd.round() as u8),
+                            opacity: op_c.then_some(op.round() as u8),
+                            flow: None,
+                        });
+                    }
+                }
+                ToolId::Blur => {
+                    let mut sz = state.brush_size as f32;
+                    let mut hd = state.brush_hardness as f32;
+                    let (sz_c, hd_c) =
+                        render_blur_brush_toolbar(ui, s, &mut self.blur_tool, &mut sz, &mut hd);
+                    if sz_c || hd_c {
+                        self.dispatch(AppCommand::SetBrushOptions {
+                            size: sz_c.then_some(sz.round() as u16),
+                            hardness: hd_c.then_some(hd.round() as u8),
+                            opacity: None,
+                            flow: None,
+                        });
+                    }
+                }
+                ToolId::Dodge => {
+                    let mut sz = state.brush_size as f32;
+                    let mut hd = state.brush_hardness as f32;
+                    let (sz_c, hd_c) =
+                        render_dodge_toolbar(ui, s, &mut self.dodge_tool, &mut sz, &mut hd);
+                    if sz_c || hd_c {
+                        self.dispatch(AppCommand::SetBrushOptions {
+                            size: sz_c.then_some(sz.round() as u16),
+                            hardness: hd_c.then_some(hd.round() as u8),
+                            opacity: None,
+                            flow: None,
+                        });
+                    }
+                }
+                ToolId::Text => {
+                    let has_draft = state
+                        .active_doc_id
+                        .is_some_and(|did| self.text_tool.has_draft(did));
+                    let out = render_text_toolbar(ui, s, &mut self.text_tool, has_draft);
+                    if out.commit
+                        && let Some(doc) = state.active_document()
+                    {
+                        self.text_tool
+                            .ensure_preview(ui.ctx(), state.fg_color, state.bg_color);
+                        self.commit_text_draft(doc, state, s);
+                    } else if out.cancel {
+                        if let Some(doc) = state.active_document() {
+                            self.cancel_text_draft(doc);
+                        } else {
+                            self.text_tool.clear_draft();
+                        }
+                    }
+                }
+                ToolId::SelectShape => {
+                    let active_layer = state
+                        .active_document()
+                        .and_then(|doc| doc.layers.iter().find(|l| l.id == doc.active_layer_id));
+                    let is_vector =
+                        active_layer.is_some_and(|layer| layer.kind == LayerNodeKind::Vector);
+                    if is_vector && let Some(doc) = state.active_document() {
+                        self.sync_select_shape_scope(doc);
+                    }
+                    let (items, selected_ids) = if is_vector {
+                        let layer_id = active_layer.map(|layer| layer.id).unwrap_or_default();
+                        let items = self
+                            .vector_layers
+                            .get(&layer_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        (items, self.select_shape_tool.selected_ids.clone())
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    if let Some(action) = render_select_shape_options(
+                        ui,
+                        &items,
+                        &selected_ids,
+                        state.fg_color,
+                        state.bg_color,
+                        s,
+                    ) {
+                        self.apply_select_shape_inspector_action(state, s, action);
+                    }
                 }
                 _ => {
                     // Krita + Patchy Brush Preset Picker + Eraser Mode (E) + Core Options + Tip Settings
@@ -4200,7 +7641,7 @@ impl PainterGuiApp {
                     if sharp_icon_button(
                         ui,
                         PainterIcon::Eraser,
-                        Vec2::splat(24.0),
+                        Vec2::new(24.0, 22.0),
                         state.eraser_mode || state.active_tool == ToolId::Eraser,
                         s.brush_eraser_mode_tip,
                     )
@@ -4260,7 +7701,7 @@ impl PainterGuiApp {
                     let tip_btn = sharp_icon_button(
                         ui,
                         PainterIcon::Settings,
-                        Vec2::splat(24.0),
+                        Vec2::new(24.0, 22.0),
                         false,
                         s.brush_tip_settings,
                     );
@@ -4379,72 +7820,6 @@ impl PainterGuiApp {
                                 });
                         });
                 }
-            }
-
-            toolbar_divider(ui);
-            if sharp_icon_button(ui, PainterIcon::Undo, Vec2::splat(24.0), false, s.undo).clicked()
-            {
-                self.undo_active_doc(state);
-            }
-            if sharp_icon_button(ui, PainterIcon::Redo, Vec2::splat(24.0), false, s.redo).clicked()
-            {
-                self.redo_active_doc(state);
-            }
-            toolbar_divider(ui);
-            if sharp_icon_button(
-                ui,
-                PainterIcon::Ruler,
-                Vec2::splat(24.0),
-                state.show_rulers,
-                s.show_rulers,
-            )
-            .clicked()
-            {
-                self.dispatch(AppCommand::ToggleRulers);
-            }
-            if sharp_icon_button(
-                ui,
-                PainterIcon::Grid,
-                Vec2::splat(24.0),
-                state.show_grid,
-                s.show_grid,
-            )
-            .clicked()
-            {
-                self.dispatch(AppCommand::ToggleGrid);
-            }
-            if sharp_icon_button(
-                ui,
-                PainterIcon::Guides,
-                Vec2::splat(24.0),
-                state.show_guides,
-                s.show_guides,
-            )
-            .clicked()
-            {
-                self.dispatch(AppCommand::ToggleGuides);
-            }
-            if sharp_icon_button(
-                ui,
-                PainterIcon::FitView,
-                Vec2::splat(24.0),
-                false,
-                s.fit_canvas,
-            )
-            .clicked()
-            {
-                self.fit_active_doc(&ctx, state);
-            }
-            if sharp_icon_button(
-                ui,
-                PainterIcon::ActualSize,
-                Vec2::splat(24.0),
-                false,
-                s.actual_size,
-            )
-            .clicked()
-            {
-                self.set_active_zoom_pct(&ctx, state, 100.0);
             }
         });
     }
@@ -4632,7 +8007,11 @@ impl PainterGuiApp {
             if tool != ToolId::Lasso {
                 self.polygonal_lasso_points.clear();
             }
-            self.dispatch(AppCommand::SelectTool { tool });
+            if tool == ToolId::Crop {
+                self.activate_crop_tool(state);
+            } else {
+                self.dispatch(AppCommand::SelectTool { tool });
+            }
         }
 
         if let Some(target) = open_picker_target {
@@ -5703,11 +9082,34 @@ impl PainterGuiApp {
                         1 => {
                             let p = sharp_palette(ui.ctx());
                             let toolbar_h = 30.0;
+                            let ctrl_down =
+                                ui.ctx().input(|i| i.modifiers.command || i.modifiers.ctrl);
+                            let shift_down = ui.ctx().input(|i| i.modifiers.shift);
+                            let alt_down = ui.ctx().input(|i| i.modifiers.alt);
+                            let sel_op_mod = if shift_down && alt_down {
+                                SelectionOp::Intersect
+                            } else if shift_down {
+                                SelectionOp::Add
+                            } else if alt_down {
+                                SelectionOp::Subtract
+                            } else {
+                                SelectionOp::Replace
+                            };
+                            let mut pending_load_sel: Option<(
+                                Option<usize>,
+                                Option<u64>,
+                                SelectionOp,
+                            )> = None;
+                            let mut pending_save_sel = false;
+                            let mut pending_new_alpha = false;
+                            let mut pending_new_layer = false;
+                            let mut pending_delete_saved = false;
+
                             let channels: [(&str, Color32, Option<usize>); 5] = [
-                                ("RGB", p.text_secondary, None),
-                                ("Red", Color32::from_rgb(220, 68, 68), Some(0)),
-                                ("Green", Color32::from_rgb(68, 196, 98), Some(1)),
-                                ("Blue", Color32::from_rgb(76, 136, 236), Some(2)),
+                                ("RGB  (Ctrl+2)", p.text_secondary, None),
+                                ("Red  (Ctrl+3)", Color32::from_rgb(220, 68, 68), Some(0)),
+                                ("Green  (Ctrl+4)", Color32::from_rgb(68, 196, 98), Some(1)),
+                                ("Blue  (Ctrl+5)", Color32::from_rgb(76, 136, 236), Some(2)),
                                 ("Alpha", Color32::from_gray(190), Some(3)),
                             ];
                             let list_max_h = (ui.available_height() - toolbar_h).max(36.0);
@@ -5719,9 +9121,11 @@ impl PainterGuiApp {
                                     for (row_idx, (name, tint, idx_opt)) in
                                         channels.iter().enumerate()
                                     {
-                                        let visible = match idx_opt {
-                                            Some(i) => self.channel_visible[*i],
-                                            None => {
+                                        let visible = match (self.channel_solo, idx_opt) {
+                                            (Some(solo), Some(i)) => solo == *i,
+                                            (Some(_), None) => false,
+                                            (None, Some(i)) => self.channel_visible[*i],
+                                            (None, None) => {
                                                 self.channel_visible[0]
                                                     && self.channel_visible[1]
                                                     && self.channel_visible[2]
@@ -5735,6 +9139,8 @@ impl PainterGuiApp {
                                                     && self.channel_locked[2]
                                             }
                                         };
+                                        let is_selected = self.active_saved_channel_id.is_none()
+                                            && self.active_channel_idx == row_idx;
                                         let out = layer_row_tinted(
                                             ui,
                                             "channel",
@@ -5743,12 +9149,28 @@ impl PainterGuiApp {
                                             Some(*tint),
                                             visible,
                                             locked,
-                                            self.active_channel_idx == row_idx,
+                                            is_selected,
                                         );
                                         if out.selected {
-                                            self.active_channel_idx = row_idx;
+                                            if ctrl_down {
+                                                pending_load_sel =
+                                                    Some((*idx_opt, None, sel_op_mod));
+                                            } else {
+                                                self.active_saved_channel_id = None;
+                                                self.active_channel_idx = row_idx;
+                                                match idx_opt {
+                                                    None => {
+                                                        self.channel_solo = None;
+                                                        self.channel_visible = [true; 4];
+                                                    }
+                                                    Some(i) => {
+                                                        self.channel_solo = Some(*i);
+                                                    }
+                                                }
+                                            }
                                         }
                                         if out.toggle_visible {
+                                            self.channel_solo = None;
                                             match idx_opt {
                                                 Some(i) => {
                                                     self.channel_visible[*i] =
@@ -5777,6 +9199,44 @@ impl PainterGuiApp {
                                             }
                                         }
                                     }
+
+                                    // Saved Alpha Channels for active document
+                                    if let Some(doc_id) = state.active_doc_id
+                                        && let Some(saved_list) =
+                                            self.saved_channels_by_doc.get_mut(&doc_id)
+                                        && !saved_list.is_empty()
+                                    {
+                                        ui.add_space(4.0);
+                                        for ch in saved_list.iter_mut() {
+                                            let is_sel =
+                                                self.active_saved_channel_id == Some(ch.id);
+                                            let out = layer_row_tinted(
+                                                ui,
+                                                "saved_channel",
+                                                ch.id,
+                                                &ch.name,
+                                                Some(Color32::from_rgb(
+                                                    ch.overlay_color[0],
+                                                    ch.overlay_color[1],
+                                                    ch.overlay_color[2],
+                                                )),
+                                                ch.visible,
+                                                false,
+                                                is_sel,
+                                            );
+                                            if out.selected {
+                                                if ctrl_down {
+                                                    pending_load_sel =
+                                                        Some((None, Some(ch.id), sel_op_mod));
+                                                } else {
+                                                    self.active_saved_channel_id = Some(ch.id);
+                                                }
+                                            }
+                                            if out.toggle_visible {
+                                                ch.visible = !ch.visible;
+                                            }
+                                        }
+                                    }
                                 });
 
                             vertical_spring_reserved(ui, toolbar_h, 0.0);
@@ -5790,39 +9250,91 @@ impl PainterGuiApp {
                             );
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                let all_vis = self.channel_visible.iter().all(|&v| v);
                                 if sharp_icon_button(
                                     ui,
-                                    if all_vis {
-                                        PainterIcon::Eye
-                                    } else {
-                                        PainterIcon::EyeOff
-                                    },
+                                    PainterIcon::MarqueeRect,
                                     Vec2::splat(24.0),
                                     false,
-                                    s.panel_channels,
+                                    s.chan_load_selection,
                                 )
                                 .clicked()
                                 {
-                                    self.channel_visible = [!all_vis; 4];
+                                    let ch_opt = match self.active_channel_idx {
+                                        1 => Some(0),
+                                        2 => Some(1),
+                                        3 => Some(2),
+                                        4 => Some(3),
+                                        _ => None,
+                                    };
+                                    pending_load_sel = Some((
+                                        ch_opt,
+                                        self.active_saved_channel_id,
+                                        SelectionOp::Replace,
+                                    ));
                                 }
-                                let any_locked = self.channel_locked.iter().any(|&l| l);
                                 if sharp_icon_button(
                                     ui,
-                                    if any_locked {
-                                        PainterIcon::Unlock
-                                    } else {
-                                        PainterIcon::Lock
-                                    },
+                                    PainterIcon::Mask,
                                     Vec2::splat(24.0),
                                     false,
-                                    s.panel_channels,
+                                    s.chan_save_selection,
                                 )
                                 .clicked()
                                 {
-                                    self.channel_locked = [!any_locked; 4];
+                                    pending_save_sel = true;
                                 }
+                                if sharp_icon_button(
+                                    ui,
+                                    PainterIcon::Plus,
+                                    Vec2::splat(24.0),
+                                    false,
+                                    s.chan_new_alpha,
+                                )
+                                .clicked()
+                                {
+                                    pending_new_alpha = true;
+                                }
+                                if sharp_icon_button(
+                                    ui,
+                                    PainterIcon::Layers,
+                                    Vec2::splat(24.0),
+                                    false,
+                                    s.chan_new_layer,
+                                )
+                                .clicked()
+                                {
+                                    pending_new_layer = true;
+                                }
+                                ui.add_enabled_ui(self.active_saved_channel_id.is_some(), |ui| {
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::Trash,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.chan_delete,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_delete_saved = true;
+                                    }
+                                });
                             });
+
+                            if let Some((ch_opt, sid, op)) = pending_load_sel {
+                                self.load_channel_as_selection(state, ch_opt, sid, op);
+                            }
+                            if pending_save_sel {
+                                self.save_selection_as_channel(state);
+                            }
+                            if pending_new_alpha {
+                                self.new_empty_alpha_channel(state);
+                            }
+                            if pending_new_layer {
+                                self.new_layer_from_active_channel(state);
+                            }
+                            if pending_delete_saved {
+                                self.delete_active_saved_channel(state);
+                            }
                         }
                         _ => {
                             let p = sharp_palette(ui.ctx());
@@ -6073,6 +9585,21 @@ impl PainterGuiApp {
                 if zout.fit_screen {
                     self.fit_active_doc(&ctx, state);
                 }
+                if self.is_channel_view_filtered() {
+                    toolbar_divider(ui);
+                    let chip = format!("{}: {}", s.chan_viewing, self.channel_view_summary());
+                    if sharp_button(
+                        ui,
+                        &chip,
+                        None,
+                        ButtonVariant::Primary,
+                        Vec2::new(112.0, 18.0),
+                    )
+                    .clicked()
+                    {
+                        self.reset_channel_view();
+                    }
+                }
                 if view_angle.abs() > 0.05 {
                     toolbar_divider(ui);
                     ui.label(
@@ -6160,13 +9687,20 @@ impl PainterGuiApp {
                     s.new_document,
                     s.close_tab,
                 );
+                if let Some((id, pos)) = tab_out.context_menu_doc {
+                    self.tab_context_menu = Some((id, pos));
+                }
                 if tab_out.select_home {
+                    self.tab_context_menu = None;
                     self.dispatch(AppCommand::SelectDocument { id: None });
                 } else if let Some(id) = tab_out.close_doc {
-                    self.dispatch(AppCommand::CloseDocument { id });
+                    self.tab_context_menu = None;
+                    self.request_close_documents(ui.ctx(), state, vec![id], false);
                 } else if let Some(id) = tab_out.select_doc {
+                    self.tab_context_menu = None;
                     self.dispatch(AppCommand::SelectDocument { id: Some(id) });
                 } else if tab_out.new_doc {
+                    self.tab_context_menu = None;
                     self.open_new_document(state);
                 }
 
@@ -6231,13 +9765,17 @@ impl PainterGuiApp {
                         self.open_new_document(state);
                     }
                     ui.add_space(8.0);
-                    let _ = sharp_button(
+                    if sharp_button(
                         ui,
                         s.home_from_clipboard,
                         Some(PainterIcon::Layers),
                         ButtonVariant::Secondary,
                         Vec2::new(132.0, 32.0),
-                    );
+                    )
+                    .clicked()
+                    {
+                        self.new_document_from_clipboard(ui.ctx(), s);
+                    }
                     ui.add_space(8.0);
                     if sharp_button(
                         ui,
@@ -6255,29 +9793,72 @@ impl PainterGuiApp {
                 ui.add_space(20.0);
                 ui.label(egui::RichText::new(s.home_recent).color(p.text_primary));
                 ui.add_space(6.0);
-                let (box_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(block_w, 120.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(box_rect, CornerRadius::ZERO, p.bg_surface);
-                ui.painter().rect_stroke(
-                    box_rect,
-                    CornerRadius::ZERO,
-                    Stroke::new(1.0, p.border),
-                    StrokeKind::Inside,
-                );
-                let galley = ui.painter().layout_no_wrap(
-                    s.home_no_recent.to_owned(),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    p.text_muted,
-                );
-                ui.painter().galley(
-                    Pos2::new(
-                        box_rect.center().x - galley.size().x * 0.5,
-                        box_rect.center().y - galley.size().y * 0.5,
-                    ),
-                    galley,
-                    p.text_muted,
-                );
+                if self.recent_files.is_empty() {
+                    let (box_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(block_w, 120.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(box_rect, CornerRadius::ZERO, p.bg_surface);
+                    ui.painter().rect_stroke(
+                        box_rect,
+                        CornerRadius::ZERO,
+                        Stroke::new(1.0, p.border),
+                        StrokeKind::Inside,
+                    );
+                    let galley = ui.painter().layout_no_wrap(
+                        s.home_no_recent.to_owned(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        p.text_muted,
+                    );
+                    ui.painter().galley(
+                        Pos2::new(
+                            box_rect.center().x - galley.size().x * 0.5,
+                            box_rect.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        p.text_muted,
+                    );
+                } else {
+                    let recents = self.recent_files.clone();
+                    Frame::NONE
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .inner_margin(Margin::same(4))
+                        .show(ui, |ui| {
+                            ui.set_width(block_w - 8.0);
+                            for path in recents.iter().take(6) {
+                                let name =
+                                    path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                                let full = path.to_string_lossy();
+                                let (r_rect, r_resp) = ui.allocate_exact_size(
+                                    Vec2::new(block_w - 16.0, 26.0),
+                                    Sense::click(),
+                                );
+                                if r_resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        r_rect,
+                                        CornerRadius::ZERO,
+                                        p.bg_hover,
+                                    );
+                                }
+                                let g1 = ui.painter().layout_no_wrap(
+                                    name.to_owned(),
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    p.text_primary,
+                                );
+                                ui.painter().galley(
+                                    Pos2::new(
+                                        r_rect.left() + 8.0,
+                                        r_rect.center().y - g1.size().y * 0.5,
+                                    ),
+                                    g1,
+                                    p.text_primary,
+                                );
+                                if r_resp.on_hover_text(full.as_ref()).clicked() {
+                                    self.open_path_into_workspace(path);
+                                }
+                            }
+                        });
+                }
             });
         });
     }
@@ -6312,6 +9893,15 @@ impl PainterGuiApp {
 
         let resp = ui.allocate_rect(viewport_rect, Sense::click_and_drag());
 
+        // Prevent Spacebar panning from activating any previously focused toolbar/rail/tab button
+        let wants_kb = ctx.egui_wants_keyboard_input();
+        if !wants_kb
+            && (resp.clicked() || resp.drag_started() || ctx.input(|i| i.key_down(Key::Space)))
+            && let Some(fid) = ctx.memory(|m| m.focused())
+        {
+            ctx.memory_mut(|m| m.surrender_focus(fid));
+        }
+
         // Read modifiers, pinch-to-zoom, and raw wheel events (separating Line vs Point units)
         let (
             space_down,
@@ -6322,7 +9912,7 @@ impl PainterGuiApp {
             pinch_zoom,
             wheel_line_delta,
             wheel_point_delta,
-        ) = ctx.input(|i| {
+        ) = ctx.input_mut(|i| {
             let mut line_d = Vec2::ZERO;
             let mut point_d = Vec2::ZERO;
             for ev in &i.events {
@@ -6334,8 +9924,12 @@ impl PainterGuiApp {
                     }
                 }
             }
+            let space_active = i.key_down(Key::Space) && !wants_kb;
+            if space_active {
+                let _ = i.consume_key(egui::Modifiers::NONE, Key::Space);
+            }
             (
-                i.key_down(Key::Space) && !ctx.egui_wants_keyboard_input(),
+                space_active,
                 i.pointer.middle_down(),
                 i.modifiers.ctrl || i.modifiers.command,
                 i.modifiers.alt,
@@ -6465,7 +10059,14 @@ impl PainterGuiApp {
         }
 
         // 3b. Hand tool / Spacebar / Middle-mouse Pan
-        if hand_mode && resp.dragged() {
+        if nav_chord && resp.drag_started() {
+            self.nav_drag_active = true;
+        }
+        if (hand_mode || self.nav_drag_active)
+            && resp.dragged()
+            && !krita_chord_zoom
+            && !krita_chord_rotate
+        {
             let view = self.views_by_doc.entry(doc.id).or_default();
             view.pan += resp.drag_delta();
             view.constrain_pan(viewport_rect, doc_size);
@@ -6590,9 +10191,14 @@ impl PainterGuiApp {
 
         // 6. Track cursor + Selection Tools + Live BrushStrokeSession (Tier 1 Engine)
         let mut brush_resize_preview: Option<(Pos2, f32, f32)> = None;
-        let is_paint_tool = matches!(state.active_tool, ToolId::Brush | ToolId::Eraser);
+        let is_paint_tool = matches!(
+            state.active_tool,
+            ToolId::Brush | ToolId::Eraser | ToolId::Clone | ToolId::Blur | ToolId::Dodge
+        );
         let is_eraser_active = state.eraser_mode || state.active_tool == ToolId::Eraser;
         let active_layer_opt = doc.layers.iter().find(|l| l.id == doc.active_layer_id);
+        // Keep object-level vector selection scoped to the active document/layer.
+        self.sync_select_shape_scope(doc);
         let has_sel_for_paint = self.has_active_selection(doc.id);
         let paint_resolution = resolve_apply_targets(
             doc,
@@ -6621,49 +10227,111 @@ impl PainterGuiApp {
                 state.selection_op
             };
 
-            if !nav_chord {
+            if !nav_chord && !self.nav_drag_active {
                 if self
                     .free_transform
                     .as_ref()
                     .is_some_and(|ft| ft.session.doc_id() == doc.id)
                 {
                     let mut preview_dirty = false;
+                    let mut do_commit_ft = false;
                     if let Some(ft) = self.free_transform.as_mut() {
                         let base = ft.session.base_rect();
-                        let doc_corners = ft
-                            .session
-                            .transform
-                            .corners(base.width() as f32, base.height() as f32);
-                        let screen_corners =
-                            doc_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
-                        let hover_mode = if ft.drag_mode != TransformDragMode::None {
-                            ft.drag_mode
+                        if ft.mode == TransformMode::Warp
+                            && let Some(grid) = ft.session.warp_grid
+                        {
+                            let hover_pt = hit_test_warp_control_point(pointer, &grid, &tf);
+                            if resp.hovered() || resp.dragged() {
+                                ctx.set_cursor_icon(if ft.drag_warp_point.is_some() {
+                                    egui::CursorIcon::Grabbing
+                                } else if hover_pt.is_some() {
+                                    egui::CursorIcon::Grab
+                                } else {
+                                    egui::CursorIcon::Move
+                                });
+                            }
+                            if resp.drag_started() {
+                                ft.drag_start_doc = doc_pt;
+                                ft.drag_start_warp = Some(grid);
+                                ft.drag_warp_point = hover_pt;
+                            } else if resp.dragged()
+                                && let Some(start_grid) = ft.drag_start_warp
+                            {
+                                let dx = doc_pt.x - ft.drag_start_doc.x;
+                                let dy = doc_pt.y - ft.drag_start_doc.y;
+                                let mut next_grid = start_grid;
+                                if let Some(pt_idx) = ft.drag_warp_point {
+                                    next_grid[pt_idx][0] += dx;
+                                    next_grid[pt_idx][1] += dy;
+                                    ft.warp_preset = WarpPreset::Custom;
+                                } else {
+                                    for p in &mut next_grid {
+                                        p[0] += dx;
+                                        p[1] += dy;
+                                    }
+                                }
+                                ft.session.warp_grid = Some(next_grid);
+                                preview_dirty = true;
+                            }
                         } else {
-                            hit_test_transform_handle(pointer, screen_corners)
-                        };
-                        if resp.hovered() || resp.dragged() {
-                            ctx.set_cursor_icon(cursor_for_transform_mode(hover_mode));
-                        }
-                        if resp.drag_started() {
-                            ft.drag_mode = hit_test_transform_handle(pointer, screen_corners);
-                            ft.drag_start_doc = doc_pt;
-                            ft.drag_start_transform = ft.session.transform;
-                            ft.drag_start_angle = (doc_pt.y - ft.session.transform.center_y)
-                                .atan2(doc_pt.x - ft.session.transform.center_x);
-                        } else if resp.dragged() && ft.drag_mode != TransformDragMode::None {
-                            ft.session.transform = apply_transform_drag(
-                                base,
-                                ft.drag_start_transform,
-                                ft.drag_mode,
-                                ft.drag_start_doc,
-                                doc_pt,
-                                ft.drag_start_angle,
-                                shift_down,
-                            );
-                            preview_dirty = true;
+                            let doc_corners = ft.session.current_corners();
+                            let screen_corners =
+                                doc_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
+                            let hover_mode = if ft.drag_mode != TransformDragMode::None {
+                                ft.drag_mode
+                            } else {
+                                hit_test_transform_handle(pointer, screen_corners)
+                            };
+                            if resp.hovered() || resp.dragged() {
+                                ctx.set_cursor_icon(cursor_for_transform_mode(hover_mode));
+                            }
+                            if resp.double_clicked()
+                                && hit_test_transform_handle(pointer, screen_corners)
+                                    == TransformDragMode::Translate
+                            {
+                                do_commit_ft = true;
+                            } else if resp.drag_started() {
+                                ft.drag_mode = hit_test_transform_handle(pointer, screen_corners);
+                                ft.drag_start_doc = doc_pt;
+                                ft.drag_start_transform = ft.session.transform;
+                                ft.drag_start_quad = doc_corners;
+                                ft.drag_start_angle = (doc_pt.y - ft.session.transform.center_y)
+                                    .atan2(doc_pt.x - ft.session.transform.center_x);
+                            } else if resp.dragged() && ft.drag_mode != TransformDragMode::None {
+                                if matches!(
+                                    ft.mode,
+                                    TransformMode::Skew
+                                        | TransformMode::Distort
+                                        | TransformMode::Perspective
+                                ) {
+                                    let next_quad = apply_quad_transform_drag(
+                                        ft.drag_start_quad,
+                                        ft.mode,
+                                        ft.drag_mode,
+                                        ft.drag_start_doc,
+                                        doc_pt,
+                                    );
+                                    ft.session.custom_quad = Some(next_quad);
+                                } else {
+                                    ft.session.transform = apply_transform_drag(
+                                        base,
+                                        ft.drag_start_transform,
+                                        ft.drag_mode,
+                                        ft.drag_start_doc,
+                                        doc_pt,
+                                        ft.drag_start_angle,
+                                        shift_down,
+                                        alt_down,
+                                        ft.aspect_lock,
+                                    );
+                                }
+                                preview_dirty = true;
+                            }
                         }
                     }
-                    if preview_dirty {
+                    if do_commit_ft {
+                        self.commit_free_transform();
+                    } else if preview_dirty {
                         self.update_free_transform_preview();
                     }
                 } else if is_brush_resize_tool(state.active_tool)
@@ -6723,7 +10391,14 @@ impl PainterGuiApp {
                             if resp.hovered() || resp.dragged() {
                                 ctx.set_cursor_icon(cursor_for_crop_handle(hover_handle));
                             }
-                            if resp.drag_started() {
+                            if resp.clicked() && !resp.dragged() && self.crop_tool.rect.is_none() {
+                                self.crop_tool.rect = Some(PixelRect {
+                                    x0: 0,
+                                    y0: 0,
+                                    x1: doc.width,
+                                    y1: doc.height,
+                                });
+                            } else if resp.drag_started() {
                                 self.crop_tool.drag_handle = hover_handle;
                                 self.crop_tool.drag_start_doc = doc_pt;
                                 self.crop_tool.drag_start_rect = self.crop_tool.rect;
@@ -6757,101 +10432,346 @@ impl PainterGuiApp {
                             }
                         }
                         ToolId::Move => {
-                            let move_res = resolve_apply_targets(
-                                doc,
-                                ApplyOptions {
-                                    target: ApplyTarget::ActiveLayer,
-                                    clip_to_selection: has_sel_for_paint,
-                                },
-                                OperationKind::PixelPaint,
-                                has_sel_for_paint,
-                                false,
+                            self.sync_move_tool_scope(doc);
+
+                            // Right-click: open layers-under-pointer selection menu (Patchy/Photoshop)
+                            if resp.secondary_clicked() {
+                                let hits = self.hit_test_layers_at(doc, doc_pt);
+                                if !hits.is_empty() {
+                                    self.move_tool.context_menu = Some((pointer, hits));
+                                } else {
+                                    self.move_tool.context_menu = None;
+                                }
+                            }
+
+                            // Compute passive Transform Controls bounds & handle under cursor
+                            let passive_bounds = if self.move_tool.show_transform_controls
+                                && self.free_transform.is_none()
+                            {
+                                self.move_passive_transform_bounds(doc)
+                            } else {
+                                None
+                            };
+                            let passive_handle = passive_bounds
+                                .map(|b| {
+                                    let corners = passive_transform_screen_corners(&tf, b);
+                                    hit_test_passive_transform_handle(pointer, corners)
+                                })
+                                .unwrap_or(TransformDragMode::None);
+                            let passive_is_resize_or_rot = !matches!(
+                                passive_handle,
+                                TransformDragMode::None | TransformDragMode::Translate
                             );
+
+                            // Update hover outline (hidden while dragging or over active transform box)
+                            if resp.hovered()
+                                && self.move_tool.multi_drag.is_none()
+                                && self.move_tool.marquee_drag.is_none()
+                                && self.select_shape_drag.is_none()
+                                && !passive_is_resize_or_rot
+                            {
+                                let click_selects = self.move_tool.auto_select || ctrl_down;
+                                let next_hover = if click_selects {
+                                    self.topmost_move_layer_at(doc, doc_pt).and_then(|leaf_id| {
+                                        let target_id = self
+                                            .resolve_auto_select_target(doc, leaf_id, !ctrl_down);
+                                        let already_boxed = self.move_tool.show_transform_controls
+                                            && self.move_tool.selected_layer_ids.len() == 1
+                                            && self.move_tool.selected_layer_ids[0] == target_id;
+                                        if already_boxed {
+                                            None
+                                        } else {
+                                            self.layer_content_bounds(doc, target_id)
+                                                .map(|b| (target_id, b))
+                                        }
+                                    })
+                                } else {
+                                    None
+                                };
+                                self.move_tool.hover_outline = next_hover;
+                            } else if !resp.hovered() {
+                                self.move_tool.hover_outline = None;
+                            }
+
+                            // Smart cursor
                             if resp.hovered() || resp.dragged() {
-                                if move_res.is_err() {
-                                    ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+                                if self.move_tool.marquee_drag.is_some() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                                } else if passive_is_resize_or_rot {
+                                    ctx.set_cursor_icon(cursor_for_transform_mode(passive_handle));
                                 } else if resp.dragged() {
                                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                                 } else {
                                     ctx.set_cursor_icon(egui::CursorIcon::Grab);
                                 }
                             }
-                            if resp.drag_started() {
-                                match move_res {
-                                    Err(reason) => {
-                                        self.status_notice =
-                                            Some(block_reason_message(s, reason).to_owned());
-                                    }
-                                    Ok(_) => {
+
+                            // Double-click a Text Object on a Vector Layer -> open live Text Editor!
+                            if resp.double_clicked()
+                                && let Ok(lid) = self.check_vector_edit_target(doc)
+                                && let Some(items) = self.vector_layers.get(&lid)
+                                && let Some(idx) = hit_test_vector_item(&tf, items, pointer, 9.0)
+                                && items[idx].is_text()
+                            {
+                                let item_clone = items[idx].clone();
+                                self.move_tool.clear_transient();
+                                self.text_tool.begin_edit_item(doc.id, lid, &item_clone);
+                                self.rerender_vector_layer(doc, lid, None, None);
+                                self.dispatch(AppCommand::SelectTool { tool: ToolId::Text });
+                            } else if resp.drag_started() {
+                                self.move_tool.context_menu = None;
+                                self.move_tool.hover_outline = None;
+
+                                // Priority 1: Passive Transform Controls corner/edge/rotate handle
+                                if passive_is_resize_or_rot {
+                                    let single_vector = self.move_tool.selected_layer_ids.len()
+                                        <= 1
+                                        && active_layer_opt
+                                            .is_some_and(|l| l.kind == LayerNodeKind::Vector);
+                                    if single_vector {
                                         let lid = doc.active_layer_id;
-                                        let byte_len =
-                                            (doc.width as usize) * (doc.height as usize) * 4;
-                                        let buf = &mut self
-                                            .layer_pixels
-                                            .entry(lid)
-                                            .or_insert_with(|| {
-                                                (doc.width, doc.height, vec![0u8; byte_len])
+                                        if self.select_shape_tool.selected_ids.is_empty() {
+                                            self.select_shape_tool.selected_ids = self
+                                                .snapshot_vector_items(lid)
+                                                .iter()
+                                                .map(|it| it.id)
+                                                .collect();
+                                        }
+                                        self.begin_select_shape_drag(
+                                            doc,
+                                            &tf,
+                                            pointer,
+                                            [doc_pt.x, doc_pt.y],
+                                            shift_down,
+                                            alt_down,
+                                            s,
+                                        );
+                                    } else {
+                                        self.begin_free_transform(state, s);
+                                        if let Some(ft) = self.free_transform.as_mut() {
+                                            ft.drag_mode = passive_handle;
+                                            ft.drag_start_doc = doc_pt;
+                                            ft.drag_start_transform = ft.session.transform;
+                                            ft.drag_start_angle = (doc_pt.y
+                                                - ft.session.transform.center_y)
+                                                .atan2(doc_pt.x - ft.session.transform.center_x);
+                                        }
+                                    }
+                                } else {
+                                    // Priority 2: Click inside an active pixel selection (Floating Selection drag)
+                                    let inside_pixel_sel = !alt_down
+                                        && doc_pt.x >= 0.0
+                                        && doc_pt.y >= 0.0
+                                        && self.selections_by_doc.get(&doc.id).is_some_and(|m| {
+                                            !m.is_empty()
+                                                && m.alpha_at(
+                                                    doc_pt.x.floor() as u32,
+                                                    doc_pt.y.floor() as u32,
+                                                ) > 0.0
+                                        })
+                                        && active_layer_opt
+                                            .is_some_and(|l| l.kind == LayerNodeKind::Paint);
+
+                                    if inside_pixel_sel {
+                                        let lid = doc.active_layer_id;
+                                        self.begin_multi_layer_move_drag(doc, &[lid], doc_pt, true);
+                                    } else {
+                                        // Priority 3: Auto-Select / Ctrl-Select / Marquee Select
+                                        let click_selects = self.move_tool.auto_select || ctrl_down;
+                                        let hit_target = if click_selects {
+                                            self.topmost_move_layer_at(doc, doc_pt).map(|leaf_id| {
+                                                self.resolve_auto_select_target(
+                                                    doc,
+                                                    leaf_id,
+                                                    !ctrl_down && !shift_down,
+                                                )
                                             })
-                                            .2;
-                                        let sel_ref = self.selections_by_doc.get(&doc.id);
-                                        if let Some(sess) = FloatingTransformSession::begin(
-                                            doc.id, lid, doc.width, doc.height, buf, sel_ref,
-                                        ) {
-                                            let start_center =
-                                                (sess.transform.center_x, sess.transform.center_y);
-                                            self.move_drag = Some(MoveToolDragState {
-                                                session: sess,
-                                                start_doc: doc_pt,
-                                                start_center,
-                                            });
+                                        } else {
+                                            None
+                                        };
+
+                                        if click_selects && hit_target.is_none() {
+                                            // Drag on empty space -> Rubber-band Marquee layer selection!
+                                            self.move_tool.marquee_drag =
+                                                Some((doc.id, doc_pt, doc_pt, shift_down));
+                                        } else {
+                                            // Determine which root layer(s) will move
+                                            let mut drag_roots =
+                                                self.move_tool.selected_layer_ids.clone();
+                                            if let Some(tid) = hit_target {
+                                                if shift_down {
+                                                    if !drag_roots.contains(&tid) {
+                                                        drag_roots.push(tid);
+                                                        self.move_tool.selected_layer_ids =
+                                                            drag_roots.clone();
+                                                        self.dispatch(AppCommand::SelectLayer {
+                                                            id: tid,
+                                                        });
+                                                    }
+                                                } else if drag_roots.contains(&tid) {
+                                                    if drag_roots.len() > 1 {
+                                                        self.move_tool.pending_collapse_layer =
+                                                            Some(tid);
+                                                    }
+                                                } else {
+                                                    drag_roots = vec![tid];
+                                                    self.move_tool.selected_layer_ids =
+                                                        drag_roots.clone();
+                                                    self.dispatch(AppCommand::SelectLayer {
+                                                        id: tid,
+                                                    });
+                                                }
+                                            } else if drag_roots.is_empty() {
+                                                drag_roots.push(doc.active_layer_id);
+                                                self.move_tool.selected_layer_ids =
+                                                    drag_roots.clone();
+                                            }
+
+                                            // Priority 4: Alt + Drag duplicates target layer(s) first!
+                                            let (work_doc, effective_roots) = if alt_down {
+                                                self.duplicate_layers_for_alt_drag(doc, &drag_roots)
+                                            } else {
+                                                (doc.clone(), drag_roots)
+                                            };
+
+                                            let leaves = self
+                                                .move_target_leaf_ids(&work_doc, &effective_roots);
+                                            if leaves.is_empty() {
+                                                self.status_notice =
+                                                    Some("Layer position is locked.".to_owned());
+                                            } else {
+                                                self.begin_multi_layer_move_drag(
+                                                    &work_doc, &leaves, doc_pt, false,
+                                                );
+                                            }
                                         }
                                     }
                                 }
-                            } else if resp.dragged()
-                                && let Some(md) = self.move_drag.as_mut()
-                                && md.session.doc_id() == doc.id
-                            {
-                                let mut dx = doc_pt.x - md.start_doc.x;
-                                let mut dy = doc_pt.y - md.start_doc.y;
-                                if shift_down {
-                                    if dx.abs() >= dy.abs() {
-                                        dy = 0.0;
-                                    } else {
-                                        dx = 0.0;
+                            } else if resp.dragged() {
+                                if let Some((_, _, cur, _)) = self.move_tool.marquee_drag.as_mut() {
+                                    *cur = doc_pt;
+                                } else if self.select_shape_drag.is_some() {
+                                    self.update_select_shape_drag(
+                                        doc,
+                                        [doc_pt.x, doc_pt.y],
+                                        shift_down,
+                                    );
+                                } else if self.move_tool.multi_drag.is_some() {
+                                    self.update_multi_layer_move_drag(doc, doc_pt, shift_down);
+                                }
+                            } else if resp.clicked() {
+                                self.move_tool.context_menu = None;
+                                let click_selects = self.move_tool.auto_select || ctrl_down;
+                                if click_selects {
+                                    let hit_target =
+                                        self.topmost_move_layer_at(doc, doc_pt).map(|leaf_id| {
+                                            self.resolve_auto_select_target(
+                                                doc,
+                                                leaf_id,
+                                                !ctrl_down && !shift_down,
+                                            )
+                                        });
+                                    if let Some(tid) = hit_target {
+                                        if shift_down {
+                                            if let Some(pos) = self
+                                                .move_tool
+                                                .selected_layer_ids
+                                                .iter()
+                                                .position(|&id| id == tid)
+                                            {
+                                                if self.move_tool.selected_layer_ids.len() > 1 {
+                                                    self.move_tool.selected_layer_ids.remove(pos);
+                                                }
+                                            } else {
+                                                self.move_tool.selected_layer_ids.push(tid);
+                                                self.dispatch(AppCommand::SelectLayer { id: tid });
+                                            }
+                                        } else {
+                                            self.move_tool.selected_layer_ids = vec![tid];
+                                            self.dispatch(AppCommand::SelectLayer { id: tid });
+                                        }
+                                    } else if !shift_down {
+                                        // Empty click: collapse multi-layer selection back to active layer
+                                        self.move_tool.selected_layer_ids =
+                                            vec![doc.active_layer_id];
                                     }
-                                }
-                                md.session.transform.center_x = md.start_center.0 + dx;
-                                md.session.transform.center_y = md.start_center.1 + dy;
-                                let lid = md.session.layer_id();
-                                let has_sel = md.session.has_selection();
-                                if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid) {
-                                    let sel = self.selections_by_doc.get_mut(&doc.id);
-                                    let _ = md.session.render_preview(buf, sel);
-                                }
-                                self.reupload_layer_texture_full(lid);
-                                if has_sel {
-                                    self.invalidate_quick_mask_texture(doc.id);
                                 }
                             }
                         }
                         ToolId::MarqueeRect => {
-                            if resp.hovered() {
-                                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                            let inside_sel = eff_sel_op == SelectionOp::Replace
+                                && self.selections_by_doc.get(&doc.id).is_some_and(|m| {
+                                    !m.is_empty()
+                                        && doc_pt.x >= 0.0
+                                        && doc_pt.y >= 0.0
+                                        && (doc_pt.x as u32) < doc.width
+                                        && (doc_pt.y as u32) < doc.height
+                                        && m.alpha_at(doc_pt.x as u32, doc_pt.y as u32) > 0.0
+                                });
+                            if resp.hovered() || resp.dragged() {
+                                ctx.set_cursor_icon(
+                                    if self.selection_move_drag.is_some() || inside_sel {
+                                        egui::CursorIcon::Move
+                                    } else {
+                                        egui::CursorIcon::Crosshair
+                                    },
+                                );
                             }
                             if resp.drag_started() {
-                                self.marquee_drag_op = eff_sel_op;
-                                self.marquee_drag = Some((doc_pt, doc_pt, doc_pt));
-                            } else if resp.dragged()
-                                && let Some((start, _, _)) = self.marquee_drag
-                            {
-                                let (a, b) =
-                                    compute_marquee_rect(start, doc_pt, shift_down, alt_down);
-                                self.marquee_drag = Some((start, a, b));
+                                if inside_sel && let Some(sel) = self.selections_by_doc.get(&doc.id)
+                                {
+                                    self.selection_move_drag =
+                                        Some((doc.id, doc_pt, sel.raw_mask().to_vec()));
+                                } else {
+                                    self.marquee_drag_op = eff_sel_op;
+                                    self.marquee_drag = Some((doc_pt, doc_pt, doc_pt));
+                                }
+                            } else if resp.dragged() {
+                                if let Some((did, start, before_mask)) =
+                                    self.selection_move_drag.as_ref()
+                                    && *did == doc.id
+                                {
+                                    let mut dx = (doc_pt.x - start.x).round() as i32;
+                                    let mut dy = (doc_pt.y - start.y).round() as i32;
+                                    if shift_down {
+                                        if dx.abs() >= dy.abs() {
+                                            dy = 0;
+                                        } else {
+                                            dx = 0;
+                                        }
+                                    }
+                                    if let Some(sel) = self.selections_by_doc.get_mut(&doc.id) {
+                                        sel.raw_mask_mut().copy_from_slice(before_mask);
+                                        sel.rebuild_cache();
+                                        sel.translate(dx, dy);
+                                        self.invalidate_quick_mask_texture(doc.id);
+                                    }
+                                } else if let Some((start, _, _)) = self.marquee_drag {
+                                    let (a, b) =
+                                        compute_marquee_rect(start, doc_pt, shift_down, alt_down);
+                                    self.marquee_drag = Some((start, a, b));
+                                }
                             }
                         }
                         ToolId::Lasso => {
-                            if resp.hovered() {
-                                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                            let inside_sel = !self.lasso_polygonal_mode
+                                && eff_sel_op == SelectionOp::Replace
+                                && self.selections_by_doc.get(&doc.id).is_some_and(|m| {
+                                    !m.is_empty()
+                                        && doc_pt.x >= 0.0
+                                        && doc_pt.y >= 0.0
+                                        && (doc_pt.x as u32) < doc.width
+                                        && (doc_pt.y as u32) < doc.height
+                                        && m.alpha_at(doc_pt.x as u32, doc_pt.y as u32) > 0.0
+                                });
+                            if resp.hovered() || resp.dragged() {
+                                ctx.set_cursor_icon(
+                                    if self.selection_move_drag.is_some() || inside_sel {
+                                        egui::CursorIcon::Move
+                                    } else {
+                                        egui::CursorIcon::Crosshair
+                                    },
+                                );
                             }
                             if self.lasso_polygonal_mode {
                                 if resp.double_clicked() {
@@ -6876,23 +10796,90 @@ impl PainterGuiApp {
                                     }
                                 }
                             } else if resp.drag_started() {
-                                self.lasso_drag_op = eff_sel_op;
-                                self.lasso_points.clear();
-                                self.lasso_points.push(doc_pt);
-                            } else if resp.dragged()
-                                && self
+                                if inside_sel && let Some(sel) = self.selections_by_doc.get(&doc.id)
+                                {
+                                    self.selection_move_drag =
+                                        Some((doc.id, doc_pt, sel.raw_mask().to_vec()));
+                                } else {
+                                    self.lasso_drag_op = eff_sel_op;
+                                    self.lasso_points.clear();
+                                    self.lasso_points.push(doc_pt);
+                                }
+                            } else if resp.dragged() {
+                                if let Some((did, start, before_mask)) =
+                                    self.selection_move_drag.as_ref()
+                                    && *did == doc.id
+                                {
+                                    let mut dx = (doc_pt.x - start.x).round() as i32;
+                                    let mut dy = (doc_pt.y - start.y).round() as i32;
+                                    if shift_down {
+                                        if dx.abs() >= dy.abs() {
+                                            dy = 0;
+                                        } else {
+                                            dx = 0;
+                                        }
+                                    }
+                                    if let Some(sel) = self.selections_by_doc.get_mut(&doc.id) {
+                                        sel.raw_mask_mut().copy_from_slice(before_mask);
+                                        sel.rebuild_cache();
+                                        sel.translate(dx, dy);
+                                        self.invalidate_quick_mask_texture(doc.id);
+                                    }
+                                } else if self
                                     .lasso_points
                                     .last()
                                     .is_none_or(|p| p.distance(doc_pt) >= 2.0)
-                            {
-                                self.lasso_points.push(doc_pt);
+                                {
+                                    self.lasso_points.push(doc_pt);
+                                }
                             }
                         }
                         ToolId::MagicWand => {
-                            if resp.hovered() {
-                                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                            let inside_sel = eff_sel_op == SelectionOp::Replace
+                                && self.selections_by_doc.get(&doc.id).is_some_and(|m| {
+                                    !m.is_empty()
+                                        && doc_pt.x >= 0.0
+                                        && doc_pt.y >= 0.0
+                                        && (doc_pt.x as u32) < doc.width
+                                        && (doc_pt.y as u32) < doc.height
+                                        && m.alpha_at(doc_pt.x as u32, doc_pt.y as u32) > 0.0
+                                });
+                            if resp.hovered() || resp.dragged() {
+                                ctx.set_cursor_icon(
+                                    if self.selection_move_drag.is_some() || inside_sel {
+                                        egui::CursorIcon::Move
+                                    } else {
+                                        egui::CursorIcon::Crosshair
+                                    },
+                                );
                             }
-                            if resp.clicked() {
+                            if resp.drag_started()
+                                && inside_sel
+                                && let Some(sel) = self.selections_by_doc.get(&doc.id)
+                            {
+                                self.selection_move_drag =
+                                    Some((doc.id, doc_pt, sel.raw_mask().to_vec()));
+                            } else if resp.dragged()
+                                && let Some((did, start, before_mask)) =
+                                    self.selection_move_drag.as_ref()
+                                && *did == doc.id
+                            {
+                                let mut dx = (doc_pt.x - start.x).round() as i32;
+                                let mut dy = (doc_pt.y - start.y).round() as i32;
+                                if shift_down {
+                                    if dx.abs() >= dy.abs() {
+                                        dy = 0;
+                                    } else {
+                                        dx = 0;
+                                    }
+                                }
+                                if let Some(sel) = self.selections_by_doc.get_mut(&doc.id) {
+                                    sel.raw_mask_mut().copy_from_slice(before_mask);
+                                    sel.rebuild_cache();
+                                    sel.translate(dx, dy);
+                                    self.invalidate_quick_mask_texture(doc.id);
+                                }
+                            } else if resp.clicked() {
                                 let sx = doc_pt.x.floor() as i32;
                                 let sy = doc_pt.y.floor() as i32;
                                 if sx >= 0
@@ -6904,12 +10891,13 @@ impl PainterGuiApp {
                                         let owned_layers = self.build_doc_layer_buffers(doc);
                                         let exports: Vec<OraLayerExport<'_>> = owned_layers
                                             .iter()
-                                            .map(|(name, vis, op, bm, buf)| OraLayerExport {
+                                            .map(|(name, vis, op, bm, buf, vjson)| OraLayerExport {
                                                 name,
                                                 visible: *vis,
                                                 opacity_pct: *op,
                                                 blend_mode: *bm,
                                                 rgba8: buf,
+                                                vector_json: vjson.as_deref(),
                                             })
                                             .collect();
                                         composite_flat_rgba8(
@@ -7376,7 +11364,7 @@ impl PainterGuiApp {
                                                     &tf, item, pointer, 9.0,
                                                 )
                                         {
-                                            let before = self.snapshot_layer_pixels(doc, lid);
+                                            let before = self.snapshot_vector_items(lid);
                                             if let Some(items) = self.vector_layers.get_mut(&lid)
                                                 && let Some(item) = items.get_mut(i_idx)
                                             {
@@ -7419,8 +11407,8 @@ impl PainterGuiApp {
                                             }
                                         }
                                         if hit != PenNodeDragTarget::None {
-                                            self.pen_tool.drag_before_pixels =
-                                                Some(self.snapshot_layer_pixels(doc, lid));
+                                            self.pen_tool.drag_before_items =
+                                                Some(self.snapshot_vector_items(lid));
                                             self.pen_tool.drag_target = hit;
                                             let sel_n = match hit {
                                                 PenNodeDragTarget::Anchor(n)
@@ -7475,23 +11463,395 @@ impl PainterGuiApp {
                                 }
                             }
                         },
+                        ToolId::Clone => {
+                            if alt_down && (resp.clicked() || resp.drag_started()) {
+                                self.clone_tool.source_pos = Some([doc_pt.x, doc_pt.y]);
+                                self.clone_tool.aligned_offset = None;
+                                self.clone_tool.live_source_pos = Some([doc_pt.x, doc_pt.y]);
+                            } else if resp.drag_started() || resp.clicked() {
+                                if !can_paint_active {
+                                    if let Some(reason) = paint_block_reason {
+                                        self.status_notice =
+                                            Some(block_reason_message(s, reason).to_owned());
+                                    }
+                                } else if let Some(src_pt) = self.clone_tool.source_pos {
+                                    let offset = if self.clone_tool.aligned {
+                                        if let Some(off) = self.clone_tool.aligned_offset {
+                                            off
+                                        } else {
+                                            let off = [src_pt[0] - doc_pt.x, src_pt[1] - doc_pt.y];
+                                            self.clone_tool.aligned_offset = Some(off);
+                                            off
+                                        }
+                                    } else {
+                                        [src_pt[0] - doc_pt.x, src_pt[1] - doc_pt.y]
+                                    };
+                                    self.clone_tool.live_source_pos =
+                                        Some([doc_pt.x + offset[0], doc_pt.y + offset[1]]);
+                                    let lid = doc.active_layer_id;
+                                    let alpha_locked =
+                                        active_layer_opt.is_some_and(|l| l.alpha_locked);
+                                    let src_buf = if self.clone_tool.sample_all_layers {
+                                        self.composite_doc_buffer(doc)
+                                    } else {
+                                        self.snapshot_layer_pixels(doc, lid)
+                                    };
+                                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                                    let buf = &mut self
+                                        .layer_pixels
+                                        .entry(lid)
+                                        .or_insert_with(|| {
+                                            (doc.width, doc.height, vec![0u8; byte_len])
+                                        })
+                                        .2;
+                                    let sel_ref = self.selections_by_doc.get(&doc.id);
+                                    let params = CloneStampParams {
+                                        size: state.brush_size as f32,
+                                        hardness: state.brush_hardness as f32 / 100.0,
+                                        opacity: state.brush_opacity as f32 / 100.0,
+                                        alpha_locked,
+                                        source_offset: offset,
+                                    };
+                                    let (sess, dirty) = CloneStampSession::begin(
+                                        doc.id, lid, doc.width, doc.height, buf, src_buf, sel_ref,
+                                        params, doc_pt.x, doc_pt.y,
+                                    );
+                                    if let Some(d) = dirty {
+                                        self.update_layer_texture_partial(lid, d);
+                                    }
+                                    if resp.clicked() && !resp.dragged() {
+                                        if let Some((_, _, b)) = self.layer_pixels.get(&lid)
+                                            && let Some(undo) = sess.finish(b)
+                                        {
+                                            self.push_pixel_undo(s.tool_clone, undo);
+                                            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                                        }
+                                    } else {
+                                        self.clone_tool.active_session = Some(sess);
+                                    }
+                                } else {
+                                    self.status_notice = Some(s.clone_hint.to_owned());
+                                }
+                            } else if resp.dragged()
+                                && let Some(sess) = self.clone_tool.active_session.as_mut()
+                            {
+                                let lid = doc.active_layer_id;
+                                let sel_ref = self.selections_by_doc.get(&doc.id);
+                                if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid)
+                                    && let Some(d) = sess.move_to(buf, sel_ref, doc_pt.x, doc_pt.y)
+                                {
+                                    self.update_layer_texture_partial(lid, d);
+                                }
+                                if let Some(off) = self.clone_tool.aligned_offset {
+                                    self.clone_tool.live_source_pos =
+                                        Some([doc_pt.x + off[0], doc_pt.y + off[1]]);
+                                }
+                            }
+                        }
+                        ToolId::Blur => {
+                            if resp.drag_started() || resp.clicked() {
+                                if !can_paint_active {
+                                    if let Some(reason) = paint_block_reason {
+                                        self.status_notice =
+                                            Some(block_reason_message(s, reason).to_owned());
+                                    }
+                                } else {
+                                    let lid = doc.active_layer_id;
+                                    let alpha_locked =
+                                        active_layer_opt.is_some_and(|l| l.alpha_locked);
+                                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                                    let buf = &mut self
+                                        .layer_pixels
+                                        .entry(lid)
+                                        .or_insert_with(|| {
+                                            (doc.width, doc.height, vec![0u8; byte_len])
+                                        })
+                                        .2;
+                                    let sel_ref = self.selections_by_doc.get(&doc.id);
+                                    let params = BlurBrushParams {
+                                        mode: self.blur_tool.mode,
+                                        size: state.brush_size as f32,
+                                        hardness: state.brush_hardness as f32 / 100.0,
+                                        strength: self.blur_tool.strength as f32 / 100.0,
+                                        alpha_locked,
+                                    };
+                                    let (sess, dirty) = BlurBrushSession::begin(
+                                        doc.id, lid, doc.width, doc.height, buf, sel_ref, params,
+                                        doc_pt.x, doc_pt.y,
+                                    );
+                                    if let Some(d) = dirty {
+                                        self.update_layer_texture_partial(lid, d);
+                                    }
+                                    if resp.clicked() && !resp.dragged() {
+                                        if let Some((_, _, b)) = self.layer_pixels.get(&lid)
+                                            && let Some(undo) = sess.finish(b)
+                                        {
+                                            self.push_pixel_undo(s.tool_blur, undo);
+                                            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                                        }
+                                    } else {
+                                        self.blur_tool.active_session = Some(sess);
+                                    }
+                                }
+                            } else if resp.dragged()
+                                && let Some(sess) = self.blur_tool.active_session.as_mut()
+                            {
+                                let lid = doc.active_layer_id;
+                                let sel_ref = self.selections_by_doc.get(&doc.id);
+                                if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid)
+                                    && let Some(d) = sess.move_to(buf, sel_ref, doc_pt.x, doc_pt.y)
+                                {
+                                    self.update_layer_texture_partial(lid, d);
+                                }
+                            }
+                        }
+                        ToolId::Dodge => {
+                            if resp.drag_started() || resp.clicked() {
+                                if !can_paint_active {
+                                    if let Some(reason) = paint_block_reason {
+                                        self.status_notice =
+                                            Some(block_reason_message(s, reason).to_owned());
+                                    }
+                                } else {
+                                    let lid = doc.active_layer_id;
+                                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                                    let buf = &mut self
+                                        .layer_pixels
+                                        .entry(lid)
+                                        .or_insert_with(|| {
+                                            (doc.width, doc.height, vec![0u8; byte_len])
+                                        })
+                                        .2;
+                                    let sel_ref = self.selections_by_doc.get(&doc.id);
+                                    let params = DodgeBurnParams {
+                                        mode: self.dodge_tool.mode,
+                                        range: self.dodge_tool.range,
+                                        size: state.brush_size as f32,
+                                        hardness: state.brush_hardness as f32 / 100.0,
+                                        exposure: self.dodge_tool.exposure as f32 / 100.0,
+                                    };
+                                    let (sess, dirty) = DodgeBurnSession::begin(
+                                        doc.id, lid, doc.width, doc.height, buf, sel_ref, params,
+                                        doc_pt.x, doc_pt.y,
+                                    );
+                                    if let Some(d) = dirty {
+                                        self.update_layer_texture_partial(lid, d);
+                                    }
+                                    if resp.clicked() && !resp.dragged() {
+                                        if let Some((_, _, b)) = self.layer_pixels.get(&lid)
+                                            && let Some(undo) = sess.finish(b)
+                                        {
+                                            self.push_pixel_undo(s.tool_dodge, undo);
+                                            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                                        }
+                                    } else {
+                                        self.dodge_tool.active_session = Some(sess);
+                                    }
+                                }
+                            } else if resp.dragged()
+                                && let Some(sess) = self.dodge_tool.active_session.as_mut()
+                            {
+                                let lid = doc.active_layer_id;
+                                let sel_ref = self.selections_by_doc.get(&doc.id);
+                                if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid)
+                                    && let Some(d) = sess.move_to(buf, sel_ref, doc_pt.x, doc_pt.y)
+                                {
+                                    self.update_layer_texture_partial(lid, d);
+                                }
+                            }
+                        }
+                        ToolId::Text => {
+                            if resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::Text);
+                            }
+                            if resp.drag_started() && self.text_tool.has_draft(doc.id) {
+                                if let Some(anchor) = self.text_tool.anchor_doc {
+                                    self.text_tool.dragging_anchor = true;
+                                    self.text_tool.drag_offset =
+                                        [doc_pt.x - anchor[0], doc_pt.y - anchor[1]];
+                                }
+                            } else if resp.dragged() && self.text_tool.dragging_anchor {
+                                self.text_tool.anchor_doc = Some([
+                                    doc_pt.x - self.text_tool.drag_offset[0],
+                                    doc_pt.y - self.text_tool.drag_offset[1],
+                                ]);
+                            } else if resp.clicked() {
+                                if !self.text_tool.has_draft(doc.id) {
+                                    // Clicking an existing Text Object on the active Vector Layer
+                                    // opens it for live non-destructive re-editing.
+                                    let hit_text =
+                                        self.check_vector_edit_target(doc).ok().and_then(|lid| {
+                                            let items = self.vector_layers.get(&lid)?;
+                                            let idx =
+                                                hit_test_vector_item(&tf, items, pointer, 9.0)?;
+                                            let item = items.get(idx)?;
+                                            item.is_text().then(|| (lid, item.clone()))
+                                        });
+                                    if let Some((lid, item)) = hit_text {
+                                        self.text_tool.begin_edit_item(doc.id, lid, &item);
+                                        self.rerender_vector_layer(doc, lid, None, None);
+                                    } else {
+                                        self.text_tool.begin_draft(doc.id, [doc_pt.x, doc_pt.y]);
+                                    }
+                                } else {
+                                    self.text_tool.anchor_doc = Some([doc_pt.x, doc_pt.y]);
+                                }
+                            }
+                        }
+                        ToolId::SelectShape => {
+                            // Object-level selection & transform (Krita "Select Shapes").
+                            if resp.hovered() || resp.dragged() {
+                                let cursor = self.select_shape_hover_cursor(
+                                    doc,
+                                    &tf,
+                                    pointer,
+                                    resp.dragged(),
+                                );
+                                ctx.set_cursor_icon(cursor);
+                            }
+                            if resp.drag_started() {
+                                self.begin_select_shape_drag(
+                                    doc,
+                                    &tf,
+                                    pointer,
+                                    [doc_pt.x, doc_pt.y],
+                                    shift_down,
+                                    alt_down,
+                                    s,
+                                );
+                            } else if resp.dragged() {
+                                if self.select_shape_drag.is_some() {
+                                    self.update_select_shape_drag(
+                                        doc,
+                                        [doc_pt.x, doc_pt.y],
+                                        shift_down,
+                                    );
+                                }
+                            } else if resp.double_clicked() {
+                                // Double-click a Text Object -> Text Tool live editor;
+                                // Double-click a Bézier shape -> Pen EditNodes focused on that shape.
+                                if let Ok(lid) = self.check_vector_edit_target(doc)
+                                    && let Some(items) = self.vector_layers.get(&lid)
+                                    && let Some(idx) =
+                                        hit_test_vector_item(&tf, items, pointer, 9.0)
+                                {
+                                    if items[idx].is_text() {
+                                        let item_clone = items[idx].clone();
+                                        self.select_shape_tool.drag_mode =
+                                            SelectShapeDragMode::None;
+                                        self.select_shape_drag = None;
+                                        self.text_tool.begin_edit_item(doc.id, lid, &item_clone);
+                                        self.rerender_vector_layer(doc, lid, None, None);
+                                        self.dispatch(AppCommand::SelectTool {
+                                            tool: ToolId::Text,
+                                        });
+                                    } else {
+                                        self.pen_tool.mode = PenToolMode::EditNodes;
+                                        self.pen_tool.selected_item_idx = Some(idx);
+                                        self.pen_tool.selected_node_idx = None;
+                                        self.pen_tool.node_menu = None;
+                                        self.pen_tool.drag_target = PenNodeDragTarget::None;
+                                        self.pen_tool.drag_before_items = None;
+                                        self.select_shape_tool.drag_mode =
+                                            SelectShapeDragMode::None;
+                                        self.select_shape_drag = None;
+                                        self.dispatch(AppCommand::SelectTool { tool: ToolId::Pen });
+                                    }
+                                }
+                            } else if resp.clicked()
+                                && let Ok(lid) = self.check_vector_edit_target(doc)
+                                && let Some(items) = self.vector_layers.get(&lid)
+                            {
+                                if let Some(idx) = hit_test_vector_item(&tf, items, pointer, 9.0)
+                                    && let Some(item) = items.get(idx)
+                                {
+                                    let hit_id = item.id;
+                                    if shift_down {
+                                        if let Some(pos) = self
+                                            .select_shape_tool
+                                            .selected_ids
+                                            .iter()
+                                            .position(|&id| id == hit_id)
+                                        {
+                                            self.select_shape_tool.selected_ids.remove(pos);
+                                        } else {
+                                            self.select_shape_tool.selected_ids.push(hit_id);
+                                        }
+                                    } else if !self.select_shape_tool.selected_ids.contains(&hit_id)
+                                    {
+                                        self.select_shape_tool.selected_ids = vec![hit_id];
+                                    }
+                                } else if !shift_down {
+                                    self.select_shape_tool.selected_ids.clear();
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
         }
         if resp.drag_stopped() {
+            self.nav_drag_active = false;
+            if let Some((did, _, before_mask)) = self.selection_move_drag.take()
+                && did == doc.id
+                && let Some(sel) = self.selections_by_doc.get(&did)
+            {
+                let after = sel.raw_mask().to_vec();
+                if after != before_mask {
+                    self.push_selection_undo(
+                        did,
+                        "Move Selection",
+                        doc.width,
+                        doc.height,
+                        Some(before_mask),
+                        Some(after),
+                    );
+                }
+            }
+            self.text_tool.dragging_anchor = false;
+            if let Some(sess) = self.clone_tool.active_session.take() {
+                let lid = doc.active_layer_id;
+                if let Some((_, _, buf)) = self.layer_pixels.get(&lid)
+                    && let Some(undo) = sess.finish(buf)
+                {
+                    self.push_pixel_undo(s.tool_clone, undo);
+                    self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                }
+            }
+            if let Some(sess) = self.blur_tool.active_session.take() {
+                let lid = doc.active_layer_id;
+                if let Some((_, _, buf)) = self.layer_pixels.get(&lid)
+                    && let Some(undo) = sess.finish(buf)
+                {
+                    self.push_pixel_undo(s.tool_blur, undo);
+                    self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                }
+            }
+            if let Some(sess) = self.dodge_tool.active_session.take() {
+                let lid = doc.active_layer_id;
+                if let Some((_, _, buf)) = self.layer_pixels.get(&lid)
+                    && let Some(undo) = sess.finish(buf)
+                {
+                    self.push_pixel_undo(s.tool_dodge, undo);
+                    self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                }
+            }
             self.brush_resize_anchor = None;
             self.eyedropper_tool.cached_composite = None;
             self.eyedropper_tool.active_sample = None;
             self.pen_tool.dragging_new_node = false;
             if self.pen_tool.drag_target != PenNodeDragTarget::None {
                 self.pen_tool.drag_target = PenNodeDragTarget::None;
-                if let Some(before) = self.pen_tool.drag_before_pixels.take()
+                if let Some(before) = self.pen_tool.drag_before_items.take()
                     && let Ok(lid) = self.check_vector_edit_target(doc)
                 {
                     self.rerender_vector_layer(doc, lid, Some(before), Some("Edit Vector Node"));
                 }
+            }
+            // Commit the SelectShape / vector-Move drag as a single Undo transaction.
+            if self.select_shape_tool.drag_mode != SelectShapeDragMode::None {
+                self.finish_select_shape_drag(state, s);
             }
             if let (Some(start), Some(end)) = (
                 self.gradient_tool.drag_start.take(),
@@ -7561,6 +11921,8 @@ impl PainterGuiApp {
             self.crop_tool.drag_handle = CropHandle::None;
             if let Some(ft) = self.free_transform.as_mut() {
                 ft.drag_mode = TransformDragMode::None;
+                ft.drag_warp_point = None;
+                ft.drag_start_warp = None;
             }
             if let Some(md) = self.move_drag.take() {
                 let doc_id = md.session.doc_id();
@@ -7572,6 +11934,33 @@ impl PainterGuiApp {
                         self.push_history(tx);
                         self.dispatch(AppCommand::MarkDirty { id: doc_id });
                     }
+                }
+            }
+            if self.move_tool.multi_drag.is_some() {
+                self.commit_multi_layer_move_drag();
+            }
+            if let Some(collapse_id) = self.move_tool.pending_collapse_layer.take() {
+                self.move_tool.selected_layer_ids = vec![collapse_id];
+                self.dispatch(AppCommand::SelectLayer { id: collapse_id });
+            }
+            if let Some((did, a, b, additive)) = self.move_tool.marquee_drag.take()
+                && did == doc.id
+            {
+                let matches = self.collect_move_marquee_matches(doc, a, b);
+                if !matches.is_empty() {
+                    if additive {
+                        for (id, _) in &matches {
+                            if !self.move_tool.selected_layer_ids.contains(id) {
+                                self.move_tool.selected_layer_ids.push(*id);
+                            }
+                        }
+                    } else {
+                        self.move_tool.selected_layer_ids =
+                            matches.iter().map(|(id, _)| *id).collect();
+                    }
+                    self.dispatch(AppCommand::SelectLayer { id: matches[0].0 });
+                } else if !additive {
+                    self.move_tool.selected_layer_ids = vec![doc.active_layer_id];
                 }
             }
             // Finalize live Quick Mask BrushMaskStrokeSession -> UndoDelta::SelectionPatch
@@ -7758,6 +12147,91 @@ impl PainterGuiApp {
                 mesh.add_triangle(0, 2, 3);
                 doc_painter.add(egui::Shape::mesh(mesh));
             }
+        }
+
+        // Live Channel View overlay (single-channel grayscale solo or multi-channel RGB filter)
+        if self.is_channel_view_filtered() {
+            let comp = self.composite_doc_buffer(doc);
+            let filtered = render_channel_view_rgba(&comp, self.channel_visible, self.channel_solo);
+            let img = ColorImage::from_rgba_unmultiplied(
+                [doc.width as usize, doc.height as usize],
+                &filtered,
+            );
+            let tex_opts = TextureOptions {
+                magnification: tex_filter,
+                minification: egui::TextureFilter::Linear,
+                ..Default::default()
+            };
+            let tex = if let Some(existing) = self.channel_view_texture.as_mut() {
+                existing.set(img, tex_opts);
+                existing
+            } else {
+                self.channel_view_texture.insert(ctx.load_texture(
+                    "channel_view_filtered",
+                    img,
+                    tex_opts,
+                ))
+            };
+            let mut mesh = egui::Mesh::with_texture(tex.id());
+            let uvs = [
+                Pos2::new(0.0, 0.0),
+                Pos2::new(1.0, 0.0),
+                Pos2::new(1.0, 1.0),
+                Pos2::new(0.0, 1.0),
+            ];
+            for (c, uv) in corners.iter().zip(uvs.iter()) {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: *c,
+                    uv: *uv,
+                    color: Color32::WHITE,
+                });
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            doc_painter.add(egui::Shape::mesh(mesh));
+        }
+
+        // Saved Alpha Channel translucent colored overlays (when their eye is enabled)
+        if let Some(saved_list) = self.saved_channels_by_doc.get(&doc.id)
+            && let Some(vis_ch) = saved_list.iter().find(|c| c.visible)
+        {
+            let overlay_rgba = render_saved_channel_overlay_rgba(vis_ch);
+            let img = ColorImage::from_rgba_unmultiplied(
+                [vis_ch.width as usize, vis_ch.height as usize],
+                &overlay_rgba,
+            );
+            let tex_opts = TextureOptions {
+                magnification: tex_filter,
+                minification: egui::TextureFilter::Linear,
+                ..Default::default()
+            };
+            let tex = if let Some(existing) = self.saved_channel_overlay_tex.as_mut() {
+                existing.set(img, tex_opts);
+                existing
+            } else {
+                self.saved_channel_overlay_tex.insert(ctx.load_texture(
+                    "saved_channel_overlay",
+                    img,
+                    tex_opts,
+                ))
+            };
+            let mut mesh = egui::Mesh::with_texture(tex.id());
+            let uvs = [
+                Pos2::new(0.0, 0.0),
+                Pos2::new(1.0, 0.0),
+                Pos2::new(1.0, 1.0),
+                Pos2::new(0.0, 1.0),
+            ];
+            for (c, uv) in corners.iter().zip(uvs.iter()) {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: *c,
+                    uv: *uv,
+                    color: Color32::WHITE,
+                });
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            doc_painter.add(egui::Shape::mesh(mesh));
         }
 
         // Quick Mask translucent red overlay (masked-out pixels shown in red tint)
@@ -7960,33 +12434,44 @@ impl PainterGuiApp {
         }
 
         // Crop Tool overlay (`C`, `ToolId::Crop`)
-        if state.active_tool == ToolId::Crop
-            && self.crop_tool.doc_id == Some(doc.id)
-            && let Some(r) = self.crop_tool.rect
-        {
+        if state.active_tool == ToolId::Crop {
             let doc_screen_rect = Rect::from_two_pos(corners[0], corners[2]);
-            let crop_screen_rect = Rect::from_two_pos(
-                tf.map_to_widget(Pos2::new(r.x0 as f32, r.y0 as f32)),
-                tf.map_to_widget(Pos2::new(r.x1 as f32, r.y1 as f32)),
-            );
-            paint_crop_overlay(&painter, doc_screen_rect, crop_screen_rect);
+            if self.crop_tool.doc_id == Some(doc.id)
+                && let Some(r) = self.crop_tool.rect
+            {
+                let crop_screen_rect = Rect::from_two_pos(
+                    tf.map_to_widget(Pos2::new(r.x0 as f32, r.y0 as f32)),
+                    tf.map_to_widget(Pos2::new(r.x1 as f32, r.y1 as f32)),
+                );
+                paint_crop_overlay(&painter, doc_screen_rect, crop_screen_rect);
+            } else {
+                // Waiting for first crop draw (or click to select full image): dim entire canvas
+                painter.rect_filled(
+                    doc_screen_rect,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 145),
+                );
+            }
         }
 
-        // Free Transform overlay (`Ctrl+T`)
+        // Free Transform / Skew / Distort / Perspective / Warp overlay
         if let Some(ft) = self.free_transform.as_ref()
             && ft.session.doc_id() == doc.id
         {
-            let base = ft.session.base_rect();
-            let doc_corners = ft
-                .session
-                .transform
-                .corners(base.width() as f32, base.height() as f32);
-            let screen_corners = doc_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
-            let screen_center = tf.map_to_widget(Pos2::new(
-                ft.session.transform.center_x,
-                ft.session.transform.center_y,
-            ));
-            paint_transform_overlay(&painter, screen_corners, screen_center);
+            if let Some(grid) = ft.session.warp_grid {
+                paint_warp_overlay(&painter, &tf, &grid, p.accent);
+            } else {
+                let doc_corners = ft.session.current_corners();
+                let screen_corners = doc_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
+                let cx =
+                    (doc_corners[0][0] + doc_corners[1][0] + doc_corners[2][0] + doc_corners[3][0])
+                        * 0.25;
+                let cy =
+                    (doc_corners[0][1] + doc_corners[1][1] + doc_corners[2][1] + doc_corners[3][1])
+                        * 0.25;
+                let screen_center = tf.map_to_widget(Pos2::new(cx, cy));
+                paint_transform_overlay(&painter, screen_corners, screen_center);
+            }
         }
 
         // Canvas Size / Image Size Live Preview overlays (non-destructive)
@@ -8064,6 +12549,95 @@ impl PainterGuiApp {
             paint_compass_hud(&painter, viewport_rect, view_angle_deg, p);
         }
 
+        // Clone Stamp source crosshair overlay
+        if state.active_tool == ToolId::Clone
+            && let Some(src_pt) = self
+                .clone_tool
+                .live_source_pos
+                .or(self.clone_tool.source_pos)
+        {
+            paint_clone_source_overlay(&painter, &tf, src_pt, state.brush_size as f32);
+        }
+
+        // Text Tool live preview overlay + floating sharp inline text editor
+        if state.active_tool == ToolId::Text && self.text_tool.has_draft(doc.id) {
+            self.text_tool
+                .ensure_preview(&ctx, state.fg_color, state.bg_color);
+            if let Some(box_rect) = paint_text_draft_overlay(&painter, &tf, &self.text_tool) {
+                let mut do_commit = false;
+                let mut do_cancel = false;
+                let editor_pos = Pos2::new(
+                    box_rect.left().clamp(
+                        viewport_rect.left() + 8.0,
+                        (viewport_rect.right() - 260.0).max(viewport_rect.left() + 8.0),
+                    ),
+                    (box_rect.bottom() + 6.0).clamp(
+                        viewport_rect.top() + 8.0,
+                        (viewport_rect.bottom() - 104.0).max(viewport_rect.top() + 8.0),
+                    ),
+                );
+                egui::Area::new(ui.scope_id().with("text_tool_inline_editor"))
+                    .fixed_pos(editor_pos)
+                    .order(egui::Order::Foreground)
+                    .show(&ctx, |ui| {
+                        Frame::NONE
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(1.0, p.accent))
+                            .inner_margin(Margin::same(6))
+                            .show(ui, |ui| {
+                                ui.set_width(248.0);
+                                let te = egui::TextEdit::multiline(&mut self.text_tool.content)
+                                    .desired_rows(2)
+                                    .desired_width(236.0);
+                                let te_resp = ui.add(te);
+                                if te_resp.changed() {
+                                    self.text_tool.invalidate_cache();
+                                }
+                                if ui.input(|i| {
+                                    i.modifiers.command && i.key_pressed(egui::Key::Enter)
+                                }) {
+                                    do_commit = true;
+                                } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    do_cancel = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if sharp_button(
+                                        ui,
+                                        s.dialog_ok,
+                                        None,
+                                        ButtonVariant::Primary,
+                                        Vec2::new(68.0, 22.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        do_commit = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    if sharp_button(
+                                        ui,
+                                        s.dialog_cancel,
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        Vec2::new(68.0, 22.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        do_cancel = true;
+                                    }
+                                });
+                            });
+                    });
+                if do_commit {
+                    self.text_tool
+                        .ensure_preview(&ctx, state.fg_color, state.bg_color);
+                    self.commit_text_draft(doc, state, s);
+                } else if do_cancel {
+                    self.cancel_text_draft(doc);
+                }
+            }
+        }
+
         // Gradient Tool drag vector line preview
         if let (Some(start), Some(end)) =
             (self.gradient_tool.drag_start, self.gradient_tool.drag_end)
@@ -8111,6 +12685,115 @@ impl PainterGuiApp {
             }
         }
 
+        // Unified Move Tool (`V`) overlays: Hover outline, Marquee multi-layer select,
+        // Passive Show Transform Controls, and Right-Click layers-under-pointer popup.
+        if state.active_tool == ToolId::Move && self.free_transform.is_none() {
+            if let Some((_, a, b, _)) = self.move_tool.marquee_drag {
+                let previews: Vec<[f32; 4]> = self
+                    .collect_move_marquee_matches(doc, a, b)
+                    .into_iter()
+                    .map(|(_, bounds)| bounds)
+                    .collect();
+                paint_move_marquee_overlay(&painter, &tf, a, b, &previews, p.accent);
+            } else {
+                if let Some((_, hover_bounds)) = self.move_tool.hover_outline {
+                    paint_move_hover_outline(&painter, &tf, hover_bounds, p.accent);
+                }
+                if self.move_tool.show_transform_controls
+                    && self.move_tool.multi_drag.is_none()
+                    && self.select_shape_drag.is_none()
+                    && let Some(bounds) = self.move_passive_transform_bounds(doc)
+                {
+                    paint_passive_transform_controls(&painter, &tf, bounds, p.accent);
+                }
+            }
+
+            if let Some((menu_pos, entries)) = self.move_tool.context_menu.clone() {
+                let mut close_menu = false;
+                let area_resp = egui::Area::new(ui.scope_id().with("move_layers_context_menu"))
+                    .fixed_pos(menu_pos)
+                    .order(egui::Order::Foreground)
+                    .show(&ctx, |ui| {
+                        Frame::NONE
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(1.0, p.border_strong))
+                            .inner_margin(Margin::same(4))
+                            .show(ui, |ui| {
+                                ui.set_min_width(176.0);
+                                for (lid, label) in &entries {
+                                    let selected = self.move_tool.selected_layer_ids.contains(lid);
+                                    let icon = selected.then_some(PainterIcon::Check);
+                                    if sharp_button(
+                                        ui,
+                                        label,
+                                        icon,
+                                        ButtonVariant::Ghost,
+                                        Vec2::new(168.0, 22.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.move_tool.selected_layer_ids = vec![*lid];
+                                        self.dispatch(AppCommand::SelectLayer { id: *lid });
+                                        close_menu = true;
+                                    }
+                                }
+                                if entries.len() >= 2 {
+                                    ui.add_space(2.0);
+                                    if sharp_button(
+                                        ui,
+                                        "Select All Layers Here",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        Vec2::new(168.0, 22.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.move_tool.selected_layer_ids =
+                                            entries.iter().map(|(id, _)| *id).collect();
+                                        self.dispatch(AppCommand::SelectLayer { id: entries[0].0 });
+                                        close_menu = true;
+                                    }
+                                }
+                            });
+                    });
+                if close_menu
+                    || ctx.input(|i| i.key_pressed(Key::Escape))
+                    || (ctx.input(|i| i.pointer.any_click())
+                        && !area_resp.response.rect.contains(
+                            ctx.input(|i| i.pointer.interact_pos().unwrap_or(Pos2::ZERO)),
+                        )
+                        && !resp.secondary_clicked())
+                {
+                    self.move_tool.context_menu = None;
+                }
+            }
+        }
+
+        // SelectShape (object-level) overlay, plus vector Move when shapes are selected.
+        if state.active_tool == ToolId::SelectShape
+            || (state.active_tool == ToolId::Move
+                && !self.select_shape_tool.selected_ids.is_empty())
+        {
+            self.sync_select_shape_scope(doc);
+            if let Ok(lid) = self.check_vector_edit_target(doc)
+                && let Some(items) = self.vector_layers.get(&lid)
+            {
+                let marquee = self
+                    .select_shape_drag
+                    .as_ref()
+                    .filter(|sess| sess.mode == SelectShapeDragMode::MarqueeSelect)
+                    .and_then(|sess| sess.marquee);
+                paint_select_shape_overlay(
+                    &painter,
+                    &tf,
+                    items,
+                    &self.select_shape_tool.selected_ids,
+                    marquee,
+                    p.accent,
+                );
+            }
+        }
+
         // Right-click context menu for Vector Node Edit (Split Segment / Delete Node)
         if let Some((menu_item_idx, menu_node_idx, menu_pos)) = self.pen_tool.node_menu {
             let mut close_menu = false;
@@ -8144,7 +12827,7 @@ impl PainterGuiApp {
             if (do_split || do_delete)
                 && let Ok(lid) = self.check_vector_edit_target(doc)
             {
-                let before = self.snapshot_layer_pixels(doc, lid);
+                let before = self.snapshot_vector_items(lid);
                 if do_split {
                     if let Some(items) = self.vector_layers.get_mut(&lid)
                         && let Some(item) = items.get_mut(menu_item_idx)
@@ -8503,38 +13186,381 @@ impl PainterGuiApp {
         }
     }
 
-    fn render_about_dialog(&mut self, ctx: &Context, s: &Strings) {
-        if !self.about_open {
+    fn render_shortcuts_dialog(&mut self, ctx: &Context, s: &Strings) {
+        if !self.shortcuts_open {
             return;
         }
+        let p = sharp_palette(ctx);
         let spec = SharpDialogSpec {
-            id: "about_dialog",
-            title: s.about,
+            id: "painter_shortcuts_dialog",
+            title: s.menu_shortcuts,
             ok_label: s.dialog_ok,
             cancel_label: s.dialog_cancel,
             reset_label: None,
             live_preview_label: None,
             dim_backdrop: true,
         };
-        let out = sharp_modal_dialog(ctx, &mut self.about_dialog_state, &spec, None, |ui| {
-            ui.label(egui::RichText::new("Photon Painter").size(18.0));
-            ui.add_space(4.0);
-            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-            ui.add_space(6.0);
-            ui.label(s.home_tagline);
-            ui.add_space(6.0);
-            ui.label(
-                "Built on Photon Framework (Rust / egui / OpenGL glow) with Rhai Code Mode MCP.",
-            );
-        });
-        if out.ok || out.cancel {
-            self.about_open = false;
+        let outcome =
+            sharp_modal_dialog(ctx, &mut self.shortcuts_dialog_state, &spec, None, |ui| {
+                let groups: &[(&str, &[(&str, &str)])] = &[
+                    (
+                        s.menu_file,
+                        &[
+                            ("Ctrl+N", s.new_document),
+                            ("Ctrl+Alt+N", s.menu_new_from_clipboard),
+                            ("Ctrl+O", s.open_file),
+                            ("Ctrl+S / Ctrl+Shift+S", s.save),
+                            ("Ctrl+Shift+E", s.export),
+                            ("Ctrl+W / Ctrl+Alt+W", s.close_tab),
+                            ("Ctrl+Q", s.quit),
+                        ],
+                    ),
+                    (
+                        s.menu_edit,
+                        &[
+                            ("Ctrl+Z / Ctrl+Y", s.undo),
+                            ("Ctrl+X / Ctrl+C / Ctrl+V", s.menu_paste),
+                            ("Ctrl+Shift+C", s.menu_copy_merged),
+                            ("Ctrl+Shift+V", s.menu_paste_into_selection),
+                            ("Alt+Bksp / Ctrl+Bksp", s.menu_fill_fg),
+                            ("Ctrl+T", s.menu_free_transform),
+                            (
+                                "1-5 / Alt+H,V,R / Enter / Esc",
+                                "Transform Mode / Flip / Commit",
+                            ),
+                            ("Del", s.menu_clear),
+                            ("Ctrl+K", s.preferences),
+                        ],
+                    ),
+                    (
+                        s.menu_layer,
+                        &[
+                            ("Ctrl+Shift+N", s.new_layer),
+                            ("Ctrl+J / Ctrl+G", s.menu_duplicate_layer),
+                            ("Ctrl+E / Ctrl+Alt+E", s.menu_merge_down),
+                            ("Alt+[ / Alt+]", "Select Layer Below / Above"),
+                            ("/", s.menu_toggle_alpha_lock),
+                            ("F2", s.menu_rename_layer),
+                        ],
+                    ),
+                    (
+                        s.menu_select,
+                        &[
+                            ("Ctrl+A / Ctrl+D", s.sel_select_all),
+                            ("Ctrl+Shift+D / Ctrl+Shift+I", s.menu_reselect),
+                            ("Ctrl+Alt+J", s.menu_sel_to_new_layer),
+                            ("Shift+F6", s.menu_sel_feather),
+                            ("Ctrl+H / Q", s.menu_sel_show_edges),
+                            ("Arrows / Shift+Arrows", "Nudge 1px / 10px"),
+                        ],
+                    ),
+                    (
+                        s.menu_filter,
+                        &[
+                            ("Ctrl+U / Ctrl+L / Ctrl+M", s.menu_hsl),
+                            ("Ctrl+I / Ctrl+Shift+U", s.menu_invert),
+                            ("Ctrl+Shift+X", s.menu_liquify),
+                        ],
+                    ),
+                    (
+                        s.menu_view,
+                        &[
+                            ("+ / - / Ctrl+0 / Ctrl+1", s.zoom_in),
+                            ("1 / 2 / 3 / Ctrl+Alt+0", s.fit_canvas),
+                            ("4 / 5 / 6 / M", s.menu_mirror_view),
+                            ("Ctrl+R / Ctrl+' / Ctrl+;", s.show_rulers),
+                            ("Ctrl+Shift+H", s.show_extras),
+                            ("Space+Drag / Tab / F11", s.menu_canvas_only),
+                        ],
+                    ),
+                    (
+                        "Tools",
+                        &[
+                            ("V / Shift+M / L / W / C", s.tool_move),
+                            ("I / B / E / G / Shift+G", s.tool_brush),
+                            ("S / Shift+R / O", s.tool_clone),
+                            ("A / P / T / U", s.tool_select_shape),
+                            ("H / R / Z", s.tool_hand),
+                            ("[ / ] / Shift+[ / Shift+]", "Brush Size / Hardness"),
+                            ("X / D", "Swap / Reset FG & BG Colors"),
+                        ],
+                    ),
+                ];
+                for (title, rows) in groups {
+                    ui.label(egui::RichText::new(*title).strong().color(p.accent_hover));
+                    ui.add_space(2.0);
+                    for (key, desc) in *rows {
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui(Vec2::new(172.0, 18.0), |ui| {
+                                ui.label(
+                                    egui::RichText::new(*key).monospace().color(p.text_primary),
+                                );
+                            });
+                            ui.label(egui::RichText::new(*desc).color(p.text_secondary));
+                        });
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+        if outcome.ok || outcome.cancel {
+            self.shortcuts_open = false;
         }
     }
-}
 
-impl eframe::App for PainterGuiApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn render_crash_log_dialog(&mut self, ctx: &Context, s: &Strings) {
+        if !self.crash_log_open {
+            return;
+        }
+        let p = sharp_palette(ctx);
+        let log_path = crash::crash_log_path();
+        let tail = crash::read_crash_log_tail(32 * 1024);
+        let spec = SharpDialogSpec {
+            id: "painter_crash_log_dialog",
+            title: "Crash Log",
+            ok_label: s.dialog_ok,
+            cancel_label: s.dialog_cancel,
+            reset_label: None,
+            live_preview_label: None,
+            dim_backdrop: true,
+        };
+        let mut clear_requested = false;
+        let out = sharp_modal_dialog(ctx, &mut self.crash_log_dialog_state, &spec, None, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("File: {}", log_path.display()))
+                        .small()
+                        .color(p.text_secondary),
+                );
+            });
+            ui.add_space(6.0);
+            let mut text_view = if tail.is_empty() {
+                "No crash entries recorded.".to_owned()
+            } else {
+                tail.clone()
+            };
+            egui::ScrollArea::vertical()
+                .id_salt("crash_log_scroll")
+                .max_height(310.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text_view)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .interactive(false),
+                    );
+                });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if sharp_button(
+                    ui,
+                    s.menu_copy,
+                    None,
+                    ButtonVariant::Secondary,
+                    Vec2::new(90.0, 24.0),
+                )
+                .clicked()
+                {
+                    ctx.copy_text(tail.clone());
+                }
+                ui.add_space(6.0);
+                if sharp_button(
+                    ui,
+                    s.menu_clear,
+                    None,
+                    ButtonVariant::Secondary,
+                    Vec2::new(90.0, 24.0),
+                )
+                .clicked()
+                {
+                    clear_requested = true;
+                }
+            });
+        });
+        if clear_requested {
+            crash::clear_crash_log();
+            self.last_recovered_panic = None;
+        }
+        if out.ok || out.cancel {
+            self.crash_log_open = false;
+        }
+    }
+
+    /// Reset transient drag/modal interaction state after a caught UI panic so the user
+    /// keeps all open documents, layers, pixel buffers, and undo history intact.
+    fn recover_from_ui_panic(&mut self, summary: String) {
+        self.nav_drag_active = false;
+        self.rotate_drag_active = false;
+        self.zoom_drag_start = None;
+        self.zoom_drag_current = None;
+        self.zoom_scrub_active = false;
+        self.krita_zoom_anchor = None;
+        self.brush_resize_anchor = None;
+        self.active_brush_session = None;
+        self.active_mask_stroke = None;
+        self.clone_tool.active_session = None;
+        self.blur_tool.active_session = None;
+        self.dodge_tool.active_session = None;
+        self.marquee_drag = None;
+        self.lasso_points.clear();
+        self.polygonal_lasso_points.clear();
+        self.selection_move_drag = None;
+        self.move_drag = None;
+        self.move_tool.clear_transient();
+        self.crop_tool.drag_handle = CropHandle::None;
+        self.gradient_tool.drag_start = None;
+        self.gradient_tool.drag_end = None;
+        self.shape_tool.drag_start = None;
+        self.shape_tool.drag_end = None;
+        self.pen_tool.dragging_new_node = false;
+        self.pen_tool.drag_target = PenNodeDragTarget::None;
+        self.text_tool.dragging_anchor = false;
+        self.last_recovered_panic = Some(summary.clone());
+        self.host
+            .record_error(format!("ui_panic_recovered: {summary}"));
+        self.status_notice = Some(format!(
+            "Recovered from UI error (saved to crash.log): {summary}"
+        ));
+    }
+
+    fn perform_gui_debug_action(
+        &mut self,
+        ctx: &Context,
+        state: &AppState,
+        s: &Strings,
+        req: &GuiActionRequest,
+    ) -> Result<bool, ProtocolError> {
+        let target = req.target_id.as_str();
+        let action = req.action.as_str();
+        match (target, action) {
+            ("dialog.preferences", "open") => self.open_preferences(state),
+            ("dialog.new_document", "open") => self.open_new_document(state),
+            ("dialog.liquify", "open") => self.open_liquify_dialog(state, s),
+            ("dialog.image_size", "open") => self.open_image_size_dialog(state),
+            ("dialog.canvas_size", "open") => self.open_canvas_size_dialog(state),
+            ("dialog.shortcuts", "open") => {
+                self.shortcuts_dialog_state.request_auto_fit();
+                self.shortcuts_open = true;
+            }
+            ("dialog.crash_log", "open") => {
+                self.crash_log_dialog_state.request_auto_fit();
+                self.crash_log_open = true;
+            }
+            ("dialog.about", "open") => {
+                self.about_dialog_state.request_auto_fit();
+                self.about_open = true;
+            }
+            ("dialogs", "close") => {
+                self.pref_open = false;
+                self.about_open = false;
+                self.shortcuts_open = false;
+                self.crash_log_open = false;
+                self.new_doc_open = false;
+                self.color_picker_open = false;
+                self.active_filter_dialog = None;
+                self.active_liquify_dialog = None;
+                self.active_canvas_size_dialog = None;
+                self.active_image_size_dialog = None;
+                self.active_selection_modify_dialog = None;
+            }
+            ("edit", "undo") => self.undo_active_doc(state),
+            ("edit", "redo") => self.redo_active_doc(state),
+            ("edit", "cut") => self.cut_active(state, s),
+            ("edit", "copy") => {
+                let _ = self.copy_active(state, false, s);
+            }
+            ("edit", "copy_merged") => {
+                let _ = self.copy_active(state, true, s);
+            }
+            ("edit", "paste") => self.paste_from_clipboard(state, false, s),
+            ("edit", "clear") => self.clear_active_layer_pixels(state, s),
+            ("view", "zoom_in") => self.step_active_zoom(ctx, state, true),
+            ("view", "zoom_out") => self.step_active_zoom(ctx, state, false),
+            ("view", "fit") => self.fit_active_doc(ctx, state),
+            ("view", "reset") => self.reset_active_view(ctx, state),
+            ("view", "canvas_only") => self.canvas_only_mode = !self.canvas_only_mode,
+            ("crop", "activate") => self.activate_crop_tool(state),
+            ("crop", "clear") => self.crop_tool.clear(),
+            ("crop", "apply") => {
+                if let Some(rect) = self.crop_tool.rect {
+                    self.apply_document_crop(ctx, state, rect, "Crop");
+                } else {
+                    return Ok(false);
+                }
+            }
+            _ => {
+                return Err(ProtocolError::new(
+                    "invalid_request",
+                    format!("unsupported gui_action target='{target}' action='{action}'"),
+                ));
+            }
+        }
+        Ok(true)
+    }
+
+    fn poll_debug_hooks(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
+        let open_dialog = if self.active_liquify_dialog.is_some() {
+            Some("liquify")
+        } else if self.active_filter_dialog.is_some() {
+            Some("filter")
+        } else if self.active_image_size_dialog.is_some() {
+            Some("image_size")
+        } else if self.active_canvas_size_dialog.is_some() {
+            Some("canvas_size")
+        } else if self.new_doc_open {
+            Some("new_document")
+        } else if self.pref_open {
+            Some("preferences")
+        } else if self.color_picker_open {
+            Some("color_picker")
+        } else if self.shortcuts_open {
+            Some("shortcuts")
+        } else if self.crash_log_open {
+            Some("crash_log")
+        } else if self.about_open {
+            Some("about")
+        } else {
+            None
+        };
+        let active_doc = state.active_document();
+        let active_layer_name = active_doc.and_then(|d| {
+            d.layers
+                .iter()
+                .find(|l| l.id == d.active_layer_id)
+                .map(|l| l.name.as_str())
+        });
+        let has_selection = active_doc.is_some_and(|d| self.has_active_selection(d.id));
+        let active_tool_str = format!("{:?}", state.active_tool);
+        let channel_view = if self.is_channel_view_filtered() {
+            self.channel_view_summary()
+        } else {
+            "RGB".to_owned()
+        };
+        let tree_ctx = UiTreeContext {
+            rendered_revision: state.revision,
+            active_tool: &active_tool_str,
+            active_doc_title: active_doc.map(|d| d.title.as_str()),
+            active_doc_size: active_doc.map(|d| (d.width, d.height)),
+            doc_count: state.documents.len(),
+            active_layer_name,
+            has_selection,
+            channel_view,
+            canvas_only_mode: self.canvas_only_mode,
+            open_dialog,
+            viewport_rect: self.last_viewport_rect,
+        };
+
+        // Temporarily swap debug_bridge out so perform_gui_debug_action can borrow `&mut self`
+        let mut bridge = std::mem::replace(
+            &mut self.debug_bridge,
+            GuiDebugBridge::new(None, self.host.paths.screenshot_dir.clone()),
+        );
+        bridge.poll(ctx, &tree_ctx, |req| {
+            self.perform_gui_debug_action(ctx, state, s, req)
+        });
+        self.debug_bridge = bridge;
+    }
+
+    fn render_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if *self.host.quit_rx.borrow() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -8542,6 +13568,20 @@ impl eframe::App for PainterGuiApp {
         }
 
         let state = self.host.core.latest_snapshot();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.confirmed_quit {
+            if state.documents.iter().any(|d| d.dirty) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.pending_close_queue.is_empty()
+                    && self.pending_save_then_close_doc_id.is_none()
+                {
+                    let ids: Vec<u64> = state.documents.iter().map(|d| d.id).collect();
+                    self.request_close_documents(&ctx, &state, ids, true);
+                }
+            } else {
+                self.confirmed_quit = true;
+                let _ = self.host.quit_tx.send(true);
+            }
+        }
         self.poll_io_dialogs_and_drops(ui, &state);
 
         // Live preview applies draft immediately while Preferences is open and live_preview is ON
@@ -8572,29 +13612,357 @@ impl eframe::App for PainterGuiApp {
         );
 
         let strings = Strings::for_locale(map_locale(active_prefs.locale));
+        // Prevent Spacebar panning from activating any previously focused button in menubar/toolbar/rail
+        let any_modal = self.pref_open
+            || self.about_open
+            || self.shortcuts_open
+            || self.crash_log_open
+            || self.new_doc_open
+            || self.color_picker_open
+            || self.active_filter_dialog.is_some()
+            || self.active_liquify_dialog.is_some()
+            || self.active_canvas_size_dialog.is_some()
+            || self.active_image_size_dialog.is_some()
+            || self.active_selection_modify_dialog.is_some();
+        if !any_modal && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_down(Key::Space)) {
+            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(fid));
+            }
+            ctx.input_mut(|i| {
+                let _ = i.consume_key(egui::Modifiers::NONE, Key::Space);
+            });
+        }
         self.handle_shortcuts(&ctx, &state, &strings);
 
         // 4. Render 7-Zone Patchy-style Seamless Layout
         let state = self.host.core.latest_snapshot();
         self.render_menubar(ui, &state, &strings);
-        self.render_toolbar(ui, &state, &strings);
+        if !self.canvas_only_mode && self.show_toolbar {
+            self.render_toolbar(ui, &state, &strings);
+        }
         let state = self.host.core.latest_snapshot();
-        self.render_status_bar(ui, &state, &strings, &desktop_label, effective_scale);
-        self.render_tool_rail(ui, &state, &active_prefs, &strings);
-        self.render_right_sidebar(ui, &state, &active_prefs, &strings);
+        if !self.canvas_only_mode && self.show_statusbar {
+            self.render_status_bar(ui, &state, &strings, &desktop_label, effective_scale);
+        }
+        if !self.canvas_only_mode && self.show_tool_rail {
+            self.render_tool_rail(ui, &state, &active_prefs, &strings);
+        }
+        if !self.canvas_only_mode && self.show_right_sidebar {
+            self.render_right_sidebar(ui, &state, &active_prefs, &strings);
+        }
         self.render_central_area(ui, &state, &strings);
 
         // 5. Modal Dialogs
         self.render_active_filter_dialog(&ctx, &state, &strings);
+        self.render_liquify_dialog(&ctx, &state, &strings);
         self.render_canvas_size_dialog(&ctx, &state, &strings);
         self.render_image_size_dialog(&ctx, &state, &strings);
         self.render_selection_modify_dialog(&ctx, &state, &strings);
         self.render_new_document_dialog(&ctx, &strings);
         self.render_color_picker_dialog(&ctx, &strings);
         self.render_preferences_dialog(&ctx, &strings);
+        self.render_shortcuts_dialog(&ctx, &strings);
+        self.render_crash_log_dialog(&ctx, &strings);
         self.render_about_dialog(&ctx, &strings);
+        self.render_tab_context_menu(&ctx, &state, &strings);
+        self.render_unsaved_close_dialog(&ctx, &state, &strings);
+
+        // 6. Poll photon-framework automation & debug hooks (screenshot, ui_tree, window, gui_action)
+        let latest = self.host.core.latest_snapshot();
+        self.poll_debug_hooks(&ctx, &latest, &strings);
 
         self.host.milestones.mark_gui_frame_ready();
+    }
+
+    fn request_close_documents(
+        &mut self,
+        ctx: &Context,
+        state: &AppState,
+        ids: Vec<u64>,
+        quit_after: bool,
+    ) {
+        self.unsaved_dialog_state.request_auto_fit();
+        self.pending_close_queue = ids;
+        self.pending_close_quit = quit_after;
+        self.pending_save_then_close_doc_id = None;
+        self.advance_pending_close_queue(ctx, state);
+    }
+
+    fn advance_pending_close_queue(&mut self, ctx: &Context, state: &AppState) {
+        while let Some(id) = self.pending_close_queue.first().copied() {
+            let Some(doc) = state.documents.iter().find(|d| d.id == id) else {
+                self.pending_close_queue.remove(0);
+                continue;
+            };
+            if !doc.dirty {
+                self.pending_close_queue.remove(0);
+                self.dispatch(AppCommand::CloseDocument { id });
+                continue;
+            }
+            // Dirty document — stop and let `render_unsaved_close_dialog` prompt the user.
+            break;
+        }
+        if self.pending_close_queue.is_empty() && self.pending_close_quit {
+            self.pending_close_quit = false;
+            self.confirmed_quit = true;
+            let _ = self.host.quit_tx.send(true);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn render_tab_context_menu(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
+        let Some((target_id, menu_pos)) = self.tab_context_menu else {
+            return;
+        };
+        let Some(target_idx) = state.documents.iter().position(|d| d.id == target_id) else {
+            self.tab_context_menu = None;
+            return;
+        };
+
+        let has_others = state.documents.len() > 1;
+        let has_right = target_idx + 1 < state.documents.len();
+        let has_saved = state.documents.iter().any(|d| !d.dirty);
+
+        let mut close_menu = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut ids_to_close: Option<Vec<u64>> = None;
+
+        let area_resp = egui::Area::new(egui::Id::unique("doc_tab_ctx_menu"))
+            .fixed_pos(menu_pos)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(184.0);
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if sharp_menu_item(ui, s.close_tab, Some("Ctrl+W")) {
+                        ids_to_close = Some(vec![target_id]);
+                        close_menu = true;
+                    }
+                    ui.add_enabled_ui(has_others, |ui| {
+                        if sharp_menu_item(ui, s.tab_close_others, None) {
+                            ids_to_close = Some(
+                                state
+                                    .documents
+                                    .iter()
+                                    .filter(|d| d.id != target_id)
+                                    .map(|d| d.id)
+                                    .collect(),
+                            );
+                            close_menu = true;
+                        }
+                    });
+                    ui.add_enabled_ui(has_right, |ui| {
+                        if sharp_menu_item(ui, s.tab_close_right, None) {
+                            ids_to_close = Some(
+                                state.documents[target_idx + 1..]
+                                    .iter()
+                                    .map(|d| d.id)
+                                    .collect(),
+                            );
+                            close_menu = true;
+                        }
+                    });
+                    sharp_menu_separator(ui);
+                    ui.add_enabled_ui(has_saved, |ui| {
+                        if sharp_menu_item(ui, s.tab_close_saved, None) {
+                            ids_to_close = Some(
+                                state
+                                    .documents
+                                    .iter()
+                                    .filter(|d| !d.dirty)
+                                    .map(|d| d.id)
+                                    .collect(),
+                            );
+                            close_menu = true;
+                        }
+                    });
+                    if sharp_menu_item(ui, s.menu_close_all, Some("Ctrl+Alt+W")) {
+                        ids_to_close = Some(state.documents.iter().map(|d| d.id).collect());
+                        close_menu = true;
+                    }
+                });
+            });
+
+        if !close_menu
+            && ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| !area_resp.response.rect.contains(p))
+        {
+            close_menu = true;
+        }
+
+        if close_menu {
+            self.tab_context_menu = None;
+        }
+        if let Some(ids) = ids_to_close
+            && !ids.is_empty()
+        {
+            self.request_close_documents(ctx, state, ids, false);
+        }
+    }
+
+    fn render_unsaved_close_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
+        if self.pending_save_then_close_doc_id.is_some() {
+            return;
+        }
+        let Some(doc_id) = self.pending_close_queue.first().copied() else {
+            return;
+        };
+        let Some(doc) = state.documents.iter().find(|d| d.id == doc_id && d.dirty) else {
+            self.advance_pending_close_queue(ctx, state);
+            return;
+        };
+
+        let dirty_remaining = self
+            .pending_close_queue
+            .iter()
+            .filter(|&&id| state.documents.iter().any(|d| d.id == id && d.dirty))
+            .count();
+
+        let p = sharp_palette(ctx);
+        let spec = SharpDialogSpec {
+            id: "unsaved_close_modal",
+            title: s.unsaved_title,
+            ok_label: s.unsaved_save,
+            cancel_label: s.unsaved_cancel,
+            reset_label: None,
+            live_preview_label: None,
+            dim_backdrop: true,
+        };
+
+        let mut action_discard = false;
+        let mut action_discard_all = false;
+
+        let out = sharp_modal_dialog_with_left_footer(
+            ctx,
+            &mut self.unsaved_dialog_state,
+            &spec,
+            |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} \"{}\" {}",
+                        s.unsaved_prompt_prefix, doc.title, s.unsaved_prompt_suffix
+                    ))
+                    .color(p.text_primary),
+                );
+                if dirty_remaining > 1 {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(format!("(+{} more)", dirty_remaining - 1))
+                            .small()
+                            .color(p.text_secondary),
+                    );
+                }
+            },
+            |ui| {
+                if sharp_button(
+                    ui,
+                    s.unsaved_discard,
+                    None,
+                    ButtonVariant::Danger,
+                    Vec2::new(88.0, 26.0),
+                )
+                .clicked()
+                {
+                    action_discard = true;
+                }
+                if dirty_remaining >= 2
+                    && sharp_button(
+                        ui,
+                        s.unsaved_discard_all,
+                        None,
+                        ButtonVariant::Danger,
+                        Vec2::new(96.0, 26.0),
+                    )
+                    .clicked()
+                {
+                    action_discard_all = true;
+                }
+            },
+        );
+
+        let action_cancel = out.cancel;
+        let action_save = out.ok;
+
+        if action_cancel {
+            self.pending_close_queue.clear();
+            self.pending_close_quit = false;
+            self.pending_save_then_close_doc_id = None;
+        } else if action_discard_all {
+            let ids = std::mem::take(&mut self.pending_close_queue);
+            for id in ids {
+                self.dispatch(AppCommand::CloseDocument { id });
+            }
+            if self.pending_close_quit {
+                self.pending_close_quit = false;
+                self.confirmed_quit = true;
+                let _ = self.host.quit_tx.send(true);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else if action_discard {
+            self.pending_close_queue.remove(0);
+            self.dispatch(AppCommand::CloseDocument { id: doc_id });
+            self.advance_pending_close_queue(ctx, state);
+        } else if action_save {
+            if let Some(p) = doc.file_path.as_deref() {
+                self.save_document_to_ora(doc, Path::new(p));
+                self.pending_close_queue.remove(0);
+                self.dispatch(AppCommand::CloseDocument { id: doc_id });
+                self.advance_pending_close_queue(ctx, state);
+            } else {
+                self.pending_save_then_close_doc_id = Some(doc_id);
+                self.trigger_save_ora_dialog(ctx, doc);
+            }
+        }
+    }
+
+    fn render_about_dialog(&mut self, ctx: &Context, s: &Strings) {
+        if !self.about_open {
+            return;
+        }
+        let spec = SharpDialogSpec {
+            id: "about_dialog",
+            title: s.about,
+            ok_label: s.dialog_ok,
+            cancel_label: s.dialog_cancel,
+            reset_label: None,
+            live_preview_label: None,
+            dim_backdrop: true,
+        };
+        let out = sharp_modal_dialog(ctx, &mut self.about_dialog_state, &spec, None, |ui| {
+            ui.label(egui::RichText::new("Photon Painter").size(18.0));
+            ui.add_space(4.0);
+            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.add_space(6.0);
+            ui.label(s.home_tagline);
+            ui.add_space(6.0);
+            ui.label(
+                "Built on Photon Framework (Rust / egui / OpenGL glow) with Rhai Code Mode MCP.",
+            );
+        });
+        if out.ok || out.cancel {
+            self.about_open = false;
+        }
+    }
+}
+
+impl Drop for PainterGuiApp {
+    fn drop(&mut self) {
+        self.host.debug_router.mark_shutting_down();
+    }
+}
+
+impl eframe::App for PainterGuiApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.render_frame(ui);
+        }));
+        if res.is_err() {
+            let summary =
+                crash::last_crash_summary().unwrap_or_else(|| "Unexpected UI panic".to_owned());
+            self.recover_from_ui_panic(summary);
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -8659,6 +14027,7 @@ fn map_tool_icon(tool: ToolId) -> PainterIcon {
         ToolId::Clone => PainterIcon::CloneStamp,
         ToolId::Blur => PainterIcon::BlurDrop,
         ToolId::Dodge => PainterIcon::DodgeSun,
+        ToolId::SelectShape => PainterIcon::SelectShape,
         ToolId::Pen => PainterIcon::PenTool,
         ToolId::Text => PainterIcon::TextTool,
         ToolId::Shape => PainterIcon::ShapeTool,
@@ -8894,6 +14263,81 @@ mod tests {
         let state3 = app.host.core.latest_snapshot();
         let doc3 = state3.active_document().unwrap();
         assert_eq!((doc3.width, doc3.height), (200, 150));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn polygonal_lasso_with_space_pan_and_recovery_do_not_panic() {
+        use fw_observe::DebugRouter;
+        use painter_host::{default_identity, start_host};
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "photon_painter_poly_space_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (identity, paths) =
+            default_identity(Some("sandbox"), Some(tmp.clone()), Some("poly1")).unwrap();
+        let host =
+            start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+        let ctx = Context::default();
+        let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+
+        app.lasso_polygonal_mode = true;
+        app.dispatch(AppCommand::SelectTool {
+            tool: ToolId::Lasso,
+        });
+        app.polygonal_lasso_points
+            .extend([(100.0, 100.0), (220.0, 110.0), (180.0, 220.0)]);
+
+        // Frame 1: press Space while polygonal lasso has active points
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out1 = ctx.run_ui(raw, |ui| {
+            app.render_frame(ui);
+        });
+        out1.textures_delta.clear();
+        // Polygon points must survive Space press intact!
+        assert_eq!(app.polygonal_lasso_points.len(), 3);
+
+        // Frame 2: release Space and commit polygon cleanly
+        let mut raw2 = egui::RawInput::default();
+        raw2.events.push(egui::Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        raw2.events.push(egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out2 = ctx.run_ui(raw2, |ui| {
+            app.render_frame(ui);
+        });
+        out2.textures_delta.clear();
+        assert!(app.polygonal_lasso_points.is_empty());
+
+        // Verify panic recovery helper resets transient state cleanly without losing documents
+        app.polygonal_lasso_points.push((10.0, 10.0));
+        app.recover_from_ui_panic("synthetic test panic".to_owned());
+        assert!(app.polygonal_lasso_points.is_empty());
+        assert!(!app.host.core.latest_snapshot().documents.is_empty());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -117,8 +117,11 @@ fn filter_radius(filter: ResampleFilter) -> f32 {
     match filter {
         ResampleFilter::Nearest => 0.5,
         ResampleFilter::Bilinear => 1.0,
-        ResampleFilter::Bicubic => 2.0,
-        ResampleFilter::Gaussian => 2.0,
+        ResampleFilter::Bicubic
+        | ResampleFilter::BicubicSmoother
+        | ResampleFilter::BicubicSharper
+        | ResampleFilter::BicubicAutomatic
+        | ResampleFilter::Gaussian => 2.0,
         ResampleFilter::Lanczos => 3.0,
     }
 }
@@ -136,11 +139,32 @@ fn filter_weight(filter: ResampleFilter, x: f32) -> f32 {
         }
         ResampleFilter::Bilinear => (1.0 - ax).max(0.0),
         // Catmull-Rom cubic (a = -0.5)
-        ResampleFilter::Bicubic => {
+        ResampleFilter::Bicubic | ResampleFilter::BicubicAutomatic => {
             if ax < 1.0 {
                 (1.5 * ax - 2.5) * ax * ax + 1.0
             } else if ax < 2.0 {
                 ((-0.5 * ax + 2.5) * ax - 4.0) * ax + 2.0
+            } else {
+                0.0
+            }
+        }
+        // Mitchell-Netravali cubic (B = 1/3, C = 1/3): smooth enlargement without ringing
+        ResampleFilter::BicubicSmoother => {
+            if ax < 1.0 {
+                ((7.0 / 6.0) * ax - 2.0) * ax * ax + (8.0 / 9.0)
+            } else if ax < 2.0 {
+                ((-7.0 / 18.0) * ax + 2.0) * ax * ax - (10.0 / 3.0) * ax + (16.0 / 9.0)
+            } else {
+                0.0
+            }
+        }
+        // Keys sharp cubic (a = -0.75): crisper edges for downsampling
+        ResampleFilter::BicubicSharper => {
+            const A: f32 = -0.75;
+            if ax < 1.0 {
+                ((A + 2.0) * ax - (A + 3.0)) * ax * ax + 1.0
+            } else if ax < 2.0 {
+                ((A * ax - 5.0 * A) * ax + 8.0 * A) * ax - 4.0 * A
             } else {
                 0.0
             }
@@ -724,28 +748,21 @@ impl Transform2D {
 }
 
 #[inline]
-fn sample_patch_rgba(patch: &[u8], pw: u32, ph: u32, sx: f32, sy: f32, nearest: bool) -> [u8; 4] {
+fn sample_patch_rgba(
+    patch: &[u8],
+    pw: u32,
+    ph: u32,
+    sx: f32,
+    sy: f32,
+    filter: ResampleFilter,
+) -> [u8; 4] {
     let w = pw as usize;
-    let h = ph as usize;
-    if nearest {
+    if filter == ResampleFilter::Nearest {
         let ix = (sx.floor() as i32).clamp(0, pw as i32 - 1) as usize;
         let iy = (sy.floor() as i32).clamp(0, ph as i32 - 1) as usize;
         let off = (iy * w + ix) * 4;
         return [patch[off], patch[off + 1], patch[off + 2], patch[off + 3]];
     }
-
-    // Premultiplied-alpha-safe bilinear interpolation
-    let fx = sx - 0.5;
-    let fy = sy - 0.5;
-    let x0 = fx.floor() as i32;
-    let y0 = fy.floor() as i32;
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-
-    let ix0 = x0.clamp(0, pw as i32 - 1) as usize;
-    let ix1 = (x0 + 1).clamp(0, pw as i32 - 1) as usize;
-    let iy0 = y0.clamp(0, ph as i32 - 1) as usize;
-    let iy1 = (y0 + 1).clamp(0, ph as i32 - 1) as usize;
 
     let load_premul = |x: usize, y: usize| -> [f32; 4] {
         let off = (y * w + x) * 4;
@@ -757,37 +774,106 @@ fn sample_patch_rgba(patch: &[u8], pw: u32, ph: u32, sx: f32, sy: f32, nearest: 
             a,
         ]
     };
-    let _ = h;
-    let p00 = load_premul(ix0, iy0);
-    let p10 = load_premul(ix1, iy0);
-    let p01 = load_premul(ix0, iy1);
-    let p11 = load_premul(ix1, iy1);
 
-    let w00 = (1.0 - tx) * (1.0 - ty);
-    let w10 = tx * (1.0 - ty);
-    let w01 = (1.0 - tx) * ty;
-    let w11 = tx * ty;
+    let fx = sx - 0.5;
+    let fy = sy - 0.5;
+    if filter == ResampleFilter::Bilinear {
+        let x0 = fx.floor() as i32;
+        let y0 = fy.floor() as i32;
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
 
-    let a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11).clamp(0.0, 1.0);
+        let ix0 = x0.clamp(0, pw as i32 - 1) as usize;
+        let ix1 = (x0 + 1).clamp(0, pw as i32 - 1) as usize;
+        let iy0 = y0.clamp(0, ph as i32 - 1) as usize;
+        let iy1 = (y0 + 1).clamp(0, ph as i32 - 1) as usize;
+
+        let p00 = load_premul(ix0, iy0);
+        let p10 = load_premul(ix1, iy0);
+        let p01 = load_premul(ix0, iy1);
+        let p11 = load_premul(ix1, iy1);
+
+        let w00 = (1.0 - tx) * (1.0 - ty);
+        let w10 = tx * (1.0 - ty);
+        let w01 = (1.0 - tx) * ty;
+        let w11 = tx * ty;
+
+        let a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11).clamp(0.0, 1.0);
+        if a <= 1e-5 {
+            return [0, 0, 0, 0];
+        }
+        let inv_a = 1.0 / a;
+        let r = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11) * inv_a;
+        let g = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11) * inv_a;
+        let b = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11) * inv_a;
+        return [
+            (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (a * 255.0).round() as u8,
+        ];
+    }
+
+    // General separable 2D premultiplied-alpha kernel (Bicubic / Smoother / Sharper / Gaussian / Lanczos3)
+    let rad = filter_radius(filter).ceil() as i32;
+    let cx = fx.floor() as i32;
+    let cy = fy.floor() as i32;
+    let max_x = pw as i32 - 1;
+    let max_y = ph as i32 - 1;
+
+    let mut acc = [0.0f32; 4];
+    let mut w_sum = 0.0f32;
+    for dy in (1 - rad)..=rad {
+        let sy_i = cy + dy;
+        let wy = filter_weight(filter, fy - sy_i as f32);
+        if wy.abs() < 1e-7 {
+            continue;
+        }
+        let iy = sy_i.clamp(0, max_y) as usize;
+        for dx in (1 - rad)..=rad {
+            let sx_i = cx + dx;
+            let wx = filter_weight(filter, fx - sx_i as f32);
+            let wt = wx * wy;
+            if wt.abs() < 1e-7 {
+                continue;
+            }
+            let ix = sx_i.clamp(0, max_x) as usize;
+            let p = load_premul(ix, iy);
+            acc[0] += p[0] * wt;
+            acc[1] += p[1] * wt;
+            acc[2] += p[2] * wt;
+            acc[3] += p[3] * wt;
+            w_sum += wt;
+        }
+    }
+    if w_sum.abs() <= 1e-6 {
+        return [0, 0, 0, 0];
+    }
+    let inv_w = 1.0 / w_sum;
+    let a = (acc[3] * inv_w).clamp(0.0, 1.0);
     if a <= 1e-5 {
         return [0, 0, 0, 0];
     }
-    let inv_a = 1.0 / a;
-    let r = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11) * inv_a;
-    let g = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11) * inv_a;
-    let b = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11) * inv_a;
+    let inv_a = inv_w / a;
     [
-        (r.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (g.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((acc[0] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((acc[1] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((acc[2] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8,
         (a * 255.0).round() as u8,
     ]
 }
 
 #[inline]
-fn sample_patch_mask(patch: &[u8], pw: u32, ph: u32, sx: f32, sy: f32, nearest: bool) -> u8 {
+fn sample_patch_mask(
+    patch: &[u8],
+    pw: u32,
+    ph: u32,
+    sx: f32,
+    sy: f32,
+    filter: ResampleFilter,
+) -> u8 {
     let w = pw as usize;
-    if nearest {
+    if filter == ResampleFilter::Nearest {
         let ix = (sx.floor() as i32).clamp(0, pw as i32 - 1) as usize;
         let iy = (sy.floor() as i32).clamp(0, ph as i32 - 1) as usize;
         return patch[iy * w + ix];
@@ -880,7 +966,233 @@ fn diff_bounds_rgba(before: &[u8], after: &[u8], w: u32, h: u32) -> Option<Pixel
     }
 }
 
-/// Interactive non-destructive floating transform session for Move (`V`) and Free Transform (`Ctrl+T`).
+/// Transform interaction mode matching Patchy / Photoshop's Transform modes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TransformMode {
+    #[default]
+    Free,
+    Skew,
+    Distort,
+    Perspective,
+    Warp,
+}
+
+/// Parametric Warp presets (4x4 bicubic Bézier surface) with `bend` in `-100..=100`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum WarpPreset {
+    #[default]
+    Custom,
+    Arc,
+    Arch,
+    Bulge,
+    Flag,
+    Wave,
+}
+
+impl WarpPreset {
+    pub const ALL: [Self; 6] = [
+        Self::Custom,
+        Self::Arc,
+        Self::Arch,
+        Self::Bulge,
+        Self::Flag,
+        Self::Wave,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Custom => "Custom",
+            Self::Arc => "Arc",
+            Self::Arch => "Arch",
+            Self::Bulge => "Bulge",
+            Self::Flag => "Flag",
+            Self::Wave => "Wave",
+        }
+    }
+}
+
+/// Closed-form inverse projective homography mapping document `(x, y)` into unit-square `(u, v)`
+/// for any convex quad `[TL, TR, BR, BL]` (used by Skew, Distort, and Perspective transforms).
+#[derive(Debug, Clone, Copy)]
+struct QuadInverseHomography {
+    ia: f32,
+    ib: f32,
+    ic: f32,
+    id: f32,
+    ie: f32,
+    if_: f32,
+    ig: f32,
+    ih: f32,
+    ii: f32,
+}
+
+impl QuadInverseHomography {
+    fn from_quad(q: [[f32; 2]; 4]) -> Option<Self> {
+        let (x0, y0) = (q[0][0], q[0][1]);
+        let (x1, y1) = (q[1][0], q[1][1]);
+        let (x2, y2) = (q[2][0], q[2][1]);
+        let (x3, y3) = (q[3][0], q[3][1]);
+
+        let dx1 = x1 - x2;
+        let dx2 = x3 - x2;
+        let dx3 = x0 - x1 + x2 - x3;
+        let dy1 = y1 - y2;
+        let dy2 = y3 - y2;
+        let dy3 = y0 - y1 + y2 - y3;
+
+        let det = dx1 * dy2 - dx2 * dy1;
+        if det.abs() < 1e-8 {
+            return None;
+        }
+        let g = (dx3 * dy2 - dx2 * dy3) / det;
+        let h = (dx1 * dy3 - dx3 * dy1) / det;
+        let a = x1 - x0 + g * x1;
+        let b = x3 - x0 + h * x3;
+        let c = x0;
+        let d = y1 - y0 + g * y1;
+        let e = y3 - y0 + h * y3;
+        let f = y0;
+
+        let ia = e - f * h;
+        let ib = c * h - b;
+        let ic = b * f - c * e;
+        let id = f * g - d;
+        let ie = a - c * g;
+        let if_ = c * d - a * f;
+        let ig = d * h - e * g;
+        let ih = b * g - a * h;
+        let ii = a * e - b * d;
+        Some(Self {
+            ia,
+            ib,
+            ic,
+            id,
+            ie,
+            if_,
+            ig,
+            ih,
+            ii,
+        })
+    }
+
+    #[inline]
+    fn map_to_uv(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let w = self.ig * x + self.ih * y + self.ii;
+        if w.abs() < 1e-8 {
+            return None;
+        }
+        let u = (self.ia * x + self.ib * y + self.ic) / w;
+        let v = (self.id * x + self.ie * y + self.if_) / w;
+        if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+            Some((u, v))
+        } else {
+            None
+        }
+    }
+}
+
+#[inline]
+fn bernstein3(t: f32) -> [f32; 4] {
+    let it = 1.0 - t;
+    [it * it * it, 3.0 * t * it * it, 3.0 * t * t * it, t * t * t]
+}
+
+/// Evaluate a 4×4 bicubic Bézier warp grid (row-major `[row * 4 + col]`) at `(u, v) ∈ [0, 1]²`.
+pub fn eval_warp_grid(grid: &[[f32; 2]; 16], u: f32, v: f32) -> [f32; 2] {
+    let bu = bernstein3(u);
+    let bv = bernstein3(v);
+    let mut x = 0.0f32;
+    let mut y = 0.0f32;
+    for row in 0..4 {
+        let wv = bv[row];
+        for col in 0..4 {
+            let w = wv * bu[col];
+            let p = grid[row * 4 + col];
+            x += p[0] * w;
+            y += p[1] * w;
+        }
+    }
+    [x, y]
+}
+
+/// Construct a uniform 4×4 bicubic Bézier grid spanning `quad = [TL, TR, BR, BL]`.
+pub fn warp_grid_from_quad(quad: [[f32; 2]; 4]) -> [[f32; 2]; 16] {
+    let mut grid = [[0.0f32; 2]; 16];
+    for row in 0..4 {
+        let v = row as f32 / 3.0;
+        let left = [
+            quad[0][0] + (quad[3][0] - quad[0][0]) * v,
+            quad[0][1] + (quad[3][1] - quad[0][1]) * v,
+        ];
+        let right = [
+            quad[1][0] + (quad[2][0] - quad[1][0]) * v,
+            quad[1][1] + (quad[2][1] - quad[1][1]) * v,
+        ];
+        for col in 0..4 {
+            let u = col as f32 / 3.0;
+            grid[row * 4 + col] = [
+                left[0] + (right[0] - left[0]) * u,
+                left[1] + (right[1] - left[1]) * u,
+            ];
+        }
+    }
+    grid
+}
+
+/// Apply a parametric [`WarpPreset`] with `bend` in `-100.0..=100.0` to a base quad.
+pub fn warp_grid_for_preset(quad: [[f32; 2]; 4], preset: WarpPreset, bend: f32) -> [[f32; 2]; 16] {
+    let mut grid = warp_grid_from_quad(quad);
+    if preset == WarpPreset::Custom || bend.abs() < 1e-4 {
+        return grid;
+    }
+    let b = (bend / 100.0).clamp(-1.0, 1.0);
+    // Local axes of the base quad
+    let vx = [quad[1][0] - quad[0][0], quad[1][1] - quad[0][1]];
+    let vy = [quad[3][0] - quad[0][0], quad[3][1] - quad[0][1]];
+    let len_y = (vy[0] * vy[0] + vy[1] * vy[1]).sqrt().max(1.0);
+    let ny = [vy[0] / len_y, vy[1] / len_y];
+    let len_x = (vx[0] * vx[0] + vx[1] * vx[1]).sqrt().max(1.0);
+    let nx = [vx[0] / len_x, vx[1] / len_x];
+
+    for row in 0..4 {
+        let v = row as f32 / 3.0;
+        for col in 0..4 {
+            let u = col as f32 / 3.0;
+            let (du, dv) = match preset {
+                WarpPreset::Custom => (0.0, 0.0),
+                WarpPreset::Arc => {
+                    let arch = -4.0 * u * (1.0 - u) * b * 0.45 * len_y;
+                    let fan = (u - 0.5) * (0.5 - v) * b * 0.35 * len_x;
+                    (fan, arch)
+                }
+                WarpPreset::Arch => {
+                    let arch = -4.0 * u * (1.0 - u) * b * 0.5 * len_y;
+                    (0.0, arch)
+                }
+                WarpPreset::Bulge => {
+                    let mid_u = 4.0 * u * (1.0 - u);
+                    let dir = (v - 0.5) * 2.0; // -1 at top, +1 at bottom
+                    (0.0, dir * mid_u * b * 0.45 * len_y)
+                }
+                WarpPreset::Flag => {
+                    let s = (u * std::f32::consts::TAU).sin();
+                    (0.0, -s * b * 0.32 * len_y)
+                }
+                WarpPreset::Wave => {
+                    let s = (u * std::f32::consts::TAU).sin() * (0.6 + 0.4 * v);
+                    (0.0, -s * b * 0.35 * len_y)
+                }
+            };
+            let idx = row * 4 + col;
+            grid[idx][0] += nx[0] * du + ny[0] * dv;
+            grid[idx][1] += nx[1] * du + ny[1] * dv;
+        }
+    }
+    grid
+}
+
+/// Interactive non-destructive floating transform session for Move (`V`) and Free Transform (`Ctrl+T`),
+/// supporting Free Transform, Skew, Distort, Perspective (projective homography), and 4×4 Bicubic Warp.
 #[derive(Debug, Clone)]
 pub struct FloatingTransformSession {
     doc_id: u64,
@@ -894,6 +1206,10 @@ pub struct FloatingTransformSession {
     original_selection: Option<Vec<u8>>,
     floating_selection: Option<Vec<u8>>,
     pub transform: Transform2D,
+    /// Active projective quad `[TL, TR, BR, BL]` when in Skew / Distort / Perspective mode.
+    pub custom_quad: Option<[[f32; 2]; 4]>,
+    /// Active 4×4 bicubic Bézier control mesh when in Warp mode.
+    pub warp_grid: Option<[[f32; 2]; 16]>,
     pub filter: ResampleFilter,
 }
 
@@ -1017,12 +1333,28 @@ impl FloatingTransformSession {
             original_selection,
             floating_selection,
             transform,
-            filter: ResampleFilter::Bilinear,
+            custom_quad: None,
+            warp_grid: None,
+            filter: ResampleFilter::Bicubic,
         })
     }
 
-    /// Render the current `self.transform` live onto `dst_layer_rgba` (and optional `dst_selection`),
-    /// returning the dirty `PixelRect` affected on the canvas.
+    /// Current 4 outer corners `[TL, TR, BR, BL]` in document space.
+    pub fn current_corners(&self) -> [[f32; 2]; 4] {
+        if let Some(grid) = self.warp_grid {
+            [grid[0], grid[3], grid[15], grid[12]]
+        } else if let Some(q) = self.custom_quad {
+            q
+        } else {
+            self.transform.corners(
+                self.base_rect.width() as f32,
+                self.base_rect.height() as f32,
+            )
+        }
+    }
+
+    /// Render the current `self.transform` (or projective `custom_quad` / bicubic `warp_grid`)
+    /// live onto `dst_layer_rgba` (and optional `dst_selection`), returning the dirty `PixelRect`.
     pub fn render_preview(
         &self,
         dst_layer_rgba: &mut [u8],
@@ -1038,7 +1370,156 @@ impl FloatingTransformSession {
         let ph = self.base_rect.height();
         let base_w = pw as f32;
         let base_h = ph as f32;
-        let corners = self.transform.corners(base_w, base_h);
+        let effective_filter = match self.filter {
+            ResampleFilter::BicubicAutomatic => {
+                let avg_scale = (self.transform.scale_x + self.transform.scale_y) * 0.5;
+                if avg_scale > 1.05 {
+                    ResampleFilter::BicubicSmoother
+                } else if avg_scale < 0.95 {
+                    ResampleFilter::BicubicSharper
+                } else {
+                    ResampleFilter::Bicubic
+                }
+            }
+            other => other,
+        };
+
+        // 1. 4×4 Bicubic Bézier Warp rendering (16×16 subdivided triangle mesh)
+        if let Some(grid) = self.warp_grid {
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            const STEPS: usize = 16;
+            let mut pts = [[0.0f32; 2]; (STEPS + 1) * (STEPS + 1)];
+            for j in 0..=STEPS {
+                let v = j as f32 / STEPS as f32;
+                for i in 0..=STEPS {
+                    let u = i as f32 / STEPS as f32;
+                    let p = eval_warp_grid(&grid, u, v);
+                    min_x = min_x.min(p[0]);
+                    min_y = min_y.min(p[1]);
+                    max_x = max_x.max(p[0]);
+                    max_y = max_y.max(p[1]);
+                    pts[j * (STEPS + 1) + i] = p;
+                }
+            }
+            let mut sel_raw = dst_selection
+                .as_ref()
+                .map(|s| vec![0u8; s.raw_mask().len()]);
+            let raster_tri = |p0: [f32; 2],
+                              uv0: [f32; 2],
+                              p1: [f32; 2],
+                              uv1: [f32; 2],
+                              p2: [f32; 2],
+                              uv2: [f32; 2],
+                              dst_rgba: &mut [u8],
+                              dst_sel: &mut Option<Vec<u8>>| {
+                let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+                if area.abs() < 1e-4 {
+                    return;
+                }
+                let inv_area = 1.0 / area;
+                let tx0 = p0[0].min(p1[0]).min(p2[0]).floor().max(0.0) as u32;
+                let ty0 = p0[1].min(p1[1]).min(p2[1]).floor().max(0.0) as u32;
+                let tx1 = (p0[0].max(p1[0]).max(p2[0]).ceil() as i32).clamp(0, self.canvas_w as i32)
+                    as u32;
+                let ty1 = (p0[1].max(p1[1]).max(p2[1]).ceil() as i32).clamp(0, self.canvas_h as i32)
+                    as u32;
+                for y in ty0..ty1 {
+                    let py = y as f32 + 0.5;
+                    let row_base = y as usize * cw;
+                    for x in tx0..tx1 {
+                        let px = x as f32 + 0.5;
+                        let w0 =
+                            ((p1[0] - px) * (p2[1] - py) - (p1[1] - py) * (p2[0] - px)) * inv_area;
+                        let w1 =
+                            ((p2[0] - px) * (p0[1] - py) - (p2[1] - py) * (p0[0] - px)) * inv_area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                            let mut u = (w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0]).clamp(0.0, 1.0);
+                            let mut v = (w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1]).clamp(0.0, 1.0);
+                            if self.transform.flip_h {
+                                u = 1.0 - u;
+                            }
+                            if self.transform.flip_v {
+                                v = 1.0 - v;
+                            }
+                            let sx = u * base_w;
+                            let sy = v * base_h;
+                            let sampled = sample_patch_rgba(
+                                &self.floating_rgba,
+                                pw,
+                                ph,
+                                sx,
+                                sy,
+                                effective_filter,
+                            );
+                            let off = (row_base + x as usize) * 4;
+                            source_over_rgba(&mut dst_rgba[off..off + 4], sampled);
+                            if let (Some(fmask), Some(sbuf)) =
+                                (&self.floating_selection, dst_sel.as_mut())
+                            {
+                                sbuf[row_base + x as usize] =
+                                    sample_patch_mask(fmask, pw, ph, sx, sy, effective_filter);
+                            }
+                        }
+                    }
+                }
+            };
+            for j in 0..STEPS {
+                let v0 = j as f32 / STEPS as f32;
+                let v1 = (j + 1) as f32 / STEPS as f32;
+                for i in 0..STEPS {
+                    let u0 = i as f32 / STEPS as f32;
+                    let u1 = (i + 1) as f32 / STEPS as f32;
+                    let p00 = pts[j * (STEPS + 1) + i];
+                    let p10 = pts[j * (STEPS + 1) + i + 1];
+                    let p01 = pts[(j + 1) * (STEPS + 1) + i];
+                    let p11 = pts[(j + 1) * (STEPS + 1) + i + 1];
+                    raster_tri(
+                        p00,
+                        [u0, v0],
+                        p10,
+                        [u1, v0],
+                        p11,
+                        [u1, v1],
+                        dst_layer_rgba,
+                        &mut sel_raw,
+                    );
+                    raster_tri(
+                        p00,
+                        [u0, v0],
+                        p11,
+                        [u1, v1],
+                        p01,
+                        [u0, v1],
+                        dst_layer_rgba,
+                        &mut sel_raw,
+                    );
+                }
+            }
+            if let (Some(sbuf), Some(sel)) = (sel_raw, dst_selection) {
+                sel.raw_mask_mut().copy_from_slice(&sbuf);
+                sel.rebuild_cache();
+            }
+            let aabb = PixelRect::from_clamped(
+                min_x.floor() as i32,
+                min_y.floor() as i32,
+                max_x.ceil() as i32,
+                max_y.ceil() as i32,
+                self.canvas_w,
+                self.canvas_h,
+            );
+            return match aabb {
+                Some(r) => self.base_rect.union(r),
+                None => self.base_rect,
+            };
+        }
+
+        // 2. Projective Homography (Skew / Distort / Perspective) or Affine Free Transform
+        let corners = self.current_corners();
+        let homography = self.custom_quad.and_then(QuadInverseHomography::from_quad);
 
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
@@ -1059,7 +1540,21 @@ impl FloatingTransformSession {
             self.canvas_w,
             self.canvas_h,
         );
-        let nearest = self.filter == ResampleFilter::Nearest;
+
+        let map_src = |doc_x: f32, doc_y: f32| -> Option<(f32, f32)> {
+            if let Some(h) = homography {
+                let (mut u, mut v) = h.map_to_uv(doc_x, doc_y)?;
+                if self.transform.flip_h {
+                    u = 1.0 - u;
+                }
+                if self.transform.flip_v {
+                    v = 1.0 - v;
+                }
+                Some((u * base_w, v * base_h))
+            } else {
+                self.transform.inverse_map(doc_x, doc_y, base_w, base_h)
+            }
+        };
 
         if let Some(rect) = aabb {
             for y in rect.y0..rect.y1 {
@@ -1067,10 +1562,15 @@ impl FloatingTransformSession {
                 let row_base = y as usize * cw;
                 for x in rect.x0..rect.x1 {
                     let doc_x = x as f32 + 0.5;
-                    if let Some((sx, sy)) = self.transform.inverse_map(doc_x, doc_y, base_w, base_h)
-                    {
-                        let sampled =
-                            sample_patch_rgba(&self.floating_rgba, pw, ph, sx, sy, nearest);
+                    if let Some((sx, sy)) = map_src(doc_x, doc_y) {
+                        let sampled = sample_patch_rgba(
+                            &self.floating_rgba,
+                            pw,
+                            ph,
+                            sx,
+                            sy,
+                            effective_filter,
+                        );
                         let off = (row_base + x as usize) * 4;
                         source_over_rgba(&mut dst_layer_rgba[off..off + 4], sampled);
                     }
@@ -1087,11 +1587,9 @@ impl FloatingTransformSession {
                     let row_base = y as usize * cw;
                     for x in rect.x0..rect.x1 {
                         let doc_x = x as f32 + 0.5;
-                        if let Some((sx, sy)) =
-                            self.transform.inverse_map(doc_x, doc_y, base_w, base_h)
-                        {
+                        if let Some((sx, sy)) = map_src(doc_x, doc_y) {
                             raw[row_base + x as usize] =
-                                sample_patch_mask(fmask, pw, ph, sx, sy, nearest);
+                                sample_patch_mask(fmask, pw, ph, sx, sy, effective_filter);
                         }
                     }
                 }

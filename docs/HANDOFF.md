@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-05
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **48/48 passed**, `cargo build -p painter-gui`).
+- **Workspace Status**: All checks green (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **60/60 passed**, `cargo build -p painter-gui -p painter-cli -p painter-mcp`).
 
 ---
 
@@ -41,6 +41,18 @@
 - [x] `Gradient Tool (Shift+G)` matching `../photon/image-editor`: 6 geometries, 3 repeats, multi-stop `gradient_ramp_editor`, Bayer dither, Quick Mask gradient support.
 - [x] `Shape Tool (U)` (flyout: `Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`) & `Pen / Node Edit Tool (P)` (Cubic Bézier draw + anchor/handle editing, smooth/cusp toggle, de Casteljau segment splitting) with automatic `Vector` vs `Paint` layer routing.
 
+### Upgrade Wave 4 — Retouch Tools, Live Text Objects, Clipboard, Channels & Liquify
+- [x] Retouch tools (`crates/core/src/engine/retouch.rs`, `crates/gui/src/retouch_text_tools.rs`): `Clone Stamp (S)`, `Blur / Sharpen / Smudge (Shift+R)`, and `Dodge / Burn / Sponge (O)`.
+- [x] Live non-destructive **Text Objects** (`T`) inside `LayerNodeKind::Vector` with `usvg`/`resvg` rasterizer, cached `fontdb`, exact bbox & Vietnamese diacritic-stable anchor, Bold + Outline, rotation, click/double-click re-editing, `SelectShape (A)` integration, `UndoDelta::VectorLayerPatch`, and `.ora` JSON persistence.
+- [x] System + internal Clipboard (`Cut`, `Copy`, `Copy Merged`, `Paste`, `Paste into Selection`, `New from Clipboard`).
+- [x] Channels (`RGB`/`R`/`G`/`B` solo views `Ctrl+2..5`, save/load selection channels) and interactive `Liquify...` (`Ctrl+Shift+X`) mesh warp dialog.
+- [x] Crash log viewer (`crash.rs`) and debug hooks (`debug_hooks.rs`).
+
+### Upgrade Wave 5 — Unified Move Tool, Align/Distribute, Projective/Warp Transform, Unified Toolbars, Tooltips & Shortcuts
+- [x] Patchy/Photoshop Unified **Move Tool (`V`)** (`move_tool.rs`, `align.rs`): Auto-Select (`Layer`/`Group`), 3-pass hit-test, hover outline, marquee multi-layer selection, right-click layers-under-pointer popup, `Show Transform Controls`, multi-layer Paint + Vector drag, `Alt+Drag` duplicate, `Shift` axis-lock, arrow nudge, and 6 Align + 6 Distribute operations.
+- [x] **Free Transform (`Ctrl+T`)** upgrade (`transform.rs`, `size_dialogs.rs`): `Free` (Scale/Rotate), `Skew`, `Distort`, `Perspective` (`QuadInverseHomography`), and **4×4 Bicubic Bézier Warp** (6 presets + `Bend %` + 16 control points), 8 `ResampleFilter` interpolation algorithms in dropdown, passive corner/knob rotate hit-test, opposite-corner/edge anchoring, default aspect lock + `Shift` toggle, `Alt` center-scale, double-click commit, and toolbar `Apply`/`Cancel`.
+- [x] Unified `22px` tool options bars across all tools, click-to-type inline editing on `sharp_scrubber`, `sharp_dropdown_tipped`, `ButtonVariant::Danger` solid red styling, descriptive hover tooltips on all toolbar controls, and expanded keyboard shortcuts (Transform `1`–`5` / `Alt+H,V,R`, Layers `Alt+[/]` / `/` / `Ctrl+Alt+E`, View `Ctrl+R` / `Ctrl+'` / `Ctrl+;` / `Ctrl+Shift+H` / `Ctrl+Alt+0`, File `Ctrl+Alt+W`, Brush Hardness `Shift+[/]`) synced with menubar and `F1` dialog.
+
 ---
 
 ## Verification Summary
@@ -49,13 +61,12 @@
 |---|---|
 | `cargo fmt --all -- --check` | PASS |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (0 warnings) |
-| `cargo test --workspace` | PASS (**48/48**: 22 `painter-core`, 4 `painter-gui`, 22 `painter-ui-components`) |
-| `cargo build -p painter-gui` | PASS |
+| `cargo test --workspace` | PASS (**60/60**: 30 `painter-core`, 8 `painter-gui`, 22 `painter-ui-components`) |
+| `cargo build -p painter-gui -p painter-cli -p painter-mcp` | PASS |
 
 ---
 
 ## Next Backlog Ideas
-- Serialize/deserialize `VectorShapeItem` layers in `.ora` / SVG sidecar export and scale vector coordinates during `Image Size` / `Canvas Size` / `Crop`.
-- Retouch tools (`Clone Stamp`, `Blur Brush`, `Dodge / Burn`) & `Text Tool (T)` live text layer editing.
+- Scale vector coordinates automatically during `Image Size` / `Canvas Size` / `Crop`.
 - Non-destructive `Filter Mask` & `Transform Mask` live compositing pipeline.
-- Projective (`Distort` / `Perspective`) & `Warp` mesh transforms.
+- Standalone SVG export for `Vector` layers.

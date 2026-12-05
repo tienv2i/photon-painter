@@ -29,6 +29,10 @@ pub struct LoadedLayerPixels {
     pub width: u32,
     pub height: u32,
     pub rgba8: Vec<u8>,
+    /// True when the layer was saved by Photon Painter as a `LayerNodeKind::Vector` layer.
+    pub is_vector: bool,
+    /// Optional serialized `Vec<VectorShapeItem>` JSON (including editable Text Objects).
+    pub vector_json: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +54,8 @@ pub struct OraLayerExport<'a> {
     pub opacity_pct: u8,
     pub blend_mode: BlendMode,
     pub rgba8: &'a [u8],
+    /// Optional serialized `Vec<VectorShapeItem>` JSON for `LayerNodeKind::Vector` layers.
+    pub vector_json: Option<&'a str>,
 }
 
 fn is_ora_file(path: &Path) -> bool {
@@ -91,6 +97,8 @@ fn open_raster(path: &Path) -> Result<LoadedDocument, String> {
         width: decoded.width,
         height: decoded.height,
         rgba8: (*decoded.rgba8).clone(),
+        is_vector: false,
+        vector_json: None,
     };
     Ok(LoadedDocument {
         title,
@@ -147,6 +155,10 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
             continue;
         };
         let is_photon_bg = node.attribute((PHOTON_ORA_NS, "role")) == Some(PHOTON_BG_ROLE);
+        let is_vector = node.attribute((PHOTON_ORA_NS, "kind")) == Some("vector");
+        let vector_src = node
+            .attribute((PHOTON_ORA_NS, "vector-src"))
+            .map(str::to_owned);
         let name = node.attribute("name").unwrap_or("Layer").to_owned();
         let visible = node.attribute("visibility").unwrap_or("visible") != "hidden";
         let opacity_pct = node
@@ -165,10 +177,14 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
             .unwrap_or(0);
 
         let mut png_bytes = Vec::new();
-        if let Ok(mut entry) = archive.by_name(src)
-            && entry.read_to_end(&mut png_bytes).is_ok()
-            && let Ok(img) = image::load_from_memory(&png_bytes)
-        {
+        let read_ok = {
+            if let Ok(mut entry) = archive.by_name(src) {
+                entry.read_to_end(&mut png_bytes).is_ok()
+            } else {
+                false
+            }
+        };
+        if read_ok && let Ok(img) = image::load_from_memory(&png_bytes) {
             let rgba = img.to_rgba8();
             let canvas_rgba = blit_layer_into_canvas(&rgba, doc_w, doc_h, offset_x, offset_y);
             if is_photon_bg
@@ -178,6 +194,15 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
                 background_rgba = solid;
                 continue;
             }
+            let vector_json = vector_src.as_deref().and_then(|vsrc| {
+                let mut s = String::new();
+                archive
+                    .by_name(vsrc)
+                    .ok()?
+                    .read_to_string(&mut s)
+                    .ok()
+                    .map(|_| s)
+            });
             layers.push(LoadedLayerPixels {
                 name,
                 visible,
@@ -186,6 +211,8 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
                 width: doc_w,
                 height: doc_h,
                 rgba8: canvas_rgba,
+                is_vector,
+                vector_json,
             });
         }
     }
@@ -206,6 +233,8 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
                 width: rgba.width(),
                 height: rgba.height(),
                 rgba8: rgba.into_raw(),
+                is_vector: false,
+                vector_json: None,
             });
         }
     }
@@ -348,8 +377,16 @@ pub fn save_ora_atomic(
         let op = format!("{:.3}", (layer.opacity_pct as f32 / 100.0).clamp(0.0, 1.0));
         let comp = ora_composite_op(layer.blend_mode);
         let escaped_name = xml_escape(layer.name);
+        let vector_attrs = if let Some(vjson) = layer.vector_json {
+            let vsrc = format!("data/vector_{idx}.json");
+            zip.start_file(&vsrc, deflated).map_err(|e| e.to_string())?;
+            zip.write_all(vjson.as_bytes()).map_err(|e| e.to_string())?;
+            format!(" photon:kind=\"vector\" photon:vector-src=\"{vsrc}\"")
+        } else {
+            String::new()
+        };
         xml.push_str(&format!(
-            "    <layer name=\"{escaped_name}\" src=\"{src_name}\" x=\"0\" y=\"0\" opacity=\"{op}\" visibility=\"{vis}\" composite-op=\"{comp}\"/>\n"
+            "    <layer name=\"{escaped_name}\" src=\"{src_name}\" x=\"0\" y=\"0\" opacity=\"{op}\" visibility=\"{vis}\" composite-op=\"{comp}\"{vector_attrs}/>\n"
         ));
     }
     if bg_rgba[3] > 0 {
@@ -502,6 +539,7 @@ mod tests {
         let h = 24u32;
         let top = [255u8, 0, 0, 180].repeat((w * h) as usize);
         let bg = [255u8, 255, 255, 255].repeat((w * h) as usize);
+        let sample_vec_json = r#"[{"id":1,"closed":true,"nodes":[],"fill":[255,255,255,255],"stroke":null,"stroke_width":0.0,"text":{"content":"Xin chào","font_key":"noto_sans","font_size":36.0,"bold":true,"italic":false,"align":"left","line_height":1.25,"anchor":[10.0,12.0],"rotation_rad":0.25,"layout_size":[120.0,45.0]}}]"#;
         let layers = [
             OraLayerExport {
                 name: "Paint Layer 1",
@@ -509,13 +547,15 @@ mod tests {
                 opacity_pct: 80,
                 blend_mode: BlendMode::Multiply,
                 rgba8: &top,
+                vector_json: None,
             },
             OraLayerExport {
-                name: "Background",
+                name: "Text Layer",
                 visible: true,
                 opacity_pct: 100,
                 blend_mode: BlendMode::Normal,
                 rgba8: &bg,
+                vector_json: Some(sample_vec_json),
             },
         ];
 
@@ -525,9 +565,7 @@ mod tests {
         let raw = fs::read(&ora_path).expect("read raw");
         assert!(is_openraster_magic(&raw));
 
-        // Reload and verify metadata + layers + photon:role background round-trip:
-        // User's own layer named "Background" stays untouched as a normal layer,
-        // while the special `photon:role="canvas-background"` restores into `background_rgba`.
+        // Reload and verify metadata + layers + vector/text JSON + photon:role background round-trip
         let loaded = open_document_path(&ora_path).expect("reload ora");
         assert!(loaded.is_ora);
         assert_eq!(loaded.width, w);
@@ -536,9 +574,15 @@ mod tests {
         assert_eq!(loaded.background_rgba, [40, 80, 120, 255]);
         assert_eq!(loaded.layers.len(), 2);
         assert_eq!(loaded.layers[0].name, "Paint Layer 1");
+        assert!(!loaded.layers[0].is_vector);
         assert_eq!(loaded.layers[0].opacity_pct, 80);
         assert_eq!(loaded.layers[0].blend_mode, BlendMode::Multiply);
-        assert_eq!(loaded.layers[1].name, "Background");
+        assert_eq!(loaded.layers[1].name, "Text Layer");
+        assert!(loaded.layers[1].is_vector);
+        assert_eq!(
+            loaded.layers[1].vector_json.as_deref(),
+            Some(sample_vec_json)
+        );
 
         // Verify transparent background omits special layer and reloads as [0,0,0,0]
         let ora_trans = dir.join("transparent.ora");

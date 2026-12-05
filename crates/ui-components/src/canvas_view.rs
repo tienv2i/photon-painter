@@ -520,6 +520,12 @@ impl CanvasViewState {
     }
 
     pub fn constrain_pan(&mut self, view_rect: Rect, doc_size: Vec2) {
+        if !self.pan.x.is_finite() || !self.pan.y.is_finite() {
+            self.pan = Pos2::ZERO;
+        }
+        if !view_rect.is_finite() || view_rect.width() <= 0.0 || view_rect.height() <= 0.0 {
+            return;
+        }
         let tf = self.transform(doc_size);
         let ext = tf.extent();
         let mut tl = tf.document_widget_bounds().min;

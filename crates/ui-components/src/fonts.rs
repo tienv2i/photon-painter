@@ -73,6 +73,34 @@ impl EmbeddedFont {
         }
     }
 
+    pub const fn font_bytes(self) -> &'static [u8] {
+        self.bytes()
+    }
+
+    pub const fn serde_key(self) -> &'static str {
+        match self {
+            Self::NotoSans => "noto_sans",
+            Self::Roboto => "roboto",
+            Self::RobotoCondensed => "roboto_condensed",
+            Self::NotoSerif => "noto_serif",
+            Self::NotoSerifDisplay => "noto_serif_display",
+            Self::LiberationSerif => "liberation_serif",
+            Self::NotoSansMono => "noto_sans_mono",
+        }
+    }
+
+    pub fn from_serde_key(key: &str) -> Self {
+        match key {
+            "roboto" => Self::Roboto,
+            "roboto_condensed" => Self::RobotoCondensed,
+            "noto_serif" => Self::NotoSerif,
+            "noto_serif_display" => Self::NotoSerifDisplay,
+            "liberation_serif" => Self::LiberationSerif,
+            "noto_sans_mono" => Self::NotoSansMono,
+            _ => Self::NotoSans,
+        }
+    }
+
     const fn bytes(self) -> &'static [u8] {
         match self {
             Self::NotoSans => NOTO_SANS_REGULAR_BYTES,

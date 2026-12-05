@@ -12,8 +12,8 @@ use clap::Parser;
 use fw_cli::{McpServerConfig, McpToolDef, mcp_text_result, next_req_id, serve_mcp_stdio};
 use fw_ipc::{IpcRequest, IpcResponse, send_once};
 use fw_observe::{
-    DebugRequest, ResizeUnit, ScreenshotRequest, WindowControlAction, WindowControlRequest,
-    WindowResizeRequest,
+    DebugRequest, GuiActionRequest, ResizeUnit, ScreenshotRequest, WindowControlAction,
+    WindowControlRequest, WindowResizeRequest, read_log_entries,
 };
 use fw_protocol::{ClientKind, Envelope};
 use fw_storage::{AppBranding, AppIdentity, AppPaths, Profile};
@@ -57,8 +57,8 @@ fn code_mode_tools() -> Vec<McpToolDef> {
             name: "painter_execute".to_owned(),
             description: concat!(
                 "Execute a Rhai script inside a bounded sandbox with IPC bindings to Photon Painter. ",
-                "Available functions: status(), query(name), dispatch(cmd_name), dispatch(cmd_name, args_map), ",
-                "ui_tree(), resize_window(w, h), window_control(action), sleep_ms(ms)."
+                "Available functions: status(), inspect(), query(name), dispatch(cmd_name), dispatch(cmd_name, args_map), ",
+                "ui_tree(), gui_action(target_id, action), resize_window(w, h), window_control(action), logs(last), sleep_ms(ms)."
             )
             .to_owned(),
             input_schema: json!({
@@ -108,7 +108,12 @@ fn send_ipc_blocking(
     serde_json::to_value(resp).map_err(|e| e.to_string())
 }
 
-fn execute_rhai(rt: Handle, socket: PathBuf, code: &str) -> Result<Value, String> {
+fn execute_rhai(
+    rt: Handle,
+    socket: PathBuf,
+    log_dir: PathBuf,
+    code: &str,
+) -> Result<Value, String> {
     let mut engine = Engine::new();
     engine.set_max_operations(MAX_RHAI_OPERATIONS);
     engine.set_max_call_levels(16);
@@ -305,6 +310,64 @@ fn execute_rhai(rt: Handle, socket: PathBuf, code: &str) -> Result<Value, String
         );
     }
 
+    {
+        let rt = rt.clone();
+        let sock = socket.clone();
+        engine.register_fn(
+            "inspect",
+            move || -> Result<Dynamic, Box<rhai::EvalAltResult>> {
+                let req = IpcRequest::Debug {
+                    request: DebugRequest::Inspect,
+                };
+                let v = send_ipc_blocking(&rt, &sock, req).map_err(|e| {
+                    Box::new(rhai::EvalAltResult::ErrorRuntime(
+                        e.into(),
+                        rhai::Position::NONE,
+                    ))
+                })?;
+                Ok(json_to_dynamic(&v))
+            },
+        );
+    }
+
+    {
+        let rt = rt.clone();
+        let sock = socket.clone();
+        engine.register_fn(
+            "gui_action",
+            move |target_id: &str, action: &str| -> Result<Dynamic, Box<rhai::EvalAltResult>> {
+                let req = IpcRequest::Debug {
+                    request: DebugRequest::GuiAction(GuiActionRequest {
+                        request_id: next_req_id("act"),
+                        target_id: target_id.to_owned(),
+                        action: action.to_owned(),
+                        timeout_ms: 3000,
+                    }),
+                };
+                let v = send_ipc_blocking(&rt, &sock, req).map_err(|e| {
+                    Box::new(rhai::EvalAltResult::ErrorRuntime(
+                        e.into(),
+                        rhai::Position::NONE,
+                    ))
+                })?;
+                Ok(json_to_dynamic(&v))
+            },
+        );
+    }
+
+    {
+        let log_dir_c = log_dir.clone();
+        engine.register_fn(
+            "logs",
+            move |last: i64| -> Result<Dynamic, Box<rhai::EvalAltResult>> {
+                let limit = last.clamp(1, 500) as usize;
+                let entries =
+                    read_log_entries(&log_dir_c, APP_SLUG, Some(limit), None).unwrap_or_default();
+                Ok(json_to_dynamic(&Value::Array(entries)))
+            },
+        );
+    }
+
     engine.register_fn("sleep_ms", |ms: i64| {
         let clamped = ms.clamp(0, 5_000) as u64;
         std::thread::sleep(Duration::from_millis(clamped));
@@ -369,10 +432,12 @@ fn main() -> ExitCode {
     let tools = code_mode_tools();
     let handle = rt.handle().clone();
     let socket_path = paths.socket_path.clone();
+    let log_dir = paths.log_dir.clone();
 
     let res = rt.block_on(serve_mcp_stdio(cfg, tools, move |tool_name, args| {
         let rt_h = handle.clone();
         let sock = socket_path.clone();
+        let ldir = log_dir.clone();
         async move {
             match tool_name.as_str() {
                 "painter_search" => {
@@ -385,7 +450,7 @@ fn main() -> ExitCode {
                 }
                 "painter_execute" => {
                     let code = args.get("code").and_then(Value::as_str).unwrap_or("");
-                    match execute_rhai(rt_h, sock, code) {
+                    match execute_rhai(rt_h, sock, ldir, code) {
                         Ok(val) => mcp_text_result(
                             serde_json::to_string_pretty(&val).unwrap_or_default(),
                             false,

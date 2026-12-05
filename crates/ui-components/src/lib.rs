@@ -46,8 +46,9 @@ pub use chrome::{
     ColorPickResult, ColorPickTarget, ColorWellOutcome, DocTabItem, KritaLayerRowOutcome,
     KritaLayerRowSpec, LayerRowOutcome, TabBarOutcome, background_layer_row, color_channel_slider,
     color_cube_picker, document_tab_bar, fg_bg_swatch_pair, hsv_to_rgb, krita_layer_row, layer_row,
-    layer_row_tinted, menubar_strip, rgb_to_hsv, sharp_dropdown, sharp_inline_slider_row,
-    sharp_menu, sharp_menu_item, sharp_menu_selectable_item, sharp_menu_separator, sharp_scrubber,
+    layer_row_tinted, menubar_strip, rgb_to_hsv, sharp_dropdown, sharp_dropdown_tipped,
+    sharp_inline_slider_row, sharp_menu, sharp_menu_item, sharp_menu_selectable_item,
+    sharp_menu_selectable_item_shortcut, sharp_menu_separator, sharp_scrubber,
     sharp_value_toggle_button, status_bar_strip, toolbar_divider, toolbar_strip,
 };
 pub use color_picker::{
@@ -56,7 +57,7 @@ pub use color_picker::{
 };
 pub use dialog::{
     SharpDialogOutcome, SharpDialogSpec, SharpDialogState, setting_row, sharp_checkbox,
-    sharp_modal_dialog,
+    sharp_modal_dialog, sharp_modal_dialog_with_left_footer,
 };
 pub use filter_ui::{
     ApplyTargetLabels, UiApplyTarget, UiChannelTarget, apply_target_bar, curves_editor_widget,

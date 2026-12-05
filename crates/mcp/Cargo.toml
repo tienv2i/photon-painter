@@ -13,7 +13,7 @@ path = "src/main.rs"
 clap = { workspace = true }
 fw-cli = { workspace = true }
 fw-ipc = { workspace = true, features = ["client"] }
-fw-observe = { workspace = true }
+fw-observe = { workspace = true, features = ["subscriber"] }
 fw-protocol = { workspace = true }
 fw-storage = { workspace = true }
 painter-protocol = { workspace = true }

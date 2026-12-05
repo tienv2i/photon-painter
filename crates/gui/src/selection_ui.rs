@@ -26,7 +26,12 @@ pub const TOOL_RAIL_GROUPS: &[&[ToolId]] = &[
         ToolId::Blur,
         ToolId::Dodge,
     ],
-    &[ToolId::Pen, ToolId::Text, ToolId::Shape],
+    &[
+        ToolId::SelectShape,
+        ToolId::Pen,
+        ToolId::Text,
+        ToolId::Shape,
+    ],
     &[ToolId::Hand, ToolId::RotateView, ToolId::Zoom],
 ];
 
@@ -63,6 +68,7 @@ pub fn tool_display_name(
         ToolId::Clone => s.tool_clone,
         ToolId::Blur => s.tool_blur,
         ToolId::Dodge => s.tool_dodge,
+        ToolId::SelectShape => s.tool_select_shape,
         ToolId::Pen => s.tool_pen,
         ToolId::Text => s.tool_text,
         ToolId::Shape => s.tool_shape,
@@ -140,10 +146,21 @@ pub fn paint_polygonal_lasso_preview(
     }
     let mut screen_pts: Vec<Pos2> = points
         .iter()
+        .filter(|&&(x, y)| x.is_finite() && y.is_finite())
         .map(|&(x, y)| tf.map_to_widget(Pos2::new(x, y)))
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
         .collect();
-    if let Some(hp) = hover_doc_pt {
-        screen_pts.push(tf.map_to_widget(hp));
+    if screen_pts.is_empty() {
+        return;
+    }
+    if let Some(hp) = hover_doc_pt
+        && hp.x.is_finite()
+        && hp.y.is_finite()
+    {
+        let sp = tf.map_to_widget(hp);
+        if sp.x.is_finite() && sp.y.is_finite() {
+            screen_pts.push(sp);
+        }
     }
     if screen_pts.len() >= 2 {
         painter.add(egui::Shape::line(

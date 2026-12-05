@@ -4,36 +4,40 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
 
 ## Key Capabilities
 
-- **Live Brush & Painting Engine**: Snapshot Compositor (`coverage_acc` prevents alpha-buildup seams), 8 built-in presets, stabilizer, footprint cursor, **Krita Quick Brush Resize (`Shift + Left-Drag`)**, `[` / `]` proportional steps, and **Krita Quick Color Sampler (`Ctrl + Click/Drag`)** with 2-half comparison ring.
+- **Live Brush & Painting Engine**: Snapshot Compositor (`coverage_acc` prevents alpha-buildup seams), 8 built-in presets, stabilizer, footprint cursor, **Krita Quick Brush Resize (`Shift + Left-Drag`)**, `[` / `]` proportional size & `Shift+[` / `Shift+]` hardness steps, and **Krita Quick Color Sampler (`Ctrl + Click/Drag`)** with 2-half comparison ring.
 - **Krita Layer Tree & Unified 2-Axis Apply Pipeline**: 7 layer kinds (`Paint`, `Group`, `Vector`, `Filter`, `Clone`, `File`, …), 4 mask kinds, `AlphaLock` / `InheritAlpha` / color labels, and unified target resolution (`ActiveLayer`, `AllLayers`, `SelectionMask` + `clip_to_selection`) with non-destructive Vector protection.
 - **Full Selection Suite & Quick Mask (`Q`)**: 8-bit grayscale `SelectionMask`, Rectangular & Elliptical Marquee (`Shift` 1:1, `Alt` from center), Freehand & Polygonal Lasso, Magic Wand (`Contiguous`, `Sample All Layers`, `Anti-alias`), `Select > Modify` (`Feather` `Shift+F6`, `Expand`, `Contract`, `Border`, `Smooth`), `Reselect` (`Ctrl+Shift+D`), `Select from Layer Alpha` (`Ctrl+Click` layer row), `Show/Hide Edges` (`Ctrl+H`), and live Brush/Eraser/Gradient painting in Quick Mask (`Q`).
 - **Filter & Adjustment Suite (60–120fps LUT Live Preview)**:
   - `Filter > Adjust`: `Auto Contrast`, `Auto Levels`, `Auto Color`, `Brightness / Contrast...`, `Hue / Saturation / Lightness...` (`Ctrl+U`), `Levels...` (`Ctrl+L`, real histogram), `Curves...` (`Ctrl+M`, Fritsch-Carlson monotone cubic spline), `Invert` (`Ctrl+I`), `Desaturate` (`Ctrl+Shift+U`).
   - `Filter > Blur`: `Gaussian Blur...` (3-pass separable box blur).
   - `Filter > Enhance`: `Sharpen...` (Unsharp Mask).
-- **Document Geometry, Crop & Transform**:
-  - `Image Size...` (`Ctrl+Alt+I`) & `Canvas Size...` (`Ctrl+Alt+C`) with `SizeBinding` (2-of-3 locks + `px/pt/in/cm/mm` + free-text ratio), Paper/Standard/LoRA presets, 3×3 Anchor Grid, 5 premultiplied-alpha-safe resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Gaussian`, `Lanczos`), `Exact` / `Pad Fill`, and non-destructive live preview.
+  - `Filter > Liquify...` (`Ctrl+Shift+X`): Interactive mesh warp dialog (`Push`, `Bloat`, `Pucker`, `Twirl`, `Freeze`, `Reconstruct`).
+- **Document Geometry, Unified Move Tool, Align/Distribute & Transform**:
+  - `Image Size...` (`Ctrl+Alt+I`) & `Canvas Size...` (`Ctrl+Alt+C`) with `SizeBinding` (2-of-3 locks + `px/pt/in/cm/mm` + free-text ratio), Paper/Standard/LoRA presets, 3×3 Anchor Grid, 8 premultiplied-alpha-safe resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Catmull-Rom`, `Mitchell`, `Gaussian`, `Lanczos2`, `Lanczos3`), `Exact` / `Pad Fill`, and non-destructive live preview.
   - `Crop Tool (C)` (8 handles + Rule of Thirds + aspect presets) & `Image > Crop to Selection`.
-  - `Move Tool (V)`, `Free Transform (Ctrl+T)` (scale/rotate/translate/flip), `Image > Image Rotation`, and `Layer > Transform`.
-- **Fill, Multi-Stop Gradient & Vector/Shape/Node Editing**:
+  - **Unified Move Tool (`V`)**: Auto-Select (`Layer` / `Group`), marquee multi-layer selection, hover outline, right-click layers-under-pointer menu, `Show Transform Controls`, multi-layer Paint + Vector dragging, `Alt+Drag` duplicate, `Shift` axis-lock, arrow nudge, and 6 Align + 6 Distribute operations.
+  - **Free Transform (`Ctrl+T`)**: `Free` (Scale/Rotate), `Skew`, `Distort`, `Perspective` (`QuadInverseHomography`), and **4×4 Bicubic Bézier Warp** (6 presets + `Bend %` + 16 control points), 8 interpolation filters, flip/rotate (`Alt+H`/`Alt+V`/`Alt+R`), mode keys (`1`–`5`), and toolbar `Apply (Enter)` / `Cancel (Esc)`.
+- **Fill, Gradient, Retouch, Vector & Live Text**:
   - `Fill Tool (G)`: Tolerance, `Grow (0..8 px)`, `Contiguous`, `Sample All Layers`, Selection & AlphaLock aware.
   - `Gradient Tool (Shift+G)`: 6 geometries (`Linear`, `Bilinear`, `Radial`, `Square`, `Conical`, `Spiral`), 3 repeat modes (`None`, `Forwards`, `Alternating`), multi-stop `GradientRampEditor`, Bayer dithering, and Quick Mask support.
-  - `Shape Tool (U)` (flyout: `Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`) & `Pen / Node Edit Tool (P)` (Cubic Bézier drawing + anchor/handle dragging, smooth/cusp toggle, de Casteljau segment splitting) — non-destructive on `Vector` layers, anti-aliased rasterize on `Paint` layers.
-- **Atomic `HistoryTransaction` Undo/Redo**: Single-timeline undo/redo for `PixelPatch`, `SelectionPatch`, and `DocumentGeometry`.
-- **Seamless Studio Chrome**: Collapsible 1-column / 2-column Tool Rail (`»`/`«` toggle + scroll + pinned FG/BG & Quick Mask + sub-tool flyouts), Krita canvas navigation (Pan, Zoom ladder, Free Rotate + Compass HUD, Mirror View), Color Picker + OS Screen Color Picker, OpenRaster (`.ora`) & PNG/JPEG/WebP I/O.
+  - **Retouch Tools**: `Clone Stamp (S)`, `Blur / Sharpen / Smudge (Shift+R)`, and `Dodge / Burn / Sponge (O)`.
+  - **Vector & Live Text**: `Select Shape (A)`, `Shape Tool (U)` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`), `Pen / Node Edit Tool (P)` (Cubic Bézier + de Casteljau splitting), and **Live Text Objects (`T`)** (`usvg`/`resvg` rasterizer, Bold/Italic/Outline, non-destructive rotation, click/double-click re-editing, `.ora` JSON persistence).
+- **Clipboard, Channels & Atomic `HistoryTransaction` Undo/Redo**:
+  - System + internal clipboard (`Cut`, `Copy`, `Copy Merged`, `Paste`, `Paste into Selection`, `New from Clipboard`), RGB/R/G/B channel solo views (`Ctrl+2`..`Ctrl+5`) & saved selections, and single-timeline undo/redo for `PixelPatch`, `VectorLayerPatch`, `SelectionPatch`, and `DocumentGeometry`.
+- **Seamless Studio Chrome**: Unified `22px` options toolbars with click-to-type scrubbers and hover tooltips, collapsible 1-column / 2-column Tool Rail (`»`/`«` toggle + scroll + pinned FG/BG & Quick Mask + sub-tool flyouts), Krita canvas navigation (Pan, Zoom ladder, Free Rotate + Compass HUD, Mirror View, Rulers `Ctrl+R`, Grid `Ctrl+'`, Guides `Ctrl+;`), `F1` Keyboard Shortcuts reference, Color Picker + OS Screen Color Picker, OpenRaster (`.ora`) & PNG/JPEG/WebP I/O.
 
 ## 3-Tier Architecture
 
 1. **Tier 1 — Framework & Pure Engine (0% GUI)**
    - `crates/protocol` (`painter-protocol`): `AppState`, `AppCommand`, `AppQuery`, `AppEvent`, `ResampleFilter`, `GradientParams`, `ShapeKind`, JSON schemas.
-   - `crates/core` (`painter-core`): Deterministic `AppCore` reducer + pure Rust `engine/` (`surface`, `blend`, `brush`, `selection`, `apply`, `history`, `adjust`, `filter`, `transform`, `fill`, `gradient`, `vector`).
+   - `crates/core` (`painter-core`): Deterministic `AppCore` reducer + pure Rust `engine/` (`surface`, `blend`, `brush`, `selection`, `apply`, `history`, `adjust`, `filter`, `transform`, `align`, `fill`, `gradient`, `vector`, `retouch`, `channel`, `clipboard`, `liquify`).
    - `crates/host`, `crates/headless`, `crates/cli` (`photon-painter-ctl`), `crates/mcp` (`photon-painter-mcp`, Rhai Code Mode MCP server).
 
 2. **Tier 2 — Sharp Studio UI Components (`crates/ui-components`, 0% core / `fw-*`)**
    - `theme`, `fonts` (single-active embedded `Noto Sans/Serif/Mono`), `icons` (100% SVG via `resvg`), `i18n` (EN/VI), `button`, `dialog` (`dim_backdrop`), `panel`, `sidebar` (1-col/2-col Tool Rail + resizable Right Dock), `chrome`, `canvas_view`, `color_picker`, `new_document`, `brush_ui`, `filter_ui`, `size_ui`, `gradient_ui`.
 
 3. **Tier 3 — Main GUI Shell (`crates/gui` — `photon-painter`)**
-   - `app.rs`, `filters.rs`, `size_dialogs.rs`, `selection_ui.rs`, `drawing_tools.rs`, `io.rs`, `screen_picker.rs`.
+   - `app.rs`, `move_tool.rs`, `filters.rs`, `liquify_dialog.rs`, `size_dialogs.rs`, `selection_ui.rs`, `drawing_tools.rs`, `retouch_text_tools.rs`, `clipboard_io.rs`, `io.rs`, `screen_picker.rs`, `crash.rs`, `debug_hooks.rs`.
 
 ## Documentation
 

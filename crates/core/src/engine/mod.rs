@@ -1,13 +1,18 @@
 //! Tier 1 Pure Pixel, Selection, Blend & Live Brush Engine (0% GUI dependencies).
 
 pub mod adjust;
+pub mod align;
 pub mod apply;
 pub mod blend;
 pub mod brush;
+pub mod channel;
+pub mod clipboard;
 pub mod fill;
 pub mod filter;
 pub mod gradient;
 pub mod history;
+pub mod liquify;
+pub mod retouch;
 pub mod selection;
 pub mod surface;
 pub mod transform;
@@ -18,6 +23,10 @@ pub use adjust::{
     CurvesFilter, DesaturateFilter, Histogram256, HslFilter, InvertFilter, LevelsFilter,
     apply_gray_lut_mask, apply_rgb_lut_rgba, compute_histogram_mask, compute_histogram_rgba,
 };
+pub use align::{
+    AlignEdge, AlignmentOffset, AlignmentUnit, DistributeMode, compute_align_deltas,
+    compute_distribute_deltas, union_alignment_bounds,
+};
 pub use apply::{
     ApplyOptions, ApplyTarget, EditBlockReason, OperationKind, ResolvedTargets,
     default_apply_options, resolve_apply_targets,
@@ -27,6 +36,11 @@ pub use brush::{
     BUILTIN_BRUSH_PRESETS, BrushMaskStrokeSession, BrushPresetSpec, BrushStrokeParams,
     BrushStrokeSession, find_builtin_preset, proportional_brush_size,
 };
+pub use channel::{
+    SavedChannel, channel_mask_to_grayscale_rgba, extract_channel_mask, render_channel_view_rgba,
+    render_saved_channel_overlay_rgba,
+};
+pub use clipboard::{ClipboardImage, copy_region_rgba, fill_solid_rgba, paste_rgba_onto_layer};
 pub use fill::{FillParams, flood_fill_rgba, sample_color_average};
 pub use filter::{
     FilterPreviewSession, GaussianBlurFilter, PixelFilter, SharpenFilter,
@@ -38,17 +52,27 @@ pub use gradient::{
 pub use history::{
     HistoryTransaction, MAX_HISTORY_TRANSACTIONS, UndoDelta, push_history_transaction,
 };
+pub use liquify::{LiquifyMesh, LiquifyTool};
+pub use retouch::{
+    BlurBrushMode, BlurBrushParams, BlurBrushSession, CloneStampParams, CloneStampSession,
+    DodgeBurnMode, DodgeBurnParams, DodgeBurnSession, ToneRange,
+};
 pub use selection::{ContourSegment, SelectionMask, clear_surface_pixels};
 pub use surface::{PixelPatchUndo, PixelRect, apply_rgba_patch, extract_rgba_patch};
 pub use transform::{
-    FloatingTransformSession, QuickTransformKind, Transform2D, apply_quick_transform_to_layer,
-    canvas_anchor_offset, crop_mask, crop_rgba, non_transparent_bounds, quick_transform_mask,
-    quick_transform_rgba, resample_mask, resample_rgba, resize_canvas_mask, resize_canvas_rgba,
-    resize_image_mask, resize_image_rgba,
+    FloatingTransformSession, QuickTransformKind, Transform2D, TransformMode, WarpPreset,
+    apply_quick_transform_to_layer, canvas_anchor_offset, crop_mask, crop_rgba, eval_warp_grid,
+    non_transparent_bounds, quick_transform_mask, quick_transform_rgba, resample_mask,
+    resample_rgba, resize_canvas_mask, resize_canvas_rgba, resize_image_mask, resize_image_rgba,
+    warp_grid_for_preset, warp_grid_from_quad,
 };
 pub use vector::{
-    BezierNode, VectorShapeItem, flatten_bezier_path, rasterize_vector_item_rgba,
-    render_vector_layer_rgba, split_segment_at_midpoint,
+    BezierNode, RasterizedTextBitmap, VectorShapeItem, VectorTextAlign, VectorTextData,
+    combined_vector_bounds, flatten_bezier_path, item_intersects_rect, point_in_vector_item_fill,
+    rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask,
+    rasterize_vector_items_to_selection_mask_with_text, render_vector_layer_rgba,
+    render_vector_layer_rgba_with_text, rotate_vector_item, scale_vector_item,
+    split_segment_at_midpoint, translate_vector_item,
 };
 
 #[cfg(test)]
@@ -969,6 +993,7 @@ mod tests {
                     sel.rebuild_cache();
                 }
                 UndoDelta::DocumentGeometry { .. } => {}
+                UndoDelta::VectorLayerPatch { .. } => {}
             }
         }
         assert_eq!(layer, orig_layer);
@@ -983,6 +1008,7 @@ mod tests {
                     sel.rebuild_cache();
                 }
                 UndoDelta::DocumentGeometry { .. } => {}
+                UndoDelta::VectorLayerPatch { .. } => {}
             }
         }
         assert_eq!(layer, committed_layer);
@@ -1536,5 +1562,433 @@ mod tests {
                 "curve drift at sample {i}: {a:?} vs {b:?}"
             );
         }
+    }
+
+    #[test]
+    fn vector_bounds_fill_hit_marquee_transforms_and_selection_mask() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+
+        // bounds: flattened polyline (8..32) padded by half the 4px stroke
+        let rect =
+            VectorShapeItem::from_rect(1, 10.0, 10.0, 30.0, 30.0, 0.0, Some(red), Some(blue), 4.0);
+        assert_eq!(rect.bounds(), Some([8.0, 8.0, 32.0, 32.0]));
+        // Empty geometry -> None
+        let empty = VectorShapeItem {
+            id: 99,
+            closed: false,
+            nodes: Vec::new(),
+            fill: None,
+            stroke: None,
+            stroke_width: 0.0,
+            text: None,
+        };
+        assert_eq!(empty.bounds(), None);
+
+        // combined_vector_bounds unions selected shapes only
+        let line = VectorShapeItem::from_line(2, [0.0, 0.0], [40.0, 0.0], blue, 2.0);
+        assert_eq!(line.bounds(), Some([-1.0, -1.0, 41.0, 1.0]));
+        let items = vec![rect.clone(), line.clone()];
+        assert_eq!(
+            combined_vector_bounds(&items, &[1, 2]),
+            Some([-1.0, -1.0, 41.0, 32.0])
+        );
+        assert_eq!(combined_vector_bounds(&items, &[2]), line.bounds());
+        assert_eq!(combined_vector_bounds(&items, &[7]), None);
+
+        // point_in_vector_item_fill: inside the rect fill vs outside vs stroke-only path
+        assert!(point_in_vector_item_fill(&rect, [20.0, 20.0]));
+        assert!(!point_in_vector_item_fill(&rect, [36.0, 20.0]));
+        assert!(!point_in_vector_item_fill(&line, [20.0, 0.0]));
+
+        // item_intersects_rect: inside / corner overlap / fully containing / outside
+        assert!(item_intersects_rect(&rect, [18.0, 18.0, 24.0, 24.0]));
+        assert!(item_intersects_rect(&rect, [4.0, 4.0, 12.0, 12.0]));
+        assert!(item_intersects_rect(&rect, [15.0, 15.0, 17.0, 17.0]));
+        assert!(!item_intersects_rect(&rect, [40.0, 40.0, 50.0, 50.0]));
+        assert!(!item_intersects_rect(&rect, [8.0, 40.0, 32.0, 44.0]));
+
+        // translate moves bounds and anchors rigidly
+        let mut moved = rect.clone();
+        translate_vector_item(&mut moved, 5.0, -3.0);
+        assert_eq!(moved.bounds(), Some([13.0, 5.0, 37.0, 29.0]));
+        assert_eq!(
+            moved.nodes[0].pos,
+            [rect.nodes[0].pos[0] + 5.0, rect.nodes[0].pos[1] - 3.0]
+        );
+
+        // scale around center doubles extents; handle offset scales proportionally
+        let ellipse = VectorShapeItem::from_ellipse(3, 0.0, 0.0, 20.0, 20.0, Some(red), None, 0.0);
+        let pivot = [10.0, 10.0];
+        let d0 = (
+            ellipse.nodes[0].handle_out[0] - ellipse.nodes[0].pos[0],
+            ellipse.nodes[0].handle_out[1] - ellipse.nodes[0].pos[1],
+        );
+        let mut scaled = ellipse.clone();
+        scale_vector_item(&mut scaled, pivot, 2.0, 0.5);
+        let sb = scaled.bounds().expect("scaled bounds");
+        assert!((sb[0] + sb[2] - 20.0).abs() < 1e-3 && (sb[1] + sb[3] - 20.0).abs() < 1e-3);
+        let d1 = (
+            scaled.nodes[0].handle_out[0] - scaled.nodes[0].pos[0],
+            scaled.nodes[0].handle_out[1] - scaled.nodes[0].pos[1],
+        );
+        assert!((d1.0 - d0.0 * 2.0).abs() < 1e-3 && (d1.1 - d0.1 * 0.5).abs() < 1e-3);
+
+        // rotate 90° CCW around center: top anchor (10, 0) -> (20, 10), handle length preserved
+        let mut rotated = ellipse.clone();
+        rotate_vector_item(&mut rotated, pivot, FRAC_PI_2);
+        let top = &rotated.nodes[0];
+        assert!((top.pos[0] - 20.0).abs() < 1e-3 && (top.pos[1] - 10.0).abs() < 1e-3);
+        let dl = (
+            top.handle_out[0] - top.pos[0],
+            top.handle_out[1] - top.pos[1],
+        );
+        assert!(((dl.0 * dl.0 + dl.1 * dl.1).sqrt() - d0.0.hypot(d0.1)).abs() < 1e-3);
+
+        // rasterize_vector_items_to_selection_mask: opaque fill center selected, corner not
+        let mask = rasterize_vector_items_to_selection_mask(&[rect], 64, 64);
+        assert!(!mask.is_empty());
+        assert_eq!(mask.alpha_at(20, 20), 1.0);
+        assert_eq!(mask.alpha_at(2, 2), 0.0);
+        assert!(mask.bounds().is_some());
+        // Stroke-only open line still contributes its capsule coverage
+        let line_mask =
+            rasterize_vector_items_to_selection_mask(std::slice::from_ref(&line), 64, 8);
+        assert_eq!(line_mask.alpha_at(0, 0), 1.0);
+        assert_eq!(line_mask.alpha_at(4, 4), 0.0);
+    }
+
+    #[test]
+    fn vector_layer_patch_undo_delta_round_trip() {
+        let before = vec![VectorShapeItem::from_line(
+            1,
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [0, 0, 0, 255],
+            2.0,
+        )];
+        let mut after = before.clone();
+        translate_vector_item(&mut after[0], 4.0, 4.0);
+
+        let delta = UndoDelta::VectorLayerPatch {
+            doc_id: 1,
+            layer_id: 2,
+            before: before.clone(),
+            after: after.clone(),
+        };
+        match delta {
+            UndoDelta::VectorLayerPatch {
+                doc_id,
+                layer_id,
+                before: b,
+                after: a,
+            } => {
+                assert_eq!((doc_id, layer_id), (1, 2));
+                assert_eq!(b, before);
+                assert_eq!(a, after);
+            }
+            _ => panic!("expected VectorLayerPatch"),
+        }
+    }
+
+    #[test]
+    fn retouch_clone_blur_and_dodge_burn_produce_valid_undo_patches() {
+        let (w, h) = (32u32, 32u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        // Paint left half mid-gray [120, 120, 120, 255] and a bright red square at (4..12, 4..12)
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y as usize * w as usize + x as usize) * 4;
+                if (4..12).contains(&x) && (4..12).contains(&y) {
+                    buf[off..off + 4].copy_from_slice(&[220, 40, 40, 255]);
+                } else if x < 16 {
+                    buf[off..off + 4].copy_from_slice(&[120, 120, 120, 255]);
+                }
+            }
+        }
+
+        // 1. Clone Stamp copies red square from (8, 8) to (22, 8)
+        let src_snapshot = buf.clone();
+        let (mut clone_sess, _) = CloneStampSession::begin(
+            1,
+            1,
+            w,
+            h,
+            &mut buf,
+            src_snapshot,
+            None,
+            CloneStampParams {
+                size: 8.0,
+                hardness: 1.0,
+                opacity: 1.0,
+                alpha_locked: false,
+                source_offset: [-14.0, 0.0],
+            },
+            22.0,
+            8.0,
+        );
+        clone_sess.move_to(&mut buf, None, 23.0, 8.0);
+        let clone_undo = clone_sess.finish(&buf).expect("clone undo");
+        let dst_px = &buf[(8 * w as usize + 22) * 4..][..4];
+        assert_eq!(dst_px, &[220, 40, 40, 255]);
+        apply_rgba_patch(&mut buf, w, clone_undo.rect, &clone_undo.before);
+        assert_eq!(buf[(8 * w as usize + 22) * 4 + 3], 0);
+
+        // 2. Blur Brush softens the sharp red/gray edge at (12, 8)
+        let before_edge = buf[(8 * w as usize + 12) * 4];
+        let (mut blur_sess, _) = BlurBrushSession::begin(
+            1,
+            1,
+            w,
+            h,
+            &mut buf,
+            None,
+            BlurBrushParams {
+                mode: BlurBrushMode::Blur,
+                size: 10.0,
+                hardness: 0.5,
+                strength: 0.8,
+                alpha_locked: false,
+            },
+            12.0,
+            8.0,
+        );
+        blur_sess.move_to(&mut buf, None, 12.0, 9.0);
+        let blur_undo = blur_sess.finish(&buf).expect("blur undo");
+        assert!(buf[(8 * w as usize + 12) * 4] > before_edge);
+        apply_rgba_patch(&mut buf, w, blur_undo.rect, &blur_undo.before);
+        assert_eq!(buf[(8 * w as usize + 12) * 4], before_edge);
+
+        // 3. Dodge lightens mid-gray at (2, 20), Burn darkens it
+        let before_gray = buf[(20 * w as usize + 2) * 4];
+        let (dodge_sess, _) = DodgeBurnSession::begin(
+            1,
+            1,
+            w,
+            h,
+            &mut buf,
+            None,
+            DodgeBurnParams {
+                mode: DodgeBurnMode::Dodge,
+                range: ToneRange::Midtones,
+                size: 8.0,
+                hardness: 0.8,
+                exposure: 0.6,
+            },
+            2.0,
+            20.0,
+        );
+        let dodge_undo = dodge_sess.finish(&buf).expect("dodge undo");
+        assert!(buf[(20 * w as usize + 2) * 4] > before_gray);
+        apply_rgba_patch(&mut buf, w, dodge_undo.rect, &dodge_undo.before);
+
+        let (burn_sess, _) = DodgeBurnSession::begin(
+            1,
+            1,
+            w,
+            h,
+            &mut buf,
+            None,
+            DodgeBurnParams {
+                mode: DodgeBurnMode::Burn,
+                range: ToneRange::Midtones,
+                size: 8.0,
+                hardness: 0.8,
+                exposure: 0.6,
+            },
+            2.0,
+            20.0,
+        );
+        let _ = burn_sess.finish(&buf).expect("burn undo");
+        assert!(buf[(20 * w as usize + 2) * 4] < before_gray);
+    }
+
+    #[test]
+    fn clipboard_copy_paste_and_solid_fill_respect_selection_and_undo() {
+        let (w, h) = (16u32, 16u32);
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        let mut sel = SelectionMask::new_empty(w, h);
+        sel.apply_rect(
+            PixelRect {
+                x0: 2,
+                y0: 3,
+                x1: 6,
+                y1: 7,
+            },
+            SelectionOp::Replace,
+        );
+
+        let fill_undo =
+            fill_solid_rgba(1, 1, &mut src, w, h, [10, 200, 30, 255], Some(&sel), false)
+                .expect("fill undo");
+        assert_eq!(&src[(4 * w as usize + 4) * 4..][..4], &[10, 200, 30, 255]);
+        assert_eq!(src[3], 0);
+
+        let clip = copy_region_rgba(&src, w, h, Some(&sel)).expect("copied clip");
+        assert_eq!((clip.width, clip.height), (4, 4));
+        assert_eq!((clip.origin_x, clip.origin_y), (2, 3));
+        assert_eq!(&clip.rgba[0..4], &[10, 200, 30, 255]);
+
+        let mut dst = vec![0u8; (w * h * 4) as usize];
+        let paste_undo =
+            paste_rgba_onto_layer(1, 2, &mut dst, w, h, &clip, 8, 9, None, false).expect("paste");
+        assert_eq!(&dst[(10 * w as usize + 9) * 4..][..4], &[10, 200, 30, 255]);
+        apply_rgba_patch(&mut dst, w, paste_undo.rect, &paste_undo.before);
+        assert!(dst.iter().all(|&b| b == 0));
+
+        apply_rgba_patch(&mut src, w, fill_undo.rect, &fill_undo.before);
+        assert!(src.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn liquify_mesh_identity_freeze_reconstruct_and_scaled_render() {
+        let (w, h) = (32u32, 32u32);
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y as usize * w as usize + x as usize) * 4;
+                src[off] = (x * 8) as u8;
+                src[off + 1] = (y * 8) as u8;
+                src[off + 2] = 128;
+                src[off + 3] = 255;
+            }
+        }
+
+        // Identity mesh returns byte-identical pixels
+        let mut mesh = LiquifyMesh::new(w, h, 129);
+        assert!(mesh.is_identity());
+        assert_eq!(mesh.render_rgba(&src, w, h), src);
+
+        // Freeze left side around (8, 16)
+        mesh.apply_stroke(
+            LiquifyTool::FreezeMask,
+            8.0,
+            16.0,
+            8.0,
+            16.0,
+            18.0,
+            100.0,
+            100.0,
+        );
+        assert!(mesh.has_frozen_nodes());
+        assert!(mesh.freeze_strength_at(8.0, 16.0) > 0.8);
+
+        // Warp across both frozen (8, 16) and unfrozen (20, 16)
+        mesh.apply_stroke(
+            LiquifyTool::ForwardWarp,
+            8.0,
+            16.0,
+            12.0,
+            16.0,
+            8.0,
+            100.0,
+            80.0,
+        );
+        mesh.apply_stroke(
+            LiquifyTool::ForwardWarp,
+            20.0,
+            16.0,
+            26.0,
+            16.0,
+            12.0,
+            100.0,
+            80.0,
+        );
+        assert!(!mesh.is_identity());
+        let frozen_disp = mesh.displacement_at(8.0, 16.0);
+        let free_disp = mesh.displacement_at(20.0, 16.0);
+        assert!(
+            frozen_disp[0].abs() < 0.5,
+            "frozen region moved: {frozen_disp:?}"
+        );
+        assert!(
+            free_disp[0].abs() > 1.0,
+            "unfrozen region did not move: {free_disp:?}"
+        );
+
+        // Twirl, Pucker, Bloat, Smooth all run cleanly
+        mesh.apply_stroke(
+            LiquifyTool::TwirlClockwise,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
+            14.0,
+            70.0,
+            60.0,
+        );
+        mesh.apply_stroke(
+            LiquifyTool::Pucker,
+            14.0,
+            14.0,
+            14.0,
+            14.0,
+            10.0,
+            60.0,
+            60.0,
+        );
+        mesh.apply_stroke(LiquifyTool::Bloat, 22.0, 22.0, 22.0, 22.0, 10.0, 60.0, 60.0);
+        mesh.apply_stroke(
+            LiquifyTool::Smooth,
+            16.0,
+            16.0,
+            20.0,
+            16.0,
+            10.0,
+            50.0,
+            50.0,
+        );
+
+        let rendered = mesh.render_rgba(&src, w, h);
+        assert_ne!(rendered, src);
+
+        // Scaled render onto 64x64 full-res target works cleanly
+        let big = vec![128u8; 64 * 64 * 4];
+        let rendered_big = mesh.render_rgba(&big, 64, 64);
+        assert_eq!(rendered_big.len(), 64 * 64 * 4);
+
+        // Reconstruct 100% restores unfrozen nodes to 0 while keeping freeze mask
+        mesh.reconstruct(100.0);
+        assert!(mesh.has_frozen_nodes());
+        assert!(mesh.displacement_at(20.0, 16.0)[0].abs() < 0.05);
+
+        // Reset clears both displacement and freeze
+        mesh.reset();
+        assert!(mesh.is_identity());
+        assert!(!mesh.has_frozen_nodes());
+    }
+
+    #[test]
+    fn channel_view_and_selection_translate() {
+        let comp = vec![200, 100, 50, 255, 40, 80, 120, 255];
+        let solo_r = render_channel_view_rgba(&comp, [true; 4], Some(0));
+        assert_eq!(&solo_r[0..4], &[200, 200, 200, 255]);
+        let no_b = render_channel_view_rgba(&comp, [true, true, false, true], None);
+        assert_eq!(&no_b[0..4], &[200, 100, 0, 255]);
+        let g_mask = extract_channel_mask(&comp, Some(1));
+        assert_eq!(g_mask, vec![100, 80]);
+
+        let mut sel = SelectionMask::new_empty(16, 16);
+        sel.apply_rect(
+            PixelRect {
+                x0: 2,
+                y0: 2,
+                x1: 6,
+                y1: 6,
+            },
+            SelectionOp::Replace,
+        );
+        sel.translate(4, 3);
+        assert_eq!(
+            sel.bounds(),
+            Some(PixelRect {
+                x0: 6,
+                y0: 5,
+                x1: 10,
+                y1: 9,
+            })
+        );
     }
 }

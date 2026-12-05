@@ -99,6 +99,32 @@ impl SelectionMask {
         self.rebuild_cache();
     }
 
+    /// Translate the selection mask by `(dx, dy)` pixels (out-of-bounds pixels become 0).
+    pub fn translate(&mut self, dx: i32, dy: i32) {
+        if (dx == 0 && dy == 0) || self.bounds.is_none() {
+            return;
+        }
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let mut next = vec![0u8; self.mask.len()];
+        for y in 0..h {
+            let sy = y - dy;
+            if sy < 0 || sy >= h {
+                continue;
+            }
+            for x in 0..w {
+                let sx = x - dx;
+                if sx < 0 || sx >= w {
+                    continue;
+                }
+                next[(y as usize) * (self.width as usize) + (x as usize)] =
+                    self.mask[(sy as usize) * (self.width as usize) + (sx as usize)];
+            }
+        }
+        self.mask = next;
+        self.rebuild_cache();
+    }
+
     /// Combine a full-canvas incoming mask into `self` using `op`, then refresh bounds & contour.
     pub fn combine_mask(&mut self, incoming: &[u8], op: SelectionOp) {
         if incoming.len() != self.mask.len() {
@@ -200,9 +226,18 @@ impl SelectionMask {
 
     /// Apply a freehand polygon (Lasso) selection using scanline even-odd fill.
     pub fn apply_polygon(&mut self, points: &[(f32, f32)], op: SelectionOp) {
-        if points.len() < 3 {
+        if points.len() < 3 || self.width == 0 || self.height == 0 {
             return;
         }
+        let valid_pts: Vec<(f32, f32)> = points
+            .iter()
+            .copied()
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .collect();
+        if valid_pts.len() < 3 {
+            return;
+        }
+        let points = valid_pts.as_slice();
         let mut incoming = vec![0u8; self.mask.len()];
         let mut min_y = f32::INFINITY;
         let mut max_y = f32::NEG_INFINITY;
@@ -245,9 +280,18 @@ impl SelectionMask {
             self.apply_polygon(points, op);
             return;
         }
-        if points.len() < 3 {
+        if points.len() < 3 || self.width == 0 || self.height == 0 {
             return;
         }
+        let valid_pts: Vec<(f32, f32)> = points
+            .iter()
+            .copied()
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .collect();
+        if valid_pts.len() < 3 {
+            return;
+        }
+        let points = valid_pts.as_slice();
         let w = self.width as usize;
         let sub_w_max = (self.width as i32).saturating_mul(4);
         let mut incoming = vec![0u8; self.mask.len()];

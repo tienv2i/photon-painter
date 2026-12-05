@@ -113,6 +113,16 @@ pub fn sharp_menu_item(ui: &mut Ui, label: &str, shortcut: Option<&str>) -> bool
 
 /// Full-width flat Seamless IDE selectable/toggle menu row with trailing SVG `Check` icon when active.
 pub fn sharp_menu_selectable_item(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    sharp_menu_selectable_item_shortcut(ui, label, selected, None)
+}
+
+/// Full-width flat Seamless IDE selectable/toggle menu row with optional shortcut & trailing `Check`.
+pub fn sharp_menu_selectable_item_shortcut(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    shortcut: Option<&str>,
+) -> bool {
     let p = sharp_palette(ui.ctx());
     let w = MENU_POPUP_WIDTH;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
@@ -133,9 +143,25 @@ pub fn sharp_menu_selectable_item(ui: &mut Ui, label: &str, selected: bool) -> b
             label_galley,
             p.text_primary,
         );
+        let right_margin = if selected { 28.0 } else { 12.0 };
+        if let Some(sc) = shortcut {
+            let sc_galley = ui.painter().layout_no_wrap(
+                sc.to_owned(),
+                egui::TextStyle::Small.resolve(ui.style()),
+                p.text_muted,
+            );
+            ui.painter().galley(
+                Pos2::new(
+                    rect.right() - right_margin - sc_galley.size().x,
+                    rect.center().y - sc_galley.size().y * 0.5,
+                ),
+                sc_galley,
+                p.text_muted,
+            );
+        }
         if selected {
             let ic_rect = Rect::from_center_size(
-                Pos2::new(rect.right() - 16.0, rect.center().y),
+                Pos2::new(rect.right() - 14.0, rect.center().y),
                 Vec2::splat(13.0),
             );
             paint_svg_icon(ui.painter(), ic_rect, PainterIcon::Check, p.accent_hover);
@@ -165,13 +191,25 @@ pub fn sharp_dropdown<T: Copy + PartialEq>(
     options: &[(T, &str)],
     width: f32,
 ) -> bool {
+    sharp_dropdown_tipped(ui, id_salt, current, options, width, "")
+}
+
+/// Sharp dropdown with an optional hover tooltip on the combo button.
+pub fn sharp_dropdown_tipped<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    current: &mut T,
+    options: &[(T, &str)],
+    width: f32,
+    tooltip: &str,
+) -> bool {
     let mut changed = false;
     let selected_label = options
         .iter()
         .find(|(v, _)| *v == *current)
         .map(|(_, l)| *l)
         .unwrap_or("");
-    egui::ComboBox::from_id_salt(id_salt)
+    let resp = egui::ComboBox::from_id_salt(id_salt)
         .width(width)
         .selected_text(selected_label)
         .show_ui(ui, |ui| {
@@ -216,7 +254,11 @@ pub fn sharp_dropdown<T: Copy + PartialEq>(
                 }
             }
             ui.add_space(2.0);
-        });
+        })
+        .response;
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip);
+    }
     changed
 }
 
@@ -299,6 +341,7 @@ pub struct TabBarOutcome {
     pub select_doc: Option<u64>,
     pub close_doc: Option<u64>,
     pub new_doc: bool,
+    pub context_menu_doc: Option<(u64, Pos2)>,
 }
 
 /// Sharp document tab bar above the central canvas (Home tab + Document tabs + `+` button).
@@ -409,6 +452,19 @@ pub fn document_tab_bar(
             out.select_doc = Some(tab.id);
         }
 
+        // Middle-click closes the tab directly.
+        if tab_resp.middle_clicked() {
+            out.close_doc = Some(tab.id);
+        }
+
+        // Right-click on tab or its close button opens the context menu.
+        if tab_resp.secondary_clicked() || close_resp.secondary_clicked() {
+            let pos = ui
+                .input(|i| i.pointer.interact_pos())
+                .unwrap_or(tab_rect.left_bottom());
+            out.context_menu_doc = Some((tab.id, pos));
+        }
+
         let bg = if is_active {
             p.bg_surface
         } else if tab_resp.hovered() || close_resp.hovered() {
@@ -487,6 +543,8 @@ pub fn document_tab_bar(
 }
 
 /// Compact sharp numeric scrubber (`Label: 80%`) draggable horizontally like Patchy.
+/// - **Drag horizontally**: scrub value smoothly within `range`.
+/// - **Click (or double-click)**: enter direct numeric text input (`Enter` / click outside commits, `Esc` cancels).
 pub fn sharp_scrubber(
     ui: &mut Ui,
     label: &str,
@@ -497,12 +555,84 @@ pub fn sharp_scrubber(
 ) -> bool {
     let p = sharp_palette(ui.ctx());
     let mut changed = false;
+    let min = *range.start();
+    let max = *range.end();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click_and_drag());
+    let edit_buf_id = resp.id.with("scrubber_edit_buf");
+    let edit_init_id = resp.id.with("scrubber_edit_init");
+    let edit_widget_id = resp.id.with("scrubber_edit_widget");
+
+    let active_buf: Option<String> = ui.ctx().data_mut(|d| d.get_temp(edit_buf_id));
+    if let Some(mut buf) = active_buf {
+        let just_started = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<bool>(edit_init_id))
+            .unwrap_or(false);
+
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::ZERO, p.bg_surface);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, p.accent),
+            StrokeKind::Inside,
+        );
+
+        let inner_rect = rect.shrink2(Vec2::new(4.0, 2.0));
+        let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
+        let te = egui::TextEdit::singleline(&mut buf)
+            .id(edit_widget_id)
+            .frame(egui::Frame::NONE)
+            .font(egui::TextStyle::Small)
+            .text_color(p.text_primary)
+            .desired_width(inner_rect.width());
+        let output = te.show(&mut child_ui);
+        let te_resp = output.response;
+
+        if just_started {
+            te_resp.request_focus();
+            let mut state = output.state;
+            let len = buf.chars().count();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(len),
+                )));
+            state.store(ui.ctx(), edit_widget_id);
+            ui.ctx().data_mut(|d| d.remove::<bool>(edit_init_id));
+        }
+
+        let pressed_enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+        if pressed_esc {
+            ui.ctx().data_mut(|d| d.remove::<String>(edit_buf_id));
+        } else if pressed_enter || (!just_started && te_resp.lost_focus()) {
+            let trimmed = buf
+                .trim()
+                .trim_end_matches(suffix.trim())
+                .trim()
+                .replace(',', ".");
+            if let Ok(parsed) = trimmed.parse::<f32>()
+                && parsed.is_finite()
+            {
+                let next = parsed.clamp(min, max);
+                if (next - *value).abs() > 1e-4 {
+                    *value = next;
+                    changed = true;
+                }
+            }
+            ui.ctx().data_mut(|d| d.remove::<String>(edit_buf_id));
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(edit_buf_id, buf));
+        }
+        return changed;
+    }
+
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
-    let min = *range.start();
-    let max = *range.end();
     if resp.dragged() {
         let span = (max - min).max(1.0);
         let step = (resp.drag_delta().x / width.max(40.0)) * span;
@@ -511,7 +641,19 @@ pub fn sharp_scrubber(
             *value = next;
             changed = true;
         }
+    } else if resp.clicked() || resp.double_clicked() {
+        let initial = if (*value - value.round()).abs() < 1e-3 {
+            format!("{:.0}", *value)
+        } else {
+            format!("{:.2}", *value)
+        };
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(edit_buf_id, initial);
+            d.insert_temp(edit_init_id, true);
+        });
+        ui.ctx().request_repaint();
     }
+
     let frac = ((*value - min) / (max - min).max(1e-4)).clamp(0.0, 1.0);
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::ZERO, p.bg_surface);
@@ -545,6 +687,14 @@ pub fn sharp_scrubber(
         galley,
         p.text_primary,
     );
+    if !resp.dragged() {
+        let tip = if label.is_empty() {
+            "Drag to adjust, click to type".to_string()
+        } else {
+            format!("{label} — Drag to adjust, click to type")
+        };
+        resp.on_hover_text(tip);
+    }
     changed
 }
 

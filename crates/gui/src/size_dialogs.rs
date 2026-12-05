@@ -4,7 +4,10 @@
 //! (`painter_core::engine`) and Tier 2 sharp studio controls (`painter_ui_components`).
 
 use egui::{Color32, CornerRadius, CursorIcon, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
-use painter_core::engine::{FloatingTransformSession, PixelRect, Transform2D};
+use painter_core::engine::{
+    FloatingTransformSession, PixelRect, Transform2D, TransformMode, WarpPreset, eval_warp_grid,
+    warp_grid_for_preset, warp_grid_from_quad,
+};
 use painter_protocol::ResampleFilter;
 use painter_ui_components::{
     CanvasViewTransform, LORA_768_PRESETS, LORA_1024_PRESETS, PAPER_PRESETS, RATIO_PRESETS,
@@ -853,26 +856,85 @@ pub enum TransformDragMode {
 /// Interactive Free Transform (`Ctrl+T`) session state held by `PainterGuiApp`.
 pub struct FreeTransformState {
     pub session: FloatingTransformSession,
+    pub mode: TransformMode,
     pub drag_mode: TransformDragMode,
     pub drag_start_doc: Pos2,
     pub drag_start_transform: Transform2D,
+    pub drag_start_quad: [[f32; 2]; 4],
+    pub drag_start_warp: Option<[[f32; 2]; 16]>,
+    pub drag_warp_point: Option<usize>,
     pub drag_start_angle: f32,
+    /// Maintain aspect ratio by default on corner drags & W/H numeric edits (Shift toggles).
+    pub aspect_lock: bool,
+    pub warp_preset: WarpPreset,
+    pub warp_bend: f32,
 }
 
 impl FreeTransformState {
     pub fn new(session: FloatingTransformSession) -> Self {
         let drag_start_transform = session.transform;
+        let drag_start_quad = session.current_corners();
         Self {
             session,
+            mode: TransformMode::Free,
             drag_mode: TransformDragMode::None,
             drag_start_doc: Pos2::ZERO,
             drag_start_transform,
+            drag_start_quad,
+            drag_start_warp: None,
+            drag_warp_point: None,
             drag_start_angle: 0.0,
+            aspect_lock: true,
+            warp_preset: WarpPreset::Custom,
+            warp_bend: 50.0,
         }
+    }
+
+    /// Switch transform mode (Patchy rule: clicking the already-active mode returns to Free).
+    pub fn set_mode(&mut self, next: TransformMode) {
+        let resolved = if self.mode == next && next != TransformMode::Free {
+            TransformMode::Free
+        } else {
+            next
+        };
+        let cur_quad = self.session.current_corners();
+        self.mode = resolved;
+        self.drag_mode = TransformDragMode::None;
+        self.drag_warp_point = None;
+        match resolved {
+            TransformMode::Free => {
+                self.session.warp_grid = None;
+                self.session.custom_quad = None;
+            }
+            TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective => {
+                self.session.warp_grid = None;
+                self.session.custom_quad = Some(cur_quad);
+            }
+            TransformMode::Warp => {
+                self.session.custom_quad = Some(cur_quad);
+                if self.session.warp_grid.is_none() {
+                    self.session.warp_grid = Some(warp_grid_from_quad(cur_quad));
+                }
+            }
+        }
+    }
+
+    /// Apply the selected [`WarpPreset`] and `warp_bend` to the current base quad.
+    pub fn apply_warp_preset(&mut self) {
+        let base_quad = self
+            .session
+            .custom_quad
+            .unwrap_or_else(|| self.session.current_corners());
+        self.session.warp_grid = Some(warp_grid_for_preset(
+            base_quad,
+            self.warp_preset,
+            self.warp_bend,
+        ));
     }
 }
 
 /// Interactive Move Tool (`V`) drag session state held by `PainterGuiApp`.
+#[allow(dead_code)]
 pub struct MoveToolDragState {
     pub session: FloatingTransformSession,
     pub start_doc: Pos2,
@@ -897,7 +959,15 @@ fn point_in_quad(pt: Pos2, q: [Pos2; 4]) -> bool {
 }
 
 /// Hit-test transform handles in screen space (`corners` = `[TL, TR, BR, BL]`).
-pub fn hit_test_transform_handle(pointer: Pos2, corners: [Pos2; 4]) -> TransformDragMode {
+/// When `anywhere_outside_rotates` is `true` (active Free Transform session), any point outside
+/// the box initiates rotation; when `false` (passive Move `Show Transform Controls`), rotation
+/// only triggers on the top rotation knob or within a 26px outer corner halo so clicking elsewhere
+/// on the canvas still selects/marquees layers normally.
+pub fn hit_test_transform_handle_ex(
+    pointer: Pos2,
+    corners: [Pos2; 4],
+    anywhere_outside_rotates: bool,
+) -> TransformDragMode {
     let hit_r = 10.0;
     for (idx, &c) in corners.iter().enumerate() {
         if pointer.distance(c) <= hit_r {
@@ -912,11 +982,42 @@ pub fn hit_test_transform_handle(pointer: Pos2, corners: [Pos2; 4]) -> Transform
             return TransformDragMode::ScaleEdge(idx);
         }
     }
+    // Top rotation knob (22px outward from top edge midpoint)
+    let top_mid = Pos2::new(
+        (corners[0].x + corners[1].x) * 0.5,
+        (corners[0].y + corners[1].y) * 0.5,
+    );
+    let top_vec = corners[1] - corners[0];
+    let top_len = top_vec.length().max(1e-3);
+    let normal = Vec2::new(top_vec.y / top_len, -top_vec.x / top_len);
+    let rot_knob = top_mid + normal * 22.0;
+    if pointer.distance(rot_knob) <= hit_r {
+        return TransformDragMode::Rotate;
+    }
+
     if point_in_quad(pointer, corners) {
         TransformDragMode::Translate
-    } else {
+    } else if anywhere_outside_rotates {
         TransformDragMode::Rotate
+    } else {
+        // Passive Move box: allow rotate only in a tight outer halo around corners
+        for &c in &corners {
+            if pointer.distance(c) <= 26.0 {
+                return TransformDragMode::Rotate;
+            }
+        }
+        TransformDragMode::None
     }
+}
+
+/// Hit-test transform handles for an active Free Transform (`Ctrl+T`) session.
+pub fn hit_test_transform_handle(pointer: Pos2, corners: [Pos2; 4]) -> TransformDragMode {
+    hit_test_transform_handle_ex(pointer, corners, true)
+}
+
+/// Hit-test transform handles for passive `Show Transform Controls` in Move (`V`) tool.
+pub fn hit_test_passive_transform_handle(pointer: Pos2, corners: [Pos2; 4]) -> TransformDragMode {
+    hit_test_transform_handle_ex(pointer, corners, false)
 }
 
 pub fn cursor_for_transform_mode(mode: TransformDragMode) -> CursorIcon {
@@ -931,7 +1032,11 @@ pub fn cursor_for_transform_mode(mode: TransformDragMode) -> CursorIcon {
     }
 }
 
-/// Apply pointer drag in document coordinates to a `Transform2D`.
+/// Apply pointer drag in document coordinates to a `Transform2D` with Photoshop/Patchy ergonomics:
+/// - Anchors the **opposite** corner/edge by default (hold `Alt` to scale symmetrically from center).
+/// - Corner drags respect `aspect_lock` by default (`Shift` temporarily toggles proportional/free).
+/// - `Shift` on Translate locks to horizontal/vertical axis; `Shift` on Rotate snaps to 15° steps.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_transform_drag(
     base_rect: PixelRect,
     start_tf: Transform2D,
@@ -940,10 +1045,27 @@ pub fn apply_transform_drag(
     curr_doc: Pos2,
     start_angle: f32,
     shift_down: bool,
+    alt_down: bool,
+    aspect_lock: bool,
 ) -> Transform2D {
     let mut tf = start_tf;
     let base_w = base_rect.width().max(1) as f32;
     let base_h = base_rect.height().max(1) as f32;
+    let half_w = base_w * start_tf.scale_x * 0.5;
+    let half_h = base_h * start_tf.scale_y * 0.5;
+    let (sin_a, cos_a) = start_tf.angle_rad.sin_cos();
+
+    let to_local = |p: Pos2| -> (f32, f32) {
+        let dx = p.x - start_tf.center_x;
+        let dy = p.y - start_tf.center_y;
+        (dx * cos_a + dy * sin_a, -dx * sin_a + dy * cos_a)
+    };
+    let local_to_doc = |lx: f32, ly: f32| -> (f32, f32) {
+        (
+            start_tf.center_x + lx * cos_a - ly * sin_a,
+            start_tf.center_y + lx * sin_a + ly * cos_a,
+        )
+    };
 
     match mode {
         TransformDragMode::None => {}
@@ -969,45 +1091,113 @@ pub fn apply_transform_drag(
             }
             tf.angle_rad = next;
         }
-        TransformDragMode::ScaleCorner(_) => {
-            // Project pointer into transform-local coordinates (unrotated around center)
-            let (sin_a, cos_a) = start_tf.angle_rad.sin_cos();
-            let dx = curr_doc.x - start_tf.center_x;
-            let dy = curr_doc.y - start_tf.center_y;
-            let lx = (dx * cos_a + dy * sin_a).abs();
-            let ly = (-dx * sin_a + dy * cos_a).abs();
-            let mut sx = (lx / (base_w * 0.5)).clamp(0.02, 32.0);
-            let mut sy = (ly / (base_h * 0.5)).clamp(0.02, 32.0);
-            if shift_down {
-                let ratio = start_tf.scale_x.max(1e-4) / start_tf.scale_y.max(1e-4);
-                let uniform = (sx / ratio).max(sy);
-                sx = (uniform * ratio).clamp(0.02, 32.0);
-                sy = uniform.clamp(0.02, 32.0);
+        TransformDragMode::ScaleCorner(corner) => {
+            let (csx, csy): (f32, f32) = match corner {
+                0 => (-1.0, -1.0), // TL
+                1 => (1.0, -1.0),  // TR
+                2 => (1.0, 1.0),   // BR
+                _ => (-1.0, 1.0),  // BL
+            };
+            let (start_lx, start_ly) = to_local(start_doc);
+            let (curr_lx, curr_ly) = to_local(curr_doc);
+            let delta_lx = curr_lx - start_lx;
+            let delta_ly = curr_ly - start_ly;
+            let keep_aspect = aspect_lock ^ shift_down;
+
+            if alt_down {
+                // Scale symmetrically from center (grab-offset compensated)
+                let new_half_w = (half_w + delta_lx * csx).max(base_w * 0.01);
+                let new_half_h = (half_h + delta_ly * csy).max(base_h * 0.01);
+                let mut sx = (new_half_w * 2.0 / base_w).clamp(0.02, 32.0);
+                let mut sy = (new_half_h * 2.0 / base_h).clamp(0.02, 32.0);
+                if keep_aspect {
+                    let ratio = start_tf.scale_x.max(1e-4) / start_tf.scale_y.max(1e-4);
+                    let u = if (sx / start_tf.scale_x.max(1e-4) - 1.0).abs()
+                        >= (sy / start_tf.scale_y.max(1e-4) - 1.0).abs()
+                    {
+                        sx / ratio
+                    } else {
+                        sy
+                    };
+                    sx = (u * ratio).clamp(0.02, 32.0);
+                    sy = u.clamp(0.02, 32.0);
+                }
+                tf.scale_x = sx;
+                tf.scale_y = sy;
+            } else {
+                // Anchor the opposite corner in document space!
+                let opp_lx = -csx * half_w;
+                let opp_ly = -csy * half_h;
+                let new_w = (half_w * 2.0 + delta_lx * csx).max(base_w * 0.02);
+                let new_h = (half_h * 2.0 + delta_ly * csy).max(base_h * 0.02);
+                let mut sx = (new_w / base_w).clamp(0.02, 32.0);
+                let mut sy = (new_h / base_h).clamp(0.02, 32.0);
+                if keep_aspect {
+                    let ratio = start_tf.scale_x.max(1e-4) / start_tf.scale_y.max(1e-4);
+                    let u = if (sx / start_tf.scale_x.max(1e-4) - 1.0).abs()
+                        >= (sy / start_tf.scale_y.max(1e-4) - 1.0).abs()
+                    {
+                        sx / ratio
+                    } else {
+                        sy
+                    };
+                    sx = (u * ratio).clamp(0.02, 32.0);
+                    sy = u.clamp(0.02, 32.0);
+                }
+                let final_half_w = base_w * sx * 0.5;
+                let final_half_h = base_h * sy * 0.5;
+                let (cx, cy) =
+                    local_to_doc(opp_lx + csx * final_half_w, opp_ly + csy * final_half_h);
+                tf.center_x = cx;
+                tf.center_y = cy;
+                tf.scale_x = sx;
+                tf.scale_y = sy;
             }
-            tf.scale_x = sx;
-            tf.scale_y = sy;
         }
         TransformDragMode::ScaleEdge(edge) => {
-            let (sin_a, cos_a) = start_tf.angle_rad.sin_cos();
-            let dx = curr_doc.x - start_tf.center_x;
-            let dy = curr_doc.y - start_tf.center_y;
-            let lx = (dx * cos_a + dy * sin_a).abs();
-            let ly = (-dx * sin_a + dy * cos_a).abs();
+            let (start_lx, start_ly) = to_local(start_doc);
+            let (curr_lx, curr_ly) = to_local(curr_doc);
+            let delta_lx = curr_lx - start_lx;
+            let delta_ly = curr_ly - start_ly;
             match edge {
                 0 | 2 => {
-                    let sy = (ly / (base_h * 0.5)).clamp(0.02, 32.0);
-                    tf.scale_y = sy;
+                    // 0 = Top (-Y), 2 = Bottom (+Y)
+                    let sign = if edge == 0 { -1.0 } else { 1.0 };
+                    if alt_down {
+                        let new_half_h = (half_h + delta_ly * sign).max(base_h * 0.01);
+                        tf.scale_y = (new_half_h * 2.0 / base_h).clamp(0.02, 32.0);
+                    } else {
+                        let opp_ly = -sign * half_h;
+                        let new_h = (half_h * 2.0 + delta_ly * sign).max(base_h * 0.02);
+                        let sy = (new_h / base_h).clamp(0.02, 32.0);
+                        let (cx, cy) = local_to_doc(0.0, opp_ly + sign * (base_h * sy * 0.5));
+                        tf.center_x = cx;
+                        tf.center_y = cy;
+                        tf.scale_y = sy;
+                    }
                     if shift_down {
                         let ratio = start_tf.scale_x.max(1e-4) / start_tf.scale_y.max(1e-4);
-                        tf.scale_x = (sy * ratio).clamp(0.02, 32.0);
+                        tf.scale_x = (tf.scale_y * ratio).clamp(0.02, 32.0);
                     }
                 }
                 _ => {
-                    let sx = (lx / (base_w * 0.5)).clamp(0.02, 32.0);
-                    tf.scale_x = sx;
+                    // 1 = Right (+X), 3 = Left (-X)
+                    let sign = if edge == 1 { 1.0 } else { -1.0 };
+                    if alt_down {
+                        let new_half_w = (half_w + delta_lx * sign).max(base_w * 0.01);
+                        tf.scale_x = (new_half_w * 2.0 / base_w).clamp(0.02, 32.0);
+                    } else {
+                        let opp_lx = -sign * half_w;
+                        let new_w = (half_w * 2.0 + delta_lx * sign).max(base_w * 0.02);
+                        let sx = (new_w / base_w).clamp(0.02, 32.0);
+                        let (cx, cy) = local_to_doc(opp_lx + sign * (base_w * sx * 0.5), 0.0);
+                        tf.center_x = cx;
+                        tf.center_y = cy;
+                        tf.scale_x = sx;
+                    }
                     if shift_down {
                         let ratio = start_tf.scale_y.max(1e-4) / start_tf.scale_x.max(1e-4);
-                        tf.scale_y = (sx * ratio).clamp(0.02, 32.0);
+                        tf.scale_y = (tf.scale_x * ratio).clamp(0.02, 32.0);
                     }
                 }
             }
@@ -1015,4 +1205,197 @@ pub fn apply_transform_drag(
     }
 
     tf
+}
+
+/// Apply pointer drag to a 4-corner projective quad `[TL, TR, BR, BL]` for **Skew**, **Distort**,
+/// or **Perspective** transform modes (matching Photoshop / Patchy behavior).
+pub fn apply_quad_transform_drag(
+    start_quad: [[f32; 2]; 4],
+    mode: TransformMode,
+    handle: TransformDragMode,
+    start_doc: Pos2,
+    curr_doc: Pos2,
+) -> [[f32; 2]; 4] {
+    let mut q = start_quad;
+    let dx = curr_doc.x - start_doc.x;
+    let dy = curr_doc.y - start_doc.y;
+
+    match handle {
+        TransformDragMode::None | TransformDragMode::Rotate => {}
+        TransformDragMode::Translate => {
+            for p in &mut q {
+                p[0] += dx;
+                p[1] += dy;
+            }
+        }
+        TransformDragMode::ScaleCorner(idx) => {
+            let i = idx.min(3);
+            match mode {
+                TransformMode::Distort => {
+                    q[i][0] += dx;
+                    q[i][1] += dy;
+                }
+                TransformMode::Skew => {
+                    // Constrain corner to dominant horizontal or vertical shear axis
+                    if dx.abs() >= dy.abs() {
+                        q[i][0] += dx;
+                    } else {
+                        q[i][1] += dy;
+                    }
+                }
+                TransformMode::Perspective => {
+                    // Mirror the delta symmetrically on the adjacent corner along the dominant axis
+                    let (horiz_pair, vert_pair) = match i {
+                        0 => (1, 3),
+                        1 => (0, 2),
+                        2 => (3, 1),
+                        _ => (2, 0),
+                    };
+                    if dx.abs() >= dy.abs() {
+                        q[i][0] += dx;
+                        q[horiz_pair][0] -= dx;
+                    } else {
+                        q[i][1] += dy;
+                        q[vert_pair][1] -= dy;
+                    }
+                }
+                _ => {}
+            }
+        }
+        TransformDragMode::ScaleEdge(edge) => {
+            let (a, b, is_horizontal_edge) = match edge {
+                0 => (0, 1, true),  // Top
+                1 => (1, 2, false), // Right
+                2 => (2, 3, true),  // Bottom
+                _ => (3, 0, false), // Left
+            };
+            match mode {
+                TransformMode::Distort => {
+                    q[a][0] += dx;
+                    q[a][1] += dy;
+                    q[b][0] += dx;
+                    q[b][1] += dy;
+                }
+                TransformMode::Skew | TransformMode::Perspective => {
+                    // Slide the edge parallel to itself (pure shear)
+                    if is_horizontal_edge {
+                        q[a][0] += dx;
+                        q[b][0] += dx;
+                    } else {
+                        q[a][1] += dy;
+                        q[b][1] += dy;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    q
+}
+
+/// Hit-test the 16 control points of a 4×4 bicubic Bézier warp mesh in screen space.
+pub fn hit_test_warp_control_point(
+    pointer: Pos2,
+    grid: &[[f32; 2]; 16],
+    tf: &CanvasViewTransform,
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, p) in grid.iter().enumerate() {
+        let sp = tf.map_to_widget(Pos2::new(p[0], p[1]));
+        let dist = pointer.distance(sp);
+        if dist <= 10.0 && best.is_none_or(|(_, bd)| dist < bd) {
+            best = Some((idx, dist));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// Paint the curved 3×3 Bézier Warp grid and its 16 draggable control points on the canvas.
+pub fn paint_warp_overlay(
+    painter: &egui::Painter,
+    tf: &CanvasViewTransform,
+    grid: &[[f32; 2]; 16],
+    accent: egui::Color32,
+) {
+    let grid_stroke = egui::Stroke::new(1.0, accent);
+    let sub_stroke = egui::Stroke::new(
+        1.0,
+        egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 145),
+    );
+    const SAMPLES: usize = 20;
+
+    // Horizontal iso-curves (v = 0, 1/3, 2/3, 1)
+    for row in 0..=3 {
+        let v = row as f32 / 3.0;
+        let stroke = if row == 0 || row == 3 {
+            grid_stroke
+        } else {
+            sub_stroke
+        };
+        let mut prev = None;
+        for s in 0..=SAMPLES {
+            let u = s as f32 / SAMPLES as f32;
+            let p = eval_warp_grid(grid, u, v);
+            let sp = tf.map_to_widget(Pos2::new(p[0], p[1]));
+            if let Some(pp) = prev {
+                painter.line_segment([pp, sp], stroke);
+            }
+            prev = Some(sp);
+        }
+    }
+    // Vertical iso-curves (u = 0, 1/3, 2/3, 1)
+    for col in 0..=3 {
+        let u = col as f32 / 3.0;
+        let stroke = if col == 0 || col == 3 {
+            grid_stroke
+        } else {
+            sub_stroke
+        };
+        let mut prev = None;
+        for s in 0..=SAMPLES {
+            let v = s as f32 / SAMPLES as f32;
+            let p = eval_warp_grid(grid, u, v);
+            let sp = tf.map_to_widget(Pos2::new(p[0], p[1]));
+            if let Some(pp) = prev {
+                painter.line_segment([pp, sp], stroke);
+            }
+            prev = Some(sp);
+        }
+    }
+
+    // Draw tangent handle stems from the 4 corners to their adjacent control points
+    let stems = [
+        (0, 1),
+        (0, 4),
+        (3, 2),
+        (3, 7),
+        (12, 8),
+        (12, 13),
+        (15, 11),
+        (15, 14),
+    ];
+    for (a, b) in stems {
+        let pa = tf.map_to_widget(Pos2::new(grid[a][0], grid[a][1]));
+        let pb = tf.map_to_widget(Pos2::new(grid[b][0], grid[b][1]));
+        painter.line_segment([pa, pb], sub_stroke);
+    }
+
+    // Draw all 16 control handles (squares for 4 corners, circles for tangents & interior points)
+    for (idx, p) in grid.iter().enumerate() {
+        let sp = tf.map_to_widget(Pos2::new(p[0], p[1]));
+        let is_corner = matches!(idx, 0 | 3 | 12 | 15);
+        if is_corner {
+            let r = egui::Rect::from_center_size(sp, egui::Vec2::splat(7.5));
+            painter.rect_filled(r, egui::CornerRadius::ZERO, egui::Color32::WHITE);
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::ZERO,
+                grid_stroke,
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            painter.circle_filled(sp, 3.8, egui::Color32::WHITE);
+            painter.circle_stroke(sp, 3.8, grid_stroke);
+        }
+    }
 }

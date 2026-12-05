@@ -1,15 +1,20 @@
 //! Tier 3 Drawing & Vector Tools: Eyedropper, Flood Fill, Gradient, Parametric Shapes,
 //! Cubic Bézier Pen & Vector Node Editing, plus Krita Quick Brush Resize & Color Sampler helpers.
 
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2};
-use painter_core::engine::{BezierNode, VectorShapeItem, flatten_bezier_path};
+use egui::{
+    Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+};
+use painter_core::engine::{
+    BezierNode, VectorShapeItem, combined_vector_bounds, flatten_bezier_path,
+    point_in_vector_item_fill,
+};
 use painter_protocol::{
     BlendMode, GradientKind, GradientParams, GradientRepeat, GradientStop, ShapeKind, ToolId,
 };
 use painter_ui_components::{
-    ButtonVariant, CanvasViewTransform, Strings, UiGradientStop, gradient_ramp_editor,
-    paint_vector_nodes_overlay, sharp_button, sharp_checkbox, sharp_dropdown, sharp_palette,
-    sharp_scrubber, sharp_segmented_control, toolbar_divider,
+    ButtonVariant, CanvasViewTransform, PainterIcon, Strings, UiGradientStop, gradient_ramp_editor,
+    paint_vector_nodes_overlay, sharp_button, sharp_checkbox, sharp_dropdown_tipped, sharp_palette,
+    sharp_scrubber, toolbar_divider,
 };
 
 /// Tools that support Krita `Shift + Left-Drag` quick brush size resize.
@@ -453,7 +458,7 @@ pub struct PenToolState {
     pub selected_item_idx: Option<usize>,
     pub selected_node_idx: Option<usize>,
     pub drag_target: PenNodeDragTarget,
-    pub drag_before_pixels: Option<Vec<u8>>,
+    pub drag_before_items: Option<Vec<VectorShapeItem>>,
     /// Right-clicked anchor node `(item_idx, node_idx, screen_pos)` for node context popup.
     pub node_menu: Option<(usize, usize, Pos2)>,
 }
@@ -471,7 +476,7 @@ impl Default for PenToolState {
             selected_item_idx: None,
             selected_node_idx: None,
             drag_target: PenNodeDragTarget::None,
-            drag_before_pixels: None,
+            drag_before_items: None,
             node_menu: None,
         }
     }
@@ -516,58 +521,374 @@ impl PenToolState {
             fill,
             stroke,
             stroke_width: self.stroke_width.clamp(1.0, 64.0),
+            text: None,
         })
     }
 }
 
+/// The eight resize handles of a vector selection bounding box, in screen order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaleHandle {
+    N,
+    NE,
+    E,
+    SE,
+    S,
+    SW,
+    W,
+    NW,
+}
+
+impl ScaleHandle {
+    pub const ALL: [ScaleHandle; 8] = [
+        Self::N,
+        Self::NE,
+        Self::E,
+        Self::SE,
+        Self::S,
+        Self::SW,
+        Self::W,
+        Self::NW,
+    ];
+
+    /// Document-space anchor of this handle on `[min_x, min_y, max_x, max_y]`.
+    pub fn point(self, bounds: [f32; 4]) -> [f32; 2] {
+        let [min_x, min_y, max_x, max_y] = bounds;
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+        match self {
+            Self::N => [cx, min_y],
+            Self::NE => [max_x, min_y],
+            Self::E => [max_x, cy],
+            Self::SE => [max_x, max_y],
+            Self::S => [cx, max_y],
+            Self::SW => [min_x, max_y],
+            Self::W => [min_x, cy],
+            Self::NW => [min_x, min_y],
+        }
+    }
+
+    /// Which side(s) this handle resizes. Corner handles are diagonal, edge handles are axial.
+    pub fn axis(self) -> (bool, bool) {
+        match self {
+            Self::N | Self::S => (false, true),
+            Self::E | Self::W => (true, false),
+            Self::NE | Self::SE | Self::SW | Self::NW => (true, true),
+        }
+    }
+}
+
+/// A transform handle of the shared vector selection bounding box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransformHandle {
+    Scale(ScaleHandle),
+    Rotate,
+}
+
+/// Current mouse interaction of the `SelectShape` tool. Drag payloads live on the app so this
+/// state stays cheap to clone/reset when the document or active layer changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectShapeDragMode {
+    #[default]
+    None,
+    MarqueeSelect,
+    Move,
+    Scale,
+    Rotate,
+}
+
+/// Object-level (Krita "Select Shapes") selection state for Vector Layers.
+#[derive(Debug, Clone, Default)]
+pub struct SelectShapeToolState {
+    /// Shape ids selected on `active_layer_id`.
+    pub selected_ids: Vec<u64>,
+    /// Layer the selection belongs to; cleared when the active layer changes.
+    pub active_layer_id: Option<u64>,
+    /// Document the selection belongs to; cleared when the active document changes.
+    pub active_doc_id: Option<u64>,
+    pub drag_mode: SelectShapeDragMode,
+}
+
+impl SelectShapeToolState {
+    pub fn clear(&mut self) {
+        self.selected_ids.clear();
+        self.drag_mode = SelectShapeDragMode::None;
+    }
+
+    /// Drop ids that no longer exist on the layer (e.g. after Undo/Redo or shape deletion).
+    pub fn prune(&mut self, live_ids: &[u64]) {
+        self.selected_ids.retain(|id| live_ids.contains(id));
+        if self.selected_ids.is_empty() {
+            self.drag_mode = SelectShapeDragMode::None;
+        }
+    }
+}
+
+/// Inspector action emitted by [`render_select_shape_options`] so the app can apply it to every
+/// selected shape with a single undoable `UndoDelta::VectorLayerPatch`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SelectShapeInspectorAction {
+    /// `Some(rgba)` enables / recolors fill, `None` disables it.
+    SetFill(Option<[u8; 4]>),
+    /// `Some(rgba)` enables / recolors stroke, `None` disables it.
+    SetStroke(Option<[u8; 4]>),
+    SetStrokeWidth(f32),
+    BringToFront,
+    Raise,
+    Lower,
+    SendToBack,
+    Duplicate,
+    Delete,
+    ToSelection,
+}
+
+/// Small zero-radius color chip used for the Inspector's quick FG/BG color buttons.
+fn vector_quick_color_button(ui: &mut Ui, rgb: [u8; 3], tooltip: &str) -> egui::Response {
+    let p = sharp_palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let chip = rect.shrink(2.0);
+        ui.painter().rect_filled(
+            chip,
+            CornerRadius::ZERO,
+            Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+        );
+        ui.painter().rect_stroke(
+            chip,
+            CornerRadius::ZERO,
+            Stroke::new(
+                if response.hovered() { 2.0 } else { 1.0 },
+                if response.hovered() {
+                    p.accent
+                } else {
+                    p.border_strong
+                },
+            ),
+            StrokeKind::Outside,
+        );
+    }
+    response.on_hover_text(tooltip)
+}
+
+/// Options bar Inspector for `ToolId::SelectShape` (Krita "Select Shapes" tool).
+///
+/// Returns at most one action per frame; the app applies it to every shape in `selected_ids`
+/// and commits a single `UndoDelta::VectorLayerPatch`.
+pub fn render_select_shape_options(
+    ui: &mut Ui,
+    items: &[VectorShapeItem],
+    selected_ids: &[u64],
+    fg_color: [u8; 3],
+    bg_color: [u8; 3],
+    s: &Strings,
+) -> Option<SelectShapeInspectorAction> {
+    let p = sharp_palette(ui.ctx());
+    let selected: Vec<&VectorShapeItem> = items
+        .iter()
+        .filter(|item| selected_ids.contains(&item.id))
+        .collect();
+    if selected.is_empty() {
+        ui.label(
+            egui::RichText::new(s.vector_select_hint)
+                .small()
+                .color(p.text_secondary),
+        );
+        return None;
+    }
+
+    let fg_rgba = [fg_color[0], fg_color[1], fg_color[2], 255];
+    let bg_rgba = [bg_color[0], bg_color[1], bg_color[2], 255];
+    let mut action = None;
+
+    // --- Style: Fill ---
+    let fill_on = selected.iter().all(|item| item.fill.is_some());
+    let current_fill = selected
+        .iter()
+        .find_map(|item| item.fill)
+        .unwrap_or(fg_rgba);
+    let mut next_fill_on = fill_on;
+    if sharp_checkbox(ui, &mut next_fill_on, s.vector_fill).changed() {
+        action = Some(SelectShapeInspectorAction::SetFill(if next_fill_on {
+            Some(current_fill)
+        } else {
+            None
+        }));
+    }
+    if vector_quick_color_button(ui, fg_color, s.fill_fg).clicked() {
+        action = Some(SelectShapeInspectorAction::SetFill(Some(fg_rgba)));
+    }
+
+    toolbar_divider(ui);
+
+    // --- Style: Stroke + Width ---
+    let stroke_on = selected.iter().all(|item| item.stroke.is_some());
+    let current_stroke = selected
+        .iter()
+        .find_map(|item| item.stroke)
+        .unwrap_or(fg_rgba);
+    let mut next_stroke_on = stroke_on;
+    if sharp_checkbox(ui, &mut next_stroke_on, s.vector_stroke).changed() {
+        action = Some(SelectShapeInspectorAction::SetStroke(if next_stroke_on {
+            Some(current_stroke)
+        } else {
+            None
+        }));
+    }
+    if vector_quick_color_button(ui, fg_color, s.fill_fg).clicked() {
+        action = Some(SelectShapeInspectorAction::SetStroke(Some(fg_rgba)));
+    }
+    if vector_quick_color_button(ui, bg_color, s.fill_bg).clicked() {
+        action = Some(SelectShapeInspectorAction::SetStroke(Some(bg_rgba)));
+    }
+    let mut stroke_width = selected
+        .first()
+        .map(|item| item.stroke_width)
+        .unwrap_or(1.0)
+        .clamp(1.0, 64.0);
+    if sharp_scrubber(
+        ui,
+        s.vector_stroke_width,
+        &mut stroke_width,
+        1.0..=64.0,
+        " px",
+        104.0,
+    ) {
+        action = Some(SelectShapeInspectorAction::SetStrokeWidth(stroke_width));
+    }
+
+    toolbar_divider(ui);
+
+    // --- Arrange (Z-order) ---
+    if sharp_button(
+        ui,
+        s.vector_bring_front,
+        None,
+        ButtonVariant::Secondary,
+        Vec2::new(44.0, 22.0),
+    )
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::BringToFront);
+    }
+    if sharp_button(
+        ui,
+        s.vector_raise,
+        None,
+        ButtonVariant::Secondary,
+        Vec2::new(44.0, 22.0),
+    )
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::Raise);
+    }
+    if sharp_button(
+        ui,
+        s.vector_lower,
+        None,
+        ButtonVariant::Secondary,
+        Vec2::new(44.0, 22.0),
+    )
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::Lower);
+    }
+    if sharp_button(
+        ui,
+        s.vector_send_back,
+        None,
+        ButtonVariant::Secondary,
+        Vec2::new(44.0, 22.0),
+    )
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::SendToBack);
+    }
+
+    toolbar_divider(ui);
+
+    // --- Actions ---
+    if sharp_button(
+        ui,
+        s.vector_duplicate,
+        Some(PainterIcon::Plus),
+        ButtonVariant::Secondary,
+        Vec2::new(68.0, 22.0),
+    )
+    .on_hover_text("Duplicate selected vector/text objects (Ctrl+D)")
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::Duplicate);
+    }
+    if sharp_button(
+        ui,
+        s.vector_delete,
+        Some(PainterIcon::Trash),
+        ButtonVariant::Danger,
+        Vec2::new(64.0, 22.0),
+    )
+    .on_hover_text("Delete selected vector/text objects (Del)")
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::Delete);
+    }
+    if sharp_button(
+        ui,
+        s.vector_to_selection,
+        Some(PainterIcon::MarqueeRect),
+        ButtonVariant::Secondary,
+        Vec2::new(88.0, 22.0),
+    )
+    .on_hover_text("Convert selected vector/text objects into a pixel selection")
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::ToSelection);
+    }
+
+    action
+}
+
 /// Options bar for `ToolId::Eyedropper`.
 pub fn render_eyedropper_options(ui: &mut Ui, tool: &mut EyedropperToolState, s: &Strings) {
-    let p = sharp_palette(ui.ctx());
-    ui.label(
-        egui::RichText::new(s.eyedropper_sample_size)
-            .small()
-            .color(p.text_secondary),
+    let sample_opts = [(0u32, "Point (1x1)"), (1u32, "3x3 Avg"), (2u32, "5x5 Avg")];
+    sharp_dropdown_tipped(
+        ui,
+        "eyedropper_sample_dd",
+        &mut tool.sample_radius,
+        &sample_opts,
+        96.0,
+        "Eyedropper sample area size",
     );
-    ui.allocate_ui(Vec2::new(144.0, 22.0), |ui| {
-        sharp_segmented_control(
-            ui,
-            &mut tool.sample_radius,
-            &[(0, "1×1"), (1, "3×3"), (2, "5×5")],
-            22.0,
-        );
-    });
     toolbar_divider(ui);
-    sharp_checkbox(ui, &mut tool.sample_all_layers, s.eyedropper_all_layers);
+    sharp_checkbox(ui, &mut tool.sample_all_layers, s.eyedropper_all_layers)
+        .on_hover_text("Sample composite color across all visible layers");
 }
 
 /// Options bar for `ToolId::Fill`.
 pub fn render_fill_options(ui: &mut Ui, tool: &mut FillToolState, s: &Strings) {
-    let p = sharp_palette(ui.ctx());
     let mut tol = tool.tolerance as f32;
-    if sharp_scrubber(ui, s.fill_tolerance, &mut tol, 0.0..=255.0, "", 108.0) {
+    if sharp_scrubber(ui, s.fill_tolerance, &mut tol, 0.0..=255.0, "", 104.0) {
         tool.tolerance = tol.round().clamp(0.0, 255.0) as u8;
     }
     let mut grow = tool.grow_px as f32;
-    if sharp_scrubber(ui, s.fill_grow_px, &mut grow, 0.0..=8.0, " px", 92.0) {
+    if sharp_scrubber(ui, s.fill_grow_px, &mut grow, 0.0..=8.0, " px", 88.0) {
         tool.grow_px = grow.round().clamp(0.0, 8.0) as u32;
     }
     toolbar_divider(ui);
-    sharp_checkbox(ui, &mut tool.contiguous, s.sel_contiguous);
-    sharp_checkbox(ui, &mut tool.sample_all_layers, s.sel_sample_all_layers);
+    sharp_checkbox(ui, &mut tool.contiguous, s.sel_contiguous)
+        .on_hover_text("Fill only adjacent connected pixels");
+    ui.add_space(4.0);
+    sharp_checkbox(ui, &mut tool.sample_all_layers, s.sel_sample_all_layers)
+        .on_hover_text("Detect fill boundaries across all visible layers");
     toolbar_divider(ui);
-    ui.label(
-        egui::RichText::new(s.fill_source)
-            .small()
-            .color(p.text_secondary),
+    let src_opts = [(false, s.fill_fg), (true, s.fill_bg)];
+    sharp_dropdown_tipped(
+        ui,
+        "fill_src_dd",
+        &mut tool.use_bg_color,
+        &src_opts,
+        84.0,
+        "Fill color source (Foreground or Background)",
     );
-    ui.allocate_ui(Vec2::new(96.0, 22.0), |ui| {
-        sharp_segmented_control(
-            ui,
-            &mut tool.use_bg_color,
-            &[(false, s.fill_fg), (true, s.fill_bg)],
-            22.0,
-        );
-    });
 }
 
 /// Options bar for `ToolId::Gradient`.
@@ -578,33 +899,32 @@ pub fn render_gradient_options(
     bg_color: [u8; 3],
     s: &Strings,
 ) {
-    let p = sharp_palette(ui.ctx());
-
-    ui.label(
-        egui::RichText::new(s.grad_kind)
-            .small()
-            .color(p.text_secondary),
-    );
     let kind_opts: Vec<(GradientKind, &str)> =
         GradientKind::ALL.iter().map(|&k| (k, k.label())).collect();
-    sharp_dropdown(ui, "grad_kind_dd", &mut tool.kind, &kind_opts, 84.0);
-
-    ui.label(
-        egui::RichText::new(s.grad_repeat)
-            .small()
-            .color(p.text_secondary),
+    sharp_dropdown_tipped(
+        ui,
+        "grad_kind_dd",
+        &mut tool.kind,
+        &kind_opts,
+        86.0,
+        "Gradient geometry type",
     );
+    ui.add_space(4.0);
+
     let repeat_opts: Vec<(GradientRepeat, &str)> = GradientRepeat::ALL
         .iter()
         .map(|&r| (r, r.label()))
         .collect();
-    sharp_dropdown(ui, "grad_repeat_dd", &mut tool.repeat, &repeat_opts, 84.0);
-
-    ui.label(
-        egui::RichText::new(s.grad_preset)
-            .small()
-            .color(p.text_secondary),
+    sharp_dropdown_tipped(
+        ui,
+        "grad_repeat_dd",
+        &mut tool.repeat,
+        &repeat_opts,
+        86.0,
+        "Gradient repeat mode",
     );
+    ui.add_space(4.0);
+
     let preset_opts = [
         (0usize, s.grad_preset_fg_bg),
         (1usize, s.grad_preset_fg_trans),
@@ -612,17 +932,27 @@ pub fn render_gradient_options(
         (3usize, s.grad_preset_rainbow),
     ];
     let mut next_preset = tool.preset_idx;
-    if sharp_dropdown(ui, "grad_preset_dd", &mut next_preset, &preset_opts, 112.0) {
+    if sharp_dropdown_tipped(
+        ui,
+        "grad_preset_dd",
+        &mut next_preset,
+        &preset_opts,
+        108.0,
+        "Load a gradient color preset",
+    ) {
         tool.apply_preset(next_preset, fg_color, bg_color);
     }
 
     toolbar_divider(ui);
-    sharp_checkbox(ui, &mut tool.reverse, s.grad_reverse);
-    sharp_checkbox(ui, &mut tool.dither, s.grad_dither);
+    sharp_checkbox(ui, &mut tool.reverse, s.grad_reverse)
+        .on_hover_text("Reverse gradient color direction");
+    ui.add_space(4.0);
+    sharp_checkbox(ui, &mut tool.dither, s.grad_dither)
+        .on_hover_text("Reduce color banding with subtle dithering");
 
     toolbar_divider(ui);
     let _ = ui
-        .allocate_ui(Vec2::new(140.0, 26.0), |ui| {
+        .allocate_ui(Vec2::new(136.0, 22.0), |ui| {
             gradient_ramp_editor(
                 ui,
                 "grad_toolbar_ramp",
@@ -662,21 +992,26 @@ pub fn render_gradient_options(
 
 /// Options bar for `ToolId::Shape`.
 pub fn render_shape_options(ui: &mut Ui, tool: &mut ShapeToolState, s: &Strings) {
-    let p = sharp_palette(ui.ctx());
-    ui.label(
-        egui::RichText::new(s.shape_kind)
-            .small()
-            .color(p.text_secondary),
-    );
     let kind_opts: Vec<(ShapeKind, &str)> = ShapeKind::ALL
         .iter()
         .map(|&k| (k, shape_kind_label(s, k)))
         .collect();
-    sharp_dropdown(ui, "shape_kind_dd", &mut tool.kind, &kind_opts, 112.0);
+    sharp_dropdown_tipped(
+        ui,
+        "shape_kind_dd",
+        &mut tool.kind,
+        &kind_opts,
+        112.0,
+        "Vector shape type",
+    );
     toolbar_divider(ui);
     if tool.kind != ShapeKind::Line {
-        sharp_checkbox(ui, &mut tool.fill_enabled, s.shape_fill);
-        sharp_checkbox(ui, &mut tool.stroke_enabled, s.shape_stroke);
+        sharp_checkbox(ui, &mut tool.fill_enabled, s.shape_fill)
+            .on_hover_text("Enable shape interior fill");
+        ui.add_space(4.0);
+        sharp_checkbox(ui, &mut tool.stroke_enabled, s.shape_stroke)
+            .on_hover_text("Enable shape outline stroke");
+        ui.add_space(4.0);
     }
     sharp_scrubber(
         ui,
@@ -694,7 +1029,7 @@ pub fn render_shape_options(ui: &mut Ui, tool: &mut ShapeToolState, s: &Strings)
             &mut tool.corner_radius,
             0.0..=128.0,
             " px",
-            108.0,
+            104.0,
         );
     } else if matches!(tool.kind, ShapeKind::Polygon | ShapeKind::Star) {
         toolbar_divider(ui);
@@ -709,25 +1044,30 @@ pub fn render_shape_options(ui: &mut Ui, tool: &mut ShapeToolState, s: &Strings)
 pub fn render_pen_options(ui: &mut Ui, tool: &mut PenToolState, s: &Strings) {
     let p = sharp_palette(ui.ctx());
     let prev_mode = tool.mode;
-    ui.allocate_ui(Vec2::new(196.0, 22.0), |ui| {
-        sharp_segmented_control(
-            ui,
-            &mut tool.mode,
-            &[
-                (PenToolMode::DrawCurve, s.pen_draw_mode),
-                (PenToolMode::EditNodes, s.pen_node_edit),
-            ],
-            22.0,
-        );
-    });
+    let mode_opts = [
+        (PenToolMode::DrawCurve, s.pen_draw_mode),
+        (PenToolMode::EditNodes, s.pen_node_edit),
+    ];
+    sharp_dropdown_tipped(
+        ui,
+        "pen_mode_dd",
+        &mut tool.mode,
+        &mode_opts,
+        108.0,
+        "Pen mode: Draw new Bézier curve or Edit existing anchor nodes",
+    );
     if tool.mode != prev_mode {
         tool.clear_draft();
         tool.drag_target = PenNodeDragTarget::None;
         tool.node_menu = None;
     }
     toolbar_divider(ui);
-    sharp_checkbox(ui, &mut tool.fill_enabled, s.shape_fill);
-    sharp_checkbox(ui, &mut tool.stroke_enabled, s.shape_stroke);
+    sharp_checkbox(ui, &mut tool.fill_enabled, s.shape_fill)
+        .on_hover_text("Fill closed path interior");
+    ui.add_space(4.0);
+    sharp_checkbox(ui, &mut tool.stroke_enabled, s.shape_stroke)
+        .on_hover_text("Stroke path outline");
+    ui.add_space(4.0);
     sharp_scrubber(
         ui,
         s.shape_stroke_width,
@@ -820,6 +1160,7 @@ pub fn paint_pen_draft_overlay(
             fill: None,
             stroke: Some([255, 255, 255, 255]),
             stroke_width: 1.0,
+            text: None,
         };
         paint_vector_item_preview(painter, tf, &tmp, accent);
     }
@@ -896,6 +1237,101 @@ pub fn paint_vector_edit_overlay(
     }
 }
 
+/// Paint the `SelectShape` (object-level) overlay: a thin highlight per selected shape, the
+/// shared bounding box with eight square scale handles and a round rotate button, plus the
+/// dashed rubber-band rectangle while a marquee drag is in progress.
+pub fn paint_select_shape_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    items: &[VectorShapeItem],
+    selected_ids: &[u64],
+    marquee_rect_doc: Option<[f32; 4]>,
+    accent: Color32,
+) {
+    let dark = Color32::from_rgba_unmultiplied(0, 0, 0, 190);
+    let to_screen = |p: [f32; 2]| tf.map_to_widget(Pos2::new(p[0], p[1]));
+
+    for item in items.iter().filter(|it| selected_ids.contains(&it.id)) {
+        paint_vector_item_preview(painter, tf, item, accent);
+    }
+
+    if let Some(bounds) = combined_vector_bounds(items, selected_ids) {
+        // Box ring (N → NE → E → SE → S → SW → W → NW → N) from the scale-handle anchors.
+        let mut ring: Vec<Pos2> = ScaleHandle::ALL
+            .iter()
+            .map(|h| to_screen(h.point(bounds)))
+            .collect();
+        ring.push(ring[0]);
+        for seg in ring.windows(2) {
+            painter.line_segment([seg[0], seg[1]], Stroke::new(2.5, dark));
+        }
+        for seg in ring.windows(2) {
+            painter.line_segment([seg[0], seg[1]], Stroke::new(1.2, accent));
+        }
+
+        // Rotate button + connector above the midpoint of the top edge.
+        let top_mid = to_screen(ScaleHandle::N.point(bounds));
+        let rotate_center = top_mid - Vec2::new(0.0, 24.0);
+        painter.line_segment([top_mid, rotate_center], Stroke::new(1.2, accent));
+        painter.circle_filled(rotate_center, 4.5, accent);
+        painter.circle_stroke(rotate_center, 4.5, Stroke::new(1.5, dark));
+
+        // Eight square scale handles, alternating accent fill with a dark outline.
+        for handle in ScaleHandle::ALL {
+            let center = to_screen(handle.point(bounds));
+            let rect = Rect::from_center_size(center, Vec2::splat(8.0));
+            painter.rect_filled(rect, CornerRadius::ZERO, accent);
+            painter.rect_stroke(
+                rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.2, dark),
+                StrokeKind::Outside,
+            );
+        }
+    }
+
+    if let Some([ax, ay, bx, by]) = marquee_rect_doc {
+        let (x0, x1) = (ax.min(bx), ax.max(bx));
+        let (y0, y1) = (ay.min(by), ay.max(by));
+        let c0 = to_screen([x0, y0]);
+        let c1 = to_screen([x1, y0]);
+        let c2 = to_screen([x1, y1]);
+        let c3 = to_screen([x0, y1]);
+        let edges = [(c0, c1), (c1, c2), (c2, c3), (c3, c0)];
+        for (a, b) in edges {
+            paint_dashed_segment(painter, a, b, 6.0, 4.0, Stroke::new(1.0, dark));
+            paint_dashed_segment(painter, a, b, 6.0, 4.0, Stroke::new(1.0, accent));
+        }
+    }
+}
+
+/// Cursor icon for hovering a vector selection handle.
+pub fn cursor_for_transform_handle(handle: TransformHandle) -> egui::CursorIcon {
+    use egui::CursorIcon;
+    match handle {
+        TransformHandle::Rotate => CursorIcon::Grabbing,
+        TransformHandle::Scale(ScaleHandle::N | ScaleHandle::S) => CursorIcon::ResizeVertical,
+        TransformHandle::Scale(ScaleHandle::E | ScaleHandle::W) => CursorIcon::ResizeHorizontal,
+        TransformHandle::Scale(ScaleHandle::NW | ScaleHandle::SE) => CursorIcon::ResizeNwSe,
+        TransformHandle::Scale(ScaleHandle::NE | ScaleHandle::SW) => CursorIcon::ResizeNeSw,
+    }
+}
+
+/// Draw one dashed line segment in screen space (egui strokes have no dash pattern).
+fn paint_dashed_segment(painter: &Painter, a: Pos2, b: Pos2, dash: f32, gap: f32, stroke: Stroke) {
+    let total = (b - a).length();
+    if total <= 1e-3 {
+        return;
+    }
+    let dir = (b - a) / total;
+    let mut t = 0.0;
+    while t < total {
+        let t1 = (t + dash).min(total);
+        painter.line_segment([a + dir * t, a + dir * t1], stroke);
+        t = t1 + gap;
+    }
+}
+
 /// Hit-test tangent handles first, then anchor squares, in screen space.
 pub fn hit_test_vector_node_or_handle(
     tf: &CanvasViewTransform,
@@ -903,6 +1339,9 @@ pub fn hit_test_vector_node_or_handle(
     pointer_screen: Pos2,
     hit_radius_px: f32,
 ) -> PenNodeDragTarget {
+    if item.is_text() {
+        return PenNodeDragTarget::None;
+    }
     // 1. Handles first (only when extended from anchor)
     for (i, n) in item.nodes.iter().enumerate() {
         let pos_s = tf.map_to_widget(Pos2::new(n.pos[0], n.pos[1]));
@@ -925,26 +1364,69 @@ pub fn hit_test_vector_node_or_handle(
     PenNodeDragTarget::None
 }
 
-/// Hit-test which vector item's nodes/polyline is closest to `pointer_screen`.
+/// Hit-test which vector item is under `pointer_screen`, front-to-back (top of Z-order first).
+///
+/// Order of checks for each item:
+/// 1. Bézier anchors / tangent handles (for the Pen tool).
+/// 2. Flattened outline, with half the stroke width (converted to screen px) added to the
+///    hit radius so thick strokes are easy to grab.
+/// 3. Filled interior for closed, filled shapes.
 pub fn hit_test_vector_item(
     tf: &CanvasViewTransform,
     items: &[VectorShapeItem],
     pointer_screen: Pos2,
     hit_radius_px: f32,
 ) -> Option<usize> {
+    let doc_pt = tf.map_to_document(pointer_screen);
     for (idx, item) in items.iter().enumerate().rev() {
         if hit_test_vector_node_or_handle(tf, item, pointer_screen, hit_radius_px)
             != PenNodeDragTarget::None
         {
             return Some(idx);
         }
+        let stroke_half_screen = if item.stroke.is_some() {
+            (item.stroke_width * 0.5) as f64 * tf.zoom().abs()
+        } else {
+            0.0
+        } as f32;
+        let edge_radius = hit_radius_px + stroke_half_screen;
         let poly = flatten_bezier_path(item, 12);
         for seg in poly.windows(2) {
             let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
             let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
-            if dist_point_to_segment(pointer_screen, a, b) <= hit_radius_px {
+            if dist_point_to_segment(pointer_screen, a, b) <= edge_radius {
                 return Some(idx);
             }
+        }
+        if item.closed
+            && (item.fill.is_some() || item.is_text())
+            && point_in_vector_item_fill(item, [doc_pt.x, doc_pt.y])
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Hit-test the shared selection bounding box: eight scale squares plus the rotate button
+/// floating ~24 screen px above the midpoint of the top edge. Checked before shape bodies.
+pub fn hit_test_selection_handles(
+    tf: &CanvasViewTransform,
+    bounds: [f32; 4],
+    pointer_screen: Pos2,
+    hit_radius_px: f32,
+) -> Option<TransformHandle> {
+    let top_mid_doc = ScaleHandle::N.point(bounds);
+    let top_mid = tf.map_to_widget(Pos2::new(top_mid_doc[0], top_mid_doc[1]));
+    let rotate_center = top_mid - Vec2::new(0.0, 24.0);
+    if pointer_screen.distance(rotate_center) <= hit_radius_px {
+        return Some(TransformHandle::Rotate);
+    }
+    for handle in ScaleHandle::ALL {
+        let p = handle.point(bounds);
+        let center = tf.map_to_widget(Pos2::new(p[0], p[1]));
+        if pointer_screen.distance(center) <= hit_radius_px {
+            return Some(TransformHandle::Scale(handle));
         }
     }
     None

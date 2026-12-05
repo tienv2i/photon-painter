@@ -76,17 +76,22 @@ pub fn sharp_button(
                 (bg, p.text_primary, b)
             }
             ButtonVariant::Danger => {
-                let bg = if response.hovered() {
-                    p.danger
+                let bg = if response.is_pointer_button_down_on() {
+                    egui::Color32::from_rgb(
+                        (u16::from(p.danger.r()) * 85 / 100) as u8,
+                        (u16::from(p.danger.g()) * 85 / 100) as u8,
+                        (u16::from(p.danger.b()) * 85 / 100) as u8,
+                    )
+                } else if response.hovered() {
+                    egui::Color32::from_rgb(
+                        p.danger.r().saturating_add(20),
+                        p.danger.g().saturating_add(20),
+                        p.danger.b().saturating_add(20),
+                    )
                 } else {
-                    p.bg_elevated
-                };
-                let fg = if response.hovered() {
-                    p.accent_text
-                } else {
                     p.danger
                 };
-                (bg, fg, p.danger)
+                (bg, egui::Color32::WHITE, bg)
             }
         };
 

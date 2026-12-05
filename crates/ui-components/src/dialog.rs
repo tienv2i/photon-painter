@@ -167,6 +167,43 @@ pub fn sharp_modal_dialog(
     live_preview: Option<&mut bool>,
     add_content: impl FnOnce(&mut Ui),
 ) -> SharpDialogOutcome {
+    let mut reset = false;
+    let mut live_preview_toggled = false;
+    let mut outcome = sharp_modal_dialog_with_left_footer(ctx, state, spec, add_content, |ui| {
+        // Left side: Reset + Live Preview
+        if let Some(reset_lbl) = spec.reset_label
+            && sharp_button(
+                ui,
+                reset_lbl,
+                None,
+                ButtonVariant::Secondary,
+                Vec2::new(72.0, 26.0),
+            )
+            .clicked()
+        {
+            reset = true;
+        }
+        if let (Some(lp_lbl), Some(lp_val)) = (spec.live_preview_label, live_preview) {
+            let cb = sharp_checkbox(ui, lp_val, lp_lbl);
+            if cb.changed() {
+                live_preview_toggled = true;
+            }
+        }
+    });
+    outcome.reset = reset;
+    outcome.live_preview_toggled = live_preview_toggled;
+    outcome
+}
+
+/// Like [`sharp_modal_dialog`], but the caller supplies the footer's left side via
+/// `add_footer_left` (OK/Cancel stay pinned to the footer's right side).
+pub fn sharp_modal_dialog_with_left_footer(
+    ctx: &Context,
+    state: &mut SharpDialogState,
+    spec: &SharpDialogSpec<'_>,
+    add_content: impl FnOnce(&mut Ui),
+    add_footer_left: impl FnOnce(&mut Ui),
+) -> SharpDialogOutcome {
     let mut outcome = SharpDialogOutcome::default();
     let p = sharp_palette(ctx);
     let viewport = ctx.content_rect();
@@ -314,25 +351,8 @@ pub fn sharp_modal_dialog(
             );
             ui.scope_builder(UiBuilder::new().max_rect(footer_inner), |ui| {
                 ui.horizontal(|ui| {
-                    // Left side: Reset + Live Preview
-                    if let Some(reset_lbl) = spec.reset_label
-                        && sharp_button(
-                            ui,
-                            reset_lbl,
-                            None,
-                            ButtonVariant::Secondary,
-                            Vec2::new(72.0, 26.0),
-                        )
-                        .clicked()
-                    {
-                        outcome.reset = true;
-                    }
-                    if let (Some(lp_lbl), Some(lp_val)) = (spec.live_preview_label, live_preview) {
-                        let cb = sharp_checkbox(ui, lp_val, lp_lbl);
-                        if cb.changed() {
-                            outcome.live_preview_toggled = true;
-                        }
-                    }
+                    // Left side: caller-supplied footer content
+                    add_footer_left(ui);
 
                     // Right side: OK + Cancel
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

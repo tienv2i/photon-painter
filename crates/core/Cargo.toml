@@ -9,4 +9,5 @@ rust-version.workspace = true
 fw-protocol = { workspace = true }
 fw-runtime = { workspace = true }
 painter-protocol = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
