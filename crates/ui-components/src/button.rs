@@ -126,6 +126,53 @@ pub fn sharp_button(
     response
 }
 
+/// Boolean switch for compact settings rows.
+pub fn sharp_toggle_switch(ui: &mut Ui, enabled: &mut bool, label: &str) -> Response {
+    let p = sharp_palette(ui.ctx());
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(36.0, 22.0), Sense::click());
+    if response.clicked() {
+        *enabled = !*enabled;
+        response.mark_changed();
+    }
+    let track = egui::Rect::from_center_size(rect.center(), Vec2::new(34.0, 16.0));
+    let thumb = egui::Rect::from_center_size(
+        track.center() + Vec2::new(if *enabled { 9.0 } else { -9.0 }, 0.0),
+        Vec2::splat(10.0),
+    );
+    let fill = if *enabled {
+        p.accent
+    } else if response.hovered() {
+        p.bg_hover
+    } else {
+        p.bg_surface
+    };
+    let border = if *enabled || response.has_focus() {
+        p.accent
+    } else {
+        p.border_strong
+    };
+    ui.painter().rect_filled(track, CornerRadius::ZERO, fill);
+    ui.painter().rect_stroke(
+        track,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    ui.painter().rect_filled(
+        thumb,
+        CornerRadius::ZERO,
+        if *enabled {
+            p.accent_text
+        } else {
+            p.text_muted
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *enabled, label)
+    });
+    response.on_hover_text(label)
+}
+
 /// Sharp square SVG icon button (toolbar, panel headers, dialog close).
 pub fn sharp_icon_button(
     ui: &mut Ui,

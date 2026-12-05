@@ -204,6 +204,18 @@ pub fn sharp_modal_dialog_with_left_footer(
     add_content: impl FnOnce(&mut Ui),
     add_footer_left: impl FnOnce(&mut Ui),
 ) -> SharpDialogOutcome {
+    sharp_modal_dialog_with_controls(ctx, state, spec, false, add_content, add_footer_left)
+}
+
+/// Busy dialogs expose cancellation and keep the workspace outside the dialog inert.
+pub fn sharp_modal_dialog_with_controls(
+    ctx: &Context,
+    state: &mut SharpDialogState,
+    spec: &SharpDialogSpec<'_>,
+    busy: bool,
+    add_content: impl FnOnce(&mut Ui),
+    add_footer_left: impl FnOnce(&mut Ui),
+) -> SharpDialogOutcome {
     let mut outcome = SharpDialogOutcome::default();
     let p = sharp_palette(ctx);
     let viewport = ctx.content_rect();
@@ -233,141 +245,145 @@ pub fn sharp_modal_dialog_with_left_footer(
 
     let rect = state.resolve_rect(viewport);
 
-    Area::new(Id::unique((spec.id, "window")))
+    let window = Area::new(Id::unique((spec.id, "window")))
         .order(Order::Foreground)
-        .fixed_pos(rect.min)
-        .show(ctx, |ui| {
-            ui.set_min_size(rect.size());
-            ui.set_max_size(rect.size());
+        .fixed_pos(rect.min);
+    if busy {
+        ctx.memory_mut(|memory| memory.set_modal_layer(window.layer()));
+    }
+    window.show(ctx, |ui| {
+        ui.set_min_size(rect.size());
+        ui.set_max_size(rect.size());
 
-            let painter = ui.painter();
-            painter.rect_filled(rect, CornerRadius::ZERO, p.bg_surface);
-            painter.rect_stroke(
-                rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, p.border_strong),
-                StrokeKind::Inside,
-            );
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::ZERO, p.bg_surface);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, p.border_strong),
+            StrokeKind::Inside,
+        );
 
-            // 1. Title Bar (centered text + right SVG X button + drag to move)
-            let title_rect = Rect::from_min_max(
-                rect.left_top(),
-                Pos2::new(rect.right(), rect.top() + TITLE_BAR_HEIGHT),
-            );
-            painter.rect_filled(title_rect, CornerRadius::ZERO, p.bg_elevated);
-            painter.line_segment(
-                [title_rect.left_bottom(), title_rect.right_bottom()],
-                Stroke::new(1.0, p.border),
-            );
+        // 1. Title Bar (centered text + right SVG X button + drag to move)
+        let title_rect = Rect::from_min_max(
+            rect.left_top(),
+            Pos2::new(rect.right(), rect.top() + TITLE_BAR_HEIGHT),
+        );
+        painter.rect_filled(title_rect, CornerRadius::ZERO, p.bg_elevated);
+        painter.line_segment(
+            [title_rect.left_bottom(), title_rect.right_bottom()],
+            Stroke::new(1.0, p.border),
+        );
 
-            let close_btn_size = Vec2::splat(TITLE_BAR_HEIGHT - 2.0);
-            let drag_rect = Rect::from_min_max(
-                title_rect.left_top(),
-                Pos2::new(
-                    title_rect.right() - close_btn_size.x - 2.0,
-                    title_rect.bottom(),
-                ),
-            );
-            let drag_resp = ui.interact(
-                drag_rect,
-                Id::unique((spec.id, "title_drag")),
-                Sense::drag(),
-            );
-            if drag_resp.dragged() {
-                state.top_left += drag_resp.drag_delta();
-            }
+        let close_btn_size = Vec2::splat(TITLE_BAR_HEIGHT - 2.0);
+        let drag_rect = Rect::from_min_max(
+            title_rect.left_top(),
+            Pos2::new(
+                title_rect.right() - close_btn_size.x - 2.0,
+                title_rect.bottom(),
+            ),
+        );
+        let drag_resp = ui.interact(
+            drag_rect,
+            Id::unique((spec.id, "title_drag")),
+            Sense::drag(),
+        );
+        if drag_resp.dragged() {
+            state.top_left += drag_resp.drag_delta();
+        }
 
-            let title_galley = ui.painter().layout_no_wrap(
-                spec.title.to_owned(),
-                egui::TextStyle::Heading.resolve(ui.style()),
-                p.text_primary,
-            );
-            let title_pos = Pos2::new(
-                title_rect.center().x - title_galley.size().x * 0.5,
-                title_rect.center().y - title_galley.size().y * 0.5,
-            );
-            ui.painter().galley(title_pos, title_galley, p.text_primary);
+        let title_galley = ui.painter().layout_no_wrap(
+            spec.title.to_owned(),
+            egui::TextStyle::Heading.resolve(ui.style()),
+            p.text_primary,
+        );
+        let title_pos = Pos2::new(
+            title_rect.center().x - title_galley.size().x * 0.5,
+            title_rect.center().y - title_galley.size().y * 0.5,
+        );
+        ui.painter().galley(title_pos, title_galley, p.text_primary);
 
-            let close_rect = Rect::from_min_size(
-                Pos2::new(
-                    title_rect.right() - close_btn_size.x - 1.0,
-                    title_rect.top() + 1.0,
-                ),
+        let close_rect = Rect::from_min_size(
+            Pos2::new(
+                title_rect.right() - close_btn_size.x - 1.0,
+                title_rect.top() + 1.0,
+            ),
+            close_btn_size,
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(close_rect), |ui| {
+            if sharp_icon_button(
+                ui,
+                PainterIcon::Close,
                 close_btn_size,
-            );
-            ui.scope_builder(UiBuilder::new().max_rect(close_rect), |ui| {
-                if sharp_icon_button(
-                    ui,
-                    PainterIcon::Close,
-                    close_btn_size,
-                    false,
-                    spec.cancel_label,
-                )
-                .clicked()
-                {
-                    outcome.cancel = true;
-                }
-            });
+                false,
+                spec.cancel_label,
+            )
+            .clicked()
+            {
+                outcome.cancel = true;
+            }
+        });
 
-            // 2. Content Area (flexes between title bar & footer, scrolls only if viewport is too short)
-            let content_outer = Rect::from_min_max(
-                Pos2::new(rect.left() + 1.0, title_rect.bottom() + 1.0),
-                Pos2::new(rect.right() - 1.0, rect.bottom() - FOOTER_HEIGHT - 1.0),
-            );
-            let content_inner = content_outer.shrink2(Vec2::new(CONTENT_PAD_X, CONTENT_PAD_Y));
-            ui.scope_builder(UiBuilder::new().max_rect(content_inner), |ui| {
-                let out = ScrollArea::vertical()
-                    .id_salt((spec.id, "content_scroll"))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        add_content(ui);
-                    });
-                let measured_h = out.content_size.y;
-                if (measured_h - state.measured_content_height).abs() > 1.0 && measured_h > 1.0 {
-                    state.measured_content_height = measured_h;
-                    ctx.request_repaint();
-                }
-            });
+        // 2. Content Area (flexes between title bar & footer, scrolls only if viewport is too short)
+        let content_outer = Rect::from_min_max(
+            Pos2::new(rect.left() + 1.0, title_rect.bottom() + 1.0),
+            Pos2::new(rect.right() - 1.0, rect.bottom() - FOOTER_HEIGHT - 1.0),
+        );
+        let content_inner = content_outer.shrink2(Vec2::new(CONTENT_PAD_X, CONTENT_PAD_Y));
+        ui.scope_builder(UiBuilder::new().max_rect(content_inner), |ui| {
+            let out = ScrollArea::vertical()
+                .id_salt((spec.id, "content_scroll"))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    add_content(ui);
+                });
+            let measured_h = out.content_size.y;
+            if (measured_h - state.measured_content_height).abs() > 1.0 && measured_h > 1.0 {
+                state.measured_content_height = measured_h;
+                ctx.request_repaint();
+            }
+        });
 
-            // 3. Footer (left: Reset + Live Preview toggle; right: OK + Cancel; corner: Resize Grip)
-            let footer_rect = Rect::from_min_max(
-                Pos2::new(rect.left() + 1.0, rect.bottom() - FOOTER_HEIGHT),
-                Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
-            );
-            ui.painter()
-                .rect_filled(footer_rect, CornerRadius::ZERO, p.bg_elevated);
-            ui.painter().line_segment(
-                [footer_rect.left_top(), footer_rect.right_top()],
-                Stroke::new(1.0, p.border),
-            );
+        // 3. Footer (left: Reset + Live Preview toggle; right: OK + Cancel; corner: Resize Grip)
+        let footer_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + 1.0, rect.bottom() - FOOTER_HEIGHT),
+            Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
+        );
+        ui.painter()
+            .rect_filled(footer_rect, CornerRadius::ZERO, p.bg_elevated);
+        ui.painter().line_segment(
+            [footer_rect.left_top(), footer_rect.right_top()],
+            Stroke::new(1.0, p.border),
+        );
 
-            let footer_inner = Rect::from_min_max(
-                Pos2::new(footer_rect.left() + 12.0, footer_rect.top() + 6.0),
-                Pos2::new(
-                    footer_rect.right() - RESIZE_GRIP_SIZE - 4.0,
-                    footer_rect.bottom() - 6.0,
-                ),
-            );
-            ui.scope_builder(UiBuilder::new().max_rect(footer_inner), |ui| {
-                ui.horizontal(|ui| {
-                    // Left side: caller-supplied footer content
-                    add_footer_left(ui);
+        let footer_inner = Rect::from_min_max(
+            Pos2::new(footer_rect.left() + 12.0, footer_rect.top() + 6.0),
+            Pos2::new(
+                footer_rect.right() - RESIZE_GRIP_SIZE - 4.0,
+                footer_rect.bottom() - 6.0,
+            ),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(footer_inner), |ui| {
+            ui.horizontal(|ui| {
+                // Left side: caller-supplied footer content
+                add_footer_left(ui);
 
-                    // Right side: OK + Cancel
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if sharp_button(
-                            ui,
-                            spec.cancel_label,
-                            None,
-                            ButtonVariant::Secondary,
-                            Vec2::new(76.0, 26.0),
-                        )
-                        .clicked()
-                        {
-                            outcome.cancel = true;
-                        }
-                        if sharp_button(
+                // Right side: OK + Cancel
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if sharp_button(
+                        ui,
+                        spec.cancel_label,
+                        None,
+                        ButtonVariant::Secondary,
+                        Vec2::new(76.0, 26.0),
+                    )
+                    .clicked()
+                    {
+                        outcome.cancel = true;
+                    }
+                    if !busy
+                        && sharp_button(
                             ui,
                             spec.ok_label,
                             None,
@@ -375,50 +391,48 @@ pub fn sharp_modal_dialog_with_left_footer(
                             Vec2::new(76.0, 26.0),
                         )
                         .clicked()
-                        {
-                            outcome.ok = true;
-                        }
-                    });
+                    {
+                        outcome.ok = true;
+                    }
                 });
             });
-
-            // 4. Bottom-right resize grip
-            let grip_rect = Rect::from_min_max(
-                Pos2::new(
-                    rect.right() - RESIZE_GRIP_SIZE,
-                    rect.bottom() - RESIZE_GRIP_SIZE,
-                ),
-                rect.right_bottom(),
-            );
-            let grip_resp = ui.interact(
-                grip_rect,
-                Id::unique((spec.id, "resize_grip")),
-                Sense::drag(),
-            );
-            if grip_resp.hovered() || grip_resp.dragged() {
-                ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-            }
-            if grip_resp.dragged() {
-                let d = grip_resp.drag_delta();
-                let max_w =
-                    (viewport.right() - VIEWPORT_MARGIN - rect.left()).max(state.min_size.x);
-                let max_h =
-                    (viewport.bottom() - VIEWPORT_MARGIN - rect.top()).max(state.min_size.y);
-                state.size.x = (rect.width() + d.x).clamp(state.min_size.x, max_w);
-                state.size.y = (rect.height() + d.y).clamp(state.min_size.y, max_h);
-                state.user_resized = true;
-            }
-            paint_svg_icon(
-                ui.painter(),
-                grip_rect.shrink(2.0),
-                PainterIcon::ResizeGrip,
-                if grip_resp.hovered() || grip_resp.dragged() {
-                    p.text_primary
-                } else {
-                    p.text_muted
-                },
-            );
         });
+
+        // 4. Bottom-right resize grip
+        let grip_rect = Rect::from_min_max(
+            Pos2::new(
+                rect.right() - RESIZE_GRIP_SIZE,
+                rect.bottom() - RESIZE_GRIP_SIZE,
+            ),
+            rect.right_bottom(),
+        );
+        let grip_resp = ui.interact(
+            grip_rect,
+            Id::unique((spec.id, "resize_grip")),
+            Sense::drag(),
+        );
+        if grip_resp.hovered() || grip_resp.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+        }
+        if grip_resp.dragged() {
+            let d = grip_resp.drag_delta();
+            let max_w = (viewport.right() - VIEWPORT_MARGIN - rect.left()).max(state.min_size.x);
+            let max_h = (viewport.bottom() - VIEWPORT_MARGIN - rect.top()).max(state.min_size.y);
+            state.size.x = (rect.width() + d.x).clamp(state.min_size.x, max_w);
+            state.size.y = (rect.height() + d.y).clamp(state.min_size.y, max_h);
+            state.user_resized = true;
+        }
+        paint_svg_icon(
+            ui.painter(),
+            grip_rect.shrink(2.0),
+            PainterIcon::ResizeGrip,
+            if grip_resp.hovered() || grip_resp.dragged() {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+        );
+    });
 
     outcome
 }

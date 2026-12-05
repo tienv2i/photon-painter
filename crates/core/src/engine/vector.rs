@@ -120,6 +120,18 @@ pub struct RasterizedTextBitmap {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VectorShapeItem {
     pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_kind: Option<painter_protocol::ShapeKind>,
+    #[serde(default = "vector_visible")]
+    pub visible: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default = "vector_opacity")]
+    pub opacity_pct: u8,
+    #[serde(default)]
+    pub blend_mode: painter_protocol::BlendMode,
     pub closed: bool,
     pub nodes: Vec<BezierNode>,
     pub fill: Option<[u8; 4]>,
@@ -132,7 +144,31 @@ pub struct VectorShapeItem {
     pub text: Option<VectorTextData>,
 }
 
+fn vector_visible() -> bool {
+    true
+}
+
+fn vector_opacity() -> u8 {
+    100
+}
+
 impl VectorShapeItem {
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            format!(
+                "{} {}",
+                if self.is_text() { "Text" } else { "Path" },
+                self.id
+            )
+        } else {
+            self.name.clone()
+        }
+    }
+
+    pub fn is_editable(&self) -> bool {
+        self.visible && !self.locked
+    }
+
     /// Open straight line segment from `p0` to `p1`.
     pub fn from_line(
         id: u64,
@@ -143,6 +179,12 @@ impl VectorShapeItem {
     ) -> Self {
         Self {
             id,
+            name: format!("Line {id}"),
+            shape_kind: Some(painter_protocol::ShapeKind::Line),
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             closed: false,
             nodes: vec![BezierNode::corner(p0), BezierNode::corner(p1)],
             fill: None,
@@ -244,6 +286,16 @@ impl VectorShapeItem {
 
         Self {
             id,
+            name: format!("Rectangle {id}"),
+            shape_kind: Some(if r <= 1e-4 {
+                painter_protocol::ShapeKind::Rectangle
+            } else {
+                painter_protocol::ShapeKind::RoundedRect
+            }),
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             closed: true,
             nodes,
             fill,
@@ -309,6 +361,12 @@ impl VectorShapeItem {
 
         Self {
             id,
+            name: format!("Ellipse {id}"),
+            shape_kind: Some(painter_protocol::ShapeKind::Ellipse),
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             closed: true,
             nodes,
             fill,
@@ -342,6 +400,12 @@ impl VectorShapeItem {
         }
         Self {
             id,
+            name: format!("Polygon {id}"),
+            shape_kind: Some(painter_protocol::ShapeKind::Polygon),
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             closed: true,
             nodes,
             fill,
@@ -385,6 +449,12 @@ impl VectorShapeItem {
         }
         Self {
             id,
+            name: format!("Star {id}"),
+            shape_kind: Some(painter_protocol::ShapeKind::Star),
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             closed: true,
             nodes,
             fill,
@@ -404,6 +474,12 @@ impl VectorShapeItem {
     ) -> Self {
         let mut item = Self {
             id,
+            name: format!("Text {id}"),
+            shape_kind: None,
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             closed: true,
             nodes: Vec::with_capacity(4),
             fill: Some(fill),
@@ -958,13 +1034,45 @@ where
     if w == 0 || h == 0 {
         return buf;
     }
-    for item in items {
+    let mut scratch = Vec::new();
+    for item in items
+        .iter()
+        .filter(|item| item.visible && item.opacity_pct > 0)
+    {
+        let direct =
+            item.opacity_pct >= 100 && item.blend_mode == painter_protocol::BlendMode::Normal;
+        let target = if direct {
+            &mut buf
+        } else {
+            scratch.resize(len, 0);
+            scratch.fill(0);
+            &mut scratch
+        };
         if item.is_text() {
             if let Some(bmp) = rasterize_text(item) {
-                composite_bitmap_onto_buf(&mut buf, w, h, &bmp);
+                composite_bitmap_onto_buf(target, w, h, &bmp);
             }
         } else {
-            let _ = rasterize_vector_item_into(item, &mut buf, w, h, None, false);
+            let _ = rasterize_vector_item_into(item, target, w, h, None, false);
+        }
+        if !direct {
+            let opacity = f32::from(item.opacity_pct.min(100)) / 100.0;
+            for (dst, src) in buf
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(scratch.as_chunks::<4>().0)
+            {
+                let [r, g, b, a] = *src;
+                *dst = super::blend::composite_stroke_pixel(
+                    *dst,
+                    [r, g, b],
+                    f32::from(a) / 255.0 * opacity,
+                    item.blend_mode,
+                    false,
+                    false,
+                );
+            }
         }
     }
     buf
@@ -981,7 +1089,10 @@ pub fn render_vector_layer_rgba(items: &[VectorShapeItem], w: u32, h: u32) -> Ve
 /// present in `selected_ids` are ignored; `None` means no selected shape has usable geometry.
 pub fn combined_vector_bounds(items: &[VectorShapeItem], selected_ids: &[u64]) -> Option<[f32; 4]> {
     let mut acc: Option<[f32; 4]> = None;
-    for item in items.iter().filter(|it| selected_ids.contains(&it.id)) {
+    for item in items
+        .iter()
+        .filter(|it| it.visible && selected_ids.contains(&it.id))
+    {
         if let Some(b) = item.bounds() {
             acc = Some(match acc {
                 None => b,
@@ -1026,6 +1137,9 @@ pub fn point_in_vector_item_fill(item: &VectorShapeItem, doc_pt: [f32; 2]) -> bo
 /// `[min_x, min_y, max_x, max_y]`. Used by rubber-band shape selection.
 pub fn item_intersects_rect(item: &VectorShapeItem, rect: [f32; 4]) -> bool {
     if rect[2] <= rect[0] || rect[3] <= rect[1] {
+        return false;
+    }
+    if !item.is_editable() {
         return false;
     }
     let Some(bounds) = item.bounds() else {
@@ -1216,4 +1330,45 @@ pub fn rasterize_vector_items_to_selection_mask(
     h: u32,
 ) -> SelectionMask {
     rasterize_vector_items_to_selection_mask_with_text(items, w, h, |_| None)
+}
+
+#[cfg(test)]
+mod layer_item_tests {
+    use super::*;
+    use painter_protocol::BlendMode;
+
+    #[test]
+    fn legacy_shapes_get_layer_defaults_and_render_item_blend() {
+        let mut lower = VectorShapeItem::from_rect(
+            1,
+            0.0,
+            0.0,
+            8.0,
+            8.0,
+            0.0,
+            Some([200, 160, 100, 255]),
+            None,
+            0.0,
+        );
+        let legacy = serde_json::json!({
+            "id": 2, "closed": true, "nodes": lower.nodes, "fill": [100, 50, 200, 255],
+            "stroke": null, "stroke_width": 0.0
+        });
+        let mut upper: VectorShapeItem = serde_json::from_value(legacy).unwrap();
+        assert_eq!(upper.display_name(), "Path 2");
+        assert!(upper.visible && !upper.locked);
+        assert_eq!(
+            (upper.opacity_pct, upper.blend_mode),
+            (100, BlendMode::Normal)
+        );
+        upper.opacity_pct = 50;
+        upper.blend_mode = BlendMode::Multiply;
+        upper.locked = true;
+        assert!(!item_intersects_rect(&upper, [0.0, 0.0, 8.0, 8.0]));
+        let rendered = render_vector_layer_rgba(&[lower.clone(), upper.clone()], 8, 8);
+        assert_eq!(rendered.as_chunks::<4>().0[36], [139, 96, 89, 255]);
+        lower.visible = false;
+        let rendered = render_vector_layer_rgba(&[lower, upper], 8, 8);
+        assert_eq!(rendered.as_chunks::<4>().0[36], [100, 50, 200, 128]);
+    }
 }

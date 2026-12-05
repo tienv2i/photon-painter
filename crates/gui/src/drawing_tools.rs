@@ -757,6 +757,12 @@ impl PenToolState {
             None
         };
         Some(VectorShapeItem {
+            name: String::new(),
+            shape_kind: None,
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             id,
             closed,
             nodes: self.draft_nodes.clone(),
@@ -1540,6 +1546,12 @@ pub fn paint_pen_draft_overlay(
     }
     if nodes.len() >= 2 {
         let tmp = VectorShapeItem {
+            name: String::new(),
+            shape_kind: None,
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             id: 0,
             closed: false,
             nodes: nodes.to_vec(),
@@ -1749,7 +1761,7 @@ pub fn hit_test_direct_select(
     // 1. Closest visible Bézier handle within 14px
     let mut best_handle: Option<(f32, DirectSelectHoverTarget)> = None;
     for item in items.iter().rev() {
-        if item.is_text() {
+        if item.is_text() || !item.is_editable() {
             continue;
         }
         for (nidx, node) in item.nodes.iter().enumerate() {
@@ -1779,7 +1791,7 @@ pub fn hit_test_direct_select(
     // 2. Closest anchor node within 13px
     let mut best_anchor: Option<(f32, DirectSelectHoverTarget)> = None;
     for item in items.iter().rev() {
-        if item.is_text() {
+        if item.is_text() || !item.is_editable() {
             continue;
         }
         for (nidx, node) in item.nodes.iter().enumerate() {
@@ -2094,7 +2106,7 @@ pub fn hit_test_vector_node_or_handle(
     pointer_screen: Pos2,
     hit_radius_px: f32,
 ) -> PenNodeDragTarget {
-    if item.is_text() {
+    if item.is_text() || !item.is_editable() {
         return PenNodeDragTarget::None;
     }
     // 1. Handles first (only when extended from anchor)
@@ -2127,6 +2139,9 @@ pub fn hit_test_single_vector_item(
     pointer_screen: Pos2,
     hit_radius_px: f32,
 ) -> bool {
+    if !item.is_editable() || item.opacity_pct == 0 {
+        return false;
+    }
     let doc_pt = tf.map_to_document(pointer_screen);
     let stroke_half_screen = if item.stroke.is_some() {
         (item.stroke_width * 0.5) as f64 * tf.zoom().abs()

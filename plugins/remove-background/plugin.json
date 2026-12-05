@@ -1,0 +1,138 @@
+{
+  "id": "org.photon.remove-background",
+  "version": "0.1.0",
+  "api_version": 1,
+  "name": {
+    "en": "Remove Background",
+    "vi": "Tách nền"
+  },
+  "description": {
+    "en": "Remove image backgrounds locally and keep the result as an editable mask.",
+    "vi": "Tách nền ngay trên máy và lưu kết quả thành mặt nạ có thể chỉnh sửa."
+  },
+  "executable": "photon-remove-background",
+  "warm_up": true,
+  "settings": [
+    {
+      "id": "model",
+      "type": "choice",
+      "default": "u2netp",
+      "label": {
+        "en": "Model",
+        "vi": "Model"
+      },
+      "tooltip": {
+        "en": "The selected model downloads on first use and is cached for later runs.",
+        "vi": "Model được tải khi dùng lần đầu và lưu lại cho các lần sau."
+      },
+      "values": [
+        {
+          "value": "isnet-anime",
+          "label": {
+            "en": "IS-Net Anime · 176 MB",
+            "vi": "IS-Net Anime · 176 MB"
+          }
+        },
+        {
+          "value": "isnet-general-use",
+          "label": {
+            "en": "IS-Net General Use · 179 MB",
+            "vi": "IS-Net đa dụng · 179 MB"
+          }
+        },
+        {
+          "value": "birefnet-general-lite",
+          "label": {
+            "en": "BiRefNet General Lite · 224 MB",
+            "vi": "BiRefNet đa dụng nhẹ · 224 MB"
+          }
+        },
+        {
+          "value": "birefnet-portrait",
+          "label": {
+            "en": "BiRefNet Portrait · 973 MB",
+            "vi": "BiRefNet chân dung · 973 MB"
+          }
+        },
+        {
+          "value": "u2netp",
+          "label": {
+            "en": "U²-Net small · 5 MB",
+            "vi": "U²-Net nhỏ · 5 MB"
+          }
+        },
+        {
+          "value": "u2net",
+          "label": {
+            "en": "U²-Net · 176 MB",
+            "vi": "U²-Net · 176 MB"
+          }
+        },
+        {
+          "value": "u2net_human_seg",
+          "label": {
+            "en": "U²-Net person · 176 MB",
+            "vi": "U²-Net tách người · 176 MB"
+          }
+        },
+        {
+          "value": "silueta",
+          "label": {
+            "en": "Silueta · 44 MB",
+            "vi": "Silueta · 44 MB"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hard_mask",
+      "type": "bool",
+      "default": false,
+      "label": {
+        "en": "Hard mask",
+        "vi": "Mặt nạ cứng"
+      },
+      "tooltip": {
+        "en": "Use a binary mask instead of retaining soft edges.",
+        "vi": "Dùng mặt nạ nhị phân thay cho biên mềm."
+      }
+    },
+    {
+      "id": "threshold",
+      "type": "integer",
+      "min": 1,
+      "max": 99,
+      "default": 50,
+      "label": {
+        "en": "Threshold (%)",
+        "vi": "Ngưỡng (%)"
+      },
+      "tooltip": {
+        "en": "Foreground threshold when Hard mask is enabled.",
+        "vi": "Ngưỡng giữ chủ thể khi bật mặt nạ cứng."
+      }
+    }
+  ],
+  "actions": [
+    {
+      "id": "remove-background",
+      "label": {
+        "en": "Remove Background…",
+        "vi": "Tách nền…"
+      },
+      "input": "active_raster_layer",
+      "output": "alpha_mask",
+      "dialog": {
+        "title": {
+          "en": "Remove Background",
+          "vi": "Tách nền"
+        },
+        "fields": [
+          "model",
+          "hard_mask",
+          "threshold"
+        ]
+      }
+    }
+  ]
+}

@@ -23,10 +23,13 @@ fw-protocol = { workspace = true }
 image = { workspace = true }
 painter-core = { workspace = true }
 painter-host = { workspace = true }
+painter-plugin-api = { workspace = true }
+painter-plugin-runtime = { workspace = true }
 painter-protocol = { workspace = true }
 painter-ui-components = { workspace = true }
 resvg = { workspace = true }
 roxmltree = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 usvg = { workspace = true }

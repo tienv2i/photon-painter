@@ -13,15 +13,17 @@ use std::path::{Path, PathBuf};
 use comp_image::{DecodeLimits, decode_rgba8};
 use comp_open::{is_openraster_extension, is_openraster_magic};
 use image::{ImageFormat, RgbaImage};
-use painter_protocol::BlendMode;
+use painter_protocol::{BlendMode, LayerItem, LayerNodeKind};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const PHOTON_ORA_NS: &str = "https://photon-painter.local/ora/1.0";
 const PHOTON_BG_ROLE: &str = "canvas-background";
+const NATIVE_LAYERS_PATH: &str = "photon/layers.json";
 
 #[derive(Debug, Clone)]
 pub struct LoadedLayerPixels {
+    pub metadata: Option<LayerItem>,
     pub name: String,
     pub visible: bool,
     pub opacity_pct: u8,
@@ -58,6 +60,59 @@ pub struct OraLayerExport<'a> {
     pub vector_json: Option<&'a str>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct NativeLayer {
+    metadata: LayerItem,
+    raster: Option<String>,
+    vector_json: Option<String>,
+}
+
+pub struct NativeLayerExport<'a> {
+    pub metadata: &'a LayerItem,
+    pub pixels: Option<&'a [u8]>,
+    pub vector_json: Option<String>,
+}
+
+fn load_native_layers(
+    archive: &mut ZipArchive<fs::File>,
+    width: u32,
+    height: u32,
+) -> Option<Vec<LoadedLayerPixels>> {
+    let metadata: Vec<NativeLayer> =
+        serde_json::from_reader(archive.by_name(NATIVE_LAYERS_PATH).ok()?).ok()?;
+    if metadata.is_empty() {
+        return None;
+    }
+    metadata
+        .into_iter()
+        .map(|layer| {
+            let rgba8 = if let Some(path) = &layer.raster {
+                let mut bytes = Vec::new();
+                archive.by_name(path).ok()?.read_to_end(&mut bytes).ok()?;
+                let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
+                if image.dimensions() != (width, height) {
+                    return None;
+                }
+                image.into_raw()
+            } else {
+                Vec::new()
+            };
+            Some(LoadedLayerPixels {
+                name: layer.metadata.name.clone(),
+                visible: layer.metadata.visible,
+                opacity_pct: layer.metadata.opacity_pct,
+                blend_mode: layer.metadata.blend_mode,
+                width,
+                height,
+                rgba8,
+                is_vector: layer.metadata.kind == LayerNodeKind::Vector,
+                vector_json: layer.vector_json,
+                metadata: Some(layer.metadata),
+            })
+        })
+        .collect()
+}
+
 fn is_ora_file(path: &Path) -> bool {
     if let Some(ext) = path.extension().and_then(|s| s.to_str())
         && is_openraster_extension(ext)
@@ -90,6 +145,7 @@ fn open_raster(path: &Path) -> Result<LoadedDocument, String> {
         .unwrap_or("Image")
         .to_owned();
     let layer = LoadedLayerPixels {
+        metadata: None,
         name: "Layer 1".to_owned(),
         visible: true,
         opacity_pct: 100,
@@ -204,6 +260,7 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
                     .map(|_| s)
             });
             layers.push(LoadedLayerPixels {
+                metadata: None,
                 name,
                 visible,
                 opacity_pct,
@@ -217,6 +274,9 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
         }
     }
 
+    if let Some(native_layers) = load_native_layers(&mut archive, doc_w, doc_h) {
+        layers = native_layers;
+    }
     if layers.is_empty() && background_rgba[3] == 0 {
         // Fallback to mergedimage.png if stack had no readable layers
         let mut png_bytes = Vec::new();
@@ -226,6 +286,7 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
         {
             let rgba = img.to_rgba8();
             layers.push(LoadedLayerPixels {
+                metadata: None,
                 name: "Layer 1".to_owned(),
                 visible: true,
                 opacity_pct: 100,
@@ -340,6 +401,11 @@ pub fn composite_flat_rgba8(
     out
 }
 
+pub struct OraSaveLayers<'a> {
+    pub stack: &'a [OraLayerExport<'a>],
+    pub native: &'a [NativeLayerExport<'a>],
+}
+
 /// Atomically save a multi-layer OpenRaster (`.ora` 0.0.5) file.
 pub fn save_ora_atomic(
     path: &Path,
@@ -347,8 +413,12 @@ pub fn save_ora_atomic(
     height: u32,
     dpi: u32,
     bg_rgba: [u8; 4],
-    layers_top_to_bottom: &[OraLayerExport<'_>],
+    layers: OraSaveLayers<'_>,
 ) -> Result<(), String> {
+    let OraSaveLayers {
+        stack: layers_top_to_bottom,
+        native,
+    } = layers;
     let tmp_path = temp_sibling_path(path);
     let file = fs::File::create(&tmp_path).map_err(|e| format!("create tmp .ora failed: {e}"))?;
     let mut zip = ZipWriter::new(file);
@@ -361,6 +431,30 @@ pub fn save_ora_atomic(
         .map_err(|e| e.to_string())?;
 
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    if !native.is_empty() {
+        let mut metadata = Vec::with_capacity(native.len());
+        for (index, layer) in native.iter().enumerate() {
+            let raster = if let Some(pixels) = layer.pixels {
+                let entry = format!("photon/source_{index}.png");
+                zip.start_file(&entry, deflated)
+                    .map_err(|e| e.to_string())?;
+                zip.write_all(&encode_rgba_png(width, height, pixels)?)
+                    .map_err(|e| e.to_string())?;
+                Some(entry)
+            } else {
+                None
+            };
+            metadata.push(NativeLayer {
+                metadata: layer.metadata.clone(),
+                raster,
+                vector_json: layer.vector_json.clone(),
+            });
+        }
+        zip.start_file(NATIVE_LAYERS_PATH, deflated)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut zip, &metadata).map_err(|e| e.to_string())?;
+    }
 
     // 2. Write each layer PNG + build stack.xml (with Photon Painter namespace for canvas background)
     let mut xml = format!(
@@ -428,6 +522,76 @@ pub fn save_ora_atomic(
 }
 
 /// Atomically export / overwrite a flattened raster image (`PNG`, `JPEG`, `WebP`, `BMP`, `TIFF`, `QOI`).
+pub fn export_vector_svg_atomic(
+    path: &Path,
+    width: u32,
+    height: u32,
+    layer_opacity: u8,
+    items: &[painter_core::engine::VectorShapeItem],
+) -> Result<(), String> {
+    use std::fmt::Write as _;
+
+    fn paint(value: Option<[u8; 4]>) -> (String, f32) {
+        value.map_or_else(
+            || ("none".into(), 1.0),
+            |[r, g, b, a]| (format!("#{r:02x}{g:02x}{b:02x}"), f32::from(a) / 255.0),
+        )
+    }
+
+    let opacity = f32::from(layer_opacity.min(100)) / 100.0;
+    let mut xml = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><g opacity="{opacity}" style="isolation:isolate">"#
+    );
+    for item in items
+        .iter()
+        .filter(|item| item.visible && item.opacity_pct > 0)
+    {
+        let mode = match item.blend_mode {
+            BlendMode::Normal => "normal",
+            BlendMode::Multiply => "multiply",
+            BlendMode::Screen => "screen",
+            BlendMode::Overlay => "overlay",
+            BlendMode::Darken => "darken",
+            BlendMode::Lighten => "lighten",
+            BlendMode::SoftLight => "soft-light",
+            BlendMode::Difference => "difference",
+        };
+        let opacity = f32::from(item.opacity_pct.min(100)) / 100.0;
+        let name = xml_escape(&item.display_name());
+        let content = if item.is_text() {
+            crate::retouch_text_tools::vector_text_svg(item).unwrap_or_default()
+        } else if let Some(first) = item.nodes.first() {
+            let mut d = format!("M {} {}", first.pos[0], first.pos[1]);
+            let count = item.nodes.len();
+            let segments = if item.closed { count } else { count - 1 };
+            for i in 0..segments {
+                let previous = &item.nodes[i];
+                let next = &item.nodes[(i + 1) % count];
+                let [x1, y1] = previous.handle_out;
+                let [x2, y2] = next.handle_in;
+                let [x, y] = next.pos;
+                write!(d, " C {x1} {y1} {x2} {y2} {x} {y}").unwrap();
+            }
+            if item.closed {
+                d.push_str(" Z");
+            }
+            let (fill, fill_alpha) = paint(item.fill.filter(|_| item.closed));
+            let (stroke, stroke_alpha) = paint(item.stroke);
+            let stroke_width = item.stroke_width.max(0.0);
+            format!(
+                r#"<path d="{d}" fill="{fill}" fill-rule="evenodd" fill-opacity="{fill_alpha}" stroke="{stroke}" stroke-opacity="{stroke_alpha}" stroke-width="{stroke_width}" stroke-linecap="round" stroke-linejoin="round"/>"#
+            )
+        } else {
+            continue;
+        };
+        write!(xml, r#"<g opacity="{opacity}" style="mix-blend-mode:{mode}"><title>{name}</title>{content}</g>"#).unwrap();
+    }
+    xml.push_str("</g></svg>\n");
+    let tmp_path = temp_sibling_path(path);
+    fs::write(&tmp_path, xml).map_err(|err| err.to_string())?;
+    fs::rename(&tmp_path, path).map_err(|err| err.to_string())
+}
+
 pub fn export_raster_atomic(
     path: &Path,
     width: u32,
@@ -530,6 +694,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn svg_export_preserves_cubic_paths_and_omits_hidden_objects() {
+        use painter_core::engine::VectorShapeItem;
+        let directory =
+            std::env::temp_dir().join(format!("photon-svg-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("vector.svg");
+        let mut visible = VectorShapeItem::from_ellipse(
+            1,
+            2.0,
+            3.0,
+            15.0,
+            18.0,
+            Some([20, 40, 60, 255]),
+            None,
+            0.0,
+        );
+        visible.name = "Ellipse <1>".into();
+        visible.opacity_pct = 50;
+        let mut hidden = VectorShapeItem::from_line(2, [0.0, 0.0], [5.0, 5.0], [255; 4], 1.0);
+        hidden.visible = false;
+        export_vector_svg_atomic(&path, 32, 24, 80, &[hidden, visible]).unwrap();
+        let xml = fs::read_to_string(&path).unwrap();
+        let document = roxmltree::Document::parse(&xml).unwrap();
+        let paths: Vec<_> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("path"))
+            .collect();
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].attribute("d").unwrap().contains(" C "));
+        assert_eq!(paths[0].parent().unwrap().attribute("opacity"), Some("0.5"));
+        assert!(
+            document
+                .descendants()
+                .any(|node| node.has_tag_name("title") && node.text() == Some("Ellipse <1>"))
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn ora_save_and_reload_round_trip_preserves_layers_and_magic() {
         let dir = std::env::temp_dir().join("photon_painter_ora_test");
         let _ = fs::create_dir_all(&dir);
@@ -559,7 +762,18 @@ mod tests {
             },
         ];
 
-        save_ora_atomic(&ora_path, w, h, 300, [40, 80, 120, 255], &layers).expect("save ora");
+        save_ora_atomic(
+            &ora_path,
+            w,
+            h,
+            300,
+            [40, 80, 120, 255],
+            OraSaveLayers {
+                stack: &layers,
+                native: &[],
+            },
+        )
+        .expect("save ora");
 
         // Verify ORA 0.0.5 magic header
         let raw = fs::read(&ora_path).expect("read raw");
@@ -586,7 +800,18 @@ mod tests {
 
         // Verify transparent background omits special layer and reloads as [0,0,0,0]
         let ora_trans = dir.join("transparent.ora");
-        save_ora_atomic(&ora_trans, w, h, 300, [0, 0, 0, 0], &layers[..1]).expect("save trans");
+        save_ora_atomic(
+            &ora_trans,
+            w,
+            h,
+            300,
+            [0, 0, 0, 0],
+            OraSaveLayers {
+                stack: &layers[..1],
+                native: &[],
+            },
+        )
+        .expect("save trans");
         let loaded_trans = open_document_path(&ora_trans).expect("reload trans");
         assert_eq!(loaded_trans.background_rgba, [0, 0, 0, 0]);
         assert_eq!(loaded_trans.layers.len(), 1);

@@ -11,3 +11,4 @@ egui = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true }
 usvg = { workspace = true }
+painter-plugin-api = { workspace = true }

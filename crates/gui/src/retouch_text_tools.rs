@@ -777,6 +777,57 @@ fn build_text_group_svg(
     }
 }
 
+/// Generate the same aligned and rotated text geometry for standalone SVG export.
+pub fn vector_text_svg(item: &VectorShapeItem) -> Option<String> {
+    let text = item.text.as_ref()?;
+    let (fontdb, family) = cached_fontdb(EmbeddedFont::from_serde_key(&text.font_key));
+    let [r, g, b, alpha] = item.fill.unwrap_or([0, 0, 0, 255]);
+    let outline = item
+        .stroke
+        .map(|[r, g, b, _]| ([r, g, b], item.stroke_width));
+    let fsz = text.font_size.clamp(6.0, 512.0);
+    let line_h = (fsz * text.line_height.clamp(0.8, 3.0)).ceil();
+    let (align, x) = match text.align {
+        TextAlign::Left => ("start", 0.0),
+        TextAlign::Center => ("middle", text.layout_size[0] * 0.5),
+        TextAlign::Right => ("end", text.layout_size[0]),
+    };
+    let group = build_text_group_svg(
+        &text.content.split('\n').collect::<Vec<_>>(),
+        &family,
+        fsz,
+        line_h,
+        x,
+        align,
+        text.bold,
+        text.italic,
+        [r, g, b],
+        outline,
+    );
+    // Keep the export self-contained by converting embedded-font glyphs to paths.
+    let source = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="4096">{group}</svg>"#
+    );
+    let options = usvg::Options {
+        fontdb,
+        ..Default::default()
+    };
+    let converted = usvg::Tree::from_str(&source, &options)
+        .ok()?
+        .to_string(&usvg::WriteOptions::default());
+    let start = converted.find("<svg")?;
+    let start = start + converted[start..].find('>')? + 1;
+    let end = converted.rfind("</svg>")?;
+    let [ax, ay] = text.anchor;
+    let [cx, cy] = text.layout_size.map(|size| size * 0.5);
+    let angle = text.rotation_rad.to_degrees();
+    let opacity = f32::from(alpha) / 255.0;
+    Some(format!(
+        r#"<g opacity="{opacity}" transform="translate({ax} {ay}) rotate({angle} {cx} {cy})">{}</g>"#,
+        &converted[start..end]
+    ))
+}
+
 /// Measure & rasterize a [`VectorTextData`] into a straight RGBA8 [`RasterizedTextBitmap`] with
 /// exact document coordinates (`origin_x`, `origin_y`) and stable baseline-relative `layout_size`
 /// (zero anchor jumping when typing Vietnamese diacritics, zero glyph clipping, Bold + Outline

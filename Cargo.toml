@@ -8,6 +8,8 @@ members = [
     "crates/headless",
     "crates/cli",
     "crates/mcp",
+    "crates/plugin-api",
+    "crates/plugin-runtime",
     # Tier 2: Shared Painter UI Components Kit (0% fw-*, 0% app-core)
     "crates/ui-components",
     # Tier 3: Main GUI Shell (eframe / egui / OpenGL glow)
@@ -37,6 +39,8 @@ comp-image = { git = "https://github.com/tienv2i/photon-framework.git" }
 comp-open = { git = "https://github.com/tienv2i/photon-framework.git" }
 
 # Internal Workspace Crates
+painter-plugin-api = { path = "crates/plugin-api" }
+painter-plugin-runtime = { path = "crates/plugin-runtime" }
 painter-protocol = { path = "crates/protocol" }
 painter-core = { path = "crates/core" }
 painter-host = { path = "crates/host" }

@@ -6,3 +6,5 @@
 *.swo
 /artifacts/*.png
 /artifacts/*.json
+
+/plugins/remove-background/target/

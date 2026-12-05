@@ -22,7 +22,7 @@ flowchart TD
 | `brush.rs` | `BrushStrokeSession` (Snapshot Compositor + `coverage_acc`), 8 built-in presets, Stabilizer, `BrushMaskStrokeSession` for Quick Mask (`Q`), and 3-Slice `ArtRibbonImage` engine. |
 | `selection.rs` | 8-bit `SelectionMask`, cached Marching Ants contours, `apply_rect`, `apply_ellipse`, `apply_polygon_ex` (4×4 AA), `apply_magic_wand_ex` (contiguous/global/AA), `apply_layer_alpha`, `feather`/`expand`/`contract`/`border`/`smooth`. |
 | `apply.rs` | Unified 2-axis target resolver (`ApplyTarget` + `clip_to_selection`) enforcing `Paint`, `Group` subtree, `Vector` non-destructive guard, `Locked`, `Hidden`, and `QuickMask` rules. |
-| `history.rs` | `HistoryTransaction` (capped at 64 transactions) unifying `UndoDelta::PixelPatch`, `UndoDelta::VectorLayerPatch`, `UndoDelta::SelectionPatch`, and `UndoDelta::DocumentGeometry`. |
+| `history.rs` | `HistoryTransaction` (capped at 64 transactions) unifying `UndoDelta::PixelPatch`, `UndoDelta::VectorLayerPatch`, `UndoDelta::SelectionPatch`, `UndoDelta::DocumentGeometry`, added layer subtrees, and layer mask effect edits. |
 | `adjust.rs` | `Histogram256`, 256-entry LUT helpers, `AutoContrast`, `AutoLevels`, `AutoColor`, `BrightnessContrast`, `Hsl`, `Levels`, `Curves` (Fritsch-Carlson monotone cubic Hermite spline), `Invert`, `Desaturate`. |
 | `filter.rs` | `PixelFilter` trait (RGBA8 + Gray8 mask), `GaussianBlurFilter` (3-pass separable box blur), `SharpenFilter` (Unsharp Mask), `FilterPreviewSession`. |
 | `transform.rs` | 8 premultiplied-alpha-safe separable resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Catmull-Rom`, `Mitchell`, `Gaussian`, `Lanczos2`, `Lanczos3`), `Exact`/`Pad Fill` image resize, Anchor 3×3 canvas resize, `Crop`, lossless `Rotate 90°/180°` & `Flip H/V`, and `FloatingTransformSession` (`Free`, `Skew`, `Distort`, `Perspective` via `QuadInverseHomography`, 4×4 Bicubic Bézier `Warp`, plus `from_pasted_rgba` / `clip_mask` / `render_transformed_isolated` for non-destructive Floating Paste & `To Layer`). |
@@ -35,6 +35,7 @@ flowchart TD
 | `retouch.rs` | `Clone Stamp`, `Blur / Sharpen / Smudge`, and `Dodge / Burn / Sponge` stroke processors with `PixelPatchUndo`. |
 | `channel.rs` | RGB/R/G/B channel isolation views and named saved selection masks. |
 | `clipboard.rs` | Internal + OS RGBA clipboard (`copy_region_rgba` tight-cropping to `non_transparent_bounds`, `paste_rgba_onto_layer`) and selection-masked `Cut` / `Copy` / `Copy Merged` / Floating `Paste` / `Paste into Selection`. |
+| `layer_effects.rs` | Non-destructive Transparency Mask, Gaussian Blur Filter Mask and affine Transform Mask compositing on layer and Group buffers. |
 | `liquify.rs` | Interactive mesh-warp engine (`Push`, `Bloat`, `Pucker`, `Twirl`, `Freeze`, `Reconstruct`). |
 
 ---
@@ -45,7 +46,10 @@ flowchart TD
 - **Paint vs Vector Layers**:
   - Destructive raster tools (`Brush`, `Eraser`, `Fill`, `Gradient`, `Filter` on `ActiveLayer`, `Move`, `Free Transform`) are gated by `resolve_apply_targets` and blocked on `Vector`, `Locked`, `Hidden`, and `Group` (except `PixelFilter` which recurses into visible unlocked `Paint` children of a `Group`).
   - `Shape (U)` and `Pen (P)` auto-route: on a `Vector` layer they store & edit non-destructive `VectorShapeItem` Bézier geometry; on a `Paint` layer they rasterize anti-aliased pixels clipped by `SelectionMask` and `AlphaLock`.
-  - Document-level geometry operations (`Image Size`, `Canvas Size`, `Crop`, `Image Rotation`) transform all `Paint` layers and `SelectionMask` atomically in one `UndoDelta::DocumentGeometry` transaction.
+  - Document-level geometry operations transform Paint layers and selection atomically. Image Size, Canvas Size and Crop also update vector geometry through `VectorLayerPatch` entries in the same transaction.
+
+- **Duplicate Layer** clones a layer subtree, assigns new layer/object IDs, and keeps source pixel and vector data separate. `AddedLayerSubtree` records the duplicate’s tree and content together for Undo/Redo.
+- **OpenRaster** retains a standard stack and merged preview. Photon Painter’s native metadata stores editable layer relationships, original pixels and vector items, including masks whose output may be baked into the standard stack preview.
 
 ---
 
@@ -58,3 +62,12 @@ See the full standard in [UI Component & Layout Guidelines](UI_GUIDELINES.md). K
 - **Single-active embedded font** (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, full Vietnamese support, 0 OS font scans).
 - **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `new_document`, `gradient_ui`, `brush_studio`, `guides_ui`, `pattern_fill_ui`, `studio_dialogs`).
 - **True-color Live Preview**: Filter, Adjustment, Image Size, and Canvas Size dialogs set `dim_backdrop: false` on `SharpDialogSpec` so canvas colors are never dimmed while editing.
+
+## 4. External plugin boundary
+
+- `crates/plugin-api` defines the versioned manifest, the settings schema, request and response types, and job progress messages. `crates/plugin-runtime` owns package validation, per-profile settings and worker supervision. Both crates are GUI-free.
+- `crates/ui-components/src/plugin_ui.rs` renders the Manager and settings/action dialogs from declarative metadata. The GUI bridge owns source snapshots, busy-state interaction locking, preview and the undoable document update.
+- The worker receives an RGBA8 snapshot and returns a same-size `Gray8` coverage file. Painter validates the result length and checks that the original layer is still editable and its pixels match the snapshot before applying it. Transparency changes go through the layer compositor. Only the GUI host adds the mask to the document.
+- `plugins/remove-background` is a standalone Cargo workspace. Tract inference, model downloads and caching run in its worker process.
+
+[Plugin guide and wire protocol](PLUGINS.md)

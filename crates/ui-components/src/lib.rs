@@ -27,6 +27,7 @@ pub mod icons;
 pub mod new_document;
 pub mod panel;
 pub mod pattern_fill_ui;
+pub mod plugin_ui;
 pub mod sidebar;
 pub mod size_ui;
 pub mod studio_dialogs;

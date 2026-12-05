@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-05
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **65/65 passed**, `cargo build -p painter-gui`).
+- **Workspace Status**: All checks green (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **72 passed**, `cargo build -p painter-gui`).
 
 ---
 
@@ -78,13 +78,27 @@
 |---|---|
 | `cargo fmt --all -- --check` | PASS |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (0 warnings) |
-| `cargo test --workspace` | PASS (**65/65**: 35 `painter-core`, 8 `painter-gui`, 22 `painter-ui-components`) |
+| `cargo test --workspace` | PASS (**72**: 37 `painter-core`, 11 `painter-gui`, 2 `painter-plugin-runtime`, 22 `painter-ui-components`) |
 | `cargo build -p painter-gui` | PASS |
 
 ---
 
-## Next Planned Wave & Backlog
-- **Planned (Wave 8)**: [Vector Shape/Path as Independent Sub-Layers + Full Layer Copy/Paste Data](plans/vector-layer-group-and-layer-clipboard.md) — treat each `VectorShapeItem` as a sub-layer inside an expandable `Vector` Group (`visible`, `locked`, `opacity_pct`, `blend_mode`, z-order, two-way Layers Panel ↔ canvas sync), fix `duplicate_layer_with_pixels` to also clone `vector_layers`, and add full `LayerClipboardBundle` (`Copy Layer` / `Paste Layer`).
-- Scale vector coordinates automatically during `Image Size` / `Canvas Size` / `Crop`.
-- Non-destructive `Filter Mask` & `Transform Mask` live compositing pipeline.
-- Standalone SVG export for `Vector` layers.
+## Upgrade Wave 8 — Vector Sub-layers & Duplicate Layer
+
+- [x] Expandable Vector Layers with per-object visibility, lock, name, opacity, blend mode, z-order and synchronized canvas selection.
+- [x] Duplicate Layer with new IDs, copied pixel/vector/mask data, Group descendants and Undo/Redo.
+- [x] Vector geometry updates during Image Size, Canvas Size and Crop.
+- [x] Live Gaussian Blur Filter Mask and translation/scale/rotation Transform Mask, with editable settings preserved in Photon Painter’s OpenRaster metadata.
+- [x] Standalone SVG export for Vector Layers, with live text converted to glyph outlines.
+
+[Wave 8 scope and behavior](plans/vector-layer-group-and-duplicate-layer.md)
+
+### External Plugins and Remove Background
+
+- [x] **Plugin hosting** — GUI-free manifest and process runtime, versioned stdio protocol, installable packages, progress events and per-profile settings. The Manager uses a single list with descriptions, enable switches and settings buttons.
+- [x] **Remove Background** — Standalone Rust/Tract CPU worker with eight selectable local models. Downloads are checksum-verified and cached. Painter shows cancellable download, load and processing progress while restricting workspace interaction.
+- [x] **Output and persistence** — The worker returns a same-size `Gray8` coverage mask. Preview leaves the document untouched. Apply adds a Transparency Mask in one undoable step, retains the source pixels and persists the editable mask in `.ora`.
+- [x] **Development** — `just plugin-dev` links the worker into the dev profile. `just plugin-dev both` links it into dev and prod. The packaging script builds a Linux archive without model files.
+- **Additional verification** — The standalone worker passes format, Clippy and its manifest coverage test. A separate integration test runs the packaged worker through the runtime with a cold model cache. IS-Net Anime, IS-Net General Use, BiRefNet General Lite and BiRefNet Portrait were exercised on CPU. Desktop interaction with the progress lock remains to be checked manually.
+
+[Plugin guide and protocol](PLUGINS.md)

@@ -1,0 +1,15 @@
+[package]
+name = "painter-plugin-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+painter-plugin-api = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["process"] }
+zip.workspace = true
+# zip's flate2 feature leaves the backend to its consumer.
+flate2 = "1"

@@ -21,6 +21,10 @@ headless *args:
 mcp *args:
     cargo run -p painter-mcp -- --profile dev {{args}}
 
+# Build and link the Remove Background worker into dev, prod, or both profiles.
+plugin-dev profile="dev":
+    python3 plugins/remove-background/link_dev.py {{quote(profile)}}
+
 # Fast side-by-side Dev install (`photon-painter-dev` + Dev icon + .desktop) into ~/.local
 install-dev *args:
     python3 scripts/install_dev.py install-dev {{args}}

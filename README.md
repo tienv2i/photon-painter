@@ -5,6 +5,7 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
 ## Key Capabilities
 
 - **Live Brush & Painting Engine**: Snapshot Compositor (`coverage_acc` prevents alpha-buildup seams), 8 built-in presets, stabilizer, footprint cursor, **Krita Quick Brush Resize (`Shift + Left-Drag`)**, `[` / `]` proportional size & `Shift+[` / `Shift+]` hardness steps, and **Krita Quick Color Sampler (`Ctrl + Click/Drag`)** with 2-half comparison ring.
+- **Layers and masks** — Expand Vector Layers into individual shapes, paths and text. Each object supports its own visibility, lock, opacity, blend mode and stacking order. Duplicate Layer (`Ctrl+J`) copies Paint, Vector and Group layer data, including children and masks, in one undoable operation. Gaussian Blur Filter Masks and Transform Masks remain editable in Photon Painter’s OpenRaster metadata.
 - **Krita Layer Tree & Unified 2-Axis Apply Pipeline**: 7 layer kinds (`Paint`, `Group`, `Vector`, `Filter`, `Clone`, `File`, …), 4 mask kinds, `AlphaLock` / `InheritAlpha` / color labels, and unified target resolution (`ActiveLayer`, `AllLayers`, `SelectionMask` + `clip_to_selection`) with non-destructive Vector protection.
 - **Full Selection Suite & Quick Mask (`Q`)**: 8-bit grayscale `SelectionMask`, Rectangular & Elliptical Marquee (`Shift` 1:1, `Alt` from center), Freehand & Polygonal Lasso, Magic Wand (`Contiguous`, `Sample All Layers`, `Anti-alias`), `Select > Modify` (`Feather` `Shift+F6`, `Expand`, `Contract`, `Border`, `Smooth`), `Reselect` (`Ctrl+Shift+D`), `Select from Layer Alpha` (`Ctrl+Click` layer row), `Show/Hide Edges` (`Ctrl+H`), and live Brush/Eraser/Gradient painting in Quick Mask (`Q`).
 - **Filter & Adjustment Suite (60–120fps LUT Live Preview)**:
@@ -14,17 +15,25 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
   - `Filter > Liquify...` (`Ctrl+Shift+X`): Interactive mesh warp dialog (`Push`, `Bloat`, `Pucker`, `Twirl`, `Freeze`, `Reconstruct`).
 - **Document Geometry, Unified Move Tool, Align/Distribute & Transform**:
   - `Image Size...` (`Ctrl+Alt+I`) & `Canvas Size...` (`Ctrl+Alt+C`) with `SizeBinding` (2-of-3 locks + `px/pt/in/cm/mm` + free-text ratio), Paper/Standard/LoRA presets, 3×3 Anchor Grid, 8 premultiplied-alpha-safe resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Catmull-Rom`, `Mitchell`, `Gaussian`, `Lanczos2`, `Lanczos3`), `Exact` / `Pad Fill`, and non-destructive live preview.
-  - `Crop Tool (C)` (8 handles + Rule of Thirds + aspect presets) & `Image > Crop to Selection`.
+  - `Crop Tool (C)` (8 handles + Rule of Thirds + aspect presets) & `Image > Crop to Selection`. Image Size, Canvas Size and Crop update vector geometry, raster content and selection together with Undo/Redo.
   - **Unified Move Tool (`V`)**: Auto-Select (`Layer` / `Group`), marquee multi-layer selection, hover outline, right-click layers-under-pointer menu, `Show Transform Controls`, multi-layer Paint + Vector dragging, `Alt+Drag` duplicate, `Shift` axis-lock, arrow nudge, and 6 Align + 6 Distribute operations.
   - **Free Transform (`Ctrl+T`)**: `Free` (Scale/Rotate), `Skew`, `Distort`, `Perspective` (`QuadInverseHomography`), and **4×4 Bicubic Bézier Warp** (6 presets + `Bend %` + 16 control points), 8 interpolation filters, flip/rotate (`Alt+H`/`Alt+V`/`Alt+R`), mode keys (`1`–`5`), and toolbar `Apply (Enter)` / `Cancel (Esc)`.
 - **Fill, Gradient, Retouch, Vector & Live Text**:
   - `Fill Tool (G)`: Tolerance, `Grow (0..8 px)`, `Contiguous`, `Sample All Layers`, Selection & AlphaLock aware.
   - `Gradient Tool (Shift+G)`: 6 geometries (`Linear`, `Bilinear`, `Radial`, `Square`, `Conical`, `Spiral`), 3 repeat modes (`None`, `Forwards`, `Alternating`), `Blend Mode`, `Opacity %`, Bayer dithering, Quick Mask support, **interactive live preview + on-canvas Start/End handle dragging + `Apply (Enter)` / `Cancel (Esc)`**, read-only toolbar preset dropdown (8 built-in dynamic/static presets + JSON-persisted custom presets), dedicated Tier 2 **`Gradient Editor`** (native `color_cube_picker` + full `ColorPickerDialog` + `OS Screen Color Picker`) and **`Manage Gradient Presets`** (Master–Detail, built-in read-only protection).
   - **Retouch Tools**: `Clone Stamp (S)`, `Blur / Sharpen / Smudge (Shift+R)`, and `Dodge / Burn / Sponge (O)`.
-  - **Vector & Live Text**: `Select Shape (A)`, `Shape Tool (U)` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`), `Pen / Node Edit Tool (P)` (Cubic Bézier + de Casteljau splitting), and **Live Text Objects (`T`)** (`usvg`/`resvg` rasterizer, Bold/Italic/Outline, non-destructive rotation, click/double-click re-editing, `.ora` JSON persistence).
+  - **Vector & Live Text**: `Select Shape (A)`, `Shape Tool (U)` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`), `Pen / Node Edit Tool (P)` (Cubic Bézier + de Casteljau splitting), and **Live Text Objects (`T`)** (`usvg`/`resvg` rasterizer, Bold/Italic/Outline, non-destructive rotation, click/double-click re-editing, `.ora` JSON persistence). The Vector Layer context menu also exports standalone SVG with text converted to outlines.
 - **Clipboard, Channels & Atomic `HistoryTransaction` Undo/Redo**:
   - System + internal clipboard (`Cut`, `Copy`, `Copy Merged`, `Paste`, `Paste into Selection`, `New from Clipboard`), RGB/R/G/B channel solo views (`Ctrl+2`..`Ctrl+5`) & saved selections, and single-timeline undo/redo for `PixelPatch`, `VectorLayerPatch`, `SelectionPatch`, and `DocumentGeometry`.
 - **Seamless Studio Chrome**: Unified `22px` options toolbars with click-to-type scrubbers and hover tooltips, collapsible 1-column / 2-column Tool Rail (`»`/`«` toggle + scroll + pinned FG/BG & Quick Mask + sub-tool flyouts), Krita canvas navigation (Pan, Zoom ladder, Free Rotate + Compass HUD, Mirror View, Rulers `Ctrl+R`, Grid `Ctrl+'`, Guides `Ctrl+;`), `F1` Keyboard Shortcuts reference, Color Picker + OS Screen Color Picker, OpenRaster (`.ora`) & PNG/JPEG/WebP I/O.
+
+## Plugins and Remove Background
+
+Install a `.photon-plugin` archive through **Plugins → Plugin Manager → Install from File**, then enable it in the list. The manager shows each plugin’s description, enable switch and settings button.
+
+Remove Background runs on the CPU in a standalone Rust worker using Tract. It offers eight local models, including IS-Net Anime, IS-Net General Use and two BiRefNet variants. The worker downloads the selected model on first use. Painter shows progress and allows cancellation while document editing is locked.
+
+Select a visible, unlocked Paint Layer and open **Plugins → Remove Background**. Choose a model, then **Preview** or **Apply**. Apply creates an editable Transparency Mask while preserving the original pixels. To change the default model, use the gear in Plugin Manager. [Plugin guide and model list](docs/PLUGINS.md)
 
 ## 3-Tier Architecture
 
@@ -32,6 +41,7 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
    - `crates/protocol` (`painter-protocol`): `AppState`, `AppCommand`, `AppQuery`, `AppEvent`, `ResampleFilter`, `GradientParams`, `ShapeKind`, JSON schemas.
    - `crates/core` (`painter-core`): Deterministic `AppCore` reducer + pure Rust `engine/` (`surface`, `blend`, `brush`, `selection`, `apply`, `history`, `adjust`, `filter`, `transform`, `align`, `fill`, `gradient`, `vector`, `retouch`, `channel`, `clipboard`, `liquify`).
    - `crates/host`, `crates/headless`, `crates/cli` (`photon-painter-ctl`), `crates/mcp` (`photon-painter-mcp`, Rhai Code Mode MCP server).
+   - `crates/plugin-api` defines manifests and worker messages. `crates/plugin-runtime` manages packages and worker processes without GUI dependencies.
 
 2. **Tier 2 — Sharp Studio UI Components (`crates/ui-components`, 0% core / `fw-*`)**
    - `theme`, `fonts` (single-active embedded `Noto Sans/Serif/Mono`), `icons` (100% SVG via `resvg`), `i18n` (EN/VI), `button`, `dialog` (`dim_backdrop`), `panel`, `sidebar` (1-col/2-col Tool Rail + resizable Right Dock), `chrome` (`sharp_text_input`, `sharp_section_frame`, `sharp_popup_frame`, `sharp_scrubber`, `sharp_dropdown_tipped`), `canvas_view`, `color_picker`, `new_document`, `brush_ui`, `filter_ui`, `size_ui`, `gradient_ui` (`gradient_preset_dropdown`, `show_gradient_editor_dialog`, `show_gradient_manager_dialog`), `studio_dialogs` (`show_shortcuts_dialog`, `show_crash_log_dialog`, `show_unsaved_close_dialog`, `show_about_dialog`).
@@ -44,11 +54,13 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [UI Component & Layout Guidelines](docs/UI_GUIDELINES.md)
 - [Handoff & Progress Tracker](docs/HANDOFF.md)
+- [Plugin packages and API](docs/PLUGINS.md)
 
 ## Quick Commands
 
 ```bash
 just dev            # Run GUI in isolated dev profile
+just plugin-dev     # Build and link Remove Background into the dev profile
 just install-dev    # Build & install side-by-side dev channel (~/.local/bin/photon-painter-dev + icon + .desktop)
 just relink-dev     # Re-stage dev wrapper/icon/.desktop without rebuilding
 just uninstall-dev  # Remove dev channel from ~/.local

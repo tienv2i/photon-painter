@@ -466,6 +466,43 @@ impl LayerColorLabel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LayerMaskEffect {
+    GaussianBlur {
+        radius: u16,
+    },
+    Transform {
+        x: i32,
+        y: i32,
+        scale_pct: u16,
+        rotation_deg: i16,
+    },
+}
+
+impl LayerMaskEffect {
+    pub fn for_kind(kind: LayerNodeKind) -> Option<Self> {
+        match kind {
+            LayerNodeKind::FilterMask => Some(Self::GaussianBlur { radius: 4 }),
+            LayerNodeKind::TransformMask => Some(Self::Transform {
+                x: 0,
+                y: 0,
+                scale_pct: 100,
+                rotation_deg: 0,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn matches_kind(self, kind: LayerNodeKind) -> bool {
+        matches!(
+            (self, kind),
+            (Self::GaussianBlur { .. }, LayerNodeKind::FilterMask)
+                | (Self::Transform { .. }, LayerNodeKind::TransformMask)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LayerItem {
     pub id: u64,
@@ -491,9 +528,32 @@ pub struct LayerItem {
     pub blend_mode: BlendMode,
     pub has_mask: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_effect: Option<LayerMaskEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_source_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_rgba: Option<[u8; 4]>,
+}
+
+/// IDs in a layer subtree, including masks, in document stacking order.
+pub fn layer_subtree_ids(layers: &[LayerItem], root: u64) -> Vec<u64> {
+    let mut ids = std::collections::HashSet::from([root]);
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for child in layers
+            .iter()
+            .filter(|layer| layer.parent_id == Some(parent))
+        {
+            if ids.insert(child.id) {
+                parents.push(child.id);
+            }
+        }
+    }
+    layers
+        .iter()
+        .filter(|layer| ids.contains(&layer.id))
+        .map(|layer| layer.id)
+        .collect()
 }
 
 impl LayerItem {
@@ -519,6 +579,7 @@ impl LayerItem {
             fill_pct: 100,
             blend_mode: BlendMode::Normal,
             has_mask: false,
+            mask_effect: LayerMaskEffect::for_kind(kind),
             clone_source_id: None,
             fill_rgba: None,
         }
@@ -1366,6 +1427,12 @@ pub enum AppCommand {
     DuplicateLayer {
         id: u64,
     },
+    RestoreLayerSubtree {
+        doc_id: u64,
+        index: usize,
+        layers: Vec<LayerItem>,
+        active_layer_id: u64,
+    },
     MergeLayerDown {
         id: u64,
     },
@@ -1409,6 +1476,10 @@ pub enum AppCommand {
     SetLayerColorLabel {
         id: u64,
         label: LayerColorLabel,
+    },
+    SetLayerMaskEffect {
+        id: u64,
+        effect: LayerMaskEffect,
     },
     SetLayerOpacity {
         id: u64,
@@ -1497,6 +1568,7 @@ impl ProtocolCommand for AppCommand {
             Self::AddLayer { .. } => "add_layer",
             Self::AddLayerOfKind { .. } => "add_layer_of_kind",
             Self::DuplicateLayer { .. } => "duplicate_layer",
+            Self::RestoreLayerSubtree { .. } => "restore_layer_subtree",
             Self::MergeLayerDown { .. } => "merge_layer_down",
             Self::GroupSelectedLayer { .. } => "group_selected_layer",
             Self::MoveLayerOrder { .. } => "move_layer_order",
@@ -1510,6 +1582,7 @@ impl ProtocolCommand for AppCommand {
             Self::ToggleGroupExpanded { .. } => "toggle_group_expanded",
             Self::ToggleGroupPassThrough { .. } => "toggle_group_pass_through",
             Self::SetLayerColorLabel { .. } => "set_layer_color_label",
+            Self::SetLayerMaskEffect { .. } => "set_layer_mask_effect",
             Self::SetLayerOpacity { .. } => "set_layer_opacity",
             Self::SetLayerFill { .. } => "set_layer_fill",
             Self::SetLayerBlendMode { .. } => "set_layer_blend_mode",

@@ -146,11 +146,41 @@ impl AppCore for PainterCore {
                 let id = self.next_doc_id;
                 self.next_doc_id += 1;
                 let mut assigned_layers = Vec::with_capacity(layers.len().max(1));
+                let mut restored_ids = std::collections::HashMap::new();
                 for mut l in layers {
+                    if l.id != 0 {
+                        restored_ids.entry(l.id).or_insert(self.next_layer_id);
+                    }
                     let lid = self.next_layer_id;
                     self.next_layer_id += 1;
                     l.id = lid;
                     assigned_layers.push(l);
+                }
+                for layer in &mut assigned_layers {
+                    layer.parent_id = layer
+                        .parent_id
+                        .and_then(|id| restored_ids.get(&id).copied())
+                        .filter(|id| *id != layer.id);
+                    layer.clone_source_id = layer
+                        .clone_source_id
+                        .and_then(|id| restored_ids.get(&id).copied());
+                }
+                let topology = assigned_layers.clone();
+                for layer in &mut assigned_layers {
+                    if layer.parent_id.is_some() && !valid_layer_ancestry(layer.id, &topology, &[])
+                    {
+                        layer.parent_id = None;
+                    }
+                }
+                let mask_parents: std::collections::HashSet<_> = assigned_layers
+                    .iter()
+                    .filter(|layer| layer.kind.is_mask())
+                    .filter_map(|layer| layer.parent_id)
+                    .collect();
+                for layer in &mut assigned_layers {
+                    if mask_parents.contains(&layer.id) {
+                        layer.has_mask = true;
+                    }
                 }
                 if assigned_layers.is_empty() {
                     let lid = self.next_layer_id;
@@ -460,15 +490,20 @@ impl AppCore for PainterCore {
                     } else if kind == LayerNodeKind::Fill {
                         item.fill_rgba = Some([fg[0], fg[1], fg[2], 255]);
                     }
+                    let anchor = if kind.is_mask() {
+                        resolved_parent.unwrap_or(active_id)
+                    } else {
+                        active_id
+                    };
                     let insert_pos = doc
                         .layers
                         .iter()
-                        .position(|l| l.id == active_id)
-                        .map(|p| {
-                            if kind.is_mask() || doc.layers[p].kind.is_group() {
-                                p + 1
+                        .position(|layer| layer.id == anchor)
+                        .map(|index| {
+                            if kind.is_mask() || doc.layers[index].kind.is_group() {
+                                index + 1
                             } else {
-                                p
+                                index
                             }
                         })
                         .unwrap_or(0);
@@ -484,17 +519,76 @@ impl AppCore for PainterCore {
                 if let Some(doc) = self.state.active_document_mut()
                     && let Some(pos) = doc.layers.iter().position(|l| l.id == id)
                 {
-                    let mut cloned = doc.layers[pos].clone();
-                    cloned.id = new_id;
-                    cloned.name = unique_layer_name(&doc.layers, &format!("{} Copy", cloned.name));
-                    dup_name = Some(cloned.name.clone());
-                    doc.layers.insert(pos, cloned);
-                    doc.active_layer_id = new_id;
+                    let ids = painter_protocol::layer_subtree_ids(&doc.layers, id);
+                    let replacements: std::collections::HashMap<_, _> =
+                        ids.iter().copied().zip(new_id..).collect();
+                    let mut clones: Vec<_> = doc
+                        .layers
+                        .iter()
+                        .filter_map(|layer| {
+                            let mut copy = layer.clone();
+                            copy.id = *replacements.get(&layer.id)?;
+                            copy.parent_id = layer
+                                .parent_id
+                                .map(|pid| replacements.get(&pid).copied().unwrap_or(pid));
+                            copy.clone_source_id = layer
+                                .clone_source_id
+                                .map(|sid| replacements.get(&sid).copied().unwrap_or(sid));
+                            Some(copy)
+                        })
+                        .collect();
+                    if let Some(root) = clones
+                        .iter_mut()
+                        .find(|layer| layer.id == replacements[&id])
+                    {
+                        root.name = unique_layer_name(&doc.layers, &format!("{} Copy", root.name));
+                        dup_name = Some(root.name.clone());
+                    }
+                    doc.layers.splice(pos..pos, clones);
+                    doc.active_layer_id = replacements[&id];
                     doc.dirty = true;
+                    self.next_layer_id += ids.len() as u64;
                 }
                 if let Some(name) = dup_name {
-                    self.next_layer_id += 1;
                     self.push_history(format!("Duplicate Layer: {name}"));
+                }
+            }
+            AppCommand::RestoreLayerSubtree {
+                doc_id,
+                index,
+                layers,
+                active_layer_id,
+            } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && doc.id == doc_id
+                    && layers.iter().any(|layer| layer.id == active_layer_id)
+                    && layers.iter().enumerate().all(|(index, layer)| {
+                        layer.id > 0
+                            && layer.id < u64::MAX
+                            && layers[..index]
+                                .iter()
+                                .all(|existing| existing.id != layer.id)
+                            && doc.layers.iter().all(|existing| existing.id != layer.id)
+                            && valid_layer_ancestry(layer.id, &layers, &doc.layers)
+                    })
+                {
+                    if let Some(highest) = layers.iter().map(|layer| layer.id).max() {
+                        self.next_layer_id = self.next_layer_id.max(highest.saturating_add(1));
+                    }
+                    let index = index.min(doc.layers.len());
+                    let mask_parents: Vec<_> = layers
+                        .iter()
+                        .filter(|layer| layer.kind.is_mask())
+                        .filter_map(|layer| layer.parent_id)
+                        .collect();
+                    doc.layers.splice(index..index, layers);
+                    for layer in &mut doc.layers {
+                        if mask_parents.contains(&layer.id) {
+                            layer.has_mask = true;
+                        }
+                    }
+                    doc.active_layer_id = active_layer_id;
+                    doc.dirty = true;
                 }
             }
             AppCommand::MergeLayerDown { id } => {
@@ -604,7 +698,23 @@ impl AppCore for PainterCore {
                         && let Some(target) = doc.layers.iter().find(|l| l.id == id)
                     {
                         removed_name = Some(target.name.clone());
+                        let mask_parents: Vec<_> = doc
+                            .layers
+                            .iter()
+                            .filter(|layer| layer.kind.is_mask() && to_remove.contains(&layer.id))
+                            .filter_map(|layer| layer.parent_id)
+                            .collect();
                         doc.layers.retain(|l| !to_remove.contains(&l.id));
+                        for parent in mask_parents {
+                            let has_mask = doc.layers.iter().any(|layer| {
+                                layer.kind.is_mask() && layer.parent_id == Some(parent)
+                            });
+                            if let Some(layer) =
+                                doc.layers.iter_mut().find(|layer| layer.id == parent)
+                            {
+                                layer.has_mask = has_mask;
+                            }
+                        }
                         if to_remove.contains(&doc.active_layer_id)
                             && let Some(first) = doc.layers.first()
                         {
@@ -676,6 +786,15 @@ impl AppCore for PainterCore {
                     && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
                 {
                     layer.color_label = label;
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::SetLayerMaskEffect { id, effect } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|layer| layer.id == id)
+                    && effect.matches_kind(layer.kind)
+                {
+                    layer.mask_effect = Some(effect);
                     doc.dirty = true;
                 }
             }
@@ -837,6 +956,25 @@ impl AppCore for PainterCore {
             AppQuery::Schema => Ok(protocol_schema_json()),
         }
     }
+}
+
+fn valid_layer_ancestry(id: u64, layers: &[LayerItem], existing: &[LayerItem]) -> bool {
+    let mut current = id;
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(current) {
+        let Some(layer) = layers
+            .iter()
+            .chain(existing)
+            .find(|layer| layer.id == current)
+        else {
+            return false;
+        };
+        let Some(parent) = layer.parent_id else {
+            return true;
+        };
+        current = parent;
+    }
+    false
 }
 
 fn unique_layer_name(existing: &[LayerItem], base: &str) -> String {

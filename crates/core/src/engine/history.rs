@@ -9,10 +9,29 @@ use crate::engine::vector::VectorShapeItem;
 /// Maximum number of transactions retained in the undo stack.
 pub const MAX_HISTORY_TRANSACTIONS: usize = 64;
 
+#[derive(Debug, Clone)]
+pub struct AddedLayerContent {
+    pub layer: painter_protocol::LayerItem,
+    pub pixels: Option<(u32, u32, Vec<u8>)>,
+    pub vector_items: Option<Vec<VectorShapeItem>>,
+}
+
 /// A single reversible change within a `HistoryTransaction`.
 #[derive(Debug, Clone)]
 pub enum UndoDelta {
     PixelPatch(PixelPatchUndo),
+    AddedLayerSubtree {
+        doc_id: u64,
+        index: usize,
+        root_id: u64,
+        previous_active_id: u64,
+        content: Vec<AddedLayerContent>,
+    },
+    LayerMaskEffect {
+        layer_id: u64,
+        before: painter_protocol::LayerMaskEffect,
+        after: painter_protocol::LayerMaskEffect,
+    },
     SelectionPatch {
         doc_id: u64,
         before: Option<Vec<u8>>,

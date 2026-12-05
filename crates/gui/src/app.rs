@@ -1,3 +1,6 @@
+#[path = "plugin_bridge.rs"]
+mod plugin_bridge;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -203,6 +206,7 @@ struct SelectShapeDragSession {
 }
 
 pub struct PainterGuiApp {
+    plugins: plugin_bridge::PluginBridge,
     rt: tokio::runtime::Handle,
     host: StartedHost,
     is_dev: bool,
@@ -235,6 +239,7 @@ pub struct PainterGuiApp {
     bottom_panel_tab: usize,
     bottom_panel_collapsed: bool,
     layer_filter: String,
+    renaming_shape: Option<(u64, u64)>,
     renaming_layer_id: Option<u64>,
     renaming_layer_buf: String,
     hex_input: String,
@@ -329,12 +334,16 @@ pub struct PainterGuiApp {
     open_dialog: PendingDialog<Vec<PathBuf>>,
     save_ora_dialog: PendingDialog<Option<PathBuf>>,
     export_dialog: PendingDialog<Option<PathBuf>>,
+    vector_export_dialog: PendingDialog<Option<PathBuf>>,
+    vector_export_target: Option<(u64, u64)>,
     layer_pixels: HashMap<u64, (u32, u32, Vec<u8>)>,
     layer_textures: HashMap<u64, TextureHandle>,
     layer_texture_filters: HashMap<u64, egui::TextureFilter>,
     quick_mask_textures: HashMap<u64, TextureHandle>,
     quick_mask_texture_filters: HashMap<u64, egui::TextureFilter>,
     canvas_tex_filter: egui::TextureFilter,
+    mask_composite_texture: Option<(u64, TextureHandle)>,
+    dragging_mask_effect: Option<u64>,
     active_filter_dialog: Option<ActiveFilterDialog>,
     active_canvas_size_dialog: Option<CanvasSizeDialog>,
     active_image_size_dialog: Option<ImageSizeDialog>,
@@ -433,7 +442,9 @@ impl PainterGuiApp {
         let mut patterns = builtin_patterns();
         patterns.extend(load_user_patterns(&host.paths.config_dir));
         let screenshot_dir = host.paths.screenshot_dir.clone();
+        let plugins = plugin_bridge::PluginBridge::new(host.paths.config_dir.clone());
         Self {
+            plugins,
             rt,
             host,
             is_dev,
@@ -469,6 +480,7 @@ impl PainterGuiApp {
             bottom_panel_tab: 0,
             bottom_panel_collapsed: true,
             layer_filter: String::new(),
+            renaming_shape: None,
             renaming_layer_id: None,
             renaming_layer_buf: String::new(),
             hex_input,
@@ -553,12 +565,16 @@ impl PainterGuiApp {
             open_dialog: PendingDialog::new(),
             save_ora_dialog: PendingDialog::new(),
             export_dialog: PendingDialog::new(),
+            vector_export_dialog: PendingDialog::new(),
+            vector_export_target: None,
             layer_pixels: HashMap::new(),
             layer_textures: HashMap::new(),
             layer_texture_filters: HashMap::new(),
             quick_mask_textures: HashMap::new(),
             quick_mask_texture_filters: HashMap::new(),
             canvas_tex_filter: egui::TextureFilter::Linear,
+            mask_composite_texture: None,
+            dragging_mask_effect: None,
             active_filter_dialog: None,
             active_canvas_size_dialog: None,
             active_image_size_dialog: None,
@@ -958,6 +974,9 @@ impl PainterGuiApp {
                     .layers
                     .iter()
                     .map(|l| {
+                        if let Some(metadata) = &l.metadata {
+                            return metadata.clone();
+                        }
                         let kind = if l.is_vector {
                             LayerNodeKind::Vector
                         } else {
@@ -997,10 +1016,15 @@ impl PainterGuiApp {
                                     vi.sync_text_nodes();
                                 }
                             }
-                            self.vector_layers.insert(item.id, vec_items);
+                            self.restore_vector_layer_snapshot(
+                                item.id, pix.width, pix.height, vec_items,
+                            );
+                            continue;
                         }
-                        self.layer_pixels
-                            .insert(item.id, (pix.width, pix.height, pix.rgba8));
+                        if !pix.rgba8.is_empty() {
+                            self.layer_pixels
+                                .insert(item.id, (pix.width, pix.height, pix.rgba8));
+                        }
                         self.layer_textures.remove(&item.id);
                     }
                 }
@@ -1012,11 +1036,107 @@ impl PainterGuiApp {
         }
     }
 
+    fn layer_effect_composite(&self, doc: &DocumentTab) -> Vec<u8> {
+        painter_core::engine::layer_effects::composite_with_layer_effects(
+            doc.width,
+            doc.height,
+            &doc.layers,
+            |id| {
+                self.layer_pixels
+                    .get(&id)
+                    .filter(|(w, h, _)| (*w, *h) == (doc.width, doc.height))
+                    .map(|(_, _, pixels)| pixels.as_slice())
+            },
+        )
+    }
+
+    fn layer_effect_texture(&mut self, ctx: &Context, doc: &DocumentTab) -> TextureHandle {
+        use std::hash::{Hash, Hasher};
+
+        let mut hash = std::hash::DefaultHasher::new();
+        (doc.id, doc.width, doc.height, self.canvas_tex_filter).hash(&mut hash);
+        for layer in &doc.layers {
+            (
+                layer.id,
+                layer.kind as u8,
+                layer.parent_id,
+                layer.visible,
+                layer.pass_through,
+                layer.opacity_pct,
+                layer.fill_pct,
+                layer.blend_mode as u8,
+                layer.mask_effect,
+                layer.fill_rgba,
+                layer.clone_source_id,
+            )
+                .hash(&mut hash);
+            self.layer_pixels.get(&layer.id).hash(&mut hash);
+        }
+        let preview = self.plugins.preview(doc);
+        preview.hash(&mut hash);
+        let revision = hash.finish();
+        if let Some((current, texture)) = &self.mask_composite_texture
+            && *current == revision
+        {
+            return texture.clone();
+        }
+        let pixels = if let Some((parent, rgba)) = preview {
+            let mut layers = doc.layers.clone();
+            let index = layers
+                .iter()
+                .position(|layer| layer.id == parent)
+                .unwrap_or(0);
+            layers.insert(
+                index + 1,
+                LayerItem::new_of_kind(u64::MAX, LayerNodeKind::TransparencyMask, "", Some(parent)),
+            );
+            painter_core::engine::layer_effects::composite_with_layer_effects(
+                doc.width,
+                doc.height,
+                &layers,
+                |id| {
+                    if id == u64::MAX {
+                        Some(rgba)
+                    } else {
+                        self.layer_pixels
+                            .get(&id)
+                            .filter(|(w, h, _)| (*w, *h) == (doc.width, doc.height))
+                            .map(|(_, _, data)| data.as_slice())
+                    }
+                },
+            )
+        } else {
+            self.layer_effect_composite(doc)
+        };
+        let image =
+            ColorImage::from_rgba_unmultiplied([doc.width as usize, doc.height as usize], &pixels);
+        let options = Self::canvas_texture_options(self.canvas_tex_filter);
+        if let Some((current, texture)) = &mut self.mask_composite_texture {
+            texture.set(image, options);
+            *current = revision;
+            texture.clone()
+        } else {
+            let texture = ctx.load_texture("live-layer-effects", image, options);
+            self.mask_composite_texture = Some((revision, texture.clone()));
+            texture
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     fn build_doc_layer_buffers(
         &self,
         doc: &DocumentTab,
     ) -> Vec<(String, bool, u8, BlendMode, Vec<u8>, Option<String>)> {
+        if painter_core::engine::layer_effects::has_live_layer_effects(&doc.layers) {
+            return vec![(
+                doc.title.clone(),
+                true,
+                100,
+                BlendMode::Normal,
+                self.layer_effect_composite(doc),
+                None,
+            )];
+        }
         let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
         let mut result = Vec::with_capacity(doc.layers.len());
         for layer in &doc.layers {
@@ -1305,6 +1425,417 @@ impl PainterGuiApp {
 
     /// Keep the object-level selection scoped to the active document/layer; switching either
     /// clears the selection so ids never leak across documents or layers.
+    fn pick_vector_on_canvas(
+        &self,
+        doc: &DocumentTab,
+        tf: &CanvasViewTransform,
+        pointer: Pos2,
+    ) -> Option<(u64, usize)> {
+        for layer in &doc.layers {
+            if layer.kind == LayerNodeKind::Vector
+                && layer.opacity_pct > 0
+                && !Self::is_layer_effectively_locked_in(&doc.layers, layer)
+                && is_layer_effectively_visible(&doc.layers, layer)
+                && let Some(items) = self.vector_layers.get(&layer.id)
+                && let Some(index) = hit_test_vector_item(tf, items, pointer, 9.0)
+            {
+                return Some((layer.id, index));
+            }
+        }
+        None
+    }
+
+    fn reveal_vector_layer(&self, doc: &DocumentTab, layer_id: u64) {
+        let mut next = Some(layer_id);
+        for _ in 0..doc.layers.len() {
+            let Some(layer) = doc.layers.iter().find(|layer| Some(layer.id) == next) else {
+                break;
+            };
+            if !layer.expanded && (layer.kind.is_group() || layer.kind == LayerNodeKind::Vector) {
+                self.dispatch(AppCommand::ToggleGroupExpanded { id: layer.id });
+            }
+            next = layer.parent_id;
+        }
+    }
+
+    fn activate_canvas_vector_layer(&mut self, doc: &DocumentTab, layer_id: u64) {
+        if doc.active_layer_id != layer_id {
+            self.dispatch(AppCommand::SelectLayer { id: layer_id });
+            self.select_shape_tool.clear();
+            self.select_shape_tool.active_layer_id = Some(layer_id);
+            self.select_shape_drag = None;
+        }
+        self.reveal_vector_layer(doc, layer_id);
+    }
+
+    fn selected_shape_ids_in_layer(&self, layer_id: u64, tool: ToolId) -> Vec<u64> {
+        if tool == ToolId::Move {
+            self.move_tool
+                .selected_targets
+                .iter()
+                .filter_map(|target| match *target {
+                    MoveTarget::VectorObject {
+                        layer_id: lid,
+                        item_id,
+                    } if lid == layer_id => Some(item_id),
+                    _ => None,
+                })
+                .collect()
+        } else if self.select_shape_tool.active_layer_id == Some(layer_id) {
+            let mut ids = self.select_shape_tool.selected_ids.clone();
+            if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
+                for &(id, _) in &self.select_shape_tool.selected_nodes {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            ids
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn promote_vector_shape(
+        &mut self,
+        doc: &DocumentTab,
+        layer_id: u64,
+        index: usize,
+        raster: bool,
+    ) {
+        use painter_core::engine::history::AddedLayerContent;
+
+        let before = self.snapshot_vector_items(layer_id);
+        let Some(item) = before.get(index).cloned().filter(|item| item.is_editable()) else {
+            return;
+        };
+        self.dispatch(AppCommand::SelectLayer { id: layer_id });
+        self.dispatch(AppCommand::AddLayerOfKind {
+            kind: if raster {
+                LayerNodeKind::Paint
+            } else {
+                LayerNodeKind::Vector
+            },
+            name: Some(item.display_name()),
+            parent_id: None,
+        });
+        let state = self.host.core.latest_snapshot();
+        let Some(next) = state.active_document() else {
+            return;
+        };
+        let root_id = next.active_layer_id;
+        let Some(layer_index) = next
+            .layers
+            .iter()
+            .position(|layer| layer.id == root_id && layer.id != layer_id)
+        else {
+            return;
+        };
+        let mut after = before.clone();
+        after.remove(index);
+        let (pixels, vector_items) = if raster {
+            let pixels = render_vector_layer_rgba_with_text(
+                std::slice::from_ref(&item),
+                doc.width,
+                doc.height,
+                rasterize_vector_text_item,
+            );
+            let pixels = (doc.width, doc.height, pixels);
+            self.layer_pixels.insert(root_id, pixels.clone());
+            (Some(pixels), None)
+        } else {
+            self.restore_vector_layer_snapshot(root_id, doc.width, doc.height, vec![item.clone()]);
+            (None, Some(vec![item]))
+        };
+        self.commit_vector_items(doc, layer_id, after.clone(), None, None);
+        let mut deltas = vec![UndoDelta::AddedLayerSubtree {
+            doc_id: doc.id,
+            index: layer_index,
+            root_id,
+            previous_active_id: doc.active_layer_id,
+            content: vec![AddedLayerContent {
+                layer: next.layers[layer_index].clone(),
+                pixels,
+                vector_items,
+            }],
+        }];
+        if before != after {
+            deltas.push(UndoDelta::VectorLayerPatch {
+                doc_id: doc.id,
+                layer_id,
+                before,
+                after,
+            });
+        }
+        self.push_history(HistoryTransaction {
+            doc_id: doc.id,
+            label: if raster {
+                "Convert to Paint Layer"
+            } else {
+                "Extract to Vector Layer"
+            }
+            .into(),
+            deltas,
+        });
+        self.select_shape_tool.clear();
+        self.move_tool.set_single_layer(root_id);
+    }
+
+    fn render_selected_shape_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        tool: ToolId,
+        doc: &DocumentTab,
+        layer: &LayerItem,
+        s: &Strings,
+    ) -> bool {
+        let selected = self.selected_shape_ids_in_layer(layer.id, tool);
+        if selected.is_empty() {
+            return false;
+        }
+        let Some(shape) = self.vector_layers.get(&layer.id).and_then(|items| {
+            items
+                .iter()
+                .find(|item| selected.contains(&item.id) && item.is_editable())
+        }) else {
+            return false;
+        };
+        let modes = BlendMode::ALL.map(|mode| (mode, mode.label()));
+        let (mut blend, mut opacity) = (shape.blend_mode, f32::from(shape.opacity_pct));
+        let (blend_changed, opacity_changed) = ui
+            .add_enabled_ui(
+                !Self::is_layer_effectively_locked_in(&doc.layers, layer)
+                    && is_layer_effectively_visible(&doc.layers, layer),
+                |ui| {
+                    let width = (ui.available_width() - 4.0).max(0.0) * 0.5;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let b = sharp_dropdown_tipped(
+                            ui,
+                            ("shape_blend", shape.id),
+                            &mut blend,
+                            &modes,
+                            width,
+                            s.layer_blend_mode,
+                        );
+                        let o = sharp_scrubber(
+                            ui,
+                            s.layer_opacity,
+                            &mut opacity,
+                            0.0..=100.0,
+                            "%",
+                            width,
+                        );
+                        (b, o)
+                    })
+                    .inner
+                },
+            )
+            .inner;
+        if blend_changed || opacity_changed {
+            let before = self.snapshot_vector_items(layer.id);
+            let mut after = before.clone();
+            for item in after
+                .iter_mut()
+                .filter(|item| selected.contains(&item.id) && item.is_editable())
+            {
+                if blend_changed {
+                    item.blend_mode = blend;
+                }
+                if opacity_changed {
+                    item.opacity_pct = opacity.round() as u8;
+                }
+            }
+            self.commit_vector_items(
+                doc,
+                layer.id,
+                after,
+                Some(before),
+                Some("Edit Vector Shape"),
+            );
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_vector_layer_children(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &AppState,
+        doc: &DocumentTab,
+        layer: &LayerItem,
+        depth: usize,
+        s: &Strings,
+    ) {
+        let before = self.snapshot_vector_items(layer.id);
+        let mut after = before.clone();
+        let selected = self.selected_shape_ids_in_layer(layer.id, state.active_tool);
+        let editable_layer = !Self::is_layer_effectively_locked_in(&doc.layers, layer)
+            && is_layer_effectively_visible(&doc.layers, layer);
+        for (index, item) in before.iter().enumerate().rev() {
+            let name = item.display_name();
+            let spec = KritaLayerRowSpec {
+                id: item.id,
+                name: &name,
+                kind_icon: if item.is_text() {
+                    PainterIcon::TextTool
+                } else if item.shape_kind.is_some() {
+                    PainterIcon::ShapeTool
+                } else {
+                    PainterIcon::PenTool
+                },
+                depth: depth + 1,
+                can_expand: false,
+                vector_child: true,
+                expanded: false,
+                visible: item.visible,
+                locked: item.locked,
+                alpha_locked: false,
+                inherit_alpha: false,
+                selected: selected.contains(&item.id),
+                color_label: None,
+                thumb_fill: None,
+                alpha_lock_tip: "",
+                inherit_alpha_tip: "",
+            };
+            let key = (layer.id, item.id);
+            let (out, row, rename) = ui
+                .push_id(key, |ui| {
+                    ui.add_enabled_ui(editable_layer, |ui| {
+                        krita_layer_row(
+                            ui,
+                            &spec,
+                            (self.renaming_shape == Some(key))
+                                .then_some(&mut self.renaming_layer_buf),
+                        )
+                    })
+                    .inner
+                })
+                .inner;
+            if rename {
+                let new_name = self.renaming_layer_buf.trim();
+                if !item.locked && !new_name.is_empty() {
+                    after[index].name = new_name.to_owned();
+                }
+                self.renaming_shape = None;
+            }
+            if out.double_clicked && !item.locked {
+                self.renaming_shape = Some(key);
+                self.renaming_layer_buf = name.clone();
+            }
+            if out.toggle_visible {
+                after[index].visible = !item.visible;
+            }
+            if out.toggle_lock {
+                after[index].locked = !item.locked;
+            }
+            if out.selected && item.is_editable() {
+                let mods = ui.input(|input| input.modifiers);
+                let mut ids = selected.clone();
+                if mods.shift {
+                    let anchor = selected
+                        .last()
+                        .and_then(|id| before.iter().position(|item| item.id == *id))
+                        .unwrap_or(index);
+                    ids = before[index.min(anchor)..=index.max(anchor)]
+                        .iter()
+                        .filter(|item| item.is_editable())
+                        .map(|item| item.id)
+                        .collect();
+                } else if mods.command || mods.ctrl {
+                    if ids.contains(&item.id) {
+                        ids.retain(|id| *id != item.id);
+                    } else {
+                        ids.push(item.id);
+                    }
+                } else {
+                    ids = vec![item.id];
+                }
+                self.dispatch(AppCommand::SelectLayer { id: layer.id });
+                if !matches!(state.active_tool, ToolId::SelectShape | ToolId::Move) {
+                    self.dispatch(AppCommand::SelectTool { tool: ToolId::Move });
+                }
+                self.select_shape_tool.selected_nodes.clear();
+                self.select_shape_tool.active_doc_id = Some(doc.id);
+                self.select_shape_tool.active_layer_id = Some(layer.id);
+                self.select_shape_tool.selected_ids = ids.clone();
+                self.move_tool.set_targets(
+                    ids.into_iter()
+                        .map(|item_id| MoveTarget::VectorObject {
+                            layer_id: layer.id,
+                            item_id,
+                        })
+                        .collect(),
+                );
+            }
+            if editable_layer {
+                use painter_ui_components::chrome::{VectorRowAction, vector_shape_row_menu};
+                if let Some(action) = vector_shape_row_menu(&row, s, item.is_editable()) {
+                    match action {
+                        VectorRowAction::Rename => {
+                            self.renaming_shape = Some(key);
+                            self.renaming_layer_buf = name.clone();
+                        }
+                        VectorRowAction::Duplicate => {
+                            let mut copy = item.clone();
+                            copy.id = self.alloc_vector_item_id();
+                            copy.name = format!("{name} Copy");
+                            after.insert(index + 1, copy);
+                        }
+                        VectorRowAction::Delete => {
+                            after.remove(index);
+                        }
+                        VectorRowAction::Front => {
+                            let item = after.remove(index);
+                            after.push(item);
+                        }
+                        VectorRowAction::Back => {
+                            let item = after.remove(index);
+                            after.insert(0, item);
+                        }
+                        VectorRowAction::Up => {
+                            let next = (index + 1).min(after.len() - 1);
+                            after.swap(index, next);
+                        }
+                        VectorRowAction::Down => after.swap(index, index.saturating_sub(1)),
+                        VectorRowAction::Extract | VectorRowAction::Rasterize => {
+                            self.promote_vector_shape(
+                                doc,
+                                layer.id,
+                                index,
+                                action == VectorRowAction::Rasterize,
+                            );
+                            return;
+                        }
+                        VectorRowAction::Copy => {
+                            self.store_copied_vector_objects(vec![item.clone()])
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        if before != after {
+            let editable: Vec<_> = after
+                .iter()
+                .filter(|item| item.is_editable())
+                .map(|item| item.id)
+                .collect();
+            if self.select_shape_tool.active_layer_id == Some(layer.id) {
+                self.select_shape_tool.prune(&editable);
+            }
+            self.move_tool.selected_targets.retain(|target| !matches!(*target, MoveTarget::VectorObject { layer_id, item_id } if layer_id == layer.id && !editable.contains(&item_id)));
+            self.move_tool.sync_layer_ids_from_targets();
+            self.commit_vector_items(
+                doc,
+                layer.id,
+                after,
+                Some(before),
+                Some("Edit Vector Shape"),
+            );
+        }
+    }
+
     fn sync_select_shape_scope(&mut self, doc: &DocumentTab) {
         if self.select_shape_tool.active_doc_id != Some(doc.id)
             || self.select_shape_tool.active_layer_id != Some(doc.active_layer_id)
@@ -1358,7 +1889,7 @@ impl PainterGuiApp {
         let selected = self.select_shape_tool.selected_ids.clone();
         let after: Vec<VectorShapeItem> = before
             .iter()
-            .filter(|item| !selected.contains(&item.id))
+            .filter(|item| !selected.contains(&item.id) || !item.is_editable())
             .cloned()
             .collect();
         self.select_shape_tool.selected_ids.clear();
@@ -1382,7 +1913,13 @@ impl PainterGuiApp {
         let ids: Vec<u64> = self
             .vector_layers
             .get(&lid)
-            .map(|items| items.iter().map(|item| item.id).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item.is_editable())
+                    .map(|item| item.id)
+                    .collect()
+            })
             .unwrap_or_default();
         self.select_shape_tool.selected_ids = ids;
     }
@@ -1405,7 +1942,10 @@ impl PainterGuiApp {
         let selected = self.select_shape_tool.selected_ids.clone();
         let mut copies: Vec<VectorShapeItem> = Vec::new();
         let mut new_ids: Vec<u64> = Vec::new();
-        for item in before.iter().filter(|item| selected.contains(&item.id)) {
+        for item in before
+            .iter()
+            .filter(|item| item.is_editable() && selected.contains(&item.id))
+        {
             let id = self.alloc_vector_item_id();
             let mut dup = item.clone();
             dup.id = id;
@@ -1440,7 +1980,10 @@ impl PainterGuiApp {
         let before = self.snapshot_vector_items(lid);
         let selected = self.select_shape_tool.selected_ids.clone();
         let mut after = before.clone();
-        for item in after.iter_mut().filter(|item| selected.contains(&item.id)) {
+        for item in after
+            .iter_mut()
+            .filter(|item| item.is_editable() && selected.contains(&item.id))
+        {
             translate_vector_item(item, dx, dy);
         }
         self.commit_vector_items(doc, lid, after, Some(before), Some("Nudge Vector Shapes"));
@@ -1681,7 +2224,10 @@ impl PainterGuiApp {
         let before = self.snapshot_vector_items(layer_id);
         let selected = self.select_shape_tool.selected_ids.clone();
         let mut after = before.clone();
-        for item in after.iter_mut().filter(|item| selected.contains(&item.id)) {
+        for item in after
+            .iter_mut()
+            .filter(|item| item.is_editable() && selected.contains(&item.id))
+        {
             apply(item);
         }
         self.commit_vector_items(doc, layer_id, after, Some(before), Some(label));
@@ -1750,7 +2296,10 @@ impl PainterGuiApp {
         }
         let selected = self.select_shape_tool.selected_ids.clone();
         let mut after = self.snapshot_vector_items(layer_id);
-        for item in after.iter_mut().filter(|item| selected.contains(&item.id)) {
+        for item in after
+            .iter_mut()
+            .filter(|item| item.is_editable() && selected.contains(&item.id))
+        {
             item.stroke_width = width;
         }
         self.preview_vector_items(doc, layer_id, after);
@@ -1786,7 +2335,7 @@ impl PainterGuiApp {
         let picked: Vec<VectorShapeItem> = self
             .snapshot_vector_items(lid)
             .into_iter()
-            .filter(|item| selected.contains(&item.id))
+            .filter(|item| item.is_editable() && selected.contains(&item.id))
             .collect();
         if picked.is_empty() {
             return;
@@ -1828,23 +2377,12 @@ impl PainterGuiApp {
             ToolId::SelectShape => {
                 self.sync_select_shape_scope(doc);
                 if let Ok(lid) = self.check_vector_edit_target(doc) {
-                    let ids: Vec<u64> =
-                        if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
-                            let mut out = Vec::new();
-                            for &(iid, _) in &self.select_shape_tool.selected_nodes {
-                                if !out.contains(&iid) {
-                                    out.push(iid);
-                                }
-                            }
-                            out
-                        } else {
-                            self.select_shape_tool.selected_ids.clone()
-                        };
+                    let ids = self.selected_shape_ids_in_layer(lid, ToolId::SelectShape);
                     if !ids.is_empty() {
                         collected = self
                             .snapshot_vector_items(lid)
                             .into_iter()
-                            .filter(|it| ids.contains(&it.id))
+                            .filter(|it| it.is_editable() && ids.contains(&it.id))
                             .collect();
                     }
                 }
@@ -1880,6 +2418,11 @@ impl PainterGuiApp {
         if collected.is_empty() {
             return false;
         }
+        self.store_copied_vector_objects(collected);
+        true
+    }
+
+    fn store_copied_vector_objects(&mut self, collected: Vec<VectorShapeItem>) {
         let count = collected.len();
         // Also publish a tightly-cropped raster preview of the copied vector objects to the OS
         // clipboard: (1) guarantees egui-winit emits Event::PasteImage on Ctrl+V even if OS
@@ -1898,7 +2441,8 @@ impl PainterGuiApp {
                     c
                 })
                 .collect();
-            let rgba = painter_core::engine::render_vector_layer_rgba(&shifted, pw, ph);
+            let rgba =
+                render_vector_layer_rgba_with_text(&shifted, pw, ph, rasterize_vector_text_item);
             self.clipboard
                 .set_image(painter_core::engine::ClipboardImage {
                     width: pw,
@@ -1912,7 +2456,6 @@ impl PainterGuiApp {
         self.last_clipboard_is_vector = true;
         self.vector_paste_step = 0;
         self.status_notice = Some(format!("Copied {count} vector object(s)"));
-        true
     }
 
     /// Cut selected vector objects/paths (supports both `SelectShape` and cross-layer `MoveTool`
@@ -1926,13 +2469,8 @@ impl PainterGuiApp {
         }
         if state.active_tool == ToolId::SelectShape {
             if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
-                let mut ids = Vec::new();
-                for &(iid, _) in &self.select_shape_tool.selected_nodes {
-                    if !ids.contains(&iid) {
-                        ids.push(iid);
-                    }
-                }
-                self.select_shape_tool.selected_ids = ids;
+                self.select_shape_tool.selected_ids =
+                    self.selected_shape_ids_in_layer(doc.active_layer_id, ToolId::SelectShape);
                 self.select_shape_tool.selected_nodes.clear();
             }
             self.delete_selected_vector_shapes(state, s);
@@ -1966,10 +2504,18 @@ impl PainterGuiApp {
             }
             let mut deltas = Vec::new();
             for (lid, rem_ids) in by_layer {
+                if doc
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == lid)
+                    .is_some_and(|layer| Self::is_layer_effectively_locked_in(&doc.layers, layer))
+                {
+                    continue;
+                }
                 let before = self.snapshot_vector_items(lid);
                 let after: Vec<VectorShapeItem> = before
                     .iter()
-                    .filter(|it| !rem_ids.contains(&it.id))
+                    .filter(|it| !it.is_editable() || !rem_ids.contains(&it.id))
                     .cloned()
                     .collect();
                 if before != after {
@@ -3121,8 +3667,13 @@ impl PainterGuiApp {
                     .build_vector_text_item(item_id, state.fg_color, state.bg_color);
             let before = self.snapshot_vector_items(lid);
             let mut after = before.clone();
-            if let Some(new_item) = updated {
+            if let Some(mut new_item) = updated {
                 if let Some(slot) = after.iter_mut().find(|it| it.id == item_id) {
+                    new_item.name.clone_from(&slot.name);
+                    new_item.visible = slot.visible;
+                    new_item.locked = slot.locked;
+                    new_item.opacity_pct = slot.opacity_pct;
+                    new_item.blend_mode = slot.blend_mode;
                     *slot = new_item;
                 } else {
                     after.push(new_item);
@@ -3206,6 +3757,18 @@ impl PainterGuiApp {
     fn sync_move_tool_scope(&mut self, doc: &DocumentTab) {
         let valid_ids: Vec<u64> = doc.layers.iter().map(|l| l.id).collect();
         self.move_tool
+            .selected_targets
+            .retain(|target| match *target {
+                MoveTarget::VectorObject { layer_id, item_id } => {
+                    self.vector_layers.get(&layer_id).is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item.id == item_id && item.is_editable())
+                    })
+                }
+                MoveTarget::Layer(_) => true,
+            });
+        self.move_tool
             .sync_doc(doc.id, doc.active_layer_id, &valid_ids);
     }
 
@@ -3214,7 +3777,10 @@ impl PainterGuiApp {
             return true;
         }
         let mut parent = layer.parent_id;
-        while let Some(pid) = parent {
+        for _ in 0..layers.len() {
+            let Some(pid) = parent else {
+                return false;
+            };
             let Some(p) = layers.iter().find(|l| l.id == pid) else {
                 break;
             };
@@ -3223,7 +3789,7 @@ impl PainterGuiApp {
             }
             parent = p.parent_id;
         }
-        false
+        parent.is_some()
     }
 
     fn layer_content_bounds(&self, doc: &DocumentTab, layer_id: u64) -> Option<[f32; 4]> {
@@ -3256,7 +3822,7 @@ impl PainterGuiApp {
             LayerNodeKind::Vector => {
                 let items = self.vector_layers.get(&layer_id)?;
                 let mut acc: Option<[f32; 4]> = None;
-                for item in items {
+                for item in items.iter().filter(|item| item.visible) {
                     if let Some(b) = item.bounds() {
                         acc = Some(match acc {
                             None => b,
@@ -3367,12 +3933,7 @@ impl PainterGuiApp {
                     if let Some(items) = self.vector_layers.get(&layer.id) {
                         for it in items.iter().rev() {
                             if hit_test_single_vector_item(tf, it, pointer, 5.0) {
-                                let item_lbl = if let Some(ref txt) = it.text {
-                                    let preview: String = txt.content.chars().take(16).collect();
-                                    format!("{layer_path} / \"{preview}\"")
-                                } else {
-                                    format!("{layer_path} / Object #{}", it.id)
-                                };
+                                let item_lbl = format!("{layer_path} / {}", it.display_name());
                                 hits.push((
                                     MoveTarget::VectorObject {
                                         layer_id: layer.id,
@@ -3605,7 +4166,7 @@ impl PainterGuiApp {
                             continue;
                         }
                         let mut after = before.clone();
-                        for it in &mut after {
+                        for it in after.iter_mut().filter(|item| item.is_editable()) {
                             translate_vector_item(it, dx, dy);
                         }
                         self.vector_layers.insert(lid, after.clone());
@@ -3743,25 +4304,14 @@ impl PainterGuiApp {
     ) -> (DocumentTab, Vec<u64>) {
         let mut new_ids = Vec::new();
         for &src_id in root_ids {
-            let src_pixels = self.layer_pixels.get(&src_id).cloned();
-            let src_vector = self.vector_layers.get(&src_id).cloned();
-            self.dispatch(AppCommand::DuplicateLayer { id: src_id });
-            let snap = self.host.core.latest_snapshot();
-            if let Some(d) = snap.active_document() {
-                let dup_id = d.active_layer_id;
-                if dup_id != src_id {
-                    if let Some(pix) = src_pixels {
-                        self.layer_pixels.insert(dup_id, pix);
-                        self.reupload_layer_texture_full(dup_id);
-                    }
-                    if let Some(mut vitems) = src_vector {
-                        for it in &mut vitems {
-                            it.id = self.alloc_vector_item_id();
-                        }
-                        self.vector_layers.insert(dup_id, vitems);
-                    }
-                    new_ids.push(dup_id);
-                }
+            if root_ids.iter().any(|&other| {
+                other != src_id
+                    && painter_protocol::layer_subtree_ids(&doc.layers, other).contains(&src_id)
+            }) {
+                continue;
+            }
+            if let Some(id) = self.duplicate_layer_with_pixels(src_id) {
+                new_ids.push(id);
             }
         }
         let final_snap = self.host.core.latest_snapshot();
@@ -3772,7 +4322,8 @@ impl PainterGuiApp {
         if new_ids.is_empty() {
             (next_doc, root_ids.to_vec())
         } else {
-            self.move_tool.selected_layer_ids = new_ids.clone();
+            self.move_tool
+                .set_targets(new_ids.iter().copied().map(MoveTarget::Layer).collect());
             (next_doc, new_ids)
         }
     }
@@ -3908,8 +4459,9 @@ impl PainterGuiApp {
         for (lid, before, sel_items) in &drag.vector_layers {
             exclude_ids.push(*lid);
             for it in before {
-                let is_moving = sel_items.is_empty() || sel_items.contains(&it.id);
-                if let Some(b) = it.bounds() {
+                let is_moving =
+                    it.is_editable() && (sel_items.is_empty() || sel_items.contains(&it.id));
+                if let Some(b) = it.bounds().filter(|_| it.visible) {
                     if is_moving {
                         moving_min_x = moving_min_x.min(b[0]);
                         moving_min_y = moving_min_y.min(b[1]);
@@ -3969,7 +4521,7 @@ impl PainterGuiApp {
         for (lid, before, sel_items) in &drag.vector_layers {
             let mut preview = before.clone();
             for it in &mut preview {
-                if sel_items.is_empty() || sel_items.contains(&it.id) {
+                if it.is_editable() && (sel_items.is_empty() || sel_items.contains(&it.id)) {
                     translate_vector_item(it, dx, dy);
                 }
             }
@@ -4328,13 +4880,41 @@ impl PainterGuiApp {
                 vector_json: vjson.as_deref(),
             })
             .collect();
+        let native: Vec<_> = doc
+            .layers
+            .iter()
+            .map(|layer| {
+                let (pixels, vector_json) = if layer.kind == LayerNodeKind::Vector {
+                    (
+                        None,
+                        serde_json::to_string(&self.snapshot_vector_items(layer.id)).ok(),
+                    )
+                } else {
+                    (
+                        self.layer_pixels
+                            .get(&layer.id)
+                            .filter(|(w, h, _)| (*w, *h) == (doc.width, doc.height))
+                            .map(|(_, _, pixels)| pixels.as_slice()),
+                        None,
+                    )
+                };
+                crate::io::NativeLayerExport {
+                    metadata: layer,
+                    pixels,
+                    vector_json,
+                }
+            })
+            .collect();
         match save_ora_atomic(
             &path,
             doc.width,
             doc.height,
             doc.dpi,
             doc.background_rgba,
-            &exports,
+            crate::io::OraSaveLayers {
+                stack: &exports,
+                native: &native,
+            },
         ) {
             Ok(()) => {
                 self.record_recent_file(&path);
@@ -4467,6 +5047,28 @@ impl PainterGuiApp {
                 // User cancelled the Save dialog — abort closing the remaining queue.
                 self.pending_close_queue.clear();
                 self.pending_close_quit = false;
+            }
+        }
+        if let Some(path) = self.vector_export_dialog.poll() {
+            let target = self.vector_export_target.take();
+            if let (Some(path), Some((doc_id, layer_id))) = (path, target)
+                && let Some(doc) = state.documents.iter().find(|doc| doc.id == doc_id)
+                && let Some(layer) = doc.layers.iter().find(|layer| layer.id == layer_id)
+            {
+                let path = path.with_extension("svg");
+                let items = self.snapshot_vector_items(layer_id);
+                self.status_notice = Some(
+                    match crate::io::export_vector_svg_atomic(
+                        &path,
+                        doc.width,
+                        doc.height,
+                        layer.opacity_pct,
+                        &items,
+                    ) {
+                        Ok(()) => format!("Exported {}", path.display()),
+                        Err(err) => format!("Export failed: {err}"),
+                    },
+                );
             }
         }
         if let Some(Some(path)) = self.export_dialog.poll()
@@ -4780,6 +5382,30 @@ impl PainterGuiApp {
             let mut vector_restores: Vec<(u64, Vec<VectorShapeItem>)> = Vec::new();
             for delta in tx.deltas.iter().rev() {
                 match delta {
+                    UndoDelta::LayerMaskEffect {
+                        layer_id, before, ..
+                    } => {
+                        self.dispatch(AppCommand::SetLayerMaskEffect {
+                            id: *layer_id,
+                            effect: *before,
+                        });
+                    }
+                    UndoDelta::AddedLayerSubtree {
+                        root_id,
+                        previous_active_id,
+                        content,
+                        ..
+                    } => {
+                        self.dispatch(AppCommand::RemoveLayer { id: *root_id });
+                        self.dispatch(AppCommand::SelectLayer {
+                            id: *previous_active_id,
+                        });
+                        for entry in content {
+                            self.layer_pixels.remove(&entry.layer.id);
+                            self.vector_layers.remove(&entry.layer.id);
+                            self.layer_textures.remove(&entry.layer.id);
+                        }
+                    }
                     UndoDelta::PixelPatch(entry) => {
                         if let Some((w, _h, rgba)) = self.layer_pixels.get_mut(&entry.layer_id) {
                             apply_rgba_patch(rgba, *w, entry.rect, &entry.before);
@@ -4834,7 +5460,14 @@ impl PainterGuiApp {
                 self.update_layer_texture_partial(lid, rect);
             }
             for (lid, snapshot) in vector_restores {
-                self.restore_vector_layer_snapshot(lid, doc.width, doc.height, snapshot);
+                if let Some(current) = self.host.core.latest_snapshot().active_document() {
+                    self.restore_vector_layer_snapshot(
+                        lid,
+                        current.width,
+                        current.height,
+                        snapshot,
+                    );
+                }
             }
             for (did, w, h, snap) in sel_restores {
                 self.apply_selection_snapshot(did, w, h, snap.as_deref());
@@ -4857,6 +5490,40 @@ impl PainterGuiApp {
             let mut vector_restores: Vec<(u64, Vec<VectorShapeItem>)> = Vec::new();
             for delta in &tx.deltas {
                 match delta {
+                    UndoDelta::LayerMaskEffect {
+                        layer_id, after, ..
+                    } => {
+                        self.dispatch(AppCommand::SetLayerMaskEffect {
+                            id: *layer_id,
+                            effect: *after,
+                        });
+                    }
+                    UndoDelta::AddedLayerSubtree {
+                        doc_id,
+                        index,
+                        root_id,
+                        content,
+                        ..
+                    } => {
+                        self.dispatch(AppCommand::RestoreLayerSubtree {
+                            doc_id: *doc_id,
+                            index: *index,
+                            active_layer_id: *root_id,
+                            layers: content.iter().map(|entry| entry.layer.clone()).collect(),
+                        });
+                        for entry in content {
+                            if let Some(items) = &entry.vector_items {
+                                self.restore_vector_layer_snapshot(
+                                    entry.layer.id,
+                                    doc.width,
+                                    doc.height,
+                                    items.clone(),
+                                );
+                            } else if let Some(pixels) = &entry.pixels {
+                                self.layer_pixels.insert(entry.layer.id, pixels.clone());
+                            }
+                        }
+                    }
                     UndoDelta::PixelPatch(entry) => {
                         if let Some((w, _h, rgba)) = self.layer_pixels.get_mut(&entry.layer_id) {
                             apply_rgba_patch(rgba, *w, entry.rect, &entry.after);
@@ -4911,7 +5578,14 @@ impl PainterGuiApp {
                 self.update_layer_texture_partial(lid, rect);
             }
             for (lid, snapshot) in vector_restores {
-                self.restore_vector_layer_snapshot(lid, doc.width, doc.height, snapshot);
+                if let Some(current) = self.host.core.latest_snapshot().active_document() {
+                    self.restore_vector_layer_snapshot(
+                        lid,
+                        current.width,
+                        current.height,
+                        snapshot,
+                    );
+                }
             }
             for (did, w, h, snap) in sel_restores {
                 self.apply_selection_snapshot(did, w, h, snap.as_deref());
@@ -4985,6 +5659,7 @@ impl PainterGuiApp {
         layers: Vec<(u64, Vec<u8>, Vec<u8>)>,
         selection_before: Option<Vec<u8>>,
         selection_after: Option<Vec<u8>>,
+        transform_vector: Option<impl Fn(&mut VectorShapeItem)>,
     ) {
         self.dispatch(AppCommand::ResizeDocument {
             width: after_width,
@@ -5004,21 +5679,45 @@ impl PainterGuiApp {
         );
         self.crop_tool.clear();
         let lbl = label.into();
+        let mut deltas = vec![UndoDelta::DocumentGeometry {
+            doc_id: doc.id,
+            before_width: doc.width,
+            before_height: doc.height,
+            before_bg_rgba: doc.background_rgba,
+            after_width,
+            after_height,
+            after_bg_rgba,
+            layers,
+            selection_before,
+            selection_after,
+        }];
+        if let Some(transform_vector) = transform_vector {
+            for layer in doc
+                .layers
+                .iter()
+                .filter(|layer| layer.kind == LayerNodeKind::Vector)
+            {
+                let before = self.snapshot_vector_items(layer.id);
+                let mut after = before.clone();
+                after.iter_mut().for_each(&transform_vector);
+                self.restore_vector_layer_snapshot(
+                    layer.id,
+                    after_width,
+                    after_height,
+                    after.clone(),
+                );
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: layer.id,
+                    before,
+                    after,
+                });
+            }
+        }
         self.push_history(HistoryTransaction {
             doc_id: doc.id,
             label: lbl.clone(),
-            deltas: vec![UndoDelta::DocumentGeometry {
-                doc_id: doc.id,
-                before_width: doc.width,
-                before_height: doc.height,
-                before_bg_rgba: doc.background_rgba,
-                after_width,
-                after_height,
-                after_bg_rgba,
-                layers,
-                selection_before,
-                selection_after,
-            }],
+            deltas,
         });
         self.fit_doc_to_size(ctx, doc.id, after_width, after_height);
         self.status_notice = Some(format!("{lbl} ({after_width}×{after_height})"));
@@ -5043,7 +5742,9 @@ impl PainterGuiApp {
         let (ox, oy) = canvas_anchor_offset(doc.width, doc.height, dst_w, dst_h, ax, ay);
         let mut layers_undo = Vec::new();
         for layer in &doc.layers {
-            if layer.kind != LayerNodeKind::Paint {
+            if layer.kind != LayerNodeKind::Paint
+                && !(layer.kind.is_mask() && self.layer_pixels.contains_key(&layer.id))
+            {
                 continue;
             }
             let before = self.read_or_zero_layer_buf(layer.id, doc.width, doc.height);
@@ -5078,6 +5779,7 @@ impl PainterGuiApp {
             layers_undo,
             sel_before,
             sel_after,
+            Some(|item: &mut VectorShapeItem| translate_vector_item(item, ox as f32, oy as f32)),
         );
     }
 
@@ -5103,7 +5805,9 @@ impl PainterGuiApp {
         let layer_pad = if is_pad { Some([0, 0, 0, 0]) } else { None };
         let mut layers_undo = Vec::new();
         for layer in &doc.layers {
-            if layer.kind != LayerNodeKind::Paint {
+            if layer.kind != LayerNodeKind::Paint
+                && !(layer.kind.is_mask() && self.layer_pixels.contains_key(&layer.id))
+            {
                 continue;
             }
             let before = self.read_or_zero_layer_buf(layer.id, doc.width, doc.height);
@@ -5121,6 +5825,11 @@ impl PainterGuiApp {
             .as_deref()
             .map(|raw| resize_image_mask(raw, doc.width, doc.height, dst_w, dst_h, filter, is_pad));
 
+        let (fit_w, fit_h) = if is_pad {
+            painter_core::engine::transform::fit_dimensions(doc.width, doc.height, dst_w, dst_h)
+        } else {
+            (dst_w, dst_h)
+        };
         self.commit_document_geometry_change(
             ctx,
             doc,
@@ -5131,6 +5840,17 @@ impl PainterGuiApp {
             layers_undo,
             sel_before,
             sel_after,
+            Some(|item: &mut VectorShapeItem| {
+                let sx = fit_w as f32 / doc.width as f32;
+                let sy = fit_h as f32 / doc.height as f32;
+                scale_vector_item(item, [0.0, 0.0], sx, sy);
+                item.stroke_width *= (sx + sy) * 0.5;
+                translate_vector_item(
+                    item,
+                    ((dst_w - fit_w) / 2) as f32,
+                    ((dst_h - fit_h) / 2) as f32,
+                );
+            }),
         );
     }
 
@@ -5161,7 +5881,9 @@ impl PainterGuiApp {
         let new_h = clamped.height();
         let mut layers_undo = Vec::new();
         for layer in &doc.layers {
-            if layer.kind != LayerNodeKind::Paint {
+            if layer.kind != LayerNodeKind::Paint
+                && !(layer.kind.is_mask() && self.layer_pixels.contains_key(&layer.id))
+            {
                 continue;
             }
             let before = self.read_or_zero_layer_buf(layer.id, doc.width, doc.height);
@@ -5187,6 +5909,9 @@ impl PainterGuiApp {
             layers_undo,
             sel_before,
             sel_after,
+            Some(|item: &mut VectorShapeItem| {
+                translate_vector_item(item, -(clamped.x0 as f32), -(clamped.y0 as f32))
+            }),
         );
     }
 
@@ -5228,7 +5953,9 @@ impl PainterGuiApp {
         };
         let mut layers_undo = Vec::new();
         for layer in &doc.layers {
-            if layer.kind != LayerNodeKind::Paint {
+            if layer.kind != LayerNodeKind::Paint
+                && !(layer.kind.is_mask() && self.layer_pixels.contains_key(&layer.id))
+            {
                 continue;
             }
             let before = self.read_or_zero_layer_buf(layer.id, doc.width, doc.height);
@@ -5254,6 +5981,7 @@ impl PainterGuiApp {
             layers_undo,
             sel_before,
             sel_after,
+            None::<fn(&mut VectorShapeItem)>,
         );
     }
 
@@ -6460,17 +7188,55 @@ impl PainterGuiApp {
         self.active_filter_dialog = Some(dialog);
     }
 
-    fn duplicate_layer_with_pixels(&mut self, layer_id: u64) {
-        let src_pix = self.layer_pixels.get(&layer_id).cloned();
+    fn duplicate_layer_with_pixels(&mut self, layer_id: u64) -> Option<u64> {
+        use painter_core::engine::history::AddedLayerContent;
+
+        let state = self.host.core.latest_snapshot();
+        let doc = state.active_document()?;
+        let index = doc.layers.iter().position(|layer| layer.id == layer_id)?;
+        let sources = painter_protocol::layer_subtree_ids(&doc.layers, layer_id);
         self.dispatch(AppCommand::DuplicateLayer { id: layer_id });
-        if let Some((w, h, pixels)) = src_pix {
-            let next = self.host.core.latest_snapshot();
-            if let Some(doc) = next.active_document() {
-                self.layer_pixels
-                    .insert(doc.active_layer_id, (w, h, pixels));
-                self.layer_textures.remove(&doc.active_layer_id);
-            }
+        let state = self.host.core.latest_snapshot();
+        let next = state.active_document()?;
+        let root_id = next.active_layer_id;
+        if next.layers.len() != doc.layers.len() + sources.len() {
+            return None;
         }
+        let mut content = Vec::with_capacity(sources.len());
+        let end = index + sources.len();
+        for (source, copy) in sources.into_iter().zip(&next.layers[index..end]) {
+            let pixels = self.layer_pixels.get(&source).cloned();
+            let mut vector_items = self.vector_layers.get(&source).cloned();
+            if let Some(items) = &mut vector_items {
+                for item in items {
+                    item.id = self.alloc_vector_item_id();
+                }
+            }
+            if let Some(items) = &vector_items {
+                self.restore_vector_layer_snapshot(copy.id, next.width, next.height, items.clone());
+            } else if let Some(pixels) = &pixels {
+                self.layer_pixels.insert(copy.id, pixels.clone());
+            }
+            content.push(AddedLayerContent {
+                layer: copy.clone(),
+                pixels,
+                vector_items,
+            });
+        }
+        self.push_history(HistoryTransaction {
+            doc_id: doc.id,
+            label: "Duplicate Layer".into(),
+            deltas: vec![UndoDelta::AddedLayerSubtree {
+                doc_id: doc.id,
+                index,
+                root_id,
+                previous_active_id: doc.active_layer_id,
+                content,
+            }],
+        });
+        self.select_shape_tool.clear();
+        self.move_tool.set_single_layer(root_id);
+        Some(root_id)
     }
 
     fn merge_layer_down_with_pixels(&mut self, state: &AppState, layer_id: u64) {
@@ -6548,7 +7314,8 @@ impl PainterGuiApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
-        if self.pref_open
+        if self.plugins.open()
+            || self.pref_open
             || self.about_open
             || self.shortcuts_open
             || self.crash_log_open
@@ -6729,6 +7496,10 @@ impl PainterGuiApp {
                     if i.key_pressed(Key::Escape) {
                         if !self.select_shape_tool.selected_nodes.is_empty() {
                             self.select_shape_tool.selected_nodes.clear();
+                            return;
+                        }
+                        if !self.select_shape_tool.selected_ids.is_empty() {
+                            self.delete_selected_vector_shapes(state, s);
                             return;
                         }
                     } else if !ctrl
@@ -7141,12 +7912,60 @@ impl PainterGuiApp {
                 if let Some(doc) = state.active_document()
                     && let Some(layer) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
                 {
+                    if let Some(item) = self.vector_layers.get(&layer.id).and_then(|items| {
+                        let ids = self.selected_shape_ids_in_layer(layer.id, state.active_tool);
+                        items
+                            .iter()
+                            .find(|item| ids.contains(&item.id) && item.is_editable())
+                    }) {
+                        self.renaming_shape = Some((layer.id, item.id));
+                        self.renaming_layer_buf = item.display_name();
+                        if !layer.expanded {
+                            self.dispatch(AppCommand::ToggleGroupExpanded { id: layer.id });
+                        }
+                        return;
+                    }
                     self.renaming_layer_id = Some(layer.id);
                     self.renaming_layer_buf = layer.name.clone();
                 }
                 return;
             }
             if i.key_pressed(Key::Delete) {
+                if state.active_tool == ToolId::Move
+                    && let Some(doc) = state.active_document()
+                {
+                    let mut deltas = Vec::new();
+                    for layer in &doc.layers {
+                        let selected = self.selected_shape_ids_in_layer(layer.id, ToolId::Move);
+                        if selected.is_empty()
+                            || Self::is_layer_effectively_locked_in(&doc.layers, layer)
+                        {
+                            continue;
+                        }
+                        let before = self.snapshot_vector_items(layer.id);
+                        let mut after = before.clone();
+                        after.retain(|item| !item.is_editable() || !selected.contains(&item.id));
+                        if before != after {
+                            self.commit_vector_items(doc, layer.id, after.clone(), None, None);
+                            deltas.push(UndoDelta::VectorLayerPatch {
+                                doc_id: doc.id,
+                                layer_id: layer.id,
+                                before,
+                                after,
+                            });
+                        }
+                    }
+                    if !deltas.is_empty() {
+                        self.push_history(HistoryTransaction {
+                            doc_id: doc.id,
+                            label: "Delete Vector Shapes".into(),
+                            deltas,
+                        });
+                        self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                        self.move_tool.set_single_layer(doc.active_layer_id);
+                        return;
+                    }
+                }
                 if state.active_tool == ToolId::Pen
                     && self.pen_tool.mode == PenToolMode::EditNodes
                     && let Some(doc) = state.active_document()
@@ -7167,7 +7986,9 @@ impl PainterGuiApp {
                             .vector_layers
                             .get(&lid)
                             .and_then(|v| v.get(i_idx))
-                            .is_some_and(|it| it.nodes.len() > 2 && node_idx < it.nodes.len())
+                            .is_some_and(|it| {
+                                it.is_editable() && it.nodes.len() > 2 && node_idx < it.nodes.len()
+                            })
                     {
                         let before = self.snapshot_vector_items(lid);
                         if let Some(items) = self.vector_layers.get_mut(&lid)
@@ -8236,6 +9057,7 @@ impl PainterGuiApp {
                 }
             });
 
+            self.render_plugin_menu(ui, state);
             sharp_menu(ui, s.menu_help, |ui| {
                 if sharp_menu_item(ui, s.menu_shortcuts, Some("F1")) {
                     self.shortcuts_dialog_state.request_auto_fit();
@@ -9965,6 +10787,13 @@ impl PainterGuiApp {
                             if let Some(doc) = state.active_document() {
                                 if let Some(active_layer) =
                                     doc.layers.iter().find(|l| l.id == doc.active_layer_id)
+                                    && !self.render_selected_shape_controls(
+                                        ui,
+                                        state.active_tool,
+                                        doc,
+                                        active_layer,
+                                        s,
+                                    )
                                 {
                                     let mut blend = active_layer.blend_mode;
                                     let mut opacity = active_layer.opacity_pct as f32;
@@ -9977,24 +10806,20 @@ impl PainterGuiApp {
                                     let fill_w = (rem_w - op_w - 4.0).floor().max(36.0);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        egui::ComboBox::from_id_salt("layer_blend_mode")
-                                            .width(blend_w)
-                                            .selected_text(blend.label())
-                                            .show_ui(ui, |ui| {
-                                                for &m in &BlendMode::ALL {
-                                                    if ui
-                                                        .selectable_value(&mut blend, m, m.label())
-                                                        .changed()
-                                                    {
-                                                        pending_cmds.push(
-                                                            AppCommand::SetLayerBlendMode {
-                                                                id: lid,
-                                                                blend_mode: blend,
-                                                            },
-                                                        );
-                                                    }
-                                                }
+                                        let modes = BlendMode::ALL.map(|mode| (mode, mode.label()));
+                                        if sharp_dropdown_tipped(
+                                            ui,
+                                            "layer_blend_mode",
+                                            &mut blend,
+                                            &modes,
+                                            blend_w,
+                                            s.layer_blend_mode,
+                                        ) {
+                                            pending_cmds.push(AppCommand::SetLayerBlendMode {
+                                                id: lid,
+                                                blend_mode: blend,
                                             });
+                                        }
                                         if sharp_value_toggle_button(
                                             ui,
                                             if op_w >= 82.0 { s.layer_opacity } else { "Op" },
@@ -10076,6 +10901,69 @@ impl PainterGuiApp {
                                     }
                                 }
 
+                                if let Some(layer) = doc
+                                    .layers
+                                    .iter()
+                                    .find(|layer| layer.id == doc.active_layer_id)
+                                    && let Some(effect) = layer.mask_effect.or_else(|| {
+                                        painter_protocol::LayerMaskEffect::for_kind(layer.kind)
+                                    })
+                                {
+                                    use painter_protocol::LayerMaskEffect;
+                                    use painter_ui_components::chrome::{
+                                        MaskEffectControls, layer_mask_controls,
+                                    };
+                                    let mut values = match effect {
+                                        LayerMaskEffect::GaussianBlur { radius } => {
+                                            MaskEffectControls::Blur {
+                                                radius: f32::from(radius),
+                                            }
+                                        }
+                                        LayerMaskEffect::Transform {
+                                            x,
+                                            y,
+                                            scale_pct,
+                                            rotation_deg,
+                                        } => MaskEffectControls::Transform {
+                                            values: [
+                                                x as f32,
+                                                y as f32,
+                                                f32::from(scale_pct),
+                                                f32::from(rotation_deg),
+                                            ],
+                                            max_offset: [doc.width as f32, doc.height as f32],
+                                        },
+                                    };
+                                    if ui
+                                        .add_enabled_ui(!layer.locked, |ui| {
+                                            layer_mask_controls(ui, &mut values, s)
+                                        })
+                                        .inner
+                                    {
+                                        let effect = match values {
+                                            MaskEffectControls::Blur { radius } => {
+                                                LayerMaskEffect::GaussianBlur {
+                                                    radius: radius.round() as u16,
+                                                }
+                                            }
+                                            MaskEffectControls::Transform {
+                                                values: [x, y, scale, rotation],
+                                                ..
+                                            } => LayerMaskEffect::Transform {
+                                                x: x.round() as i32,
+                                                y: y.round() as i32,
+                                                scale_pct: scale.round() as u16,
+                                                rotation_deg: rotation.round() as i16,
+                                            },
+                                        };
+                                        pending_cmds.push(AppCommand::SetLayerMaskEffect {
+                                            id: layer.id,
+                                            effect,
+                                        });
+                                    }
+                                    ui.add_space(4.0);
+                                }
+
                                 let bg_row_h = 30.0;
                                 let bottom_fixed_h = bg_row_h + toolbar_h;
                                 let list_max_h = (ui.available_height() - bottom_fixed_h).max(36.0);
@@ -10103,13 +10991,14 @@ impl PainterGuiApp {
                                                 name: &layer.name,
                                                 kind_icon: map_layer_kind_icon(layer.kind),
                                                 depth,
-                                                is_group: layer.kind.is_group(),
+                                                can_expand: layer.kind.is_group() || layer.kind == LayerNodeKind::Vector,
+                                                vector_child: false,
                                                 expanded: layer.expanded,
                                                 visible: layer.visible,
                                                 locked: layer.locked,
                                                 alpha_locked: layer.alpha_locked,
                                                 inherit_alpha: layer.inherit_alpha,
-                                                selected: layer.id == doc.active_layer_id,
+                                                selected: layer.id == doc.active_layer_id && self.selected_shape_ids_in_layer(layer.id, state.active_tool).is_empty(),
                                                 color_label: layer.color_label.rgb(),
                                                 thumb_fill,
                                                 alpha_lock_tip: s.layer_alpha_lock_tip,
@@ -10157,6 +11046,8 @@ impl PainterGuiApp {
                                                     };
                                                     select_layer_alpha_req = Some((layer.id, op));
                                                 } else {
+                                                    self.select_shape_tool.clear();
+                                                    self.move_tool.set_targets(vec![MoveTarget::Layer(layer.id)]);
                                                     pending_cmds.push(AppCommand::SelectLayer {
                                                         id: layer.id,
                                                     });
@@ -10195,11 +11086,34 @@ impl PainterGuiApp {
                                             }
 
                                             // Krita Right-Click Context Menu on Layer Row
-                                            row_resp.context_menu(|ui| {
+                                            egui::Popup::context_menu(&row_resp)
+                                                .frame(sharp_popup_frame(ui.ctx()))
+                                                .show(|ui| {
                                                 ui.set_width(224.0);
                                                 ui.set_max_width(224.0);
                                                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                                                 ui.add_space(4.0);
+                                                if layer.kind == LayerNodeKind::Vector
+                                                    && sharp_menu_item(ui, s.export_vector_svg, None)
+                                                {
+                                                    self.vector_export_target = Some((doc.id, layer.id));
+                                                    self.vector_export_dialog.save_file(ui.ctx(), s.export_vector_svg, None,
+                                                        Some(format!("{}.svg", painter_protocol::sanitized_document_name(&layer.name))),
+                                                        vec![FileFilterSpec::new("SVG (.svg)", &["svg"])]);
+                                                    ui.close();
+                                                }
+                                                if !layer.kind.is_mask() {
+                                                    for kind in [LayerNodeKind::FilterMask, LayerNodeKind::TransformMask] {
+                                                        let label = match kind {
+                                                            LayerNodeKind::FilterMask => s.layer_kind_effect_filter_mask,
+                                                            _ => s.layer_kind_effect_transform_mask,
+                                                        };
+                                                        if sharp_menu_item(ui, label, None) {
+                                                            pending_cmds.push(AppCommand::AddLayerOfKind { kind, name: None, parent_id: Some(layer.id) });
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                }
                                                 if sharp_menu_item(
                                                     ui,
                                                     s.layer_ctx_duplicate,
@@ -10355,6 +11269,9 @@ impl PainterGuiApp {
                                                 }
                                                 ui.add_space(4.0);
                                             });
+                                            if layer.kind == LayerNodeKind::Vector && layer.expanded {
+                                                self.render_vector_layer_children(ui, state, doc, layer, depth, s);
+                                            }
                                         }
                                     });
 
@@ -10541,6 +11458,14 @@ impl PainterGuiApp {
                                                 (
                                                     LayerNodeKind::TransparencyMask,
                                                     s.layer_kind_trans_mask,
+                                                ),
+                                                (
+                                                    LayerNodeKind::FilterMask,
+                                                    s.layer_kind_effect_filter_mask,
+                                                ),
+                                                (
+                                                    LayerNodeKind::TransformMask,
+                                                    s.layer_kind_effect_transform_mask,
                                                 ),
                                             ] {
                                                 if sharp_menu_item(ui, lbl, None) {
@@ -11037,8 +11962,43 @@ impl PainterGuiApp {
         self.layers_panel_collapsed = layers_collapsed;
         self.bottom_panel_tab = bottom_tab;
         self.bottom_panel_collapsed = bottom_collapsed;
+        let is_mask_drag = ui.input(|input| input.pointer.primary_down());
         for cmd in pending_cmds {
+            if let AppCommand::SetLayerMaskEffect { id, effect } = cmd
+                && let Some(doc) = state.active_document()
+                && let Some(layer) = doc.layers.iter().find(|layer| layer.id == id)
+                && let Some(before) = layer
+                    .mask_effect
+                    .or_else(|| painter_protocol::LayerMaskEffect::for_kind(layer.kind))
+                && before != effect
+            {
+                if self.dragging_mask_effect == Some(id)
+                    && let Some(tx) = self.undo_stack.last_mut().filter(|tx| tx.doc_id == doc.id)
+                    && let [
+                        UndoDelta::LayerMaskEffect {
+                            layer_id, after, ..
+                        },
+                    ] = tx.deltas.as_mut_slice()
+                    && *layer_id == id
+                {
+                    *after = effect;
+                } else {
+                    self.push_history(HistoryTransaction {
+                        doc_id: doc.id,
+                        label: "Edit Layer Mask".into(),
+                        deltas: vec![UndoDelta::LayerMaskEffect {
+                            layer_id: id,
+                            before,
+                            after: effect,
+                        }],
+                    });
+                }
+                self.dragging_mask_effect = is_mask_drag.then_some(id);
+            }
             self.dispatch(cmd);
+        }
+        if !is_mask_drag {
+            self.dragging_mask_effect = None;
         }
         if let Some(lid) = duplicate_layer_id {
             self.duplicate_layer_with_pixels(lid);
@@ -11441,7 +12401,7 @@ impl PainterGuiApp {
         let resp = ui.allocate_rect(viewport_rect, Sense::click_and_drag());
 
         // Prevent Spacebar panning from activating any previously focused toolbar/rail/tab button
-        let wants_kb = ctx.egui_wants_keyboard_input();
+        let wants_kb = self.plugins.workspace_locked() || ctx.egui_wants_keyboard_input();
         if !wants_kb
             && (resp.clicked() || resp.drag_started() || ctx.input(|i| i.key_down(Key::Space)))
             && let Some(fid) = ctx.memory(|m| m.focused())
@@ -12285,6 +13245,13 @@ impl PainterGuiApp {
                                             let mut drag_targets =
                                                 self.move_tool.selected_targets.clone();
                                             if let Some(target) = hit_target {
+                                                if matches!(target, MoveTarget::VectorObject { .. })
+                                                {
+                                                    self.reveal_vector_layer(
+                                                        doc,
+                                                        target.layer_id(),
+                                                    );
+                                                }
                                                 if shift_down {
                                                     if !drag_targets.contains(&target) {
                                                         drag_targets.push(target);
@@ -13562,10 +14529,27 @@ impl PainterGuiApp {
                         {
                             // Direct Selection (`A` / `Shift+A`): generous hit-test, immediate press-to-grab,
                             // live hover feedback, segment drag, and multi-node & Bézier handle editing.
-                            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                                let (primary_pressed, primary_down) = ctx.input(|i| {
-                                    (i.pointer.primary_pressed(), i.pointer.primary_down())
-                                });
+                            let (primary_pressed, primary_down) = ctx
+                                .input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+                            let cross_layer_hit = if primary_pressed
+                                && resp.is_pointer_button_down_on()
+                                && self.select_shape_tool.direct_drag_mode
+                                    == DirectSelectDragMode::None
+                            {
+                                self.pick_vector_on_canvas(doc, &tf, pointer)
+                                    .filter(|(id, _)| *id != doc.active_layer_id)
+                            } else {
+                                None
+                            };
+                            if let Some((lid, idx)) = cross_layer_hit {
+                                self.activate_canvas_vector_layer(doc, lid);
+                                self.select_shape_tool.selected_ids =
+                                    vec![self.vector_layers[&lid][idx].id];
+                            }
+                            if let Some(lid) = cross_layer_hit
+                                .map(|(id, _)| id)
+                                .or_else(|| self.check_vector_edit_target(doc).ok())
+                            {
                                 let live_hit = if self.select_shape_tool.direct_drag_mode
                                     == DirectSelectDragMode::None
                                 {
@@ -13835,11 +14819,11 @@ impl PainterGuiApp {
                             } else if resp.double_clicked() {
                                 // Double-click a Text Object -> Text Tool live editor;
                                 // Double-click a Bézier shape -> Pen EditNodes focused on that shape.
-                                if let Ok(lid) = self.check_vector_edit_target(doc)
-                                    && let Some(items) = self.vector_layers.get(&lid)
-                                    && let Some(idx) =
-                                        hit_test_vector_item(&tf, items, pointer, 9.0)
+                                if let Some((lid, idx)) =
+                                    self.pick_vector_on_canvas(doc, &tf, pointer)
                                 {
+                                    self.activate_canvas_vector_layer(doc, lid);
+                                    let items = &self.vector_layers[&lid];
                                     if items[idx].is_text() {
                                         let item_clone = items[idx].clone();
                                         self.select_shape_tool.drag_mode =
@@ -13866,14 +14850,12 @@ impl PainterGuiApp {
                                             };
                                     }
                                 }
-                            } else if resp.clicked()
-                                && let Ok(lid) = self.check_vector_edit_target(doc)
-                                && let Some(items) = self.vector_layers.get(&lid)
-                            {
-                                if let Some(idx) = hit_test_vector_item(&tf, items, pointer, 9.0)
-                                    && let Some(item) = items.get(idx)
+                            } else if resp.clicked() {
+                                if let Some((lid, idx)) =
+                                    self.pick_vector_on_canvas(doc, &tf, pointer)
                                 {
-                                    let hit_id = item.id;
+                                    self.activate_canvas_vector_layer(doc, lid);
+                                    let hit_id = self.vector_layers[&lid][idx].id;
                                     if shift_down {
                                         if let Some(pos) = self
                                             .select_shape_tool
@@ -14187,7 +15169,31 @@ impl PainterGuiApp {
         } else {
             ui.painter_at(viewport_rect)
         };
-        for layer in doc.layers.iter().rev() {
+        let has_live_effects =
+            painter_core::engine::layer_effects::has_live_layer_effects(&doc.layers)
+                || self.plugins.preview(doc).is_some();
+        if has_live_effects {
+            let texture = self.layer_effect_texture(&ctx, doc);
+            let mut mesh = egui::Mesh::with_texture(texture.id());
+            for (pos, uv) in corners.into_iter().zip([
+                Pos2::ZERO,
+                Pos2::new(1.0, 0.0),
+                Pos2::new(1.0, 1.0),
+                Pos2::new(0.0, 1.0),
+            ]) {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos,
+                    uv,
+                    color: Color32::WHITE,
+                });
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            doc_painter.add(egui::Shape::mesh(mesh));
+        } else {
+            self.mask_composite_texture = None;
+        }
+        for layer in doc.layers.iter().rev().filter(|_| !has_live_effects) {
             if !is_layer_effectively_visible(&doc.layers, layer)
                 || layer.opacity_pct == 0
                 || layer.kind.is_group()
@@ -14902,41 +15908,38 @@ impl PainterGuiApp {
         }
 
         // Path Selection / Direct Selection overlay
-        if state.active_tool == ToolId::SelectShape
+        if (state.active_tool == ToolId::SelectShape
             || (state.active_tool == ToolId::Move
-                && !self.select_shape_tool.selected_ids.is_empty())
+                && !self.select_shape_tool.selected_ids.is_empty()))
+            && let Ok(lid) = self.check_vector_edit_target(doc)
+            && let Some(items) = self.vector_layers.get(&lid)
         {
-            self.sync_select_shape_scope(doc);
-            if let Ok(lid) = self.check_vector_edit_target(doc)
-                && let Some(items) = self.vector_layers.get(&lid)
+            if state.active_tool == ToolId::SelectShape
+                && self.select_shape_tool.mode == PathSelectMode::DirectSelection
             {
-                if state.active_tool == ToolId::SelectShape
-                    && self.select_shape_tool.mode == PathSelectMode::DirectSelection
-                {
-                    paint_direct_select_overlay(
-                        &painter,
-                        &tf,
-                        items,
-                        &self.select_shape_tool.selected_nodes,
-                        self.select_shape_tool.direct_hover_target,
-                        self.select_shape_tool.direct_marquee,
-                        p.accent,
-                    );
-                } else {
-                    let marquee = self
-                        .select_shape_drag
-                        .as_ref()
-                        .filter(|sess| sess.mode == SelectShapeDragMode::MarqueeSelect)
-                        .and_then(|sess| sess.marquee);
-                    paint_select_shape_overlay(
-                        &painter,
-                        &tf,
-                        items,
-                        &self.select_shape_tool.selected_ids,
-                        marquee,
-                        p.accent,
-                    );
-                }
+                paint_direct_select_overlay(
+                    &painter,
+                    &tf,
+                    items,
+                    &self.select_shape_tool.selected_nodes,
+                    self.select_shape_tool.direct_hover_target,
+                    self.select_shape_tool.direct_marquee,
+                    p.accent,
+                );
+            } else {
+                let marquee = self
+                    .select_shape_drag
+                    .as_ref()
+                    .filter(|sess| sess.mode == SelectShapeDragMode::MarqueeSelect)
+                    .and_then(|sess| sess.marquee);
+                paint_select_shape_overlay(
+                    &painter,
+                    &tf,
+                    items,
+                    &self.select_shape_tool.selected_ids,
+                    marquee,
+                    p.accent,
+                );
             }
         }
 
@@ -15659,7 +16662,9 @@ impl PainterGuiApp {
                 let _ = self.host.quit_tx.send(true);
             }
         }
-        self.poll_io_dialogs_and_drops(ui, &state);
+        if !self.plugins.workspace_locked() {
+            self.poll_io_dialogs_and_drops(ui, &state);
+        }
 
         // Live preview applies draft immediately while Preferences is open and live_preview is ON
         let active_prefs = if self.pref_open && self.pref_live_preview {
@@ -15690,7 +16695,8 @@ impl PainterGuiApp {
 
         let strings = Strings::for_locale(map_locale(active_prefs.locale));
         // Prevent Spacebar panning from activating any previously focused button in menubar/toolbar/rail
-        let any_modal = self.pref_open
+        let any_modal = self.plugins.open()
+            || self.pref_open
             || self.about_open
             || self.shortcuts_open
             || self.crash_log_open
@@ -15716,24 +16722,29 @@ impl PainterGuiApp {
         self.handle_shortcuts(&ctx, &state, &strings);
 
         // 4. Render 7-Zone Patchy-style Seamless Layout
-        let state = self.host.core.latest_snapshot();
-        self.render_menubar(ui, &state, &strings);
-        if !self.canvas_only_mode && self.show_toolbar {
-            self.render_toolbar(ui, &state, &strings);
-        }
-        let state = self.host.core.latest_snapshot();
-        if !self.canvas_only_mode && self.show_statusbar {
-            self.render_status_bar(ui, &state, &strings, &desktop_label, effective_scale);
-        }
-        if !self.canvas_only_mode && self.show_tool_rail {
-            self.render_tool_rail(ui, &state, &active_prefs, &strings);
-        }
-        if !self.canvas_only_mode && self.show_right_sidebar {
-            self.render_right_sidebar(ui, &state, &active_prefs, &strings);
-        }
-        self.render_central_area(ui, &state, &strings);
+        ui.add_enabled_ui(!self.plugins.workspace_locked(), |ui| {
+            let state = self.host.core.latest_snapshot();
+            self.render_menubar(ui, &state, &strings);
+            if !self.canvas_only_mode && self.show_toolbar {
+                self.render_toolbar(ui, &state, &strings);
+            }
+            let state = self.host.core.latest_snapshot();
+            if !self.canvas_only_mode && self.show_statusbar {
+                self.render_status_bar(ui, &state, &strings, &desktop_label, effective_scale);
+            }
+            if !self.canvas_only_mode && self.show_tool_rail {
+                self.render_tool_rail(ui, &state, &active_prefs, &strings);
+            }
+            if !self.canvas_only_mode && self.show_right_sidebar {
+                self.render_right_sidebar(ui, &state, &active_prefs, &strings);
+            }
+            let state = self.host.core.latest_snapshot();
+            self.render_central_area(ui, &state, &strings);
+        });
 
+        let state = self.host.core.latest_snapshot();
         // 5. Modal Dialogs
+        self.render_plugin_dialogs(&ctx, &state);
         self.render_active_filter_dialog(&ctx, &state, &strings);
         self.render_liquify_dialog(&ctx, &state, &strings);
         self.render_canvas_size_dialog(&ctx, &state, &strings);
@@ -16784,6 +17795,134 @@ mod tests {
     use super::*;
     use fw_observe::DebugRouter;
     use painter_host::{default_identity, start_host};
+
+    #[test]
+    fn duplicate_group_copies_raster_vectors_and_masks_and_round_trips_history() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "photon_painter_duplicate_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (identity, paths) =
+            default_identity(Some("sandbox"), Some(tmp.clone()), Some("duplicate")).unwrap();
+        let host =
+            start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+        let ctx = Context::default();
+        let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+        let mut shape = VectorShapeItem::from_rect(
+            20,
+            2.0,
+            2.0,
+            4.0,
+            4.0,
+            0.0,
+            Some([12, 34, 56, 255]),
+            None,
+            0.0,
+        );
+        shape.opacity_pct = 64;
+        let source = [
+            LayerItem::new_of_kind(101, LayerNodeKind::Group, "Group", None),
+            LayerItem::new_of_kind(102, LayerNodeKind::Paint, "Paint", Some(101)),
+            LayerItem::new_of_kind(103, LayerNodeKind::FilterMask, "Blur", Some(102)),
+            LayerItem::new_of_kind(104, LayerNodeKind::Vector, "Vector", Some(101)),
+        ];
+        app.dispatch(AppCommand::OpenDocument {
+            title: "Duplication".into(),
+            width: 8,
+            height: 8,
+            dpi: 72,
+            file_path: None,
+            import_path: None,
+            background_rgba: None,
+            layers: source.into(),
+        });
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        let [group, paint, mask, vector] = &doc.layers[..] else {
+            panic!("expected four source layers");
+        };
+        assert_eq!(mask.parent_id, Some(paint.id));
+        let original_pixels = [5, 10, 20, 255].repeat(64);
+        app.layer_pixels
+            .insert(paint.id, (8, 8, original_pixels.clone()));
+        app.next_vector_item_id = 21;
+        app.restore_vector_layer_snapshot(vector.id, 8, 8, vec![shape.clone()]);
+
+        let copy_id = app.duplicate_layer_with_pixels(group.id).unwrap();
+        let duplicated = app.host.core.latest_snapshot();
+        let copied = duplicated.active_document().unwrap();
+        let [copied_group, copied_paint, copied_mask, copied_vector] = &copied.layers[..4] else {
+            unreachable!();
+        };
+        assert_eq!(copied_group.id, copy_id);
+        assert_eq!(copied_mask.parent_id, Some(copied_paint.id));
+        assert_eq!(app.layer_pixels[&copied_paint.id].2, original_pixels);
+        let copy_shape = &app.vector_layers[&copied_vector.id][0];
+        assert_ne!(copy_shape.id, shape.id);
+        assert_eq!(copy_shape.opacity_pct, shape.opacity_pct);
+
+        app.undo_active_doc(&duplicated);
+        let undone = app.host.core.latest_snapshot();
+        assert_eq!(undone.active_document().unwrap().layers, doc.layers);
+        assert!(!app.vector_layers.contains_key(&copied_vector.id));
+
+        app.redo_active_doc(&undone);
+        let redone = app.host.core.latest_snapshot();
+        let reopened = redone.active_document().unwrap();
+        assert_eq!(reopened.layers, copied.layers);
+        assert_eq!(app.layer_pixels[&copied_paint.id].2, original_pixels);
+
+        let path = tmp.join("layers.ora");
+        app.save_document_to_ora(reopened, &path);
+        app.open_path_into_workspace(&path);
+        let loaded = app.host.core.latest_snapshot();
+        let loaded_doc = loaded.active_document().unwrap();
+        assert_eq!(loaded_doc.layers.len(), 8);
+        assert_eq!(
+            loaded_doc.layers[2].parent_id,
+            Some(loaded_doc.layers[1].id)
+        );
+        assert_eq!(loaded_doc.layers[2].mask_effect, copied_mask.mask_effect);
+        assert_eq!(
+            app.vector_layers[&loaded_doc.layers[3].id][0].opacity_pct,
+            64
+        );
+        let vector_id = loaded_doc.layers[3].id;
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |_ui| {
+            app.apply_image_size(
+                &ctx,
+                &loaded,
+                16,
+                16,
+                ResampleFilter::Nearest,
+                ImageResizeMode::Exact,
+                [0; 4],
+            );
+        });
+        frame.textures_delta.clear();
+        let resized = app.host.core.latest_snapshot();
+        assert_eq!(app.vector_layers[&vector_id][0].nodes[0].pos, [4.0, 4.0]);
+        assert_eq!(
+            (
+                app.layer_pixels[&vector_id].0,
+                app.layer_pixels[&vector_id].1
+            ),
+            (16, 16)
+        );
+        app.undo_active_doc(&resized);
+        let restored = app.host.core.latest_snapshot();
+        assert_eq!(app.vector_layers[&vector_id][0].nodes[0].pos, [2.0, 2.0]);
+        assert_eq!(app.layer_pixels[&vector_id].0, 8);
+        app.redo_active_doc(&restored);
+        assert_eq!(app.vector_layers[&vector_id][0].nodes[0].pos, [4.0, 4.0]);
+        drop(app);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 
     #[test]
     fn crop_apply_and_enter_do_not_panic() {

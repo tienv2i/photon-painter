@@ -12,6 +12,7 @@ pub mod filter;
 pub mod gradient;
 pub mod guides;
 pub mod history;
+pub mod layer_effects;
 pub mod liquify;
 pub mod pattern;
 pub mod retouch;
@@ -1340,7 +1341,9 @@ mod tests {
                     sel.rebuild_cache();
                 }
                 UndoDelta::DocumentGeometry { .. } => {}
-                UndoDelta::VectorLayerPatch { .. } => {}
+                UndoDelta::VectorLayerPatch { .. }
+                | UndoDelta::AddedLayerSubtree { .. }
+                | UndoDelta::LayerMaskEffect { .. } => {}
             }
         }
         assert_eq!(layer, orig_layer);
@@ -1355,7 +1358,9 @@ mod tests {
                     sel.rebuild_cache();
                 }
                 UndoDelta::DocumentGeometry { .. } => {}
-                UndoDelta::VectorLayerPatch { .. } => {}
+                UndoDelta::VectorLayerPatch { .. }
+                | UndoDelta::AddedLayerSubtree { .. }
+                | UndoDelta::LayerMaskEffect { .. } => {}
             }
         }
         assert_eq!(layer, committed_layer);
@@ -1924,6 +1929,12 @@ mod tests {
         assert_eq!(rect.bounds(), Some([8.0, 8.0, 32.0, 32.0]));
         // Empty geometry -> None
         let empty = VectorShapeItem {
+            name: String::new(),
+            shape_kind: None,
+            visible: true,
+            locked: false,
+            opacity_pct: 100,
+            blend_mode: painter_protocol::BlendMode::Normal,
             id: 99,
             closed: false,
             nodes: Vec::new(),

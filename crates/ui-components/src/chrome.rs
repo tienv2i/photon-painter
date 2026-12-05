@@ -1334,7 +1334,8 @@ pub struct KritaLayerRowSpec<'a> {
     pub name: &'a str,
     pub kind_icon: PainterIcon,
     pub depth: usize,
-    pub is_group: bool,
+    pub can_expand: bool,
+    pub vector_child: bool,
     pub expanded: bool,
     pub visible: bool,
     pub locked: bool,
@@ -1382,7 +1383,7 @@ pub fn krita_layer_row(
         Pos2::new(rect.left() + 3.0, rect.top()),
         Vec2::new(22.0, row_h),
     );
-    let chev_w = if spec.is_group { 14.0 } else { 0.0 };
+    let chev_w = if spec.can_expand { 14.0 } else { 0.0 };
     let chev_rect = Rect::from_min_size(
         Pos2::new(eye_rect.right() + indent, rect.top()),
         Vec2::new(chev_w, row_h),
@@ -1399,7 +1400,14 @@ pub fn krita_layer_row(
         Vec2::new(icon_w, row_h),
     );
     let alpha_rect = Rect::from_min_size(
-        Pos2::new(inherit_rect.left() - icon_w, rect.top()),
+        Pos2::new(
+            if spec.vector_child {
+                lock_rect.left()
+            } else {
+                inherit_rect.left() - icon_w
+            },
+            rect.top(),
+        ),
         Vec2::new(icon_w, row_h),
     );
 
@@ -1441,6 +1449,14 @@ pub fn krita_layer_row(
         );
     }
 
+    if spec.vector_child {
+        let x = (chev_rect.left() - 4.0).max(eye_rect.right());
+        ui.painter().line_segment(
+            [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+            Stroke::new(1.0, p.accent),
+        );
+    }
+
     // Eye toggle
     let mut eye_ui = ui.new_child(egui::UiBuilder::new().max_rect(eye_rect));
     if sharp_icon_button(
@@ -1460,7 +1476,7 @@ pub fn krita_layer_row(
     }
 
     // Group expand/collapse chevron
-    if spec.is_group {
+    if spec.can_expand {
         let chev_resp = ui.interact(
             chev_rect,
             ui.scope_id().with(("krita_grp_exp", spec.id)),
@@ -1522,7 +1538,7 @@ pub fn krita_layer_row(
     );
     if let Some(buf) = renaming_buf.as_mut() {
         let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_clip));
-        let ed = edit_ui.add_sized(text_clip.size(), egui::TextEdit::singleline(*buf));
+        let ed = sharp_text_input(&mut edit_ui, buf, "", text_clip.size());
         ed.request_focus();
         if edit_ui
             .ctx()
@@ -1551,32 +1567,33 @@ pub fn krita_layer_row(
     }
 
     // Right Krita icon cluster: AlphaLock | InheritAlpha | Lock
-    let mut alpha_ui = ui.new_child(egui::UiBuilder::new().max_rect(alpha_rect));
-    if sharp_icon_button(
-        &mut alpha_ui,
-        PainterIcon::AlphaLock,
-        Vec2::new(icon_w, row_h),
-        spec.alpha_locked,
-        spec.alpha_lock_tip,
-    )
-    .clicked()
-    {
-        out.toggle_alpha_lock = true;
-    }
+    if !spec.vector_child {
+        let mut alpha_ui = ui.new_child(egui::UiBuilder::new().max_rect(alpha_rect));
+        if sharp_icon_button(
+            &mut alpha_ui,
+            PainterIcon::AlphaLock,
+            Vec2::new(icon_w, row_h),
+            spec.alpha_locked,
+            spec.alpha_lock_tip,
+        )
+        .clicked()
+        {
+            out.toggle_alpha_lock = true;
+        }
 
-    let mut inh_ui = ui.new_child(egui::UiBuilder::new().max_rect(inherit_rect));
-    if sharp_icon_button(
-        &mut inh_ui,
-        PainterIcon::InheritAlpha,
-        Vec2::new(icon_w, row_h),
-        spec.inherit_alpha,
-        spec.inherit_alpha_tip,
-    )
-    .clicked()
-    {
-        out.toggle_inherit_alpha = true;
+        let mut inh_ui = ui.new_child(egui::UiBuilder::new().max_rect(inherit_rect));
+        if sharp_icon_button(
+            &mut inh_ui,
+            PainterIcon::InheritAlpha,
+            Vec2::new(icon_w, row_h),
+            spec.inherit_alpha,
+            spec.inherit_alpha_tip,
+        )
+        .clicked()
+        {
+            out.toggle_inherit_alpha = true;
+        }
     }
-
     let mut lock_ui = ui.new_child(egui::UiBuilder::new().max_rect(lock_rect));
     if sharp_icon_button(
         &mut lock_ui,
@@ -1595,6 +1612,103 @@ pub fn krita_layer_row(
     }
 
     (out, body_resp, commit_rename)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VectorRowAction {
+    Copy,
+    Duplicate,
+    Rename,
+    Delete,
+    Front,
+    Back,
+    Up,
+    Down,
+    Extract,
+    Rasterize,
+}
+
+pub fn vector_shape_row_menu(
+    row: &egui::Response,
+    s: &crate::i18n::Strings,
+    editable: bool,
+) -> Option<VectorRowAction> {
+    use VectorRowAction::*;
+    let mut result = None;
+    if editable {
+        egui::Popup::context_menu(row)
+            .frame(sharp_popup_frame(&row.ctx))
+            .show(|ui| {
+                for (action, label, shortcut) in [
+                    (Copy, s.shape_copy, Some("Ctrl+C")),
+                    (Duplicate, s.shape_duplicate, None),
+                    (Rename, s.layer_ctx_rename, Some("F2")),
+                    (Front, s.shape_front, None),
+                    (Up, s.layer_ctx_move_up, None),
+                    (Down, s.layer_ctx_move_down, None),
+                    (Back, s.shape_back, None),
+                    (Extract, s.shape_extract, None),
+                    (Rasterize, s.shape_rasterize, None),
+                    (Delete, s.shape_delete, Some("Del")),
+                ] {
+                    if sharp_menu_item(ui, label, shortcut) {
+                        result = Some(action);
+                        ui.close();
+                    }
+                }
+            });
+    }
+    result
+}
+
+/// Values for the Layers inspector. The shell owns the effect and applies edits.
+pub enum MaskEffectControls {
+    Blur {
+        radius: f32,
+    },
+    Transform {
+        values: [f32; 4],
+        max_offset: [f32; 2],
+    },
+}
+
+pub fn layer_mask_controls(
+    ui: &mut Ui,
+    values: &mut MaskEffectControls,
+    s: &crate::i18n::Strings,
+) -> bool {
+    let width = ui.available_width();
+    match values {
+        MaskEffectControls::Blur { radius } => {
+            sharp_scrubber(ui, s.layer_mask_radius, radius, 0.0..=128.0, " px", width)
+        }
+        MaskEffectControls::Transform {
+            values: [x, y, scale, rotation],
+            max_offset: [max_x, max_y],
+        } => {
+            let mut changed = false;
+            let gap = 4.0;
+            let width = (width - gap).max(0.0) * 0.5;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                changed |= sharp_scrubber(ui, "X", x, -*max_x..=*max_x, " px", width);
+                changed |= sharp_scrubber(ui, "Y", y, -*max_y..=*max_y, " px", width);
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                changed |= sharp_scrubber(ui, s.layer_mask_scale, scale, 1.0..=1000.0, "%", width);
+                changed |= sharp_scrubber(
+                    ui,
+                    s.layer_mask_rotation,
+                    rotation,
+                    -180.0..=180.0,
+                    "°",
+                    width,
+                );
+            });
+            changed
+        }
+    }
 }
 
 /// Click-only sharp toggle button (`Opacity: 100%` / `Fill: 100%`) with a 2px bottom fill indicator.
