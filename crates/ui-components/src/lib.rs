@@ -11,6 +11,7 @@
 //! - [`sidebar`]: Left Tool Rail & resizable right Dock Sidebar
 //! - [`chrome`]: Menubar, Options Toolbar, Tab Bar, Status Bar, Scrubber, Color Cube, Swatches, Layer Row
 
+pub mod brush_studio;
 pub mod brush_ui;
 pub mod button;
 pub mod canvas_view;
@@ -20,15 +21,24 @@ pub mod dialog;
 pub mod filter_ui;
 pub mod fonts;
 pub mod gradient_ui;
+pub mod guides_ui;
 pub mod i18n;
 pub mod icons;
 pub mod new_document;
 pub mod panel;
+pub mod pattern_fill_ui;
 pub mod sidebar;
 pub mod size_ui;
 pub mod studio_dialogs;
 pub mod theme;
 
+pub use brush_studio::{
+    BrushManagerDialogState, BrushManagerOutcome, BrushPresetEntry, BrushPresetRef,
+    BrushStyleDialogState, BrushStyleModule, BrushStyleOutcome, UiArtRibbonBodyMode,
+    UiArtRibbonImage, UiBrushBlendMode, UiBrushColorSource, UiBrushCustomTip, UiBrushSmoothing,
+    UiBrushSpec, UiBrushTipShape, UserBrushPreset, brush_preset_dropdown,
+    show_brush_manager_dialog, show_brush_style_dialog,
+};
 pub use brush_ui::{
     BrushPresetUiItem, brush_preset_picker, paint_brush_cursor_outline, paint_brush_tip_preview,
     paint_selection_marching_ants,
@@ -73,6 +83,12 @@ pub use gradient_ui::{
     paint_brush_size_hud, paint_eyedropper_ring, paint_gradient_swatch, paint_vector_nodes_overlay,
     show_gradient_editor_dialog, show_gradient_manager_dialog, sort_gradient_stops,
 };
+pub use guides_ui::{
+    GridSnapDialogOutcome, GridSnapDialogState, NewGuideDialogOutcome, NewGuideDialogState,
+    NewGuideTab, UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation, UiSmartGuideKind,
+    UiSmartGuideSegment, UiSnapConfig, paint_configurable_grid, paint_smart_guides,
+    paint_user_guides, show_grid_snap_dialog, show_new_guide_dialog,
+};
 pub use i18n::{Strings, UiLocale};
 pub use icons::{PainterIcon, enable_svg_icons, paint_svg_icon, rasterize_svg_rgba};
 pub use new_document::{
@@ -84,6 +100,10 @@ pub use new_document::{
 pub use panel::{
     PanelTabSpec, dock_panel, dock_panel_flex, dock_panel_with_header_action, horizontal_spring,
     vertical_spring, vertical_spring_reserved,
+};
+pub use pattern_fill_ui::{
+    DefinePatternDialogState, DefinePatternOutcome, EditFillDialogState, EditFillOutcome,
+    UiEditFillContent, UiPatternEntry, show_define_pattern_dialog, show_edit_fill_dialog,
 };
 pub use sidebar::{
     dock_sidebar_right, dock_tool_rail_left, dock_tool_rail_left_with_toggle,

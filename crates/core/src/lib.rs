@@ -123,6 +123,7 @@ impl AppCore for PainterCore {
                     dirty: false,
                     layers,
                     active_layer_id,
+                    guides: Vec::new(),
                 };
                 self.state.documents.push(doc);
                 self.state.active_doc_id = Some(id);
@@ -180,6 +181,7 @@ impl AppCore for PainterCore {
                     dirty: false,
                     layers: assigned_layers,
                     active_layer_id,
+                    guides: Vec::new(),
                 };
                 self.state.documents.push(doc);
                 self.state.active_doc_id = Some(id);
@@ -717,6 +719,84 @@ impl AppCore for PainterCore {
             }
             AppCommand::ToggleGuides => {
                 self.state.show_guides = !self.state.show_guides;
+            }
+            AppCommand::ToggleLockGuides => {
+                self.state.guides_locked = !self.state.guides_locked;
+            }
+            AppCommand::ToggleSnap => {
+                self.state.snap_config.enabled = !self.state.snap_config.enabled;
+            }
+            AppCommand::ToggleSmartGuides => {
+                self.state.snap_config.show_smart_guides =
+                    !self.state.snap_config.show_smart_guides;
+            }
+            AppCommand::UpdateGridConfig { config } => {
+                self.state.grid_config = config;
+            }
+            AppCommand::UpdateSnapConfig { config } => {
+                self.state.snap_config = config;
+            }
+            AppCommand::AddGuide {
+                orientation,
+                pos_px,
+            } => {
+                let gid = self.next_layer_id;
+                self.next_layer_id += 1;
+                if let Some(doc) = self.state.active_document_mut() {
+                    doc.guides.push(painter_protocol::GuideLine::from_px(
+                        gid,
+                        orientation,
+                        pos_px,
+                    ));
+                    self.state.show_guides = true;
+                }
+            }
+            AppCommand::MoveGuide { id, pos_px } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(g) = doc.guides.iter_mut().find(|g| g.id == id)
+                {
+                    g.pos_tenths = (pos_px * 10.0).round() as i32;
+                }
+            }
+            AppCommand::RemoveGuide { id } => {
+                if let Some(doc) = self.state.active_document_mut() {
+                    doc.guides.retain(|g| g.id != id);
+                }
+            }
+            AppCommand::ClearGuides => {
+                if let Some(doc) = self.state.active_document_mut() {
+                    doc.guides.clear();
+                }
+            }
+            AppCommand::ApplyGuideLayout {
+                cols,
+                rows,
+                margin_px,
+                gutter_px,
+                clear_existing,
+            } => {
+                let mut next_id = self.next_layer_id;
+                if let Some(doc) = self.state.active_document_mut() {
+                    let generated = crate::engine::generate_guide_layout(
+                        doc.width as f32,
+                        doc.height as f32,
+                        cols,
+                        rows,
+                        margin_px,
+                        gutter_px,
+                        || {
+                            let id = next_id;
+                            next_id += 1;
+                            id
+                        },
+                    );
+                    if clear_existing {
+                        doc.guides.clear();
+                    }
+                    doc.guides.extend(generated);
+                    self.state.show_guides = true;
+                }
+                self.next_layer_id = next_id;
             }
             AppCommand::TogglePixelGrid => {
                 self.state.show_pixel_grid = !self.state.show_pixel_grid;

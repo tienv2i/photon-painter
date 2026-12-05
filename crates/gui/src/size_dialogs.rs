@@ -854,7 +854,7 @@ pub enum TransformDragMode {
     Rotate,
 }
 
-/// Interactive Free Transform (`Ctrl+T`) session state held by `PainterGuiApp`.
+/// Interactive Free Transform (`Ctrl+T`) or Floating Paste (`Ctrl+V`) session state held by `PainterGuiApp`.
 pub struct FreeTransformState {
     pub session: FloatingTransformSession,
     pub mode: TransformMode,
@@ -869,10 +869,26 @@ pub struct FreeTransformState {
     pub aspect_lock: bool,
     pub warp_preset: WarpPreset,
     pub warp_bend: f32,
+    /// `true` when this session originated from a non-destructive Floating Paste (`Ctrl+V` / `Ctrl+Shift+V`).
+    pub is_pasted: bool,
+    /// History label used when committing this transform session.
+    pub commit_label: String,
 }
 
 impl FreeTransformState {
     pub fn new(session: FloatingTransformSession) -> Self {
+        Self::with_origin(session, false, "Free Transform")
+    }
+
+    pub fn new_pasted(session: FloatingTransformSession, label: impl Into<String>) -> Self {
+        Self::with_origin(session, true, label)
+    }
+
+    fn with_origin(
+        session: FloatingTransformSession,
+        is_pasted: bool,
+        label: impl Into<String>,
+    ) -> Self {
         let drag_start_transform = session.transform;
         let drag_start_quad = session.current_corners();
         Self {
@@ -888,6 +904,8 @@ impl FreeTransformState {
             aspect_lock: true,
             warp_preset: WarpPreset::Custom,
             warp_bend: 50.0,
+            is_pasted,
+            commit_label: label.into(),
         }
     }
 

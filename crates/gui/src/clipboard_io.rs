@@ -80,6 +80,25 @@ impl AppClipboard {
         self.internal.clone()
     }
 
+    /// Returns `true` if the OS clipboard currently holds an image different from the last image
+    /// pushed by this application (e.g. a screenshot or image copied from another app).
+    pub fn has_external_image_update(&self) -> bool {
+        if let Ok(mut cb) = arboard::Clipboard::new()
+            && let Ok(img) = cb.get_image()
+            && img.width > 0
+            && img.height > 0
+        {
+            let w = img.width as u32;
+            let h = img.height as u32;
+            let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+            if img.bytes.len() == expected {
+                let sig = rgba_sig(w, h, &img.bytes);
+                return self.last_pushed_sig != Some(sig);
+            }
+        }
+        false
+    }
+
     /// True if an internal clipboard image is currently cached.
     #[allow(dead_code)]
     pub fn has_internal(&self) -> bool {

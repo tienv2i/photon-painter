@@ -1200,11 +1200,16 @@ pub struct FloatingTransformSession {
     canvas_w: u32,
     canvas_h: u32,
     base_rect: PixelRect,
+    floating_w: u32,
+    floating_h: u32,
     original_layer_rgba: Vec<u8>,
     backdrop_layer_rgba: Vec<u8>,
     floating_rgba: Vec<u8>,
     original_selection: Option<Vec<u8>>,
     floating_selection: Option<Vec<u8>>,
+    /// Optional static clipping mask (e.g. for Paste Into Selection): pasted pixels float and
+    /// transform freely, while preview/commit output is clipped inside this mask.
+    clip_mask: Option<Vec<u8>>,
     pub transform: Transform2D,
     /// Active projective quad `[TL, TR, BR, BL]` when in Skew / Distort / Perspective mode.
     pub custom_quad: Option<[[f32; 2]; 4]>,
@@ -1234,8 +1239,16 @@ impl FloatingTransformSession {
         self.base_rect
     }
 
+    pub fn floating_size(&self) -> (u32, u32) {
+        (self.floating_w, self.floating_h)
+    }
+
     pub fn has_selection(&self) -> bool {
         self.floating_selection.is_some()
+    }
+
+    pub fn is_clipped_to_selection(&self) -> bool {
+        self.clip_mask.is_some()
     }
 
     /// Begin a floating transform session on either the active selection cutout or the layer's
@@ -1311,9 +1324,11 @@ impl FloatingTransformSession {
             }
         };
 
+        let floating_w = base_rect.width();
+        let floating_h = base_rect.height();
         let transform = Transform2D {
-            center_x: base_rect.x0 as f32 + base_rect.width() as f32 * 0.5,
-            center_y: base_rect.y0 as f32 + base_rect.height() as f32 * 0.5,
+            center_x: base_rect.x0 as f32 + floating_w as f32 * 0.5,
+            center_y: base_rect.y0 as f32 + floating_h as f32 * 0.5,
             scale_x: 1.0,
             scale_y: 1.0,
             angle_rad: 0.0,
@@ -1327,11 +1342,99 @@ impl FloatingTransformSession {
             canvas_w,
             canvas_h,
             base_rect,
+            floating_w,
+            floating_h,
             original_layer_rgba,
             backdrop_layer_rgba,
             floating_rgba,
             original_selection,
             floating_selection,
+            clip_mask: None,
+            transform,
+            custom_quad: None,
+            warp_grid: None,
+            filter: ResampleFilter::Bicubic,
+        })
+    }
+
+    /// Begin a non-destructive floating paste session from an arbitrary RGBA patch.
+    ///
+    /// Existing pixels on `layer_rgba` remain untouched underneath (`backdrop_layer_rgba`) until
+    /// committed, and when `clip_mask` is provided (Paste Into Selection), the floating patch can
+    /// still be dragged/scaled/rotated freely while its preview and commit are clipped by the mask.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_pasted_rgba(
+        doc_id: u64,
+        layer_id: u64,
+        canvas_w: u32,
+        canvas_h: u32,
+        layer_rgba: &[u8],
+        pasted_rgba: &[u8],
+        pasted_w: u32,
+        pasted_h: u32,
+        origin_x: i32,
+        origin_y: i32,
+        clip_mask: Option<&SelectionMask>,
+    ) -> Option<Self> {
+        let cw = canvas_w as usize;
+        let ch = canvas_h as usize;
+        let pw = pasted_w as usize;
+        let ph = pasted_h as usize;
+        if cw == 0
+            || ch == 0
+            || pw == 0
+            || ph == 0
+            || layer_rgba.len() != cw * ch * 4
+            || pasted_rgba.len() < pw * ph * 4
+        {
+            return None;
+        }
+
+        let original_layer_rgba = layer_rgba.to_vec();
+        let backdrop_layer_rgba = layer_rgba.to_vec();
+        let floating_rgba = pasted_rgba[..pw * ph * 4].to_vec();
+        let base_rect = PixelRect::from_clamped(
+            origin_x,
+            origin_y,
+            origin_x.saturating_add(pasted_w as i32),
+            origin_y.saturating_add(pasted_h as i32),
+            canvas_w,
+            canvas_h,
+        )
+        .unwrap_or(PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: canvas_w.min(1),
+            y1: canvas_h.min(1),
+        });
+        let clip_mask = clip_mask
+            .filter(|m| !m.is_empty() && m.raw_mask().len() == cw * ch)
+            .map(|m| m.raw_mask().to_vec());
+
+        let transform = Transform2D {
+            center_x: origin_x as f32 + pasted_w as f32 * 0.5,
+            center_y: origin_y as f32 + pasted_h as f32 * 0.5,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            angle_rad: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+
+        Some(Self {
+            doc_id,
+            layer_id,
+            canvas_w,
+            canvas_h,
+            base_rect,
+            floating_w: pasted_w,
+            floating_h: pasted_h,
+            original_layer_rgba,
+            backdrop_layer_rgba,
+            floating_rgba,
+            original_selection: None,
+            floating_selection: None,
+            clip_mask,
             transform,
             custom_quad: None,
             warp_grid: None,
@@ -1346,10 +1449,8 @@ impl FloatingTransformSession {
         } else if let Some(q) = self.custom_quad {
             q
         } else {
-            self.transform.corners(
-                self.base_rect.width() as f32,
-                self.base_rect.height() as f32,
-            )
+            self.transform
+                .corners(self.floating_w as f32, self.floating_h as f32)
         }
     }
 
@@ -1360,14 +1461,29 @@ impl FloatingTransformSession {
         dst_layer_rgba: &mut [u8],
         dst_selection: Option<&mut SelectionMask>,
     ) -> PixelRect {
-        let cw = self.canvas_w as usize;
         if dst_layer_rgba.len() != self.backdrop_layer_rgba.len() {
             return self.base_rect;
         }
         dst_layer_rgba.copy_from_slice(&self.backdrop_layer_rgba);
+        self.composite_floating_onto(dst_layer_rgba, dst_selection)
+    }
 
-        let pw = self.base_rect.width();
-        let ph = self.base_rect.height();
+    /// Render only the transformed floating pixels onto a fresh transparent `(canvas_w × canvas_h)`
+    /// buffer (respecting any active `clip_mask`), used when promoting a floating paste to a new layer.
+    pub fn render_transformed_isolated(&self) -> Vec<u8> {
+        let mut dst = vec![0u8; (self.canvas_w as usize) * (self.canvas_h as usize) * 4];
+        let _ = self.composite_floating_onto(&mut dst, None);
+        dst
+    }
+
+    fn composite_floating_onto(
+        &self,
+        dst_layer_rgba: &mut [u8],
+        dst_selection: Option<&mut SelectionMask>,
+    ) -> PixelRect {
+        let cw = self.canvas_w as usize;
+        let pw = self.floating_w;
+        let ph = self.floating_h;
         let base_w = pw as f32;
         let base_h = ph as f32;
         let effective_filter = match self.filter {
@@ -1383,6 +1499,7 @@ impl FloatingTransformSession {
             }
             other => other,
         };
+        let clip_mask = self.clip_mask.as_deref();
 
         // 1. 4×4 Bicubic Bézier Warp rendering (16×16 subdivided triangle mesh)
         if let Some(grid) = self.warp_grid {
@@ -1437,6 +1554,16 @@ impl FloatingTransformSession {
                             ((p2[0] - px) * (p0[1] - py) - (p2[1] - py) * (p0[0] - px)) * inv_area;
                         let w2 = 1.0 - w0 - w1;
                         if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                            let idx = row_base + x as usize;
+                            let clip_a = if let Some(cm) = clip_mask {
+                                let v = cm[idx];
+                                if v == 0 {
+                                    continue;
+                                }
+                                v as f32 / 255.0
+                            } else {
+                                1.0
+                            };
                             let mut u = (w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0]).clamp(0.0, 1.0);
                             let mut v = (w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1]).clamp(0.0, 1.0);
                             if self.transform.flip_h {
@@ -1447,7 +1574,7 @@ impl FloatingTransformSession {
                             }
                             let sx = u * base_w;
                             let sy = v * base_h;
-                            let sampled = sample_patch_rgba(
+                            let mut sampled = sample_patch_rgba(
                                 &self.floating_rgba,
                                 pw,
                                 ph,
@@ -1455,12 +1582,15 @@ impl FloatingTransformSession {
                                 sy,
                                 effective_filter,
                             );
-                            let off = (row_base + x as usize) * 4;
+                            if clip_a < 1.0 {
+                                sampled[3] = (sampled[3] as f32 * clip_a).round() as u8;
+                            }
+                            let off = idx * 4;
                             source_over_rgba(&mut dst_rgba[off..off + 4], sampled);
                             if let (Some(fmask), Some(sbuf)) =
                                 (&self.floating_selection, dst_sel.as_mut())
                             {
-                                sbuf[row_base + x as usize] =
+                                sbuf[idx] =
                                     sample_patch_mask(fmask, pw, ph, sx, sy, effective_filter);
                             }
                         }
@@ -1561,9 +1691,19 @@ impl FloatingTransformSession {
                 let doc_y = y as f32 + 0.5;
                 let row_base = y as usize * cw;
                 for x in rect.x0..rect.x1 {
+                    let idx = row_base + x as usize;
+                    let clip_a = if let Some(cm) = clip_mask {
+                        let v = cm[idx];
+                        if v == 0 {
+                            continue;
+                        }
+                        v as f32 / 255.0
+                    } else {
+                        1.0
+                    };
                     let doc_x = x as f32 + 0.5;
                     if let Some((sx, sy)) = map_src(doc_x, doc_y) {
-                        let sampled = sample_patch_rgba(
+                        let mut sampled = sample_patch_rgba(
                             &self.floating_rgba,
                             pw,
                             ph,
@@ -1571,7 +1711,10 @@ impl FloatingTransformSession {
                             sy,
                             effective_filter,
                         );
-                        let off = (row_base + x as usize) * 4;
+                        if clip_a < 1.0 {
+                            sampled[3] = (sampled[3] as f32 * clip_a).round() as u8;
+                        }
+                        let off = idx * 4;
                         source_over_rgba(&mut dst_layer_rgba[off..off + 4], sampled);
                     }
                 }

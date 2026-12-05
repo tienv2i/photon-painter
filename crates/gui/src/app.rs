@@ -13,49 +13,62 @@ use egui::{
 use fw_observe::{GuiActionRequest, GuiDebugReceiver};
 use fw_protocol::{ClientKind, Envelope, ProtocolError};
 use painter_core::engine::{
-    AlignEdge, AlignmentUnit, ApplyOptions, ApplyTarget, AutoColorFilter, AutoContrastFilter,
-    AutoLevelsFilter, BUILTIN_BRUSH_PRESETS, BezierNode, BlurBrushParams, BlurBrushSession,
-    BrushMaskStrokeSession, BrushStrokeParams, BrushStrokeSession, CloneStampParams,
-    CloneStampSession, DesaturateFilter, DistributeMode, DodgeBurnParams, DodgeBurnSession,
-    EditBlockReason, FillParams, FilterPreviewSession, FloatingTransformSession, Histogram256,
-    HistoryTransaction, InvertFilter, OperationKind, PixelFilter, PixelPatchUndo, PixelRect,
-    QuickTransformKind, SavedChannel, SelectionMask, TransformMode, UndoDelta, VectorShapeItem,
-    WarpPreset, apply_quick_transform_to_layer, apply_rgba_patch, canvas_anchor_offset,
+    AlignEdge, AlignmentUnit, ApplyOptions, ApplyTarget, ArtRibbonImage, AutoColorFilter,
+    AutoContrastFilter, AutoLevelsFilter, BUILTIN_BRUSH_PRESETS, BezierNode, BlurBrushParams,
+    BlurBrushSession, BrushMaskStrokeSession, BrushStrokeParams, BrushStrokeSession,
+    CloneStampParams, CloneStampSession, CustomBrushTipMask, DesaturateFilter, DistributeMode,
+    DodgeBurnParams, DodgeBurnSession, EditBlockReason, EditFillContent, EditFillParams,
+    FillParams, FilterPreviewSession, FloatingTransformSession, Histogram256, HistoryTransaction,
+    InvertFilter, OperationKind, PatternTile, PixelFilter, PixelPatchUndo, PixelRect,
+    QuickTransformKind, RectF, SavedChannel, SelectionMask, SmartGuideKind, SmartGuideSegment,
+    SnapContext, TransformMode, UndoDelta, VectorShapeItem, WarpPreset, apply_edit_fill_rgba,
+    apply_quick_transform_to_layer, apply_rgba_patch, builtin_patterns, canvas_anchor_offset,
     channel_mask_to_grayscale_rgba, clear_surface_pixels, combined_vector_bounds,
     compute_align_deltas, compute_distribute_deltas, compute_histogram_mask,
     compute_histogram_rgba, copy_region_rgba, crop_mask, crop_rgba, default_apply_options,
     extract_channel_mask, extract_rgba_patch, fill_solid_rgba, find_builtin_preset,
-    flood_fill_rgba, item_intersects_rect, non_transparent_bounds, paste_rgba_onto_layer,
-    proportional_brush_size, push_history_transaction, quick_transform_mask, quick_transform_rgba,
-    rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask_with_text,
-    render_channel_view_rgba, render_gradient_mask, render_gradient_rgba,
-    render_saved_channel_overlay_rgba, render_vector_layer_rgba_with_text, resize_canvas_mask,
-    resize_canvas_rgba, resize_image_mask, resize_image_rgba, resolve_apply_targets,
-    rotate_vector_item, sample_color_average, scale_vector_item, split_segment_at_midpoint,
-    translate_vector_item, union_alignment_bounds,
+    flatten_bezier_path, flood_fill_rgba, item_intersects_rect, non_transparent_bounds,
+    paste_rgba_onto_layer, proportional_brush_size, push_history_transaction, quick_transform_mask,
+    quick_transform_rgba, rasterize_vector_item_rgba,
+    rasterize_vector_items_to_selection_mask_with_text, render_channel_view_rgba,
+    render_gradient_mask, render_gradient_rgba, render_saved_channel_overlay_rgba,
+    render_vector_layer_rgba_with_text, resize_canvas_mask, resize_canvas_rgba, resize_image_mask,
+    resize_image_rgba, resolve_apply_targets, rotate_vector_item, sample_color_average,
+    scale_vector_item, snap_point_2d, snap_rect_translation, split_segment_at_midpoint,
+    stroke_polyline_with_brush, translate_vector_item, union_alignment_bounds,
 };
 use painter_host::StartedHost;
 use painter_protocol::{
     AntiAliasingPref, AppCommand, AppState, BackgroundMode, BitDepth, BlendMode,
-    BrushSmoothingMode, BrushTipShape, ColorModel, ColorProfile, DocumentTab, FontPreset,
-    LayerColorLabel, LayerItem, LayerNodeKind, Locale, MeasurementUnit, PreferencesState,
-    ResampleFilter, SelectionOp, ShapeKind, ThemePref, ToolId,
+    BrushSmoothingMode, BrushStyleConfig, BrushTipShape, ColorModel, ColorProfile, DocumentTab,
+    FontPreset, GridConfig, GridStyle, GuideLine, GuideOrientation, LayerColorLabel, LayerItem,
+    LayerNodeKind, Locale, MeasurementUnit, PreferencesState, ResampleFilter, SelectionOp,
+    ShapeKind, SnapConfig, ThemePref, ToolId,
 };
 
+use crate::brush_bridge::{
+    apply_ui_brush_spec_command, art_ribbon_from_ui, art_ribbon_to_ui, builtin_brush_entries,
+    current_ui_brush_spec, custom_tip_from_ui, custom_tip_to_ui, import_art_ribbon_from_file,
+    import_brush_tip_from_file, load_brush_presets, render_brush_preview_image, save_brush_presets,
+    style_config_from_ui_spec,
+};
 use crate::clipboard_io::AppClipboard;
 use crate::crash;
 use crate::debug_hooks::{GuiDebugBridge, UiTreeContext};
 use crate::drawing_tools::{
+    DirectSelectDragMode, DirectSelectHoverTarget, DirectSelectInspectorAction,
     EyedropperToolState, FillToolState, GradientHandleDrag, GradientLiveDraft, GradientToolState,
-    PenNodeDragTarget, PenToolMode, PenToolState, ScaleHandle, SelectShapeDragMode,
+    PathSelectMode, PenNodeDragTarget, PenToolMode, PenToolState, ScaleHandle, SelectShapeDragMode,
     SelectShapeInspectorAction, SelectShapeToolState, ShapeToolState, TransformHandle,
     builtin_gradient_entries, compute_quick_brush_size, cursor_for_transform_handle,
-    hit_test_selection_handles, hit_test_vector_item, hit_test_vector_node_or_handle,
+    hit_test_direct_select, hit_test_selection_handles, hit_test_single_vector_item,
+    hit_test_vector_item, hit_test_vector_node_or_handle, is_alt_quick_sampler_host_tool,
     is_brush_resize_tool, is_quick_sampler_host_tool, move_vector_node_or_handle,
-    paint_gradient_drag_preview, paint_pen_draft_overlay, paint_select_shape_overlay,
-    paint_vector_edit_overlay, paint_vector_item_preview, render_eyedropper_options,
-    render_fill_options, render_gradient_options, render_pen_options, render_select_shape_options,
-    render_shape_options, shape_kind_label, snap_angle_15_deg, toggle_node_smooth,
+    paint_direct_select_overlay, paint_gradient_drag_preview, paint_pen_draft_overlay,
+    paint_select_shape_overlay, paint_vector_edit_overlay, paint_vector_item_preview,
+    render_direct_select_options, render_eyedropper_options, render_fill_options,
+    render_gradient_options, render_pen_options, render_select_shape_options, render_shape_options,
+    shape_kind_label, snap_angle_15_deg, toggle_node_smooth,
 };
 
 use crate::filters::{
@@ -67,7 +80,7 @@ use crate::io::{
 };
 use crate::liquify_dialog::{LiquifyDialog, LiquifyOutcome};
 use crate::move_tool::{
-    MoveAutoSelectTarget, MoveToolState, MoveToolbarAction, MultiLayerMoveDrag,
+    MoveAutoSelectTarget, MoveTarget, MoveToolState, MoveToolbarAction, MultiLayerMoveDrag,
     paint_move_hover_outline, paint_move_marquee_overlay, paint_passive_transform_controls,
     passive_transform_screen_corners, render_move_toolbar,
 };
@@ -91,27 +104,33 @@ use crate::size_dialogs::{
     rect_from_new_crop_drag,
 };
 use painter_ui_components::{
-    BrushPresetUiItem, ButtonVariant, CanvasViewState, CanvasViewTransform, ColorPickTarget,
-    ColorPickerDialogState, DocBgMode, DocBitDepth, DocColorModel, DocColorProfile, DocTabItem,
-    DocUnit, EmbeddedFont, EmbeddedFontManager, GradientEditorDialogState,
-    GradientManagerDialogState, GradientPresetRef, KritaLayerRowSpec, NewDocumentDialogState,
-    NewDocumentDraft, NewDocumentPersistence, PainterIcon, PanelTabSpec, SharpDialogSpec,
-    SharpDialogState, SharpThemeController, Strings, UiAnchor3x3, UiLocale, UserGradientPreset,
-    ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_picker,
-    color_channel_slider, color_cube_picker, display_texture_filter, dock_panel, dock_panel_flex,
-    dock_panel_with_header_action, dock_sidebar_right, dock_tool_rail_left_with_toggle,
-    document_tab_bar, enable_svg_icons, fg_bg_swatch_pair, format_bytes_human, hsv_to_rgb,
-    krita_layer_row, layer_row_tinted, menubar_strip, next_zoom_ladder_step,
-    paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud, paint_crop_overlay,
-    paint_doc_quad, paint_dynamic_rulers, paint_eyedropper_ring, paint_pixel_grid,
-    paint_selection_marching_ants, paint_svg_icon, paint_transform_overlay, rgb_to_hsv,
-    setting_row, sharp_button, sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped,
-    sharp_icon_button, sharp_inline_slider_row, sharp_menu, sharp_menu_item,
-    sharp_menu_selectable_item, sharp_menu_selectable_item_shortcut, sharp_menu_separator,
-    sharp_modal_dialog, sharp_palette, sharp_popup_frame, sharp_scrubber, sharp_segmented_control,
-    sharp_text_input, sharp_tool_button_flyout, sharp_value_toggle_button, show_about_dialog,
-    show_color_picker_dialog, show_crash_log_dialog, show_gradient_editor_dialog,
-    show_gradient_manager_dialog, show_new_document_dialog, show_shortcuts_dialog,
+    BrushManagerDialogState, BrushPresetRef, BrushStyleDialogState, ButtonVariant, CanvasViewState,
+    CanvasViewTransform, ColorPickTarget, ColorPickerDialogState, DefinePatternDialogState,
+    DocBgMode, DocBitDepth, DocColorModel, DocColorProfile, DocTabItem, DocUnit,
+    EditFillDialogState, EmbeddedFont, EmbeddedFontManager, GradientEditorDialogState,
+    GradientManagerDialogState, GradientPresetRef, GridSnapDialogState, KritaLayerRowSpec,
+    NewDocumentDialogState, NewDocumentDraft, NewDocumentPersistence, NewGuideDialogState,
+    PainterIcon, PanelTabSpec, SharpDialogSpec, SharpDialogState, SharpThemeController, Strings,
+    UiAnchor3x3, UiEditFillContent, UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation,
+    UiLocale, UiPatternEntry, UiSmartGuideKind, UiSmartGuideSegment, UiSnapConfig, UserBrushPreset,
+    UserGradientPreset, ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, background_layer_row,
+    brush_preset_dropdown, color_channel_slider, color_cube_picker, display_texture_filter,
+    dock_panel, dock_panel_flex, dock_panel_with_header_action, dock_sidebar_right,
+    dock_tool_rail_left_with_toggle, document_tab_bar, enable_svg_icons, fg_bg_swatch_pair,
+    format_bytes_human, hsv_to_rgb, krita_layer_row, layer_row_tinted, menubar_strip,
+    next_zoom_ladder_step, paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud,
+    paint_configurable_grid, paint_crop_overlay, paint_doc_quad, paint_dynamic_rulers,
+    paint_eyedropper_ring, paint_pixel_grid, paint_selection_marching_ants, paint_smart_guides,
+    paint_svg_icon, paint_transform_overlay, paint_user_guides, rgb_to_hsv, setting_row,
+    sharp_button, sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped, sharp_icon_button,
+    sharp_inline_slider_row, sharp_menu, sharp_menu_item, sharp_menu_selectable_item,
+    sharp_menu_selectable_item_shortcut, sharp_menu_separator, sharp_modal_dialog, sharp_palette,
+    sharp_popup_frame, sharp_scrubber, sharp_segmented_control, sharp_text_input,
+    sharp_tool_button_flyout, sharp_value_toggle_button, show_about_dialog,
+    show_brush_manager_dialog, show_brush_style_dialog, show_color_picker_dialog,
+    show_crash_log_dialog, show_define_pattern_dialog, show_edit_fill_dialog,
+    show_gradient_editor_dialog, show_gradient_manager_dialog, show_grid_snap_dialog,
+    show_new_document_dialog, show_new_guide_dialog, show_shortcuts_dialog,
     show_unsaved_close_dialog, status_bar_strip, status_zoom_control, tool_rail_group_divider,
     toolbar_divider, toolbar_strip, vertical_spring_reserved,
 };
@@ -230,7 +249,31 @@ pub struct PainterGuiApp {
     active_brush_session: Option<BrushStrokeSession>,
     active_mask_stroke: Option<BrushMaskStrokeSession>,
     last_brush_end_pt: Option<(u64, Pos2)>,
-    brush_preset_filter: String,
+    // Brush Studio state (read-only Built-in + persisted Custom presets + Style/Manager dialogs)
+    active_brush_preset: BrushPresetRef,
+    brush_style: BrushStyleConfig,
+    active_brush_custom_tip: Option<std::sync::Arc<CustomBrushTipMask>>,
+    active_art_ribbon: Option<std::sync::Arc<ArtRibbonImage>>,
+    active_ribbon_stroke: Option<(u64, u64, Vec<Pos2>)>,
+    custom_brush_presets: Vec<UserBrushPreset>,
+    active_brush_style_dialog: Option<BrushStyleDialogState>,
+    active_brush_manager_dialog: Option<BrushManagerDialogState>,
+    brush_preview_tex: Option<TextureHandle>,
+    brush_ribbon_preview_tex: Option<(TextureHandle, [u32; 2])>,
+    brush_preview_colors: Option<([u8; 3], [u8; 3])>,
+    import_brush_tip_dialog: PendingDialog<Vec<PathBuf>>,
+    import_art_ribbon_dialog: PendingDialog<Vec<PathBuf>>,
+    // Grid, Guide Line, Snap & Smart Guide state
+    active_guide_drag: Option<(Option<u64>, GuideOrientation, f32)>,
+    active_smart_guides: Vec<SmartGuideSegment>,
+    active_grid_snap_dialog: Option<GridSnapDialogState>,
+    active_new_guide_dialog: Option<NewGuideDialogState>,
+    // Pattern Library & Edit -> Fill / Define Pattern dialogs
+    patterns: Vec<PatternTile>,
+    pattern_preview_textures: HashMap<String, TextureHandle>,
+    active_define_pattern_dialog:
+        Option<(DefinePatternDialogState, PatternTile, Option<TextureHandle>)>,
+    active_edit_fill_dialog: Option<EditFillDialogState>,
     marquee_drag: Option<(Pos2, Pos2, Pos2)>,
     marquee_drag_op: SelectionOp,
     lasso_points: Vec<Pos2>,
@@ -288,7 +331,10 @@ pub struct PainterGuiApp {
     export_dialog: PendingDialog<Option<PathBuf>>,
     layer_pixels: HashMap<u64, (u32, u32, Vec<u8>)>,
     layer_textures: HashMap<u64, TextureHandle>,
+    layer_texture_filters: HashMap<u64, egui::TextureFilter>,
     quick_mask_textures: HashMap<u64, TextureHandle>,
+    quick_mask_texture_filters: HashMap<u64, egui::TextureFilter>,
+    canvas_tex_filter: egui::TextureFilter,
     active_filter_dialog: Option<ActiveFilterDialog>,
     active_canvas_size_dialog: Option<CanvasSizeDialog>,
     active_image_size_dialog: Option<ImageSizeDialog>,
@@ -308,6 +354,8 @@ pub struct PainterGuiApp {
     /// Internal Vector clipboard (shape snapshots) shared by Ctrl+C / Ctrl+X / Ctrl+V on Vector
     /// Layers. Independent from the raster `AppClipboard`.
     vector_clipboard: Vec<VectorShapeItem>,
+    last_clipboard_is_vector: bool,
+    vector_paste_step: u32,
     /// Coalesces continuous Inspector Stroke Width scrubbing into one Undo transaction:
     /// `(doc_id, layer_id, before_items)`.
     vector_width_undo: Option<(u64, u64, Vec<VectorShapeItem>)>,
@@ -381,6 +429,9 @@ impl PainterGuiApp {
         );
         let new_doc_persistence = load_new_doc_persistence(&host.paths.config_dir);
         let gradient_presets = load_gradient_presets(&host.paths.config_dir);
+        let custom_brush_presets = load_brush_presets(&host.paths.config_dir);
+        let mut patterns = builtin_patterns();
+        patterns.extend(load_user_patterns(&host.paths.config_dir));
         let screenshot_dir = host.paths.screenshot_dir.clone();
         Self {
             rt,
@@ -430,7 +481,27 @@ impl PainterGuiApp {
             active_brush_session: None,
             active_mask_stroke: None,
             last_brush_end_pt: None,
-            brush_preset_filter: String::new(),
+            active_brush_preset: BrushPresetRef::BuiltIn(0),
+            brush_style: BrushStyleConfig::default(),
+            active_brush_custom_tip: None,
+            active_art_ribbon: None,
+            active_ribbon_stroke: None,
+            custom_brush_presets,
+            active_brush_style_dialog: None,
+            active_brush_manager_dialog: None,
+            brush_preview_tex: None,
+            brush_ribbon_preview_tex: None,
+            brush_preview_colors: None,
+            import_brush_tip_dialog: PendingDialog::new(),
+            import_art_ribbon_dialog: PendingDialog::new(),
+            active_guide_drag: None,
+            active_smart_guides: Vec::new(),
+            active_grid_snap_dialog: None,
+            active_new_guide_dialog: None,
+            patterns,
+            pattern_preview_textures: HashMap::new(),
+            active_define_pattern_dialog: None,
+            active_edit_fill_dialog: None,
             marquee_drag: None,
             marquee_drag_op: SelectionOp::Replace,
             lasso_points: Vec::new(),
@@ -484,7 +555,10 @@ impl PainterGuiApp {
             export_dialog: PendingDialog::new(),
             layer_pixels: HashMap::new(),
             layer_textures: HashMap::new(),
+            layer_texture_filters: HashMap::new(),
             quick_mask_textures: HashMap::new(),
+            quick_mask_texture_filters: HashMap::new(),
+            canvas_tex_filter: egui::TextureFilter::Linear,
             active_filter_dialog: None,
             active_canvas_size_dialog: None,
             active_image_size_dialog: None,
@@ -506,6 +580,8 @@ impl PainterGuiApp {
             select_shape_tool: SelectShapeToolState::default(),
             select_shape_drag: None,
             vector_clipboard: Vec::new(),
+            last_clipboard_is_vector: false,
+            vector_paste_step: 0,
             vector_width_undo: None,
             tab_context_menu: None,
             pending_close_queue: Vec::new(),
@@ -555,6 +631,203 @@ impl PainterGuiApp {
                 .host
                 .record_error(format!("dispatch_error {}: {}", err.code, err.message)),
         }
+    }
+
+    fn build_active_brush_params(
+        &self,
+        state: &AppState,
+        alpha_locked: bool,
+        is_eraser_active: bool,
+    ) -> BrushStrokeParams {
+        BrushStrokeParams {
+            color: state.fg_color,
+            bg_color: state.bg_color,
+            tip_shape: state.brush_tip_shape,
+            size: state.brush_size as f32,
+            hardness: state.brush_hardness as f32 / 100.0,
+            opacity: state.brush_opacity as f32 / 100.0,
+            flow: state.brush_flow as f32 / 100.0,
+            spacing: state.brush_spacing_pct as f32 / 100.0,
+            roundness: state.brush_roundness_pct as f32 / 100.0,
+            angle_deg: state.brush_angle_deg as f32,
+            smoothing_mode: state.brush_smoothing_mode,
+            smoothing_amount: state.brush_smoothing_pct as f32 / 100.0,
+            blend_mode: BlendMode::Normal,
+            alpha_locked,
+            eraser_mode: is_eraser_active,
+            style: self.brush_style.clone(),
+            custom_tip: self.active_brush_custom_tip.clone(),
+            art_ribbon: self.active_art_ribbon.clone(),
+        }
+    }
+
+    /// Stroke selected Vector Paths (or all paths on the active Vector layer) onto a new Paint
+    /// layer using the active Brush Style (Dual Taper, Dynamics, Custom Tip, or 3-Slice Art Ribbon).
+    fn stroke_vector_paths_with_brush(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let active_is_vector = doc
+            .layers
+            .iter()
+            .find(|l| l.id == doc.active_layer_id)
+            .is_some_and(|l| l.kind == LayerNodeKind::Vector);
+        if !active_is_vector {
+            self.status_notice =
+                Some("Select a Vector layer to stroke paths with Brush".to_owned());
+            return;
+        }
+        let all_items = self
+            .vector_layers
+            .get(&doc.active_layer_id)
+            .cloned()
+            .unwrap_or_default();
+        let target_items: Vec<VectorShapeItem> = if self.select_shape_tool.selected_ids.is_empty() {
+            all_items
+        } else {
+            all_items
+                .into_iter()
+                .filter(|it| self.select_shape_tool.selected_ids.contains(&it.id))
+                .collect()
+        };
+        if target_items.is_empty() {
+            self.status_notice = Some("No vector paths on active layer to stroke".to_owned());
+            return;
+        }
+
+        let layer_name = if self.brush_style.art_ribbon.enabled && self.active_art_ribbon.is_some()
+        {
+            "Art Ribbon Stroke".to_owned()
+        } else {
+            "Brush Path Stroke".to_owned()
+        };
+        self.dispatch(AppCommand::AddLayer {
+            name: Some(layer_name),
+        });
+        let updated = self.host.core.latest_snapshot();
+        let Some(udoc) = updated.active_document() else {
+            return;
+        };
+        let new_lid = udoc.active_layer_id;
+        let byte_len = (udoc.width as usize) * (udoc.height as usize) * 4;
+        let params = self.build_active_brush_params(state, false, false);
+        let mut combined_dirty: Option<PixelRect> = None;
+        let mut deltas: Vec<UndoDelta> = Vec::new();
+        let mut stroked_count = 0usize;
+
+        for item in &target_items {
+            let flat = flatten_bezier_path(item, 24);
+            if flat.len() < 2 {
+                continue;
+            }
+            let pts: Vec<(f32, f32)> = flat.into_iter().map(|p| (p[0], p[1])).collect();
+            let buf = &mut self
+                .layer_pixels
+                .entry(new_lid)
+                .or_insert_with(|| (udoc.width, udoc.height, vec![0u8; byte_len]))
+                .2;
+            let sel_ref = self.selections_by_doc.get(&udoc.id);
+            if let Some(undo) = stroke_polyline_with_brush(
+                udoc.id,
+                new_lid,
+                udoc.width,
+                udoc.height,
+                buf,
+                sel_ref,
+                params.clone(),
+                &pts,
+            ) {
+                combined_dirty = PixelRect::union_opt(combined_dirty, Some(undo.rect));
+                deltas.push(UndoDelta::PixelPatch(undo));
+                stroked_count += 1;
+            }
+        }
+        if let Some(dirty) = combined_dirty {
+            self.update_layer_texture_partial(new_lid, dirty);
+        }
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: udoc.id,
+                label: "Stroke Path with Brush".to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: udoc.id });
+            self.status_notice = Some(format!(
+                "Stroked {stroked_count} path(s) with active Brush Style"
+            ));
+        }
+    }
+
+    fn collect_sibling_layer_rects(&self, doc: &DocumentTab, exclude_ids: &[u64]) -> Vec<RectF> {
+        let mut rects = Vec::new();
+        for layer in &doc.layers {
+            if exclude_ids.contains(&layer.id)
+                || !is_layer_effectively_visible(&doc.layers, layer)
+                || layer.kind.is_group()
+                || layer.kind.is_mask()
+                || layer.kind == LayerNodeKind::Fill
+            {
+                continue;
+            }
+            if let Some(b) = self.layer_content_bounds(doc, layer.id) {
+                rects.push(RectF::from_min_max(b[0], b[1], b[2], b[3]));
+            }
+        }
+        rects
+    }
+
+    fn snap_doc_point(
+        &mut self,
+        state: &AppState,
+        doc: &DocumentTab,
+        zoom: f32,
+        pt: Pos2,
+        exclude_ids: &[u64],
+    ) -> Pos2 {
+        let siblings = if state.snap_config.enabled && state.snap_config.snap_to_layers {
+            self.collect_sibling_layer_rects(doc, exclude_ids)
+        } else {
+            Vec::new()
+        };
+        let sctx = SnapContext {
+            doc_width: doc.width as f32,
+            doc_height: doc.height as f32,
+            zoom,
+            show_grid: state.show_grid && state.show_extras,
+            show_guides: state.show_guides && state.show_extras,
+            grid: state.grid_config,
+            snap: state.snap_config,
+            guides: &doc.guides,
+            sibling_rects: &siblings,
+        };
+        let res = snap_point_2d(pt.x, pt.y, &sctx);
+        self.active_smart_guides = res.smart_guides;
+        Pos2::new(res.x, res.y)
+    }
+
+    fn hit_test_guide(
+        doc: &DocumentTab,
+        tf: &CanvasViewTransform,
+        pointer: Pos2,
+    ) -> Option<(u64, GuideOrientation)> {
+        let hit_px = 5.0_f32;
+        let mut best: Option<(f32, u64, GuideOrientation)> = None;
+        for g in &doc.guides {
+            let dist = match g.orientation {
+                GuideOrientation::Vertical => {
+                    let sp = tf.map_to_widget(Pos2::new(g.pos_px(), 0.0));
+                    (pointer.x - sp.x).abs()
+                }
+                GuideOrientation::Horizontal => {
+                    let sp = tf.map_to_widget(Pos2::new(0.0, g.pos_px()));
+                    (pointer.y - sp.y).abs()
+                }
+            };
+            if dist <= hit_px && best.is_none_or(|b| dist < b.0) {
+                best = Some((dist, g.id, g.orientation));
+            }
+        }
+        best.map(|(_, id, o)| (id, o))
     }
 
     fn open_preferences(&mut self, state: &AppState) {
@@ -1175,6 +1448,177 @@ impl PainterGuiApp {
 
     /// Apply an Inspector action (Fill / Stroke / Width / Arrange / Duplicate / Delete /
     /// To Selection) to every selected shape as one undoable Vector Layer patch.
+    fn apply_direct_select_inspector_action(
+        &mut self,
+        state: &AppState,
+        action: DirectSelectInspectorAction,
+    ) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        if self.select_shape_tool.selected_nodes.is_empty() {
+            return;
+        }
+        let before = self.snapshot_vector_items(lid);
+        let mut items = before.clone();
+        let selected = self.select_shape_tool.selected_nodes.clone();
+        let mut changed = false;
+        let label = match action {
+            DirectSelectInspectorAction::ToggleSmooth => {
+                for (iid, nidx) in &selected {
+                    if let Some(item) = items.iter_mut().find(|it| it.id == *iid) {
+                        toggle_node_smooth(item, *nidx);
+                        changed = true;
+                    }
+                }
+                "Toggle Node Smooth"
+            }
+            DirectSelectInspectorAction::SplitSegment => {
+                if let Some(&(iid, nidx)) = selected.first()
+                    && let Some(item) = items.iter_mut().find(|it| it.id == iid)
+                {
+                    let seg_count = if item.closed {
+                        item.nodes.len()
+                    } else {
+                        item.nodes.len().saturating_sub(1)
+                    };
+                    if nidx < seg_count {
+                        split_segment_at_midpoint(item, nidx);
+                        self.select_shape_tool.selected_nodes = vec![(iid, nidx + 1)];
+                        changed = true;
+                    }
+                }
+                "Split Path Segment"
+            }
+            DirectSelectInspectorAction::ToggleClosed => {
+                let mut touched_ids = Vec::new();
+                for &(iid, _) in &selected {
+                    if !touched_ids.contains(&iid) {
+                        touched_ids.push(iid);
+                    }
+                }
+                for iid in touched_ids {
+                    if let Some(item) = items.iter_mut().find(|it| it.id == iid)
+                        && item.nodes.len() >= 3
+                    {
+                        item.closed = !item.closed;
+                        changed = true;
+                    }
+                }
+                "Toggle Path Closed"
+            }
+            DirectSelectInspectorAction::DeleteNodes => {
+                let mut sorted = selected.clone();
+                // Remove highest node index first within each item so indices stay valid
+                sorted.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+                for (iid, nidx) in sorted {
+                    if let Some(item) = items.iter_mut().find(|it| it.id == iid)
+                        && nidx < item.nodes.len()
+                    {
+                        item.nodes.remove(nidx);
+                        changed = true;
+                    }
+                }
+                items.retain(|it| it.is_text() || it.nodes.len() >= 2);
+                self.select_shape_tool.selected_nodes.clear();
+                "Delete Anchor Node(s)"
+            }
+        };
+        if changed {
+            self.vector_layers.insert(lid, items);
+            self.rerender_vector_layer(doc, lid, Some(before), Some(label));
+        }
+    }
+
+    fn nudge_selected_direct_nodes(&mut self, state: &AppState, dx: f32, dy: f32) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        if self.select_shape_tool.selected_nodes.is_empty() {
+            return;
+        }
+        let before = self.snapshot_vector_items(lid);
+        let mut items = before.clone();
+        let mut moved = false;
+        for &(iid, nidx) in &self.select_shape_tool.selected_nodes {
+            if let Some(item) = items.iter_mut().find(|it| it.id == iid)
+                && let Some(node) = item.nodes.get_mut(nidx)
+            {
+                node.pos[0] += dx;
+                node.pos[1] += dy;
+                node.handle_in[0] += dx;
+                node.handle_in[1] += dy;
+                node.handle_out[0] += dx;
+                node.handle_out[1] += dy;
+                moved = true;
+            }
+        }
+        if moved {
+            self.vector_layers.insert(lid, items);
+            self.rerender_vector_layer(doc, lid, Some(before), Some("Nudge Anchor Node(s)"));
+        }
+    }
+
+    fn finish_direct_select_drag(&mut self, doc: &DocumentTab) {
+        let mode = self.select_shape_tool.direct_drag_mode;
+        let before_opt = self.select_shape_tool.direct_drag_before.take();
+        let marquee_opt = self.select_shape_tool.direct_marquee.take();
+        let additive = self.select_shape_tool.direct_marquee_additive;
+        self.select_shape_tool.clear_direct_drag();
+
+        match mode {
+            DirectSelectDragMode::MarqueeNodes => {
+                if let Some([x0, y0, x1, y1]) = marquee_opt
+                    && ((x1 - x0).abs() >= 3.0 || (y1 - y0).abs() >= 3.0)
+                    && let Ok(lid) = self.check_vector_edit_target(doc)
+                    && let Some(items) = self.vector_layers.get(&lid)
+                {
+                    let (min_x, max_x) = (x0.min(x1), x0.max(x1));
+                    let (min_y, max_y) = (y0.min(y1), y0.max(y1));
+                    if !additive {
+                        self.select_shape_tool.selected_nodes.clear();
+                    }
+                    for item in items {
+                        if item.is_text() {
+                            continue;
+                        }
+                        for (nidx, node) in item.nodes.iter().enumerate() {
+                            if node.pos[0] >= min_x
+                                && node.pos[0] <= max_x
+                                && node.pos[1] >= min_y
+                                && node.pos[1] <= max_y
+                            {
+                                let key = (item.id, nidx);
+                                if !self.select_shape_tool.selected_nodes.contains(&key) {
+                                    self.select_shape_tool.selected_nodes.push(key);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DirectSelectDragMode::MoveNodes
+            | DirectSelectDragMode::HandleIn
+            | DirectSelectDragMode::HandleOut => {
+                if let Some(before) = before_opt
+                    && let Ok(lid) = self.check_vector_edit_target(doc)
+                {
+                    let after = self.snapshot_vector_items(lid);
+                    if before != after {
+                        self.rerender_vector_layer(doc, lid, Some(before), Some("Edit Path Nodes"));
+                    }
+                }
+            }
+            DirectSelectDragMode::None => {}
+        }
+    }
+
     fn apply_select_shape_inspector_action(
         &mut self,
         state: &AppState,
@@ -1372,55 +1816,271 @@ impl PainterGuiApp {
     }
 
     /// Ctrl+C on a Vector Layer: snapshot the selected shapes into the internal clipboards.
-    fn copy_selected_vector_shapes(&mut self, state: &AppState) {
+    /// Copy selected vector paths/objects from Path Selection, Direct Selection, or Move Tool
+    /// (including cross-layer `MoveTarget::VectorObject` selections) into the internal vector clipboard.
+    /// Returns `true` if vector objects were copied.
+    fn copy_selected_vector_objects(&mut self, state: &AppState) -> bool {
         let Some(doc) = state.active_document() else {
-            return;
+            return false;
         };
-        self.sync_select_shape_scope(doc);
-        let Ok(lid) = self.check_vector_edit_target(doc) else {
-            return;
-        };
-        let selected = self.select_shape_tool.selected_ids.clone();
-        self.vector_clipboard = self
-            .snapshot_vector_items(lid)
-            .into_iter()
-            .filter(|item| selected.contains(&item.id))
-            .collect();
-    }
-
-    /// Ctrl+X on a Vector Layer: copy into the vector clipboard, then delete (single Undo).
-    fn cut_selected_vector_shapes(&mut self, state: &AppState, s: &Strings) {
-        self.copy_selected_vector_shapes(state);
-        self.delete_selected_vector_shapes(state, s);
-    }
-
-    /// Ctrl+V on a Vector Layer: clone the vector clipboard with fresh ids (+12, +12) and select
-    /// the pasted copies as one Undo transaction.
-    fn paste_vector_shapes(&mut self, state: &AppState) {
-        let Some(doc) = state.active_document() else {
-            return;
-        };
-        self.sync_select_shape_scope(doc);
-        let Ok(lid) = self.check_vector_edit_target(doc) else {
-            return;
-        };
-        if self.vector_clipboard.is_empty() {
-            return;
+        let mut collected: Vec<VectorShapeItem> = Vec::new();
+        match state.active_tool {
+            ToolId::SelectShape => {
+                self.sync_select_shape_scope(doc);
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let ids: Vec<u64> =
+                        if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
+                            let mut out = Vec::new();
+                            for &(iid, _) in &self.select_shape_tool.selected_nodes {
+                                if !out.contains(&iid) {
+                                    out.push(iid);
+                                }
+                            }
+                            out
+                        } else {
+                            self.select_shape_tool.selected_ids.clone()
+                        };
+                    if !ids.is_empty() {
+                        collected = self
+                            .snapshot_vector_items(lid)
+                            .into_iter()
+                            .filter(|it| ids.contains(&it.id))
+                            .collect();
+                    }
+                }
+            }
+            ToolId::Move => {
+                for &t in &self.move_tool.selected_targets {
+                    match t {
+                        MoveTarget::VectorObject { layer_id, item_id } => {
+                            if let Some(it) = self
+                                .vector_layers
+                                .get(&layer_id)
+                                .and_then(|list| list.iter().find(|i| i.id == item_id))
+                            {
+                                collected.push(it.clone());
+                            }
+                        }
+                        MoveTarget::Layer(layer_id) => {
+                            if doc
+                                .layers
+                                .iter()
+                                .find(|l| l.id == layer_id)
+                                .is_some_and(|l| l.kind == LayerNodeKind::Vector)
+                                && let Some(list) = self.vector_layers.get(&layer_id)
+                            {
+                                collected.extend(list.iter().cloned());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
+        if collected.is_empty() {
+            return false;
+        }
+        let count = collected.len();
+        // Also publish a tightly-cropped raster preview of the copied vector objects to the OS
+        // clipboard: (1) guarantees egui-winit emits Event::PasteImage on Ctrl+V even if OS
+        // clipboard was empty, and (2) lets users paste copied vector shapes into external apps.
+        let ids: Vec<u64> = collected.iter().map(|it| it.id).collect();
+        if let Some([min_x, min_y, max_x, max_y]) = combined_vector_bounds(&collected, &ids) {
+            let ox = min_x.floor() as i32;
+            let oy = min_y.floor() as i32;
+            let pw = ((max_x.ceil() as i32) - ox).clamp(1, 4096) as u32;
+            let ph = ((max_y.ceil() as i32) - oy).clamp(1, 4096) as u32;
+            let shifted: Vec<VectorShapeItem> = collected
+                .iter()
+                .map(|it| {
+                    let mut c = it.clone();
+                    translate_vector_item(&mut c, -(ox as f32), -(oy as f32));
+                    c
+                })
+                .collect();
+            let rgba = painter_core::engine::render_vector_layer_rgba(&shifted, pw, ph);
+            self.clipboard
+                .set_image(painter_core::engine::ClipboardImage {
+                    width: pw,
+                    height: ph,
+                    origin_x: ox,
+                    origin_y: oy,
+                    rgba,
+                });
+        }
+        self.vector_clipboard = collected;
+        self.last_clipboard_is_vector = true;
+        self.vector_paste_step = 0;
+        self.status_notice = Some(format!("Copied {count} vector object(s)"));
+        true
+    }
+
+    /// Cut selected vector objects/paths (supports both `SelectShape` and cross-layer `MoveTool`
+    /// `MoveTarget::VectorObject` selections) as a single Undo transaction.
+    fn cut_selected_vector_objects(&mut self, state: &AppState, s: &Strings) -> bool {
+        let Some(doc) = state.active_document() else {
+            return false;
+        };
+        if !self.copy_selected_vector_objects(state) {
+            return false;
+        }
+        if state.active_tool == ToolId::SelectShape {
+            if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
+                let mut ids = Vec::new();
+                for &(iid, _) in &self.select_shape_tool.selected_nodes {
+                    if !ids.contains(&iid) {
+                        ids.push(iid);
+                    }
+                }
+                self.select_shape_tool.selected_ids = ids;
+                self.select_shape_tool.selected_nodes.clear();
+            }
+            self.delete_selected_vector_shapes(state, s);
+            return true;
+        }
+        if state.active_tool == ToolId::Move {
+            let mut by_layer: HashMap<u64, Vec<u64>> = HashMap::new();
+            for &t in &self.move_tool.selected_targets {
+                match t {
+                    MoveTarget::VectorObject { layer_id, item_id } => {
+                        by_layer.entry(layer_id).or_default().push(item_id);
+                    }
+                    MoveTarget::Layer(layer_id) => {
+                        if doc
+                            .layers
+                            .iter()
+                            .find(|l| l.id == layer_id)
+                            .is_some_and(|l| l.kind == LayerNodeKind::Vector)
+                            && let Some(list) = self.vector_layers.get(&layer_id)
+                        {
+                            by_layer
+                                .entry(layer_id)
+                                .or_default()
+                                .extend(list.iter().map(|i| i.id));
+                        }
+                    }
+                }
+            }
+            if by_layer.is_empty() {
+                return false;
+            }
+            let mut deltas = Vec::new();
+            for (lid, rem_ids) in by_layer {
+                let before = self.snapshot_vector_items(lid);
+                let after: Vec<VectorShapeItem> = before
+                    .iter()
+                    .filter(|it| !rem_ids.contains(&it.id))
+                    .cloned()
+                    .collect();
+                if before != after {
+                    self.vector_layers.insert(lid, after.clone());
+                    let rendered = render_vector_layer_rgba_with_text(
+                        &after,
+                        doc.width,
+                        doc.height,
+                        rasterize_vector_text_item,
+                    );
+                    self.layer_pixels
+                        .insert(lid, (doc.width, doc.height, rendered));
+                    self.reupload_layer_texture_full(lid);
+                    deltas.push(UndoDelta::VectorLayerPatch {
+                        doc_id: doc.id,
+                        layer_id: lid,
+                        before,
+                        after,
+                    });
+                }
+            }
+            self.move_tool
+                .selected_targets
+                .retain(|t| !matches!(t, MoveTarget::VectorObject { .. }));
+            self.move_tool.sync_layer_ids_from_targets();
+            if !deltas.is_empty() {
+                self.push_history(HistoryTransaction {
+                    doc_id: doc.id,
+                    label: "Cut Vector Object(s)".to_owned(),
+                    deltas,
+                });
+                self.dispatch(AppCommand::MarkDirty { id: doc.id });
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Paste internal vector clipboard onto a newly created Vector layer, centered on the document
+    /// for `Ctrl+V` (or preserving exact coordinates for `Ctrl+Shift+V` Paste in Place), and
+    /// immediately select the pasted objects.
+    fn paste_vector_shapes_ex(&mut self, state: &AppState, paste_in_place: bool) -> bool {
+        if state.active_document().is_none() || self.vector_clipboard.is_empty() {
+            return false;
+        }
+        let (work_doc, lid) = {
+            self.dispatch(AppCommand::AddLayerOfKind {
+                kind: LayerNodeKind::Vector,
+                name: Some("Pasted Vector".to_owned()),
+                parent_id: None,
+            });
+            let snap = self.host.core.latest_snapshot();
+            let Some(udoc) = snap.active_document().cloned() else {
+                return false;
+            };
+            let new_lid = udoc.active_layer_id;
+            (udoc, new_lid)
+        };
+
         let before = self.snapshot_vector_items(lid);
         let clipboard = self.vector_clipboard.clone();
+        let (dx, dy) = if paste_in_place {
+            (0.0, 0.0)
+        } else {
+            let clip_ids: Vec<u64> = clipboard.iter().map(|it| it.id).collect();
+            if let Some([min_x, min_y, max_x, max_y]) =
+                combined_vector_bounds(&clipboard, &clip_ids)
+            {
+                let cx = (min_x + max_x) * 0.5;
+                let cy = (min_y + max_y) * 0.5;
+                (
+                    work_doc.width as f32 * 0.5 - cx,
+                    work_doc.height as f32 * 0.5 - cy,
+                )
+            } else {
+                (0.0, 0.0)
+            }
+        };
+
         let mut after = before.clone();
         let mut new_ids = Vec::with_capacity(clipboard.len());
         for source in clipboard {
             let id = self.alloc_vector_item_id();
             let mut copy = source;
             copy.id = id;
-            translate_vector_item(&mut copy, 12.0, 12.0);
+            if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                translate_vector_item(&mut copy, dx, dy);
+            }
             new_ids.push(id);
             after.push(copy);
         }
-        self.select_shape_tool.selected_ids = new_ids;
-        self.commit_vector_items(doc, lid, after, Some(before), Some("Paste Vector Shapes"));
+        self.select_shape_tool.selected_ids = new_ids.clone();
+        self.select_shape_tool.selected_nodes.clear();
+        self.move_tool.set_targets(
+            new_ids
+                .iter()
+                .map(|&item_id| MoveTarget::VectorObject {
+                    layer_id: lid,
+                    item_id,
+                })
+                .collect(),
+        );
+        self.commit_vector_items(
+            &work_doc,
+            lid,
+            after,
+            Some(before),
+            Some("Paste Vector Object(s)"),
+        );
+        self.status_notice = Some(format!("Pasted {} vector object(s)", new_ids.len()));
+        true
     }
 
     /// Live marquee selection during a rubber-band drag (updates the selection optimistically).
@@ -1665,7 +2325,14 @@ impl PainterGuiApp {
     }
 
     /// Apply one frame of an in-flight SelectShape drag (scale / rotate / move / marquee).
-    fn update_select_shape_drag(&mut self, doc: &DocumentTab, doc_pt: [f32; 2], shift_down: bool) {
+    fn update_select_shape_drag(
+        &mut self,
+        state: &AppState,
+        doc: &DocumentTab,
+        zoom: f32,
+        doc_pt: [f32; 2],
+        shift_down: bool,
+    ) {
         let Some(sess) = self.select_shape_drag.as_ref() else {
             return;
         };
@@ -1697,6 +2364,49 @@ impl PainterGuiApp {
             return;
         }
 
+        // Compute snapped translation once for all selected vector items (with Smart Guides!)
+        let (snapped_move_dx, snapped_move_dy) = if mode == SelectShapeDragMode::Move {
+            let mut raw_dx = doc_pt[0] - start_doc[0];
+            let mut raw_dy = doc_pt[1] - start_doc[1];
+            if shift_down {
+                if raw_dx.abs() >= raw_dy.abs() {
+                    raw_dy = 0.0;
+                } else {
+                    raw_dx = 0.0;
+                }
+            }
+            let moving_rect = RectF::from_min_max(
+                start_bounds[0],
+                start_bounds[1],
+                start_bounds[2],
+                start_bounds[3],
+            );
+            let mut siblings: Vec<RectF> = before
+                .iter()
+                .filter(|it| !selected.contains(&it.id))
+                .filter_map(|it| it.bounds())
+                .map(|b| RectF::from_min_max(b[0], b[1], b[2], b[3]))
+                .collect();
+            siblings.extend(self.collect_sibling_layer_rects(doc, &[layer_id]));
+            let sctx = SnapContext {
+                doc_width: doc.width as f32,
+                doc_height: doc.height as f32,
+                zoom,
+                show_grid: state.show_grid && state.show_extras,
+                show_guides: state.show_guides && state.show_extras,
+                grid: state.grid_config,
+                snap: state.snap_config,
+                guides: &doc.guides,
+                sibling_rects: &siblings,
+            };
+            let res = snap_rect_translation(moving_rect, raw_dx, raw_dy, &sctx);
+            self.active_smart_guides = res.smart_guides;
+            (res.dx, res.dy)
+        } else {
+            self.active_smart_guides.clear();
+            (0.0, 0.0)
+        };
+
         // Derive the transformed item set from the drag-start snapshot (idempotent per frame).
         let mut computed = before.clone();
         for item in computed.iter_mut() {
@@ -1705,16 +2415,7 @@ impl PainterGuiApp {
             }
             match mode {
                 SelectShapeDragMode::Move => {
-                    let mut dx = doc_pt[0] - start_doc[0];
-                    let mut dy = doc_pt[1] - start_doc[1];
-                    if shift_down {
-                        if dx.abs() >= dy.abs() {
-                            dy = 0.0;
-                        } else {
-                            dx = 0.0;
-                        }
-                    }
-                    translate_vector_item(item, dx, dy);
+                    translate_vector_item(item, snapped_move_dx, snapped_move_dy);
                 }
                 SelectShapeDragMode::Scale => {
                     let mut sx = (doc_pt[0] - pivot[0]) / (start_doc[0] - pivot[0]);
@@ -1848,6 +2549,9 @@ impl PainterGuiApp {
     }
 
     fn copy_active(&mut self, state: &AppState, merged: bool, s: &Strings) -> bool {
+        if !merged && self.copy_selected_vector_objects(state) {
+            return true;
+        }
         let Some(doc) = state.active_document() else {
             return false;
         };
@@ -1855,13 +2559,26 @@ impl PainterGuiApp {
             .selections_by_doc
             .get(&doc.id)
             .filter(|m| !m.is_empty());
+        let target_lid = if state.active_tool == ToolId::Move {
+            self.move_tool
+                .selected_targets
+                .iter()
+                .find_map(|t| match *t {
+                    MoveTarget::Layer(lid) => Some(lid),
+                    MoveTarget::VectorObject { .. } => None,
+                })
+                .unwrap_or(doc.active_layer_id)
+        } else {
+            doc.active_layer_id
+        };
         let src_buf = if merged {
             self.composite_doc_buffer(doc)
         } else {
-            self.snapshot_layer_pixels(doc, doc.active_layer_id)
+            self.snapshot_layer_pixels(doc, target_lid)
         };
         if let Some(clip) = copy_region_rgba(&src_buf, doc.width, doc.height, sel) {
             self.clipboard.set_image(clip);
+            self.last_clipboard_is_vector = false;
             self.status_notice = Some(if merged {
                 s.menu_copy_merged.to_owned()
             } else {
@@ -1869,17 +2586,45 @@ impl PainterGuiApp {
             });
             true
         } else {
+            self.status_notice = Some("Nothing to copy in selected area".to_owned());
             false
         }
     }
 
     fn cut_active(&mut self, state: &AppState, s: &Strings) {
+        if self.cut_selected_vector_objects(state, s) {
+            return;
+        }
         if self.copy_active(state, false, s) {
             self.clear_active_layer_pixels(state, s);
         }
     }
 
     fn paste_from_clipboard(&mut self, state: &AppState, into_selection: bool, s: &Strings) {
+        // If a Floating Paste / Free Transform is already active, commit it first so repeated
+        // Ctrl+V acts as a smooth "stamp & place next" workflow without losing prior placement.
+        if self.free_transform.is_some() {
+            self.commit_free_transform();
+        }
+        if self.last_clipboard_is_vector && self.clipboard.has_external_image_update() {
+            self.last_clipboard_is_vector = false;
+        }
+        if self.last_clipboard_is_vector
+            && !self.vector_clipboard.is_empty()
+            && self.paste_vector_shapes_ex(state, into_selection)
+        {
+            if !into_selection
+                && let Some(doc) = state.active_document()
+                && self.selections_by_doc.remove(&doc.id).is_some()
+            {
+                self.invalidate_quick_mask_texture(doc.id);
+            }
+            self.move_tool.show_transform_controls = true;
+            if state.active_tool != ToolId::Move {
+                self.dispatch(AppCommand::SelectTool { tool: ToolId::Move });
+            }
+            return;
+        }
         let Some(doc) = state.active_document() else {
             return;
         };
@@ -1887,104 +2632,101 @@ impl PainterGuiApp {
             self.status_notice = Some(s.clipboard_empty.to_owned());
             return;
         };
-        if into_selection {
-            let has_sel = self.has_active_selection(doc.id);
-            match resolve_apply_targets(
-                doc,
-                default_apply_options(has_sel, false),
-                OperationKind::PixelPaint,
-                has_sel,
-                false,
-            ) {
-                Err(reason) => {
-                    self.status_notice = Some(block_reason_message(s, reason).to_owned());
-                    return;
-                }
-                Ok(_) => {
-                    let lid = doc.active_layer_id;
-                    let alpha_locked = doc
-                        .layers
-                        .iter()
-                        .find(|l| l.id == lid)
-                        .is_some_and(|l| l.alpha_locked);
-                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
-                    let buf = &mut self
-                        .layer_pixels
-                        .entry(lid)
-                        .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
-                        .2;
-                    let sel_ref = self.selections_by_doc.get(&doc.id);
-                    let (ox, oy) = if let Some(b) = sel_ref.and_then(|m| m.bounds()) {
-                        (
-                            b.x0 as i32 + (b.width() as i32 - clip.width as i32) / 2,
-                            b.y0 as i32 + (b.height() as i32 - clip.height as i32) / 2,
-                        )
-                    } else {
-                        (clip.origin_x, clip.origin_y)
-                    };
-                    if let Some(undo) = paste_rgba_onto_layer(
-                        doc.id,
-                        lid,
-                        buf,
-                        doc.width,
-                        doc.height,
-                        &clip,
-                        ox,
-                        oy,
-                        sel_ref,
-                        alpha_locked,
-                    ) {
-                        let dirty = undo.rect;
-                        self.update_layer_texture_partial(lid, dirty);
-                        self.push_pixel_undo(s.menu_paste_into_selection, undo);
-                        self.dispatch(AppCommand::MarkDirty { id: doc.id });
-                    }
-                }
-            }
-            return;
-        }
 
-        // Standard Paste: create a new Paint layer and composite the clipboard image onto it
-        self.dispatch(AppCommand::AddLayer {
-            name: Some("Pasted Layer".to_owned()),
-        });
-        let updated = self.host.core.latest_snapshot();
-        if let Some(udoc) = updated.active_document() {
-            let new_lid = udoc.active_layer_id;
-            let byte_len = (udoc.width as usize) * (udoc.height as usize) * 4;
-            let buf = &mut self
-                .layer_pixels
-                .entry(new_lid)
-                .or_insert_with(|| (udoc.width, udoc.height, vec![0u8; byte_len]))
-                .2;
-            let (ox, oy) = if clip.origin_x == 0
-                && clip.origin_y == 0
-                && (clip.width != udoc.width || clip.height != udoc.height)
-            {
+        let has_sel = self.has_active_selection(doc.id);
+        let can_paint_active = resolve_apply_targets(
+            doc,
+            default_apply_options(has_sel, false),
+            OperationKind::PixelPaint,
+            has_sel,
+            false,
+        );
+
+        let (work_doc, target_lid) = match can_paint_active {
+            Ok(_) => (doc.clone(), doc.active_layer_id),
+            Err(reason) if into_selection => {
+                self.status_notice = Some(block_reason_message(s, reason).to_owned());
+                return;
+            }
+            Err(_) => {
+                // Active layer is non-raster (Vector/Group) or locked: auto-create a Paint layer
+                // so Ctrl+V still opens an interactive Floating Paste frame smoothly.
+                self.dispatch(AppCommand::AddLayer {
+                    name: Some("Pasted Layer".to_owned()),
+                });
+                let updated = self.host.core.latest_snapshot();
+                let Some(udoc) = updated.active_document().cloned() else {
+                    return;
+                };
+                let new_lid = udoc.active_layer_id;
+                (udoc, new_lid)
+            }
+        };
+
+        let byte_len = (work_doc.width as usize) * (work_doc.height as usize) * 4;
+        let buf = &self
+            .layer_pixels
+            .entry(target_lid)
+            .or_insert_with(|| (work_doc.width, work_doc.height, vec![0u8; byte_len]))
+            .2;
+        let sel_ref = self.selections_by_doc.get(&work_doc.id);
+        let (ox, oy) = if into_selection {
+            if let Some(b) = sel_ref.and_then(|m| m.bounds()) {
                 (
-                    (udoc.width as i32 - clip.width as i32) / 2,
-                    (udoc.height as i32 - clip.height as i32) / 2,
+                    b.x0 as i32 + (b.width() as i32 - clip.width as i32) / 2,
+                    b.y0 as i32 + (b.height() as i32 - clip.height as i32) / 2,
                 )
             } else {
                 (clip.origin_x, clip.origin_y)
-            };
-            if let Some(undo) = paste_rgba_onto_layer(
-                udoc.id,
-                new_lid,
-                buf,
-                udoc.width,
-                udoc.height,
-                &clip,
-                ox,
-                oy,
-                None,
-                false,
-            ) {
-                let dirty = undo.rect;
-                self.update_layer_texture_partial(new_lid, dirty);
-                self.push_pixel_undo(s.menu_paste, undo);
-                self.dispatch(AppCommand::MarkDirty { id: udoc.id });
             }
+        } else {
+            // Standard Paste (Ctrl+V): always center on the image
+            (
+                (work_doc.width as i32 - clip.width as i32) / 2,
+                (work_doc.height as i32 - clip.height as i32) / 2,
+            )
+        };
+
+        let clip_mask = if into_selection { sel_ref } else { None };
+        let label = if into_selection {
+            s.menu_paste_into_selection
+        } else {
+            s.menu_paste
+        };
+        if let Some(sess) = FloatingTransformSession::from_pasted_rgba(
+            work_doc.id,
+            target_lid,
+            work_doc.width,
+            work_doc.height,
+            buf,
+            &clip.rgba,
+            clip.width,
+            clip.height,
+            ox,
+            oy,
+            clip_mask,
+        ) {
+            // Release any prior selection and switch to Move tool so focus shifts cleanly to the
+            // newly pasted floating object (except Paste Into Selection, which keeps its clip mask).
+            if !into_selection && self.selections_by_doc.remove(&work_doc.id).is_some() {
+                self.invalidate_quick_mask_texture(work_doc.id);
+            }
+            self.select_shape_tool.selected_ids.clear();
+            self.select_shape_tool.selected_nodes.clear();
+            self.move_tool
+                .set_targets(vec![MoveTarget::Layer(target_lid)]);
+            if state.active_tool != ToolId::Move {
+                self.dispatch(AppCommand::SelectTool { tool: ToolId::Move });
+            }
+            self.free_transform = Some(FreeTransformState::new_pasted(sess, label));
+            self.update_free_transform_preview();
+            self.status_notice = Some(if into_selection {
+                "Floating Paste Into Selection — drag/scale/rotate, Enter to apply, Esc to cancel"
+                    .to_owned()
+            } else {
+                "Floating Paste — drag/scale/rotate, Enter to apply, To Layer to promote, Esc to cancel"
+                    .to_owned()
+            });
         }
     }
 
@@ -2011,6 +2753,139 @@ impl PainterGuiApp {
                 .insert(lid, (clip.width, clip.height, clip.rgba));
             self.reupload_layer_texture_full(lid);
             self.fit_doc_to_size(ctx, doc.id, clip.width, clip.height);
+        }
+    }
+
+    fn open_define_pattern_dialog(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let composite = self.composite_doc_buffer(doc);
+        let sel = self.selections_by_doc.get(&doc.id);
+        let id = format!(
+            "user_pat_{}",
+            REQ_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let next_idx = self.patterns.iter().filter(|p| !p.builtin).count() + 1;
+        let default_name = format!("Pattern {next_idx}");
+        if let Some(tile) = PatternTile::define_from_rgba(
+            id,
+            default_name.clone(),
+            &composite,
+            doc.width,
+            doc.height,
+            sel,
+            256,
+        ) {
+            let dlg = DefinePatternDialogState::open(default_name, tile.width, tile.height);
+            self.active_define_pattern_dialog = Some((dlg, tile, None));
+        } else {
+            self.status_notice = Some("Cannot define pattern from an empty region".to_owned());
+        }
+    }
+
+    fn open_edit_fill_dialog(&mut self, state: &AppState) {
+        if state.active_document().is_none() {
+            return;
+        }
+        let default_pat_id = self
+            .patterns
+            .first()
+            .map(|p| p.id.clone())
+            .unwrap_or_default();
+        self.active_edit_fill_dialog =
+            Some(EditFillDialogState::open(state.fg_color, default_pat_id));
+    }
+
+    fn apply_edit_fill_from_dialog(
+        &mut self,
+        state: &AppState,
+        dlg: &EditFillDialogState,
+        s: &Strings,
+    ) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let has_sel = self.has_active_selection(doc.id);
+        if let Err(reason) = resolve_apply_targets(
+            doc,
+            default_apply_options(has_sel, state.quick_mask),
+            OperationKind::PixelPaint,
+            has_sel,
+            state.quick_mask,
+        ) {
+            self.status_notice = Some(block_reason_message(s, reason).to_owned());
+            return;
+        }
+
+        let content = match dlg.content {
+            UiEditFillContent::Foreground => EditFillContent::Foreground,
+            UiEditFillContent::Background => EditFillContent::Background,
+            UiEditFillContent::Color => EditFillContent::Color(dlg.custom_color),
+            UiEditFillContent::ContentAware => {
+                if !has_sel {
+                    self.status_notice =
+                        Some("Content-Aware Fill requires an active selection".to_owned());
+                    return;
+                }
+                EditFillContent::ContentAware
+            }
+            UiEditFillContent::Pattern => EditFillContent::Pattern,
+            UiEditFillContent::Black => EditFillContent::Black,
+            UiEditFillContent::Gray50 => EditFillContent::Gray50,
+            UiEditFillContent::White => EditFillContent::White,
+        };
+        let pattern = if content == EditFillContent::Pattern {
+            self.patterns
+                .iter()
+                .find(|p| p.id == dlg.selected_pattern_id)
+                .cloned()
+        } else {
+            None
+        };
+        let lid = doc.active_layer_id;
+        let alpha_locked = doc
+            .layers
+            .iter()
+            .find(|l| l.id == lid)
+            .is_some_and(|l| l.alpha_locked);
+        let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+        let buf = &mut self
+            .layer_pixels
+            .entry(lid)
+            .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+            .2;
+        let sel_ref = self.selections_by_doc.get(&doc.id);
+        let params = EditFillParams {
+            content,
+            fg_color: state.fg_color,
+            bg_color: state.bg_color,
+            blend_mode: crate::brush_bridge::to_proto_blend(dlg.blend_mode),
+            opacity: dlg.opacity_pct as f32 / 100.0,
+            preserve_transparency: dlg.preserve_transparency || alpha_locked,
+            pattern_scale_pct: dlg.pattern_scale_pct,
+            pattern_offset_x: dlg.pattern_offset_x,
+            pattern_offset_y: dlg.pattern_offset_y,
+        };
+        if let Some(undo) = apply_edit_fill_rgba(
+            doc.id,
+            lid,
+            buf,
+            doc.width,
+            doc.height,
+            sel_ref,
+            pattern.as_ref(),
+            params,
+        ) {
+            let dirty = undo.rect;
+            self.update_layer_texture_partial(lid, dirty);
+            let label = match content {
+                EditFillContent::Pattern => "Pattern Fill",
+                EditFillContent::ContentAware => "Content-Aware Fill",
+                _ => "Fill",
+            };
+            self.push_pixel_undo(label, undo);
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
         }
     }
 
@@ -2451,7 +3326,30 @@ impl PainterGuiApp {
     }
 
     /// Top-to-bottom list of visible layers whose artwork lies under `doc_pt`.
-    fn hit_test_layers_at(&self, doc: &DocumentTab, doc_pt: Pos2) -> Vec<(u64, String)> {
+    fn move_target_bounds(&self, doc: &DocumentTab, target: MoveTarget) -> Option<[f32; 4]> {
+        match target {
+            MoveTarget::Layer(lid) => self.layer_content_bounds(doc, lid),
+            MoveTarget::VectorObject { layer_id, item_id } => self
+                .vector_layers
+                .get(&layer_id)?
+                .iter()
+                .find(|it| it.id == item_id)
+                .and_then(|it| it.bounds()),
+        }
+    }
+
+    /// True alpha- & geometry-aware cross-layer hit-test top-to-bottom:
+    /// - Vector layers: tests each `VectorShapeItem` top-to-bottom by real fill/stroke geometry
+    ///   (hollow interiors pass straight through to objects/layers below).
+    /// - Paint/Raster layers: tests actual pixel alpha (`alpha >= 8`); transparent pixels pass
+    ///   straight through to layers below!
+    fn hit_test_move_targets_at(
+        &self,
+        doc: &DocumentTab,
+        tf: &CanvasViewTransform,
+        pointer: Pos2,
+        doc_pt: Pos2,
+    ) -> Vec<(MoveTarget, String)> {
         let mut hits = Vec::new();
         let px = doc_pt.x.floor() as i32;
         let py = doc_pt.y.floor() as i32;
@@ -2463,21 +3361,31 @@ impl PainterGuiApp {
             {
                 continue;
             }
-            let hit = match layer.kind {
-                LayerNodeKind::Vector => self.vector_layers.get(&layer.id).is_some_and(|items| {
-                    items.iter().rev().any(|it| {
-                        if let Some(b) = it.bounds() {
-                            doc_pt.x >= b[0] - 4.0
-                                && doc_pt.x <= b[2] + 4.0
-                                && doc_pt.y >= b[1] - 4.0
-                                && doc_pt.y <= b[3] + 4.0
-                        } else {
-                            false
+            let layer_path = Self::layer_hierarchy_path(&doc.layers, layer);
+            match layer.kind {
+                LayerNodeKind::Vector => {
+                    if let Some(items) = self.vector_layers.get(&layer.id) {
+                        for it in items.iter().rev() {
+                            if hit_test_single_vector_item(tf, it, pointer, 5.0) {
+                                let item_lbl = if let Some(ref txt) = it.text {
+                                    let preview: String = txt.content.chars().take(16).collect();
+                                    format!("{layer_path} / \"{preview}\"")
+                                } else {
+                                    format!("{layer_path} / Object #{}", it.id)
+                                };
+                                hits.push((
+                                    MoveTarget::VectorObject {
+                                        layer_id: layer.id,
+                                        item_id: it.id,
+                                    },
+                                    item_lbl,
+                                ));
+                            }
                         }
-                    })
-                }),
+                    }
+                }
                 LayerNodeKind::Paint if px >= 0 && py >= 0 => {
-                    self.layer_pixels.get(&layer.id).is_some_and(|(w, h, buf)| {
+                    let hit = self.layer_pixels.get(&layer.id).is_some_and(|(w, h, buf)| {
                         let (ux, uy) = (px as u32, py as u32);
                         if ux < *w && uy < *h {
                             let off = ((uy as usize) * (*w as usize) + (ux as usize)) * 4;
@@ -2485,93 +3393,68 @@ impl PainterGuiApp {
                         } else {
                             false
                         }
-                    })
+                    });
+                    if hit {
+                        hits.push((MoveTarget::Layer(layer.id), layer_path));
+                    }
                 }
-                _ => false,
-            };
-            if hit {
-                hits.push((layer.id, Self::layer_hierarchy_path(&doc.layers, layer)));
+                _ => {}
             }
         }
         hits
     }
 
-    /// Patchy / Photoshop 3-pass Move hit-test (`topmost_move_layer_at`):
-    /// 1. Pixel-precise hit on the topmost visible layer (`alpha >= 8` or vector/text item).
-    /// 2. Bounding box ("Move rect") of the currently selected layer(s), so clicking on a
-    ///    transparent gap near a thin stroke or inside a hollow shape moves the selected object
-    ///    instead of starting a marquee selection box.
-    /// 3. Bounding box of any visible unlocked layer top-to-bottom.
-    fn topmost_move_layer_at(&self, doc: &DocumentTab, doc_pt: Pos2) -> Option<u64> {
-        // Pass 1: pixel-precise hit
-        if let Some(&(leaf_id, _)) = self.hit_test_layers_at(doc, doc_pt).first() {
-            return Some(leaf_id);
-        }
-        let rect_contains = |b: [f32; 4]| -> bool {
-            let pad = 4.0;
-            doc_pt.x >= b[0] - pad
-                && doc_pt.x <= b[2] + pad
-                && doc_pt.y >= b[1] - pad
-                && doc_pt.y <= b[3] + pad
-        };
-        // Pass 2: bounding box of currently selected layer(s) (keeps visible transform box winning)
-        for &sel_id in &self.move_tool.selected_layer_ids {
-            if let Some(layer) = doc.layers.iter().find(|l| l.id == sel_id)
-                && !Self::is_layer_effectively_locked_in(&doc.layers, layer)
-                && let Some(b) = self.layer_content_bounds(doc, sel_id)
-                && rect_contains(b)
-            {
-                return Some(sel_id);
-            }
-        }
-        // Pass 3: bounding box of any visible unlocked leaf layer, top-to-bottom
-        for layer in &doc.layers {
-            if layer.kind.is_group()
-                || layer.kind.is_mask()
-                || layer.opacity_pct == 0
-                || !is_layer_effectively_visible(&doc.layers, layer)
-                || Self::is_layer_effectively_locked_in(&doc.layers, layer)
-            {
-                continue;
-            }
-            if let Some(b) = self.layer_content_bounds(doc, layer.id)
-                && rect_contains(b)
-            {
-                return Some(layer.id);
-            }
-        }
-        None
-    }
-
-    /// Patchy Auto-Select Group resolution: under `Group` mode, climb to outermost ancestor group
-    /// unless `favor_selected` and the clicked leaf itself is already explicitly selected.
-    fn resolve_auto_select_target(
+    /// Strict alpha/geometry-aware topmost Move target under pointer (transparent regions
+    /// always pass straight through to objects/layers underneath!).
+    fn topmost_move_target_at(
         &self,
         doc: &DocumentTab,
-        leaf_id: u64,
+        tf: &CanvasViewTransform,
+        pointer: Pos2,
+        doc_pt: Pos2,
+    ) -> Option<MoveTarget> {
+        self.hit_test_move_targets_at(doc, tf, pointer, doc_pt)
+            .into_iter()
+            .find(|(t, _)| {
+                doc.layers
+                    .iter()
+                    .find(|l| l.id == t.layer_id())
+                    .is_some_and(|l| !Self::is_layer_effectively_locked_in(&doc.layers, l))
+            })
+            .map(|(t, _)| t)
+    }
+
+    /// Resolve a clicked `MoveTarget` under `Object` / `Layer` / `Group` auto-select modes.
+    fn resolve_move_target(
+        &self,
+        doc: &DocumentTab,
+        raw: MoveTarget,
         favor_selected: bool,
-    ) -> u64 {
-        if self.move_tool.auto_select_target != MoveAutoSelectTarget::Group {
-            return leaf_id;
-        }
-        if favor_selected && self.move_tool.selected_layer_ids.contains(&leaf_id) {
-            return leaf_id;
-        }
-        let mut outermost = leaf_id;
-        let mut cur = doc.layers.iter().find(|l| l.id == leaf_id);
-        while let Some(layer) = cur {
-            let Some(pid) = layer.parent_id else {
-                break;
-            };
-            let Some(parent) = doc.layers.iter().find(|l| l.id == pid) else {
-                break;
-            };
-            if parent.kind == LayerNodeKind::Group {
-                outermost = parent.id;
+    ) -> MoveTarget {
+        match self.move_tool.auto_select_target {
+            MoveAutoSelectTarget::Object => raw,
+            MoveAutoSelectTarget::Layer => MoveTarget::Layer(raw.layer_id()),
+            MoveAutoSelectTarget::Group => {
+                if favor_selected && self.move_tool.selected_targets.contains(&raw) {
+                    return raw;
+                }
+                let mut outermost = raw.layer_id();
+                let mut cur = doc.layers.iter().find(|l| l.id == outermost);
+                while let Some(layer) = cur {
+                    let Some(pid) = layer.parent_id else {
+                        break;
+                    };
+                    let Some(parent) = doc.layers.iter().find(|l| l.id == pid) else {
+                        break;
+                    };
+                    if parent.kind == LayerNodeKind::Group {
+                        outermost = parent.id;
+                    }
+                    cur = Some(parent);
+                }
+                MoveTarget::Layer(outermost)
             }
-            cur = Some(parent);
         }
-        outermost
     }
 
     fn collect_move_marquee_matches(
@@ -2579,7 +3462,7 @@ impl PainterGuiApp {
         doc: &DocumentTab,
         a: Pos2,
         b: Pos2,
-    ) -> Vec<(u64, [f32; 4])> {
+    ) -> Vec<(MoveTarget, [f32; 4])> {
         let min_x = a.x.min(b.x);
         let min_y = a.y.min(b.y);
         let max_x = a.x.max(b.x);
@@ -2598,32 +3481,56 @@ impl PainterGuiApp {
             {
                 continue;
             }
-            let target_id = self.resolve_auto_select_target(doc, layer.id, false);
-            if seen.contains(&target_id) {
+            if layer.kind == LayerNodeKind::Vector
+                && self.move_tool.auto_select_target == MoveAutoSelectTarget::Object
+            {
+                if let Some(items) = self.vector_layers.get(&layer.id) {
+                    for it in items.iter().rev() {
+                        if let Some(bounds) = it.bounds()
+                            && bounds[2] >= min_x
+                            && bounds[0] <= max_x
+                            && bounds[3] >= min_y
+                            && bounds[1] <= max_y
+                        {
+                            let target = MoveTarget::VectorObject {
+                                layer_id: layer.id,
+                                item_id: it.id,
+                            };
+                            if !seen.contains(&target) {
+                                seen.push(target);
+                                out.push((target, bounds));
+                            }
+                        }
+                    }
+                }
                 continue;
             }
-            if let Some(bounds) = self.layer_content_bounds(doc, target_id)
+            let target = self.resolve_move_target(doc, MoveTarget::Layer(layer.id), false);
+            if seen.contains(&target) {
+                continue;
+            }
+            if let Some(bounds) = self.move_target_bounds(doc, target)
                 && bounds[2] >= min_x
                 && bounds[0] <= max_x
                 && bounds[3] >= min_y
                 && bounds[1] <= max_y
             {
-                seen.push(target_id);
-                out.push((target_id, bounds));
+                seen.push(target);
+                out.push((target, bounds));
             }
         }
         out
     }
 
     fn move_passive_transform_bounds(&self, doc: &DocumentTab) -> Option<[f32; 4]> {
-        let ids: Vec<u64> = if self.move_tool.selected_layer_ids.is_empty() {
-            vec![doc.active_layer_id]
+        let targets: Vec<MoveTarget> = if self.move_tool.selected_targets.is_empty() {
+            vec![MoveTarget::Layer(doc.active_layer_id)]
         } else {
-            self.move_tool.selected_layer_ids.clone()
+            self.move_tool.selected_targets.clone()
         };
         let mut acc: Option<[f32; 4]> = None;
-        for id in ids {
-            if let Some(b) = self.layer_content_bounds(doc, id) {
+        for target in targets {
+            if let Some(b) = self.move_target_bounds(doc, target) {
                 acc = Some(match acc {
                     None => b,
                     Some(a) => [
@@ -2870,46 +3777,82 @@ impl PainterGuiApp {
         }
     }
 
-    fn begin_multi_layer_move_drag(
+    fn begin_multi_target_move_drag(
         &mut self,
         doc: &DocumentTab,
-        leaf_ids: &[u64],
+        targets: &[MoveTarget],
         start_doc: Pos2,
         clip_to_selection: bool,
     ) {
+        let mut paint_ids: Vec<u64> = Vec::new();
+        // map layer_id -> Option<Vec<u64>> (None = move all items on vector layer; Some(ids) = move specific items)
+        let mut vector_item_map: HashMap<u64, Option<Vec<u64>>> = HashMap::new();
+        for &target in targets {
+            match target {
+                MoveTarget::VectorObject { layer_id, item_id } => {
+                    if let Some(layer) = doc.layers.iter().find(|l| l.id == layer_id)
+                        && !Self::is_layer_effectively_locked_in(&doc.layers, layer)
+                    {
+                        match vector_item_map.entry(layer_id) {
+                            std::collections::hash_map::Entry::Occupied(mut e) => {
+                                if let Some(list) = e.get_mut()
+                                    && !list.contains(&item_id)
+                                {
+                                    list.push(item_id);
+                                }
+                            }
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                e.insert(Some(vec![item_id]));
+                            }
+                        }
+                    }
+                }
+                MoveTarget::Layer(root_id) => {
+                    for lid in self.move_target_leaf_ids(doc, &[root_id]) {
+                        let Some(layer) = doc.layers.iter().find(|l| l.id == lid) else {
+                            continue;
+                        };
+                        match layer.kind {
+                            LayerNodeKind::Paint => {
+                                if !paint_ids.contains(&lid) {
+                                    paint_ids.push(lid);
+                                }
+                            }
+                            LayerNodeKind::Vector => {
+                                vector_item_map.insert(lid, None);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
         let mut paint_sessions = Vec::new();
-        let mut vector_layers = Vec::new();
-        for &lid in leaf_ids {
-            let Some(layer) = doc.layers.iter().find(|l| l.id == lid) else {
-                continue;
+        for lid in paint_ids {
+            let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+            let buf = &mut self
+                .layer_pixels
+                .entry(lid)
+                .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+                .2;
+            let sel_ref = if clip_to_selection {
+                self.selections_by_doc.get(&doc.id)
+            } else {
+                None
             };
-            match layer.kind {
-                LayerNodeKind::Vector => {
-                    let before = self.snapshot_vector_items(lid);
-                    if !before.is_empty() {
-                        vector_layers.push((lid, before));
-                    }
-                }
-                LayerNodeKind::Paint => {
-                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
-                    let buf = &mut self
-                        .layer_pixels
-                        .entry(lid)
-                        .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
-                        .2;
-                    let sel_ref = if clip_to_selection {
-                        self.selections_by_doc.get(&doc.id)
-                    } else {
-                        None
-                    };
-                    if let Some(sess) = FloatingTransformSession::begin(
-                        doc.id, lid, doc.width, doc.height, buf, sel_ref,
-                    ) {
-                        let start_center = (sess.transform.center_x, sess.transform.center_y);
-                        paint_sessions.push((sess, start_center));
-                    }
-                }
-                _ => {}
+            if let Some(sess) =
+                FloatingTransformSession::begin(doc.id, lid, doc.width, doc.height, buf, sel_ref)
+            {
+                let start_center = (sess.transform.center_x, sess.transform.center_y);
+                paint_sessions.push((sess, start_center));
+            }
+        }
+        let mut vector_layers = Vec::new();
+        for (lid, item_ids_opt) in vector_item_map {
+            let before = self.snapshot_vector_items(lid);
+            if !before.is_empty() {
+                vector_layers.push((lid, before, item_ids_opt.unwrap_or_default()));
             }
         }
         if !paint_sessions.is_empty() || !vector_layers.is_empty() {
@@ -2923,7 +3866,14 @@ impl PainterGuiApp {
         }
     }
 
-    fn update_multi_layer_move_drag(&mut self, doc: &DocumentTab, doc_pt: Pos2, shift_down: bool) {
+    fn update_multi_layer_move_drag(
+        &mut self,
+        state: &AppState,
+        doc: &DocumentTab,
+        zoom: f32,
+        doc_pt: Pos2,
+        shift_down: bool,
+    ) {
         let Some(mut drag) = self.move_tool.multi_drag.take() else {
             return;
         };
@@ -2940,9 +3890,63 @@ impl PainterGuiApp {
                 dx = 0.0;
             }
         }
+        // Compute combined base bounds of dragged targets & collect non-moved sibling rects for Smart Guides
+        let mut moving_min_x = f32::INFINITY;
+        let mut moving_min_y = f32::INFINITY;
+        let mut moving_max_x = f32::NEG_INFINITY;
+        let mut moving_max_y = f32::NEG_INFINITY;
+        let mut exclude_ids = Vec::new();
+        let mut extra_siblings: Vec<RectF> = Vec::new();
+        for (sess, _) in &drag.paint_sessions {
+            exclude_ids.push(sess.layer_id());
+            let br = sess.base_rect();
+            moving_min_x = moving_min_x.min(br.x0 as f32);
+            moving_min_y = moving_min_y.min(br.y0 as f32);
+            moving_max_x = moving_max_x.max(br.x1 as f32);
+            moving_max_y = moving_max_y.max(br.y1 as f32);
+        }
+        for (lid, before, sel_items) in &drag.vector_layers {
+            exclude_ids.push(*lid);
+            for it in before {
+                let is_moving = sel_items.is_empty() || sel_items.contains(&it.id);
+                if let Some(b) = it.bounds() {
+                    if is_moving {
+                        moving_min_x = moving_min_x.min(b[0]);
+                        moving_min_y = moving_min_y.min(b[1]);
+                        moving_max_x = moving_max_x.max(b[2]);
+                        moving_max_y = moving_max_y.max(b[3]);
+                    } else {
+                        extra_siblings.push(RectF::from_min_max(b[0], b[1], b[2], b[3]));
+                    }
+                }
+            }
+        }
+        if moving_min_x < moving_max_x && moving_min_y < moving_max_y {
+            let base_rect =
+                RectF::from_min_max(moving_min_x, moving_min_y, moving_max_x, moving_max_y);
+            let mut siblings = self.collect_sibling_layer_rects(doc, &exclude_ids);
+            siblings.extend(extra_siblings);
+            let sctx = SnapContext {
+                doc_width: doc.width as f32,
+                doc_height: doc.height as f32,
+                zoom,
+                show_grid: state.show_grid && state.show_extras,
+                show_guides: state.show_guides && state.show_extras,
+                grid: state.grid_config,
+                snap: state.snap_config,
+                guides: &doc.guides,
+                sibling_rects: &siblings,
+            };
+            let res = snap_rect_translation(base_rect, dx, dy, &sctx);
+            dx = res.dx;
+            dy = res.dy;
+            self.active_smart_guides = res.smart_guides;
+        } else {
+            self.active_smart_guides.clear();
+        }
         if dx.abs() >= 0.5 || dy.abs() >= 0.5 {
             drag.moved = true;
-            self.move_tool.pending_collapse_layer = None;
+            self.move_tool.pending_collapse_target = None;
         }
         for (sess, start_center) in &mut drag.paint_sessions {
             sess.transform.center_x = start_center.0 + dx;
@@ -2962,10 +3966,12 @@ impl PainterGuiApp {
                 self.invalidate_quick_mask_texture(doc.id);
             }
         }
-        for (lid, before) in &drag.vector_layers {
+        for (lid, before, sel_items) in &drag.vector_layers {
             let mut preview = before.clone();
             for it in &mut preview {
-                translate_vector_item(it, dx, dy);
+                if sel_items.is_empty() || sel_items.contains(&it.id) {
+                    translate_vector_item(it, dx, dy);
+                }
             }
             self.vector_layers.insert(*lid, preview.clone());
             let rendered = render_vector_layer_rgba_with_text(
@@ -2999,7 +4005,7 @@ impl PainterGuiApp {
                 deltas.extend(tx.deltas);
             }
         }
-        for (lid, before) in drag.vector_layers {
+        for (lid, before, _) in drag.vector_layers {
             let after = self.snapshot_vector_items(lid);
             if before != after {
                 deltas.push(UndoDelta::VectorLayerPatch {
@@ -3391,6 +4397,53 @@ impl PainterGuiApp {
 
     fn poll_io_dialogs_and_drops(&mut self, ui: &Ui, state: &AppState) {
         let ctx = ui.ctx();
+        if let Some(paths) = self.import_brush_tip_dialog.poll()
+            && let Some(path) = paths.into_iter().next()
+        {
+            if let Some(mask) = import_brush_tip_from_file(&path) {
+                if let Some(dlg) = self.active_brush_style_dialog.as_mut() {
+                    dlg.spec.custom_tip = Some(custom_tip_to_ui(&mask));
+                    dlg.dirty = true;
+                    dlg.preview_dirty = true;
+                } else {
+                    self.active_brush_custom_tip = Some(std::sync::Arc::new(mask.clone()));
+                }
+                self.status_notice = Some(format!(
+                    "Imported {}x{} custom brush tip",
+                    mask.width, mask.height
+                ));
+            } else {
+                self.status_notice = Some(format!(
+                    "Could not import brush tip from {}",
+                    path.display()
+                ));
+            }
+        }
+        if let Some(paths) = self.import_art_ribbon_dialog.poll()
+            && let Some(path) = paths.into_iter().next()
+        {
+            if let Some(ribbon) = import_art_ribbon_from_file(&path) {
+                if let Some(dlg) = self.active_brush_style_dialog.as_mut() {
+                    dlg.spec.art_ribbon_image = Some(art_ribbon_to_ui(&ribbon));
+                    dlg.spec.art_ribbon_enabled = true;
+                    dlg.dirty = true;
+                    dlg.preview_dirty = true;
+                    dlg.ribbon_tex_dirty = true;
+                } else {
+                    self.active_art_ribbon = Some(std::sync::Arc::new(ribbon.clone()));
+                    self.brush_style.art_ribbon.enabled = true;
+                }
+                self.status_notice = Some(format!(
+                    "Imported {}x{} 3-Slice Art Ribbon artwork",
+                    ribbon.width, ribbon.height
+                ));
+            } else {
+                self.status_notice = Some(format!(
+                    "Could not import Art Ribbon from {}",
+                    path.display()
+                ));
+            }
+        }
         if let Some(paths) = self.open_dialog.poll() {
             for p in paths {
                 self.open_path_into_workspace(&p);
@@ -3602,8 +4655,17 @@ impl PainterGuiApp {
             .is_some_and(|s| !s.is_empty())
     }
 
+    fn canvas_texture_options(filter: egui::TextureFilter) -> TextureOptions {
+        TextureOptions {
+            magnification: filter,
+            minification: egui::TextureFilter::Linear,
+            ..Default::default()
+        }
+    }
+
     fn invalidate_quick_mask_texture(&mut self, doc_id: u64) {
         self.quick_mask_textures.remove(&doc_id);
+        self.quick_mask_texture_filters.remove(&doc_id);
     }
 
     fn update_quick_mask_texture_partial(&mut self, doc_id: u64, dirty: PixelRect) {
@@ -3629,13 +4691,16 @@ impl PainterGuiApp {
                 }
             }
             let img = ColorImage::from_rgba_unmultiplied([pw, ph], &rgba);
+            let filter = self.canvas_tex_filter;
             tex.set_partial(
                 [dirty.x0 as usize, dirty.y0 as usize],
                 img,
-                TextureOptions::LINEAR,
+                Self::canvas_texture_options(filter),
             );
+            self.quick_mask_texture_filters.insert(doc_id, filter);
         } else {
             self.quick_mask_textures.remove(&doc_id);
+            self.quick_mask_texture_filters.remove(&doc_id);
         }
     }
 
@@ -3674,11 +4739,13 @@ impl PainterGuiApp {
                 [dirty.width() as usize, dirty.height() as usize],
                 &patch,
             );
+            let filter = self.canvas_tex_filter;
             tex.set_partial(
                 [dirty.x0 as usize, dirty.y0 as usize],
                 img,
-                TextureOptions::LINEAR,
+                Self::canvas_texture_options(filter),
             );
+            self.layer_texture_filters.insert(layer_id, filter);
         }
     }
 
@@ -3688,9 +4755,12 @@ impl PainterGuiApp {
             if let Some(tex) = self.layer_textures.get_mut(&layer_id) {
                 if tex.size() == dims {
                     let img = ColorImage::from_rgba_unmultiplied(dims, rgba);
-                    tex.set(img, TextureOptions::LINEAR);
+                    let filter = self.canvas_tex_filter;
+                    tex.set(img, Self::canvas_texture_options(filter));
+                    self.layer_texture_filters.insert(layer_id, filter);
                 } else {
                     self.layer_textures.remove(&layer_id);
+                    self.layer_texture_filters.remove(&layer_id);
                 }
             }
         }
@@ -4307,7 +5377,7 @@ impl PainterGuiApp {
             let sel_ref = self.selections_by_doc.get(&doc_id);
             let tx = ft
                 .session
-                .commit_transaction("Free Transform", buf, sel_ref);
+                .commit_transaction(&ft.commit_label, buf, sel_ref);
             if !tx.is_empty() {
                 self.push_history(tx);
                 self.dispatch(AppCommand::MarkDirty { id: doc_id });
@@ -4317,7 +5387,61 @@ impl PainterGuiApp {
         if ft.session.has_selection() {
             self.invalidate_quick_mask_texture(doc_id);
         }
-        self.status_notice = Some("Free Transform applied".to_owned());
+        self.status_notice = Some(format!("{} applied", ft.commit_label));
+    }
+
+    fn promote_free_transform_to_new_layer(&mut self) {
+        let Some(ft) = self.free_transform.take() else {
+            return;
+        };
+        let doc_id = ft.session.doc_id();
+        let orig_lid = ft.session.layer_id();
+        let cw = ft.session.canvas_w();
+        let ch = ft.session.canvas_h();
+
+        // Render the transformed floating content onto an isolated transparent buffer first,
+        // then restore the original layer untouched.
+        let isolated = ft.session.render_transformed_isolated();
+        if let Some((_, _, orig_buf)) = self.layer_pixels.get_mut(&orig_lid) {
+            let sel = self.selections_by_doc.get_mut(&doc_id);
+            ft.session.restore(orig_buf, sel);
+        }
+        self.reupload_layer_texture_full(orig_lid);
+        if ft.session.has_selection() {
+            self.invalidate_quick_mask_texture(doc_id);
+        }
+
+        let layer_name = if ft.is_pasted {
+            "Pasted Layer"
+        } else {
+            "Transformed Layer"
+        };
+        self.dispatch(AppCommand::AddLayer {
+            name: Some(layer_name.to_owned()),
+        });
+        let updated = self.host.core.latest_snapshot();
+        if let Some(udoc) = updated.active_document() {
+            let new_lid = udoc.active_layer_id;
+            let empty = vec![0u8; (cw as usize) * (ch as usize) * 4];
+            if let Some(rect) = painter_core::engine::non_transparent_bounds(&isolated, cw, ch) {
+                let before = extract_rgba_patch(&empty, cw, rect);
+                let after = extract_rgba_patch(&isolated, cw, rect);
+                self.push_pixel_undo(
+                    format!("{} to New Layer", ft.commit_label),
+                    PixelPatchUndo {
+                        doc_id,
+                        layer_id: new_lid,
+                        rect,
+                        before,
+                        after,
+                    },
+                );
+            }
+            self.layer_pixels.insert(new_lid, (cw, ch, isolated));
+            self.reupload_layer_texture_full(new_lid);
+            self.dispatch(AppCommand::MarkDirty { id: doc_id });
+        }
+        self.status_notice = Some(format!("{} promoted to new layer", ft.commit_label));
     }
 
     fn cancel_free_transform(&mut self) {
@@ -4334,7 +5458,7 @@ impl PainterGuiApp {
         if ft.session.has_selection() {
             self.invalidate_quick_mask_texture(doc_id);
         }
-        self.status_notice = Some("Free Transform cancelled".to_owned());
+        self.status_notice = Some(format!("{} cancelled", ft.commit_label));
     }
 
     fn update_gradient_live_preview(&mut self, state: &AppState) {
@@ -5437,6 +6561,8 @@ impl PainterGuiApp {
             || self.active_selection_modify_dialog.is_some()
             || self.active_gradient_editor.is_some()
             || self.active_gradient_manager.is_some()
+            || self.active_brush_style_dialog.is_some()
+            || self.active_brush_manager_dialog.is_some()
             || ctx.egui_wants_keyboard_input()
         {
             return;
@@ -5599,7 +6725,45 @@ impl PainterGuiApp {
                 && self.check_vector_edit_target(doc).is_ok()
             {
                 self.sync_select_shape_scope(doc);
-                if i.key_pressed(Key::Escape) {
+                if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
+                    if i.key_pressed(Key::Escape) {
+                        if !self.select_shape_tool.selected_nodes.is_empty() {
+                            self.select_shape_tool.selected_nodes.clear();
+                            return;
+                        }
+                    } else if !ctrl
+                        && !i.modifiers.alt
+                        && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+                    {
+                        if !self.select_shape_tool.selected_nodes.is_empty() {
+                            self.apply_direct_select_inspector_action(
+                                state,
+                                DirectSelectInspectorAction::DeleteNodes,
+                            );
+                            return;
+                        }
+                    } else if !ctrl
+                        && !i.modifiers.alt
+                        && (i.key_pressed(Key::ArrowLeft)
+                            || i.key_pressed(Key::ArrowRight)
+                            || i.key_pressed(Key::ArrowUp)
+                            || i.key_pressed(Key::ArrowDown))
+                        && !self.select_shape_tool.selected_nodes.is_empty()
+                    {
+                        let step = if i.modifiers.shift { 10.0 } else { 1.0 };
+                        let (dx, dy) = if i.key_pressed(Key::ArrowLeft) {
+                            (-step, 0.0)
+                        } else if i.key_pressed(Key::ArrowRight) {
+                            (step, 0.0)
+                        } else if i.key_pressed(Key::ArrowUp) {
+                            (0.0, -step)
+                        } else {
+                            (0.0, step)
+                        };
+                        self.nudge_selected_direct_nodes(state, dx, dy);
+                        return;
+                    }
+                } else if i.key_pressed(Key::Escape) {
                     if !self.select_shape_tool.selected_ids.is_empty() {
                         self.select_shape_tool.selected_ids.clear();
                         return;
@@ -5610,21 +6774,6 @@ impl PainterGuiApp {
                 } else if ctrl && !i.modifiers.shift && i.key_pressed(Key::D) {
                     self.duplicate_selected_vector_shapes(state, s);
                     return;
-                } else if ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::C) {
-                    if !self.select_shape_tool.selected_ids.is_empty() {
-                        self.copy_selected_vector_shapes(state);
-                        return;
-                    }
-                } else if ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::X) {
-                    if !self.select_shape_tool.selected_ids.is_empty() {
-                        self.cut_selected_vector_shapes(state, s);
-                        return;
-                    }
-                } else if ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::V) {
-                    if !self.vector_clipboard.is_empty() {
-                        self.paste_vector_shapes(state);
-                        return;
-                    }
                 } else if !ctrl
                     && !i.modifiers.alt
                     && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
@@ -5707,6 +6856,10 @@ impl PainterGuiApp {
                 self.canvas_only_mode = !self.canvas_only_mode;
                 return;
             }
+            if i.modifiers.shift && !ctrl && !i.modifiers.alt && i.key_pressed(Key::F5) {
+                self.open_edit_fill_dialog(state);
+                return;
+            }
             if i.modifiers.alt && !ctrl && i.key_pressed(Key::Backspace) {
                 self.fill_active_with_color(state, state.fg_color, s.menu_fill_fg, s);
                 return;
@@ -5753,23 +6906,32 @@ impl PainterGuiApp {
                 self.active_saved_channel_id = None;
                 return;
             }
-            if ctrl && i.key_pressed(Key::X) {
+            // egui-winit translates Ctrl+C / Ctrl+X / Ctrl+V into Event::Copy / Cut / Paste /
+            // PasteImage (and returns early without emitting Event::Key for C/X/V), so listen to ALL!
+            let ev_copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+            let ev_cut = i.events.iter().any(|e| matches!(e, egui::Event::Cut));
+            let ev_paste = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_)));
+
+            if ev_cut || (ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::X)) {
                 self.cut_active(state, s);
                 return;
             }
-            if ctrl && i.modifiers.shift && i.key_pressed(Key::C) {
+            if ctrl && i.modifiers.shift && (ev_copy || i.key_pressed(Key::C)) {
                 self.copy_active(state, true, s);
                 return;
             }
-            if ctrl && !i.modifiers.alt && i.key_pressed(Key::C) {
+            if ev_copy || (ctrl && !i.modifiers.alt && i.key_pressed(Key::C)) {
                 self.copy_active(state, false, s);
                 return;
             }
-            if ctrl && i.modifiers.shift && i.key_pressed(Key::V) {
+            if ctrl && i.modifiers.shift && (ev_paste || i.key_pressed(Key::V)) {
                 self.paste_from_clipboard(state, true, s);
                 return;
             }
-            if ctrl && i.key_pressed(Key::V) {
+            if ev_paste || (ctrl && !i.modifiers.alt && i.key_pressed(Key::V)) {
                 self.paste_from_clipboard(state, false, s);
                 return;
             }
@@ -5944,6 +7106,14 @@ impl PainterGuiApp {
             }
             if ctrl && i.key_pressed(Key::Quote) {
                 self.dispatch(AppCommand::ToggleGrid);
+                return;
+            }
+            if ctrl && i.modifiers.shift && i.key_pressed(Key::Semicolon) {
+                self.dispatch(AppCommand::ToggleSnap);
+                return;
+            }
+            if ctrl && i.modifiers.alt && i.key_pressed(Key::Semicolon) {
+                self.dispatch(AppCommand::ToggleLockGuides);
                 return;
             }
             if ctrl && i.key_pressed(Key::Semicolon) {
@@ -6248,6 +7418,12 @@ impl PainterGuiApp {
             } else if i.key_pressed(Key::P) {
                 self.dispatch(AppCommand::SelectTool { tool: ToolId::Pen });
             } else if i.key_pressed(Key::A) {
+                if i.modifiers.shift {
+                    self.select_shape_tool.mode = match self.select_shape_tool.mode {
+                        PathSelectMode::PathSelection => PathSelectMode::DirectSelection,
+                        PathSelectMode::DirectSelection => PathSelectMode::PathSelection,
+                    };
+                }
                 self.dispatch(AppCommand::SelectTool {
                     tool: ToolId::SelectShape,
                 });
@@ -6430,12 +7606,20 @@ impl PainterGuiApp {
                     self.clear_active_layer_pixels(state, s);
                     ui.close();
                 }
+                if sharp_menu_item(ui, "Fill...", Some("Shift+F5")) {
+                    self.open_edit_fill_dialog(state);
+                    ui.close();
+                }
                 if sharp_menu_item(ui, s.menu_fill_fg, Some("Alt+Bksp")) {
                     self.fill_active_with_color(state, state.fg_color, s.menu_fill_fg, s);
                     ui.close();
                 }
                 if sharp_menu_item(ui, s.menu_fill_bg, Some("Ctrl+Bksp")) {
                     self.fill_active_with_color(state, state.bg_color, s.menu_fill_bg, s);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, "Define Pattern...", None) {
+                    self.open_define_pattern_dialog(state);
                     ui.close();
                 }
                 sharp_menu_separator(ui);
@@ -6907,6 +8091,51 @@ impl PainterGuiApp {
                     self.dispatch(AppCommand::TogglePixelGrid);
                 }
                 sharp_menu_separator(ui);
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    "Snap",
+                    state.snap_config.enabled,
+                    Some("Ctrl+Shift+;"),
+                ) {
+                    self.dispatch(AppCommand::ToggleSnap);
+                }
+                if sharp_menu_selectable_item(
+                    ui,
+                    "Smart Guides",
+                    state.snap_config.show_smart_guides,
+                ) {
+                    self.dispatch(AppCommand::ToggleSmartGuides);
+                }
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    "Lock Guides",
+                    state.guides_locked,
+                    Some("Ctrl+Alt+;"),
+                ) {
+                    self.dispatch(AppCommand::ToggleLockGuides);
+                }
+                if sharp_menu_item(ui, "New Guide / Layout...", None) {
+                    self.active_new_guide_dialog = Some(NewGuideDialogState::open());
+                    ui.close();
+                }
+                let has_guides = state
+                    .active_document()
+                    .is_some_and(|d| !d.guides.is_empty());
+                if ui
+                    .add_enabled_ui(has_guides, |ui| sharp_menu_item(ui, "Clear Guides", None))
+                    .inner
+                {
+                    self.dispatch(AppCommand::ClearGuides);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, "Grid & Snap Settings...", None) {
+                    self.active_grid_snap_dialog = Some(GridSnapDialogState::open(
+                        ui_grid_from_proto(state.grid_config),
+                        ui_snap_from_proto(state.snap_config),
+                    ));
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
                 sharp_menu(ui, s.theme, |ui| {
                     for (mode, lbl) in [
                         (ThemePref::System, s.theme_system),
@@ -7039,10 +8268,11 @@ impl PainterGuiApp {
         toolbar_strip(ui, |ui| {
             let p = sharp_palette(&ctx);
 
-            // Free Transform (`Ctrl+T`) interactive options bar (Patchy layout & icons)
+            // Free Transform (`Ctrl+T`) / Floating Paste (`Ctrl+V`) interactive options bar
             if self.free_transform.is_some() {
                 let mut changed = false;
                 let mut do_apply = false;
+                let mut do_to_new_layer = false;
                 let mut do_cancel = false;
                 if let Some(ft) = self.free_transform.as_mut() {
                     // Patchy rule: 4 checkable transform-type mode buttons lead the session row.
@@ -7126,9 +8356,9 @@ impl PainterGuiApp {
                             changed = true;
                         }
                     } else {
-                        let base = ft.session.base_rect();
-                        let base_w = base.width().max(1) as f32;
-                        let base_h = base.height().max(1) as f32;
+                        let (fw, fh) = ft.session.floating_size();
+                        let base_w = fw.max(1) as f32;
+                        let base_h = fh.max(1) as f32;
                         let cw = ft.session.canvas_w().max(1) as f32;
                         let ch = ft.session.canvas_h().max(1) as f32;
 
@@ -7253,12 +8483,26 @@ impl PainterGuiApp {
                     toolbar_divider(ui);
                     if sharp_button(
                         ui,
+                        "To Layer",
+                        Some(PainterIcon::Layers),
+                        ButtonVariant::Secondary,
+                        Vec2::new(78.0, 22.0),
+                    )
+                    .on_hover_text(
+                        "Promote floating paste / transform to a new Paint layer without flattening onto current layer",
+                    )
+                    .clicked()
+                    {
+                        do_to_new_layer = true;
+                    }
+                    if sharp_button(
+                        ui,
                         s.apply_action,
                         Some(PainterIcon::Check),
                         ButtonVariant::Primary,
                         Vec2::new(68.0, 22.0),
                     )
-                    .on_hover_text("Apply Transform (Enter)")
+                    .on_hover_text("Apply & Flatten into layer (Enter)")
                     .clicked()
                     {
                         do_apply = true;
@@ -7279,7 +8523,9 @@ impl PainterGuiApp {
                 if changed {
                     self.update_free_transform_preview();
                 }
-                if do_apply {
+                if do_to_new_layer {
+                    self.promote_free_transform_to_new_layer();
+                } else if do_apply {
                     self.commit_free_transform();
                 } else if do_cancel {
                     self.cancel_free_transform();
@@ -7747,6 +8993,35 @@ impl PainterGuiApp {
                 }
                 ToolId::Pen => {
                     render_pen_options(ui, &mut self.pen_tool, s);
+                    ui.separator();
+                    let has_vec_paths = state.active_document().is_some_and(|doc| {
+                        doc.layers
+                            .iter()
+                            .find(|l| l.id == doc.active_layer_id)
+                            .is_some_and(|l| l.kind == LayerNodeKind::Vector)
+                            && self
+                                .vector_layers
+                                .get(&doc.active_layer_id)
+                                .is_some_and(|v| !v.is_empty())
+                    });
+                    if ui
+                        .add_enabled_ui(has_vec_paths, |ui| {
+                            sharp_button(
+                                ui,
+                                "Stroke Brush",
+                                Some(PainterIcon::Brush),
+                                ButtonVariant::Secondary,
+                                Vec2::new(104.0, 22.0),
+                            )
+                            .on_hover_text(
+                                "Stroke vector paths onto a new raster layer using the active Brush Style / 3-Slice Art Ribbon",
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.stroke_vector_paths_with_brush(state);
+                    }
                 }
                 ToolId::Clone => {
                     let mut sz = state.brush_size as f32;
@@ -7836,7 +9111,13 @@ impl PainterGuiApp {
                     } else {
                         (Vec::new(), Vec::new())
                     };
-                    if let Some(action) = render_select_shape_options(
+                    if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
+                        self.select_shape_tool.prune_nodes(&items);
+                        let sel_nodes = self.select_shape_tool.selected_nodes.clone();
+                        if let Some(action) = render_direct_select_options(ui, &items, &sel_nodes) {
+                            self.apply_direct_select_inspector_action(state, action);
+                        }
+                    } else if let Some(action) = render_select_shape_options(
                         ui,
                         &items,
                         &selected_ids,
@@ -7846,30 +9127,110 @@ impl PainterGuiApp {
                     ) {
                         self.apply_select_shape_inspector_action(state, s, action);
                     }
+                    if is_vector && !items.is_empty() {
+                        ui.separator();
+                        if sharp_button(
+                            ui,
+                            "Stroke Brush",
+                            Some(PainterIcon::Brush),
+                            ButtonVariant::Secondary,
+                            Vec2::new(104.0, 22.0),
+                        )
+                        .on_hover_text(
+                            "Stroke selected vector paths (or all paths on layer) using the active Brush Style / 3-Slice Art Ribbon",
+                        )
+                        .clicked()
+                        {
+                            self.stroke_vector_paths_with_brush(state);
+                        }
+                    }
                 }
                 _ => {
-                    // Krita + Patchy Brush Preset Picker + Eraser Mode (E) + Core Options + Tip Settings
-                    let preset_items: Vec<BrushPresetUiItem<'_>> = BUILTIN_BRUSH_PRESETS
-                        .iter()
-                        .map(|bp| BrushPresetUiItem {
-                            id: bp.id,
-                            name: bp.name,
-                            is_square: bp.tip_shape == BrushTipShape::Square,
-                            size: bp.size,
-                            hardness: bp.hardness,
-                            roundness: bp.roundness_pct,
-                            angle_deg: bp.angle_deg,
-                            is_eraser: bp.eraser_mode,
-                        })
-                        .collect();
-                    if let Some(pid) = brush_preset_picker(
+                    // Unified 3-surface Brush Studio toolbar (Read-only Preset Dropdown + Brush Style + Manage Presets)
+                    let builtins = builtin_brush_entries();
+                    let cur_spec = current_ui_brush_spec(
+                        state,
+                        &self.brush_style,
+                        &self.active_brush_custom_tip,
+                        &self.active_art_ribbon,
+                    );
+                    let active_label = match self.active_brush_preset {
+                        BrushPresetRef::BuiltIn(idx) => BUILTIN_BRUSH_PRESETS
+                            .get(idx)
+                            .map(|p| p.name.to_owned())
+                            .unwrap_or_else(|| "Hard Round".to_owned()),
+                        BrushPresetRef::Custom(idx) => self
+                            .custom_brush_presets
+                            .get(idx)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| "Custom".to_owned()),
+                        BrushPresetRef::Detached => "Custom (Unsaved)".to_owned(),
+                    };
+                    if let Some(picked) = brush_preset_dropdown(
                         ui,
-                        &state.brush_preset_id,
-                        &preset_items,
-                        &mut self.brush_preset_filter,
-                        s.brush_preset_filter,
+                        &cur_spec,
+                        &active_label,
+                        self.active_brush_preset,
+                        &builtins,
+                        &self.custom_brush_presets,
                     ) {
-                        self.apply_builtin_preset(pid);
+                        match picked {
+                            BrushPresetRef::BuiltIn(idx) => {
+                                if let Some(bp) = BUILTIN_BRUSH_PRESETS.get(idx) {
+                                    self.active_brush_preset = BrushPresetRef::BuiltIn(idx);
+                                    self.brush_style = bp.style_config();
+                                    self.active_brush_custom_tip = None;
+                                    self.active_art_ribbon = None;
+                                    self.apply_builtin_preset(bp.id);
+                                }
+                            }
+                            BrushPresetRef::Custom(idx) => {
+                                if let Some(cp) = self.custom_brush_presets.get(idx).cloned() {
+                                    self.active_brush_preset = BrushPresetRef::Custom(idx);
+                                    self.brush_style = style_config_from_ui_spec(&cp.spec);
+                                    self.active_brush_custom_tip =
+                                        custom_tip_from_ui(&cp.spec.custom_tip);
+                                    self.active_art_ribbon =
+                                        art_ribbon_from_ui(&cp.spec.art_ribbon_image);
+                                    self.dispatch(apply_ui_brush_spec_command(
+                                        format!("custom_{idx}"),
+                                        &cp.spec,
+                                    ));
+                                }
+                            }
+                            BrushPresetRef::Detached => {}
+                        }
+                    }
+                    if sharp_icon_button(
+                        ui,
+                        PainterIcon::Sliders,
+                        Vec2::new(24.0, 22.0),
+                        self.active_brush_style_dialog.is_some(),
+                        "Brush Style & Dynamics...",
+                    )
+                    .clicked()
+                    {
+                        let def_name = match self.active_brush_preset {
+                            BrushPresetRef::Detached => String::new(),
+                            _ => format!("{active_label} Copy"),
+                        };
+                        self.active_brush_style_dialog = Some(BrushStyleDialogState::open(
+                            cur_spec,
+                            self.active_brush_preset,
+                            def_name,
+                        ));
+                    }
+                    if sharp_icon_button(
+                        ui,
+                        PainterIcon::Settings,
+                        Vec2::new(24.0, 22.0),
+                        self.active_brush_manager_dialog.is_some(),
+                        "Manage Brush Presets...",
+                    )
+                    .clicked()
+                    {
+                        self.active_brush_manager_dialog =
+                            Some(BrushManagerDialogState::open(self.active_brush_preset));
                     }
                     if sharp_icon_button(
                         ui,
@@ -7930,128 +9291,6 @@ impl PainterGuiApp {
                             smoothing_pct: Some(smooth.round() as u8),
                         });
                     }
-                    // Advanced Brush Tip Settings popup (Round/Square, Spacing, Roundness, Angle, Smoothing Mode)
-                    let tip_btn = sharp_icon_button(
-                        ui,
-                        PainterIcon::Settings,
-                        Vec2::new(24.0, 22.0),
-                        false,
-                        s.brush_tip_settings,
-                    );
-                    egui::Popup::menu(&tip_btn)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| {
-                            ui.set_width(232.0);
-                            ui.set_max_width(232.0);
-                            Frame::NONE
-                                .inner_margin(Margin::symmetric(10, 8))
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    ui.label(
-                                        egui::RichText::new(s.brush_tip_shape)
-                                            .small()
-                                            .color(p.text_secondary),
-                                    );
-                                    let mut shape = state.brush_tip_shape;
-                                    if sharp_segmented_control(
-                                        ui,
-                                        &mut shape,
-                                        &[
-                                            (BrushTipShape::Round, s.brush_shape_round),
-                                            (BrushTipShape::Square, s.brush_shape_square),
-                                        ],
-                                        22.0,
-                                    ) {
-                                        self.dispatch(AppCommand::SetBrushTipOptions {
-                                            tip_shape: Some(shape),
-                                            spacing_pct: None,
-                                            roundness_pct: None,
-                                            angle_deg: None,
-                                            smoothing_mode: None,
-                                            smoothing_pct: None,
-                                        });
-                                    }
-                                    let mut spacing = state.brush_spacing_pct as f32;
-                                    if sharp_scrubber(
-                                        ui,
-                                        s.brush_spacing,
-                                        &mut spacing,
-                                        1.0..=200.0,
-                                        "%",
-                                        212.0,
-                                    ) {
-                                        self.dispatch(AppCommand::SetBrushTipOptions {
-                                            tip_shape: None,
-                                            spacing_pct: Some(spacing.round() as u8),
-                                            roundness_pct: None,
-                                            angle_deg: None,
-                                            smoothing_mode: None,
-                                            smoothing_pct: None,
-                                        });
-                                    }
-                                    let mut roundness = state.brush_roundness_pct as f32;
-                                    if sharp_scrubber(
-                                        ui,
-                                        s.brush_roundness,
-                                        &mut roundness,
-                                        10.0..=100.0,
-                                        "%",
-                                        212.0,
-                                    ) {
-                                        self.dispatch(AppCommand::SetBrushTipOptions {
-                                            tip_shape: None,
-                                            spacing_pct: None,
-                                            roundness_pct: Some(roundness.round() as u8),
-                                            angle_deg: None,
-                                            smoothing_mode: None,
-                                            smoothing_pct: None,
-                                        });
-                                    }
-                                    let mut angle = state.brush_angle_deg as f32;
-                                    if sharp_scrubber(
-                                        ui,
-                                        s.brush_angle,
-                                        &mut angle,
-                                        -180.0..=180.0,
-                                        "°",
-                                        212.0,
-                                    ) {
-                                        self.dispatch(AppCommand::SetBrushTipOptions {
-                                            tip_shape: None,
-                                            spacing_pct: None,
-                                            roundness_pct: None,
-                                            angle_deg: Some(angle.round() as i16),
-                                            smoothing_mode: None,
-                                            smoothing_pct: None,
-                                        });
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(s.brush_smoothing)
-                                            .small()
-                                            .color(p.text_secondary),
-                                    );
-                                    let mut smode = state.brush_smoothing_mode;
-                                    if sharp_segmented_control(
-                                        ui,
-                                        &mut smode,
-                                        &[
-                                            (BrushSmoothingMode::Off, s.brush_smooth_off),
-                                            (BrushSmoothingMode::Basic, s.brush_smooth_basic),
-                                            (BrushSmoothingMode::Stabilizer, s.brush_smooth_stab),
-                                        ],
-                                        22.0,
-                                    ) {
-                                        self.dispatch(AppCommand::SetBrushTipOptions {
-                                            tip_shape: None,
-                                            spacing_pct: None,
-                                            roundness_pct: None,
-                                            angle_deg: None,
-                                            smoothing_mode: Some(smode),
-                                            smoothing_pct: None,
-                                        });
-                                    }
-                                });
-                        });
                 }
             }
         });
@@ -8073,6 +9312,7 @@ impl PainterGuiApp {
         let mut next_marquee_ellipse = self.marquee_ellipse_mode;
         let mut next_lasso_poly = self.lasso_polygonal_mode;
         let mut next_shape_kind = self.shape_tool.kind;
+        let mut next_path_mode = self.select_shape_tool.mode;
 
         let toggled_cols = dock_tool_rail_left_with_toggle(
             ui,
@@ -8084,12 +9324,28 @@ impl PainterGuiApp {
                 let btn_size = Vec2::splat(30.0);
 
                 let mut render_btn = |ui: &mut Ui, tool: ToolId| {
-                    let has_flyout =
-                        matches!(tool, ToolId::MarqueeRect | ToolId::Lasso | ToolId::Shape);
-                    let tip = tool_display_name(s, tool, next_marquee_ellipse, next_lasso_poly);
+                    let has_flyout = matches!(
+                        tool,
+                        ToolId::MarqueeRect | ToolId::Lasso | ToolId::Shape | ToolId::SelectShape
+                    );
+                    let tip = if tool == ToolId::SelectShape {
+                        match next_path_mode {
+                            PathSelectMode::PathSelection => "Path Selection (A)".to_owned(),
+                            PathSelectMode::DirectSelection => "Direct Selection (A)".to_owned(),
+                        }
+                    } else {
+                        tool_display_name(s, tool, next_marquee_ellipse, next_lasso_poly)
+                    };
+                    let icon = if tool == ToolId::SelectShape
+                        && next_path_mode == PathSelectMode::DirectSelection
+                    {
+                        PainterIcon::DirectSelect
+                    } else {
+                        map_tool_icon(tool)
+                    };
                     let r = sharp_tool_button_flyout(
                         ui,
-                        map_tool_icon(tool),
+                        icon,
                         btn_size,
                         state.active_tool == tool,
                         has_flyout,
@@ -8138,6 +9394,31 @@ impl PainterGuiApp {
                             if sharp_menu_selectable_item(ui, s.tool_lasso_poly, next_lasso_poly) {
                                 next_lasso_poly = true;
                                 selected_tool = Some(ToolId::Lasso);
+                                ui.close();
+                            }
+                            ui.add_space(4.0);
+                        });
+                    } else if tool == ToolId::SelectShape {
+                        r.context_menu(|ui| {
+                            ui.set_width(196.0);
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            ui.add_space(4.0);
+                            if sharp_menu_selectable_item(
+                                ui,
+                                "Path Selection (A)",
+                                next_path_mode == PathSelectMode::PathSelection,
+                            ) {
+                                next_path_mode = PathSelectMode::PathSelection;
+                                selected_tool = Some(ToolId::SelectShape);
+                                ui.close();
+                            }
+                            if sharp_menu_selectable_item(
+                                ui,
+                                "Direct Selection (Shift+A)",
+                                next_path_mode == PathSelectMode::DirectSelection,
+                            ) {
+                                next_path_mode = PathSelectMode::DirectSelection;
+                                selected_tool = Some(ToolId::SelectShape);
                                 ui.close();
                             }
                             ui.add_space(4.0);
@@ -8235,6 +9516,7 @@ impl PainterGuiApp {
         self.marquee_ellipse_mode = next_marquee_ellipse;
         self.lasso_polygonal_mode = next_lasso_poly;
         self.shape_tool.kind = next_shape_kind;
+        self.select_shape_tool.mode = next_path_mode;
 
         if let Some(tool) = selected_tool {
             if tool != ToolId::Lasso {
@@ -10130,6 +11412,32 @@ impl PainterGuiApp {
             self.sync_core_zoom_pct(pct);
         }
 
+        let top_ruler_rect = Rect::from_min_max(
+            Pos2::new(avail.left() + ruler_left_w, avail.top()),
+            Pos2::new(avail.right(), avail.top() + ruler_top_h),
+        );
+        let left_ruler_rect = Rect::from_min_max(
+            Pos2::new(avail.left(), avail.top() + ruler_top_h),
+            Pos2::new(avail.left() + ruler_left_w, avail.bottom()),
+        );
+        let top_ruler_resp = if state.show_rulers {
+            Some(ui.interact(
+                top_ruler_rect,
+                ui.scope_id().with("top_ruler_guide_drag"),
+                Sense::drag(),
+            ))
+        } else {
+            None
+        };
+        let left_ruler_resp = if state.show_rulers {
+            Some(ui.interact(
+                left_ruler_rect,
+                ui.scope_id().with("left_ruler_guide_drag"),
+                Sense::drag(),
+            ))
+        } else {
+            None
+        };
         let resp = ui.allocate_rect(viewport_rect, Sense::click_and_drag());
 
         // Prevent Spacebar panning from activating any previously focused toolbar/rail/tab button
@@ -10428,6 +11736,105 @@ impl PainterGuiApp {
             )
         };
 
+        // 5b. Interactive Ruler Drag-to-Create Guides & Existing Guide Move/Delete
+        let mut hovered_guide_id: Option<u64> = None;
+        if let Some(ref tr) = top_ruler_resp {
+            if tr.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if tr.drag_started()
+                && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            {
+                let dpt = tf.map_to_document(pos);
+                self.active_guide_drag = Some((None, GuideOrientation::Horizontal, dpt.y));
+            }
+        }
+        if let Some(ref lr) = left_ruler_resp {
+            if lr.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if lr.drag_started()
+                && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            {
+                let dpt = tf.map_to_document(pos);
+                self.active_guide_drag = Some((None, GuideOrientation::Vertical, dpt.x));
+            }
+        }
+        if self.active_guide_drag.is_none()
+            && !nav_chord
+            && !self.nav_drag_active
+            && state.show_extras
+            && state.show_guides
+            && !state.guides_locked
+            && matches!(state.active_tool, ToolId::Move | ToolId::SelectShape)
+            && let Some(pointer) = resp.hover_pos().or_else(|| resp.interact_pointer_pos())
+            && let Some((gid, orient)) = Self::hit_test_guide(doc, &tf, pointer)
+        {
+            hovered_guide_id = Some(gid);
+            ctx.set_cursor_icon(match orient {
+                GuideOrientation::Vertical => egui::CursorIcon::ResizeHorizontal,
+                GuideOrientation::Horizontal => egui::CursorIcon::ResizeVertical,
+            });
+            if resp.drag_started() {
+                let dpt = tf.map_to_document(pointer);
+                let pos_px = match orient {
+                    GuideOrientation::Vertical => dpt.x,
+                    GuideOrientation::Horizontal => dpt.y,
+                };
+                self.active_guide_drag = Some((Some(gid), orient, pos_px));
+            }
+        }
+        if let Some((gid_opt, orient, ref mut pos_px)) = self.active_guide_drag {
+            ctx.set_cursor_icon(match orient {
+                GuideOrientation::Vertical => egui::CursorIcon::ResizeHorizontal,
+                GuideOrientation::Horizontal => egui::CursorIcon::ResizeVertical,
+            });
+            if let Some(pos) =
+                ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+            {
+                let dpt = tf.map_to_document(pos);
+                let mut next = match orient {
+                    GuideOrientation::Vertical => dpt.x,
+                    GuideOrientation::Horizontal => dpt.y,
+                };
+                if shift_down {
+                    next = (next / 10.0).round() * 10.0;
+                } else {
+                    next = next.round();
+                }
+                *pos_px = next;
+                if let Some(gid) = gid_opt {
+                    hovered_guide_id = Some(gid);
+                }
+            }
+            if !ctx.input(|i| i.pointer.primary_down()) {
+                let final_pos = *pos_px;
+                let inside_vp = ctx
+                    .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+                    .is_some_and(|p| viewport_rect.contains(p));
+                self.active_guide_drag = None;
+                match (gid_opt, inside_vp) {
+                    (None, true) => {
+                        self.dispatch(AppCommand::AddGuide {
+                            orientation: orient,
+                            pos_px: final_pos,
+                        });
+                    }
+                    (Some(gid), true) => {
+                        self.dispatch(AppCommand::MoveGuide {
+                            id: gid,
+                            pos_px: final_pos,
+                        });
+                    }
+                    (Some(gid), false) => {
+                        // Dragging a guide back onto the ruler removes it (Photoshop convention)
+                        self.dispatch(AppCommand::RemoveGuide { id: gid });
+                    }
+                    (None, false) => {}
+                }
+            }
+        }
+
         // 6. Track cursor + Selection Tools + Live BrushStrokeSession (Tier 1 Engine)
         let mut brush_resize_preview: Option<(Pos2, f32, f32)> = None;
         let is_paint_tool = matches!(
@@ -10466,7 +11873,7 @@ impl PainterGuiApp {
                 state.selection_op
             };
 
-            if !nav_chord && !self.nav_drag_active {
+            if !nav_chord && !self.nav_drag_active && self.active_guide_drag.is_none() {
                 if self
                     .free_transform
                     .as_ref()
@@ -10475,7 +11882,13 @@ impl PainterGuiApp {
                     let mut preview_dirty = false;
                     let mut do_commit_ft = false;
                     if let Some(ft) = self.free_transform.as_mut() {
-                        let base = ft.session.base_rect();
+                        let (fw, fh) = ft.session.floating_size();
+                        let base = PixelRect {
+                            x0: 0,
+                            y0: 0,
+                            x1: fw,
+                            y1: fh,
+                        };
                         if ft.mode == TransformMode::Warp
                             && let Some(grid) = ft.session.warp_grid
                         {
@@ -10576,13 +11989,21 @@ impl PainterGuiApp {
                 } else if is_brush_resize_tool(state.active_tool)
                     && shift_down
                     && !ctrl_down
-                    && resp.dragged()
+                    && !alt_down
+                    && (resp.dragged()
+                        || (resp.is_pointer_button_down_on()
+                            && ctx.input(|i| i.pointer.primary_pressed())))
                 {
                     if self.brush_resize_anchor.is_none() {
                         self.brush_resize_anchor = Some((pointer, state.brush_size as f32));
                     }
-                    if let Some((anchor, start_size)) = self.brush_resize_anchor {
-                        let next_size = compute_quick_brush_size(start_size, pointer.x - anchor.x);
+                    if resp.dragged()
+                        && let Some((anchor, start_size)) = self.brush_resize_anchor
+                    {
+                        ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        let zoom = tf.zoom() as f32;
+                        let next_size =
+                            compute_quick_brush_size(start_size, pointer.x - anchor.x, zoom);
                         let next_u16 = next_size.round().clamp(1.0, 500.0) as u16;
                         if next_u16 != state.brush_size {
                             self.dispatch(AppCommand::SetBrushOptions {
@@ -10592,20 +12013,38 @@ impl PainterGuiApp {
                                 flow: None,
                             });
                         }
+                        let snapped_f32 = next_u16 as f32;
                         brush_resize_preview =
-                            Some((anchor, next_size * tf.zoom() as f32 * 0.5, next_size));
+                            Some((anchor, snapped_f32 * zoom * 0.5, snapped_f32));
                     }
                 } else if state.active_tool == ToolId::Eyedropper
                     || (ctrl_down && is_quick_sampler_host_tool(state.active_tool))
+                    || (alt_down && is_alt_quick_sampler_host_tool(state.active_tool))
                 {
                     if resp.hovered() || resp.dragged() {
                         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                     }
-                    if (resp.clicked() || resp.drag_started() || resp.dragged())
-                        && let Some(rgb) = self.sample_canvas_color(doc, doc_pt, resp.dragged())
+                    let (primary_pressed, primary_down) =
+                        ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+                    let sample_now = (resp.is_pointer_button_down_on() && primary_pressed)
+                        || resp.clicked()
+                        || resp.drag_started()
+                        || resp.dragged()
+                        || (resp.is_pointer_button_down_on() && primary_down);
+                    if sample_now
+                        && let Some(rgb) =
+                            self.sample_canvas_color(doc, doc_pt, resp.dragged() || primary_down)
                     {
                         self.eyedropper_tool.active_sample = Some((pointer, rgb));
-                        if alt_down {
+                        let pick_bg = if state.active_tool == ToolId::Eyedropper {
+                            alt_down
+                        } else {
+                            // On Brush/Eraser/Fill/Gradient:
+                            //   Alt+Click or Ctrl+Click => Foreground
+                            //   Ctrl+Alt+Click or Shift+Alt+Click => Background
+                            alt_down && (ctrl_down || shift_down)
+                        };
+                        if pick_bg {
                             self.dispatch(AppCommand::SetBackgroundColor { rgb });
                         } else {
                             self.dispatch(AppCommand::SetForegroundColor { rgb });
@@ -10673,9 +12112,9 @@ impl PainterGuiApp {
                         ToolId::Move => {
                             self.sync_move_tool_scope(doc);
 
-                            // Right-click: open layers-under-pointer selection menu (Patchy/Photoshop)
+                            // Right-click: open objects/layers-under-pointer selection menu (transparent passes through)
                             if resp.secondary_clicked() {
-                                let hits = self.hit_test_layers_at(doc, doc_pt);
+                                let hits = self.hit_test_move_targets_at(doc, &tf, pointer, doc_pt);
                                 if !hits.is_empty() {
                                     self.move_tool.context_menu = Some((pointer, hits));
                                 } else {
@@ -10711,19 +12150,21 @@ impl PainterGuiApp {
                             {
                                 let click_selects = self.move_tool.auto_select || ctrl_down;
                                 let next_hover = if click_selects {
-                                    self.topmost_move_layer_at(doc, doc_pt).and_then(|leaf_id| {
-                                        let target_id = self
-                                            .resolve_auto_select_target(doc, leaf_id, !ctrl_down);
-                                        let already_boxed = self.move_tool.show_transform_controls
-                                            && self.move_tool.selected_layer_ids.len() == 1
-                                            && self.move_tool.selected_layer_ids[0] == target_id;
-                                        if already_boxed {
-                                            None
-                                        } else {
-                                            self.layer_content_bounds(doc, target_id)
-                                                .map(|b| (target_id, b))
-                                        }
-                                    })
+                                    self.topmost_move_target_at(doc, &tf, pointer, doc_pt)
+                                        .and_then(|raw| {
+                                            let target =
+                                                self.resolve_move_target(doc, raw, !ctrl_down);
+                                            let already_boxed =
+                                                self.move_tool.show_transform_controls
+                                                    && self.move_tool.selected_targets.len() == 1
+                                                    && self.move_tool.selected_targets[0] == target;
+                                            if already_boxed {
+                                                None
+                                            } else {
+                                                self.move_target_bounds(doc, target)
+                                                    .map(|b| (target, b))
+                                            }
+                                        })
                                 } else {
                                     None
                                 };
@@ -10813,75 +12254,99 @@ impl PainterGuiApp {
 
                                     if inside_pixel_sel {
                                         let lid = doc.active_layer_id;
-                                        self.begin_multi_layer_move_drag(doc, &[lid], doc_pt, true);
+                                        self.begin_multi_target_move_drag(
+                                            doc,
+                                            &[MoveTarget::Layer(lid)],
+                                            doc_pt,
+                                            true,
+                                        );
                                     } else {
-                                        // Priority 3: Auto-Select / Ctrl-Select / Marquee Select
+                                        // Priority 3: Auto-Select (Object/Layer/Group) / Ctrl-Select / Marquee Select
                                         let click_selects = self.move_tool.auto_select || ctrl_down;
                                         let hit_target = if click_selects {
-                                            self.topmost_move_layer_at(doc, doc_pt).map(|leaf_id| {
-                                                self.resolve_auto_select_target(
-                                                    doc,
-                                                    leaf_id,
-                                                    !ctrl_down && !shift_down,
-                                                )
-                                            })
+                                            self.topmost_move_target_at(doc, &tf, pointer, doc_pt)
+                                                .map(|raw| {
+                                                    self.resolve_move_target(
+                                                        doc,
+                                                        raw,
+                                                        !ctrl_down && !shift_down,
+                                                    )
+                                                })
                                         } else {
                                             None
                                         };
 
                                         if click_selects && hit_target.is_none() {
-                                            // Drag on empty space -> Rubber-band Marquee layer selection!
+                                            // Drag on transparent/empty space -> Rubber-band Marquee cross-layer object selection!
                                             self.move_tool.marquee_drag =
                                                 Some((doc.id, doc_pt, doc_pt, shift_down));
                                         } else {
-                                            // Determine which root layer(s) will move
-                                            let mut drag_roots =
-                                                self.move_tool.selected_layer_ids.clone();
-                                            if let Some(tid) = hit_target {
+                                            // Determine which MoveTarget(s) will move
+                                            let mut drag_targets =
+                                                self.move_tool.selected_targets.clone();
+                                            if let Some(target) = hit_target {
                                                 if shift_down {
-                                                    if !drag_roots.contains(&tid) {
-                                                        drag_roots.push(tid);
-                                                        self.move_tool.selected_layer_ids =
-                                                            drag_roots.clone();
+                                                    if !drag_targets.contains(&target) {
+                                                        drag_targets.push(target);
+                                                        self.move_tool
+                                                            .set_targets(drag_targets.clone());
                                                         self.dispatch(AppCommand::SelectLayer {
-                                                            id: tid,
+                                                            id: target.layer_id(),
                                                         });
                                                     }
-                                                } else if drag_roots.contains(&tid) {
-                                                    if drag_roots.len() > 1 {
-                                                        self.move_tool.pending_collapse_layer =
-                                                            Some(tid);
+                                                } else if drag_targets.contains(&target) {
+                                                    if drag_targets.len() > 1 {
+                                                        self.move_tool.pending_collapse_target =
+                                                            Some(target);
                                                     }
                                                 } else {
-                                                    drag_roots = vec![tid];
-                                                    self.move_tool.selected_layer_ids =
-                                                        drag_roots.clone();
+                                                    drag_targets = vec![target];
+                                                    self.move_tool
+                                                        .set_targets(drag_targets.clone());
                                                     self.dispatch(AppCommand::SelectLayer {
-                                                        id: tid,
+                                                        id: target.layer_id(),
                                                     });
                                                 }
-                                            } else if drag_roots.is_empty() {
-                                                drag_roots.push(doc.active_layer_id);
-                                                self.move_tool.selected_layer_ids =
-                                                    drag_roots.clone();
+                                            } else if drag_targets.is_empty() {
+                                                drag_targets
+                                                    .push(MoveTarget::Layer(doc.active_layer_id));
+                                                self.move_tool.set_targets(drag_targets.clone());
                                             }
 
-                                            // Priority 4: Alt + Drag duplicates target layer(s) first!
-                                            let (work_doc, effective_roots) = if alt_down {
-                                                self.duplicate_layers_for_alt_drag(doc, &drag_roots)
-                                            } else {
-                                                (doc.clone(), drag_roots)
-                                            };
-
-                                            let leaves = self
-                                                .move_target_leaf_ids(&work_doc, &effective_roots);
-                                            if leaves.is_empty() {
-                                                self.status_notice =
-                                                    Some("Layer position is locked.".to_owned());
-                                            } else {
-                                                self.begin_multi_layer_move_drag(
-                                                    &work_doc, &leaves, doc_pt, false,
+                                            // Priority 4: Alt + Drag duplicates target layer(s)/object(s) first!
+                                            if alt_down
+                                                && drag_targets
+                                                    .iter()
+                                                    .all(|t| matches!(t, MoveTarget::Layer(_)))
+                                            {
+                                                let root_ids: Vec<u64> = drag_targets
+                                                    .iter()
+                                                    .map(|t| t.layer_id())
+                                                    .collect();
+                                                let (work_doc, effective_roots) = self
+                                                    .duplicate_layers_for_alt_drag(doc, &root_ids);
+                                                let dup_targets: Vec<MoveTarget> = effective_roots
+                                                    .into_iter()
+                                                    .map(MoveTarget::Layer)
+                                                    .collect();
+                                                self.begin_multi_target_move_drag(
+                                                    &work_doc,
+                                                    &dup_targets,
+                                                    doc_pt,
+                                                    false,
                                                 );
+                                            } else {
+                                                self.begin_multi_target_move_drag(
+                                                    doc,
+                                                    &drag_targets,
+                                                    doc_pt,
+                                                    false,
+                                                );
+                                                if self.move_tool.multi_drag.is_none() {
+                                                    self.status_notice = Some(
+                                                        "Layer position is locked.".to_owned(),
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -10891,48 +12356,62 @@ impl PainterGuiApp {
                                     *cur = doc_pt;
                                 } else if self.select_shape_drag.is_some() {
                                     self.update_select_shape_drag(
+                                        state,
                                         doc,
+                                        tf.zoom() as f32,
                                         [doc_pt.x, doc_pt.y],
                                         shift_down,
                                     );
                                 } else if self.move_tool.multi_drag.is_some() {
-                                    self.update_multi_layer_move_drag(doc, doc_pt, shift_down);
+                                    self.update_multi_layer_move_drag(
+                                        state,
+                                        doc,
+                                        tf.zoom() as f32,
+                                        doc_pt,
+                                        shift_down,
+                                    );
                                 }
                             } else if resp.clicked() {
                                 self.move_tool.context_menu = None;
                                 let click_selects = self.move_tool.auto_select || ctrl_down;
                                 if click_selects {
-                                    let hit_target =
-                                        self.topmost_move_layer_at(doc, doc_pt).map(|leaf_id| {
-                                            self.resolve_auto_select_target(
+                                    let hit_target = self
+                                        .topmost_move_target_at(doc, &tf, pointer, doc_pt)
+                                        .map(|raw| {
+                                            self.resolve_move_target(
                                                 doc,
-                                                leaf_id,
+                                                raw,
                                                 !ctrl_down && !shift_down,
                                             )
                                         });
-                                    if let Some(tid) = hit_target {
+                                    if let Some(target) = hit_target {
                                         if shift_down {
                                             if let Some(pos) = self
                                                 .move_tool
-                                                .selected_layer_ids
+                                                .selected_targets
                                                 .iter()
-                                                .position(|&id| id == tid)
+                                                .position(|&t| t == target)
                                             {
-                                                if self.move_tool.selected_layer_ids.len() > 1 {
-                                                    self.move_tool.selected_layer_ids.remove(pos);
+                                                if self.move_tool.selected_targets.len() > 1 {
+                                                    self.move_tool.selected_targets.remove(pos);
+                                                    self.move_tool.sync_layer_ids_from_targets();
                                                 }
                                             } else {
-                                                self.move_tool.selected_layer_ids.push(tid);
-                                                self.dispatch(AppCommand::SelectLayer { id: tid });
+                                                self.move_tool.selected_targets.push(target);
+                                                self.move_tool.sync_layer_ids_from_targets();
+                                                self.dispatch(AppCommand::SelectLayer {
+                                                    id: target.layer_id(),
+                                                });
                                             }
                                         } else {
-                                            self.move_tool.selected_layer_ids = vec![tid];
-                                            self.dispatch(AppCommand::SelectLayer { id: tid });
+                                            self.move_tool.set_targets(vec![target]);
+                                            self.dispatch(AppCommand::SelectLayer {
+                                                id: target.layer_id(),
+                                            });
                                         }
                                     } else if !shift_down {
-                                        // Empty click: collapse multi-layer selection back to active layer
-                                        self.move_tool.selected_layer_ids =
-                                            vec![doc.active_layer_id];
+                                        // Empty click: collapse multi-selection back to active layer
+                                        self.move_tool.set_single_layer(doc.active_layer_id);
                                     }
                                 }
                             }
@@ -11200,6 +12679,7 @@ impl PainterGuiApp {
                                 let alpha_locked = active_layer_opt.is_some_and(|l| l.alpha_locked);
                                 let params = BrushStrokeParams {
                                     color: state.fg_color,
+                                    bg_color: state.bg_color,
                                     tip_shape: state.brush_tip_shape,
                                     size: state.brush_size as f32,
                                     hardness: state.brush_hardness as f32 / 100.0,
@@ -11213,6 +12693,9 @@ impl PainterGuiApp {
                                     blend_mode: BlendMode::Normal,
                                     alpha_locked,
                                     eraser_mode: is_eraser_active,
+                                    style: self.brush_style.clone(),
+                                    custom_tip: self.active_brush_custom_tip.clone(),
+                                    art_ribbon: self.active_art_ribbon.clone(),
                                 };
                                 let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
                                 let buf = &mut self
@@ -11221,20 +12704,40 @@ impl PainterGuiApp {
                                     .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
                                     .2;
                                 let sel_ref = self.selections_by_doc.get(&doc.id);
-                                let (mut sess, d0) = BrushStrokeSession::begin(
-                                    doc.id, lid, doc.width, doc.height, buf, sel_ref, params,
-                                    prev_pt.x, prev_pt.y,
-                                );
-                                let d1 = sess.stamp_line(
-                                    buf,
-                                    sel_ref,
-                                    (prev_pt.x, prev_pt.y),
-                                    (doc_pt.x, doc_pt.y),
-                                );
-                                let undo_opt = sess.finish(buf);
-                                if let Some(dirty) = PixelRect::union_opt(d0, d1) {
-                                    self.update_layer_texture_partial(lid, dirty);
-                                }
+                                let undo_opt = if self.brush_style.art_ribbon.enabled
+                                    && self.active_art_ribbon.is_some()
+                                {
+                                    let u = stroke_polyline_with_brush(
+                                        doc.id,
+                                        lid,
+                                        doc.width,
+                                        doc.height,
+                                        buf,
+                                        sel_ref,
+                                        params,
+                                        &[(prev_pt.x, prev_pt.y), (doc_pt.x, doc_pt.y)],
+                                    );
+                                    if let Some(ref undo) = u {
+                                        self.update_layer_texture_partial(lid, undo.rect);
+                                    }
+                                    u
+                                } else {
+                                    let (mut sess, d0) = BrushStrokeSession::begin(
+                                        doc.id, lid, doc.width, doc.height, buf, sel_ref, params,
+                                        prev_pt.x, prev_pt.y,
+                                    );
+                                    let d1 = sess.stamp_line(
+                                        buf,
+                                        sel_ref,
+                                        (prev_pt.x, prev_pt.y),
+                                        (doc_pt.x, doc_pt.y),
+                                    );
+                                    let u = sess.finish(buf);
+                                    if let Some(dirty) = PixelRect::union_opt(d0, d1) {
+                                        self.update_layer_texture_partial(lid, dirty);
+                                    }
+                                    u
+                                };
                                 if let Some(undo) = undo_opt {
                                     self.push_pixel_undo(
                                         if is_eraser_active {
@@ -11249,68 +12752,84 @@ impl PainterGuiApp {
                                 self.last_brush_end_pt = Some((doc.id, doc_pt));
                             } else if !shift_down {
                                 self.brush_resize_anchor = None;
-                                if resp.drag_started() {
+                                let (primary_pressed, primary_down) = ctx.input(|i| {
+                                    (i.pointer.primary_pressed(), i.pointer.primary_down())
+                                });
+                                let brush_press_start = resp.is_pointer_button_down_on()
+                                    && primary_pressed
+                                    && self.active_brush_session.is_none()
+                                    && self.active_mask_stroke.is_none()
+                                    && self.active_ribbon_stroke.is_none();
+                                let use_art_ribbon = !state.quick_mask
+                                    && self.brush_style.art_ribbon.enabled
+                                    && self.active_art_ribbon.is_some();
+                                if brush_press_start {
                                     if can_paint_active {
-                                        let alpha_locked =
-                                            active_layer_opt.is_some_and(|l| l.alpha_locked);
-                                        let params = BrushStrokeParams {
-                                            color: state.fg_color,
-                                            tip_shape: state.brush_tip_shape,
-                                            size: state.brush_size as f32,
-                                            hardness: state.brush_hardness as f32 / 100.0,
-                                            opacity: state.brush_opacity as f32 / 100.0,
-                                            flow: state.brush_flow as f32 / 100.0,
-                                            spacing: state.brush_spacing_pct as f32 / 100.0,
-                                            roundness: state.brush_roundness_pct as f32 / 100.0,
-                                            angle_deg: state.brush_angle_deg as f32,
-                                            smoothing_mode: state.brush_smoothing_mode,
-                                            smoothing_amount: state.brush_smoothing_pct as f32
-                                                / 100.0,
-                                            blend_mode: BlendMode::Normal,
-                                            alpha_locked,
-                                            eraser_mode: is_eraser_active,
-                                        };
-                                        if state.quick_mask {
-                                            let sel = self
-                                                .selections_by_doc
-                                                .entry(doc.id)
-                                                .or_insert_with(|| {
-                                                    SelectionMask::new_empty(doc.width, doc.height)
-                                                });
-                                            let (sess, dirty) = BrushMaskStrokeSession::begin(
-                                                doc.id, sel, params, doc_pt.x, doc_pt.y,
-                                            );
-                                            self.active_mask_stroke = Some(sess);
-                                            if let Some(d) = dirty {
-                                                self.update_quick_mask_texture_partial(doc.id, d);
-                                            }
+                                        if use_art_ribbon {
+                                            self.active_ribbon_stroke =
+                                                Some((doc.id, doc.active_layer_id, vec![doc_pt]));
                                         } else {
-                                            let lid = doc.active_layer_id;
-                                            let byte_len =
-                                                (doc.width as usize) * (doc.height as usize) * 4;
-                                            let buf = &mut self
-                                                .layer_pixels
-                                                .entry(lid)
-                                                .or_insert_with(|| {
-                                                    (doc.width, doc.height, vec![0u8; byte_len])
-                                                })
-                                                .2;
-                                            let sel_ref = self.selections_by_doc.get(&doc.id);
-                                            let (sess, dirty) = BrushStrokeSession::begin(
-                                                doc.id, lid, doc.width, doc.height, buf, sel_ref,
-                                                params, doc_pt.x, doc_pt.y,
+                                            let alpha_locked =
+                                                active_layer_opt.is_some_and(|l| l.alpha_locked);
+                                            let params = self.build_active_brush_params(
+                                                state,
+                                                alpha_locked,
+                                                is_eraser_active,
                                             );
-                                            self.active_brush_session = Some(sess);
-                                            if let Some(d) = dirty {
-                                                self.update_layer_texture_partial(lid, d);
+                                            if state.quick_mask {
+                                                let sel = self
+                                                    .selections_by_doc
+                                                    .entry(doc.id)
+                                                    .or_insert_with(|| {
+                                                        SelectionMask::new_empty(
+                                                            doc.width, doc.height,
+                                                        )
+                                                    });
+                                                let (sess, dirty) = BrushMaskStrokeSession::begin(
+                                                    doc.id, sel, params, doc_pt.x, doc_pt.y,
+                                                );
+                                                self.active_mask_stroke = Some(sess);
+                                                if let Some(d) = dirty {
+                                                    self.update_quick_mask_texture_partial(
+                                                        doc.id, d,
+                                                    );
+                                                }
+                                            } else {
+                                                let lid = doc.active_layer_id;
+                                                let byte_len = (doc.width as usize)
+                                                    * (doc.height as usize)
+                                                    * 4;
+                                                let buf = &mut self
+                                                    .layer_pixels
+                                                    .entry(lid)
+                                                    .or_insert_with(|| {
+                                                        (doc.width, doc.height, vec![0u8; byte_len])
+                                                    })
+                                                    .2;
+                                                let sel_ref = self.selections_by_doc.get(&doc.id);
+                                                let (sess, dirty) = BrushStrokeSession::begin(
+                                                    doc.id, lid, doc.width, doc.height, buf,
+                                                    sel_ref, params, doc_pt.x, doc_pt.y,
+                                                );
+                                                self.active_brush_session = Some(sess);
+                                                if let Some(d) = dirty {
+                                                    self.update_layer_texture_partial(lid, d);
+                                                }
                                             }
                                         }
                                     } else if let Some(reason) = paint_block_reason {
                                         self.status_notice =
                                             Some(block_reason_message(s, reason).to_owned());
                                     }
-                                } else if resp.dragged() {
-                                    if let Some(sess) = self.active_mask_stroke.as_mut()
+                                } else if primary_down || resp.dragged() {
+                                    if let Some((did, _lid, pts)) =
+                                        self.active_ribbon_stroke.as_mut()
+                                        && *did == doc.id
+                                    {
+                                        if pts.last().is_none_or(|p| p.distance(doc_pt) >= 2.0) {
+                                            pts.push(doc_pt);
+                                        }
+                                    } else if let Some(sess) = self.active_mask_stroke.as_mut()
                                         && sess.doc_id() == doc.id
                                     {
                                         let dirty = if let Some(sel) =
@@ -11565,7 +13084,14 @@ impl PainterGuiApp {
                                             Some(block_reason_message(s, reason).to_owned());
                                     }
                                     Ok(_) => {
-                                        let pt = [doc_pt.x, doc_pt.y];
+                                        let snapped = self.snap_doc_point(
+                                            state,
+                                            doc,
+                                            tf.zoom() as f32,
+                                            doc_pt,
+                                            &[],
+                                        );
+                                        let pt = [snapped.x, snapped.y];
                                         self.shape_tool.drag_start = Some(pt);
                                         self.shape_tool.drag_end = Some(pt);
                                         self.shape_tool.drag_shift = shift_down;
@@ -11573,7 +13099,9 @@ impl PainterGuiApp {
                                     }
                                 }
                             } else if resp.dragged() && self.shape_tool.drag_start.is_some() {
-                                self.shape_tool.drag_end = Some([doc_pt.x, doc_pt.y]);
+                                let snapped =
+                                    self.snap_doc_point(state, doc, tf.zoom() as f32, doc_pt, &[]);
+                                self.shape_tool.drag_end = Some([snapped.x, snapped.y]);
                                 self.shape_tool.drag_shift = shift_down;
                                 self.shape_tool.drag_alt = alt_down;
                             }
@@ -12029,6 +13557,250 @@ impl PainterGuiApp {
                                 }
                             }
                         }
+                        ToolId::SelectShape
+                            if self.select_shape_tool.mode == PathSelectMode::DirectSelection =>
+                        {
+                            // Direct Selection (`A` / `Shift+A`): generous hit-test, immediate press-to-grab,
+                            // live hover feedback, segment drag, and multi-node & Bézier handle editing.
+                            if let Ok(lid) = self.check_vector_edit_target(doc) {
+                                let (primary_pressed, primary_down) = ctx.input(|i| {
+                                    (i.pointer.primary_pressed(), i.pointer.primary_down())
+                                });
+                                let live_hit = if self.select_shape_tool.direct_drag_mode
+                                    == DirectSelectDragMode::None
+                                {
+                                    self.vector_layers
+                                        .get(&lid)
+                                        .map(|items| {
+                                            hit_test_direct_select(
+                                                &tf,
+                                                items,
+                                                &self.select_shape_tool.selected_nodes,
+                                                pointer,
+                                            )
+                                        })
+                                        .unwrap_or(DirectSelectHoverTarget::None)
+                                } else {
+                                    self.select_shape_tool.direct_hover_target
+                                };
+                                self.select_shape_tool.direct_hover_target = live_hit;
+
+                                if resp.hovered() || primary_down {
+                                    ctx.set_cursor_icon(
+                                        if self.select_shape_tool.direct_drag_mode
+                                            != DirectSelectDragMode::None
+                                        {
+                                            if self.select_shape_tool.direct_drag_mode
+                                                == DirectSelectDragMode::MarqueeNodes
+                                            {
+                                                egui::CursorIcon::Crosshair
+                                            } else {
+                                                egui::CursorIcon::Grabbing
+                                            }
+                                        } else if live_hit != DirectSelectHoverTarget::None {
+                                            egui::CursorIcon::Grab
+                                        } else {
+                                            egui::CursorIcon::Default
+                                        },
+                                    );
+                                }
+
+                                if resp.double_clicked()
+                                    && let DirectSelectHoverTarget::Anchor(iid, nidx) = live_hit
+                                {
+                                    // Double-click anchor node -> toggle Smooth <-> Corner
+                                    self.select_shape_tool.clear_direct_drag();
+                                    self.select_shape_tool.selected_nodes = vec![(iid, nidx)];
+                                    self.apply_direct_select_inspector_action(
+                                        state,
+                                        DirectSelectInspectorAction::ToggleSmooth,
+                                    );
+                                } else if resp.is_pointer_button_down_on()
+                                    && primary_pressed
+                                    && self.select_shape_tool.direct_drag_mode
+                                        == DirectSelectDragMode::None
+                                {
+                                    // Immediate press-to-grab (zero drag-slop miss!)
+                                    let before = self.snapshot_vector_items(lid);
+                                    match live_hit {
+                                        DirectSelectHoverTarget::HandleIn(iid, nidx) => {
+                                            self.select_shape_tool.direct_drag_mode =
+                                                DirectSelectDragMode::HandleIn;
+                                            self.select_shape_tool.direct_active_handle =
+                                                Some((iid, nidx));
+                                            self.select_shape_tool.direct_drag_before =
+                                                Some(before);
+                                            self.select_shape_tool.direct_drag_start_doc =
+                                                [doc_pt.x, doc_pt.y];
+                                        }
+                                        DirectSelectHoverTarget::HandleOut(iid, nidx) => {
+                                            self.select_shape_tool.direct_drag_mode =
+                                                DirectSelectDragMode::HandleOut;
+                                            self.select_shape_tool.direct_active_handle =
+                                                Some((iid, nidx));
+                                            self.select_shape_tool.direct_drag_before =
+                                                Some(before);
+                                            self.select_shape_tool.direct_drag_start_doc =
+                                                [doc_pt.x, doc_pt.y];
+                                        }
+                                        DirectSelectHoverTarget::Anchor(iid, nidx) => {
+                                            let key = (iid, nidx);
+                                            if shift_down {
+                                                if let Some(pos) = self
+                                                    .select_shape_tool
+                                                    .selected_nodes
+                                                    .iter()
+                                                    .position(|&k| k == key)
+                                                {
+                                                    self.select_shape_tool
+                                                        .selected_nodes
+                                                        .remove(pos);
+                                                } else {
+                                                    self.select_shape_tool.selected_nodes.push(key);
+                                                }
+                                            } else if !self
+                                                .select_shape_tool
+                                                .selected_nodes
+                                                .contains(&key)
+                                            {
+                                                self.select_shape_tool.selected_nodes = vec![key];
+                                            }
+                                            if !self.select_shape_tool.selected_nodes.is_empty() {
+                                                self.select_shape_tool.direct_drag_mode =
+                                                    DirectSelectDragMode::MoveNodes;
+                                                self.select_shape_tool.direct_drag_before =
+                                                    Some(before);
+                                                self.select_shape_tool.direct_drag_start_doc =
+                                                    [doc_pt.x, doc_pt.y];
+                                            }
+                                        }
+                                        DirectSelectHoverTarget::Segment(iid, a_idx, b_idx) => {
+                                            let ka = (iid, a_idx);
+                                            let kb = (iid, b_idx);
+                                            if shift_down {
+                                                for k in [ka, kb] {
+                                                    if !self
+                                                        .select_shape_tool
+                                                        .selected_nodes
+                                                        .contains(&k)
+                                                    {
+                                                        self.select_shape_tool
+                                                            .selected_nodes
+                                                            .push(k);
+                                                    }
+                                                }
+                                            } else {
+                                                self.select_shape_tool.selected_nodes =
+                                                    vec![ka, kb];
+                                            }
+                                            self.select_shape_tool.direct_drag_mode =
+                                                DirectSelectDragMode::MoveNodes;
+                                            self.select_shape_tool.direct_drag_before =
+                                                Some(before);
+                                            self.select_shape_tool.direct_drag_start_doc =
+                                                [doc_pt.x, doc_pt.y];
+                                        }
+                                        DirectSelectHoverTarget::None => {
+                                            self.select_shape_tool.direct_drag_mode =
+                                                DirectSelectDragMode::MarqueeNodes;
+                                            self.select_shape_tool.direct_drag_start_doc =
+                                                [doc_pt.x, doc_pt.y];
+                                            self.select_shape_tool.direct_marquee =
+                                                Some([doc_pt.x, doc_pt.y, doc_pt.x, doc_pt.y]);
+                                            self.select_shape_tool.direct_marquee_additive =
+                                                shift_down;
+                                        }
+                                    }
+                                } else if primary_down || resp.dragged() {
+                                    match self.select_shape_tool.direct_drag_mode {
+                                        DirectSelectDragMode::MarqueeNodes => {
+                                            let s0 = self.select_shape_tool.direct_drag_start_doc;
+                                            self.select_shape_tool.direct_marquee =
+                                                Some([s0[0], s0[1], doc_pt.x, doc_pt.y]);
+                                        }
+                                        DirectSelectDragMode::MoveNodes => {
+                                            if let Some(before) =
+                                                self.select_shape_tool.direct_drag_before.clone()
+                                            {
+                                                let s0 =
+                                                    self.select_shape_tool.direct_drag_start_doc;
+                                                let snapped = self.snap_doc_point(
+                                                    state,
+                                                    doc,
+                                                    tf.zoom() as f32,
+                                                    doc_pt,
+                                                    &[lid],
+                                                );
+                                                let mut dx = snapped.x - s0[0];
+                                                let mut dy = snapped.y - s0[1];
+                                                if shift_down {
+                                                    if dx.abs() >= dy.abs() {
+                                                        dy = 0.0;
+                                                    } else {
+                                                        dx = 0.0;
+                                                    }
+                                                }
+                                                let mut next = before;
+                                                for &(iid, nidx) in
+                                                    &self.select_shape_tool.selected_nodes
+                                                {
+                                                    if let Some(it) =
+                                                        next.iter_mut().find(|it| it.id == iid)
+                                                        && let Some(node) = it.nodes.get_mut(nidx)
+                                                    {
+                                                        node.pos[0] += dx;
+                                                        node.pos[1] += dy;
+                                                        node.handle_in[0] += dx;
+                                                        node.handle_in[1] += dy;
+                                                        node.handle_out[0] += dx;
+                                                        node.handle_out[1] += dy;
+                                                    }
+                                                }
+                                                self.vector_layers.insert(lid, next);
+                                                self.rerender_vector_layer(doc, lid, None, None);
+                                            }
+                                        }
+                                        DirectSelectDragMode::HandleIn
+                                        | DirectSelectDragMode::HandleOut => {
+                                            if let Some(before) =
+                                                self.select_shape_tool.direct_drag_before.clone()
+                                                && let Some((iid, nidx)) =
+                                                    self.select_shape_tool.direct_active_handle
+                                            {
+                                                let target =
+                                                    if self.select_shape_tool.direct_drag_mode
+                                                        == DirectSelectDragMode::HandleIn
+                                                    {
+                                                        PenNodeDragTarget::HandleIn(nidx)
+                                                    } else {
+                                                        PenNodeDragTarget::HandleOut(nidx)
+                                                    };
+                                                let mut next = before;
+                                                if let Some(it) =
+                                                    next.iter_mut().find(|it| it.id == iid)
+                                                {
+                                                    move_vector_node_or_handle(
+                                                        it,
+                                                        target,
+                                                        [doc_pt.x, doc_pt.y],
+                                                        alt_down,
+                                                    );
+                                                }
+                                                self.vector_layers.insert(lid, next);
+                                                self.rerender_vector_layer(doc, lid, None, None);
+                                            }
+                                        }
+                                        DirectSelectDragMode::None => {}
+                                    }
+                                } else if resp.clicked()
+                                    && live_hit == DirectSelectHoverTarget::None
+                                    && !shift_down
+                                {
+                                    // Clean click on empty canvas (not near any handle/node/segment) clears selection
+                                    self.select_shape_tool.selected_nodes.clear();
+                                }
+                            }
+                        }
                         ToolId::SelectShape => {
                             // Object-level selection & transform (Krita "Select Shapes").
                             if resp.hovered() || resp.dragged() {
@@ -12053,7 +13825,9 @@ impl PainterGuiApp {
                             } else if resp.dragged() {
                                 if self.select_shape_drag.is_some() {
                                     self.update_select_shape_drag(
+                                        state,
                                         doc,
+                                        tf.zoom() as f32,
                                         [doc_pt.x, doc_pt.y],
                                         shift_down,
                                     );
@@ -12077,16 +13851,19 @@ impl PainterGuiApp {
                                             tool: ToolId::Text,
                                         });
                                     } else {
-                                        self.pen_tool.mode = PenToolMode::EditNodes;
-                                        self.pen_tool.selected_item_idx = Some(idx);
-                                        self.pen_tool.selected_node_idx = None;
-                                        self.pen_tool.node_menu = None;
-                                        self.pen_tool.drag_target = PenNodeDragTarget::None;
-                                        self.pen_tool.drag_before_items = None;
+                                        // Double-click a Bézier shape/path -> Direct Selection on that path!
+                                        let item_id = items[idx].id;
                                         self.select_shape_tool.drag_mode =
                                             SelectShapeDragMode::None;
                                         self.select_shape_drag = None;
-                                        self.dispatch(AppCommand::SelectTool { tool: ToolId::Pen });
+                                        self.select_shape_tool.mode =
+                                            PathSelectMode::DirectSelection;
+                                        self.select_shape_tool.selected_nodes =
+                                            if !items[idx].nodes.is_empty() {
+                                                vec![(item_id, 0)]
+                                            } else {
+                                                Vec::new()
+                                            };
                                     }
                                 }
                             } else if resp.clicked()
@@ -12180,9 +13957,12 @@ impl PainterGuiApp {
                     self.rerender_vector_layer(doc, lid, Some(before), Some("Edit Vector Node"));
                 }
             }
-            // Commit the SelectShape / vector-Move drag as a single Undo transaction.
+            // Commit the SelectShape / vector-Move / Direct Selection drag as a single Undo transaction.
             if self.select_shape_tool.drag_mode != SelectShapeDragMode::None {
                 self.finish_select_shape_drag(state, s);
+            }
+            if self.select_shape_tool.direct_drag_mode != DirectSelectDragMode::None {
+                self.finish_direct_select_drag(doc);
             }
             self.gradient_tool.drag_handle = GradientHandleDrag::None;
             if self.shape_tool.drag_start.is_some() {
@@ -12218,9 +13998,11 @@ impl PainterGuiApp {
             if self.move_tool.multi_drag.is_some() {
                 self.commit_multi_layer_move_drag();
             }
-            if let Some(collapse_id) = self.move_tool.pending_collapse_layer.take() {
-                self.move_tool.selected_layer_ids = vec![collapse_id];
-                self.dispatch(AppCommand::SelectLayer { id: collapse_id });
+            if let Some(collapse_target) = self.move_tool.pending_collapse_target.take() {
+                self.move_tool.set_targets(vec![collapse_target]);
+                self.dispatch(AppCommand::SelectLayer {
+                    id: collapse_target.layer_id(),
+                });
             }
             if let Some((did, a, b, additive)) = self.move_tool.marquee_drag.take()
                 && did == doc.id
@@ -12228,52 +14010,21 @@ impl PainterGuiApp {
                 let matches = self.collect_move_marquee_matches(doc, a, b);
                 if !matches.is_empty() {
                     if additive {
-                        for (id, _) in &matches {
-                            if !self.move_tool.selected_layer_ids.contains(id) {
-                                self.move_tool.selected_layer_ids.push(*id);
+                        for (t, _) in &matches {
+                            if !self.move_tool.selected_targets.contains(t) {
+                                self.move_tool.selected_targets.push(*t);
                             }
                         }
+                        self.move_tool.sync_layer_ids_from_targets();
                     } else {
-                        self.move_tool.selected_layer_ids =
-                            matches.iter().map(|(id, _)| *id).collect();
+                        self.move_tool
+                            .set_targets(matches.iter().map(|(t, _)| *t).collect());
                     }
-                    self.dispatch(AppCommand::SelectLayer { id: matches[0].0 });
-                } else if !additive {
-                    self.move_tool.selected_layer_ids = vec![doc.active_layer_id];
-                }
-            }
-            // Finalize live Quick Mask BrushMaskStrokeSession -> UndoDelta::SelectionPatch
-            if let Some(sess) = self.active_mask_stroke.take() {
-                let doc_id = sess.doc_id();
-                if let Some(sel) = self.selections_by_doc.get_mut(&doc_id)
-                    && let Some(delta) = sess.finish(sel)
-                {
-                    self.invalidate_quick_mask_texture(doc_id);
-                    self.push_history(HistoryTransaction {
-                        doc_id,
-                        label: "Quick Mask Stroke".to_owned(),
-                        deltas: vec![delta],
+                    self.dispatch(AppCommand::SelectLayer {
+                        id: matches[0].0.layer_id(),
                     });
-                }
-            }
-            // Finalize live BrushStrokeSession -> lightweight PixelPatchUndo
-            if let Some(sess) = self.active_brush_session.take() {
-                let lid = sess.layer_id();
-                let doc_id = sess.doc_id();
-                let (lx, ly) = sess.last_point();
-                self.last_brush_end_pt = Some((doc_id, Pos2::new(lx, ly)));
-                if let Some((_, _, buf)) = self.layer_pixels.get(&lid)
-                    && let Some(undo) = sess.finish(buf)
-                {
-                    self.push_pixel_undo(
-                        if is_eraser_active {
-                            "Eraser Stroke"
-                        } else {
-                            "Brush Stroke"
-                        },
-                        undo,
-                    );
-                    self.dispatch(AppCommand::MarkDirty { id: doc_id });
+                } else if !additive {
+                    self.move_tool.set_single_layer(doc.active_layer_id);
                 }
             }
             // Finalize Marquee (Rectangular or Elliptical) selection
@@ -12339,6 +14090,74 @@ impl PainterGuiApp {
                 self.lasso_points.clear();
             }
         }
+        // Finalize Brush / Quick Mask / Direct Selection strokes on pointer release (including single click/tap)
+        if resp.drag_stopped() || !ctx.input(|i| i.pointer.primary_down()) {
+            self.brush_resize_anchor = None;
+            self.active_smart_guides.clear();
+            if self.select_shape_tool.direct_drag_mode != DirectSelectDragMode::None {
+                self.finish_direct_select_drag(doc);
+            }
+            // Finalize live Quick Mask BrushMaskStrokeSession -> UndoDelta::SelectionPatch
+            if let Some(sess) = self.active_mask_stroke.take() {
+                let doc_id = sess.doc_id();
+                if let Some(sel) = self.selections_by_doc.get_mut(&doc_id)
+                    && let Some(delta) = sess.finish(sel)
+                {
+                    self.invalidate_quick_mask_texture(doc_id);
+                    self.push_history(HistoryTransaction {
+                        doc_id,
+                        label: "Quick Mask Stroke".to_owned(),
+                        deltas: vec![delta],
+                    });
+                }
+            }
+            // Finalize live BrushStrokeSession -> lightweight PixelPatchUndo
+            if let Some(sess) = self.active_brush_session.take() {
+                let lid = sess.layer_id();
+                let doc_id = sess.doc_id();
+                let (lx, ly) = sess.last_point();
+                self.last_brush_end_pt = Some((doc_id, Pos2::new(lx, ly)));
+                if let Some((_, _, buf)) = self.layer_pixels.get(&lid)
+                    && let Some(undo) = sess.finish(buf)
+                {
+                    self.push_pixel_undo(
+                        if is_eraser_active {
+                            "Eraser Stroke"
+                        } else {
+                            "Brush Stroke"
+                        },
+                        undo,
+                    );
+                    self.dispatch(AppCommand::MarkDirty { id: doc_id });
+                }
+            }
+            // Finalize freehand 3-Slice Art Ribbon stroke along drawn polyline
+            if let Some((doc_id, lid, pts)) = self.active_ribbon_stroke.take()
+                && doc_id == doc.id
+                && pts.len() >= 2
+            {
+                if let Some(&last_pt) = pts.last() {
+                    self.last_brush_end_pt = Some((doc_id, last_pt));
+                }
+                let alpha_locked = active_layer_opt.is_some_and(|l| l.alpha_locked);
+                let params = self.build_active_brush_params(state, alpha_locked, is_eraser_active);
+                let poly: Vec<(f32, f32)> = pts.into_iter().map(|p| (p.x, p.y)).collect();
+                let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+                let buf = &mut self
+                    .layer_pixels
+                    .entry(lid)
+                    .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+                    .2;
+                let sel_ref = self.selections_by_doc.get(&doc_id);
+                if let Some(undo) = stroke_polyline_with_brush(
+                    doc_id, lid, doc.width, doc.height, buf, sel_ref, params, &poly,
+                ) {
+                    self.update_layer_texture_partial(lid, undo.rect);
+                    self.push_pixel_undo("Art Ribbon Stroke", undo);
+                    self.dispatch(AppCommand::MarkDirty { id: doc_id });
+                }
+            }
+        }
 
         // 7. Render Document (upright or rotated) via CanvasViewTransform
         let painter = ui.painter_at(viewport_rect);
@@ -12361,6 +14180,8 @@ impl PainterGuiApp {
 
         // Render loaded raster/ORA layer textures using Patchy display interpolation rule
         let tex_filter = display_texture_filter(view_zoom_pct, !tf.axis_aligned());
+        self.canvas_tex_filter = tex_filter;
+        let tex_opts = Self::canvas_texture_options(tex_filter);
         let doc_painter = if tf.axis_aligned() {
             ui.painter_at(doc_screen_bb.intersect(viewport_rect))
         } else {
@@ -12394,18 +14215,21 @@ impl PainterGuiApp {
                 layer.id
             };
             if let Some((w, h, rgba)) = self.layer_pixels.get(&pixel_src_id) {
+                let mut newly_created = false;
                 let tex = self.layer_textures.entry(pixel_src_id).or_insert_with(|| {
+                    newly_created = true;
                     let img = ColorImage::from_rgba_unmultiplied([*w as usize, *h as usize], rgba);
-                    ctx.load_texture(
-                        format!("layer-tex-{pixel_src_id}"),
-                        img,
-                        TextureOptions {
-                            magnification: tex_filter,
-                            minification: egui::TextureFilter::Linear,
-                            ..Default::default()
-                        },
-                    )
+                    ctx.load_texture(format!("layer-tex-{pixel_src_id}"), img, tex_opts)
                 });
+                if newly_created {
+                    self.layer_texture_filters.insert(pixel_src_id, tex_filter);
+                } else if self.layer_texture_filters.get(&pixel_src_id) != Some(&tex_filter)
+                    && rgba.len() >= 4
+                {
+                    let px0 = ColorImage::from_rgba_unmultiplied([1, 1], &rgba[..4]);
+                    tex.set_partial([0, 0], px0, tex_opts);
+                    self.layer_texture_filters.insert(pixel_src_id, tex_filter);
+                }
                 let alpha = ((layer.opacity_pct as f32 / 100.0) * 255.0).round() as u8;
                 let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
                 let mut mesh = egui::Mesh::with_texture(tex.id());
@@ -12519,7 +14343,9 @@ impl PainterGuiApp {
             let dw = doc.width as usize;
             let dh = doc.height as usize;
             let sel_opt = self.selections_by_doc.get(&doc_id);
+            let mut qm_created = false;
             let qm_tex = self.quick_mask_textures.entry(doc_id).or_insert_with(|| {
+                qm_created = true;
                 let mut rgba = vec![0u8; dw * dh * 4];
                 if let Some(sel) = sel_opt
                     && sel.width() == doc.width
@@ -12540,16 +14366,18 @@ impl PainterGuiApp {
                     }
                 }
                 let img = ColorImage::from_rgba_unmultiplied([dw, dh], &rgba);
-                ctx.load_texture(
-                    format!("quick-mask-tex-{doc_id}"),
-                    img,
-                    TextureOptions {
-                        magnification: tex_filter,
-                        minification: egui::TextureFilter::Linear,
-                        ..Default::default()
-                    },
-                )
+                ctx.load_texture(format!("quick-mask-tex-{doc_id}"), img, tex_opts)
             });
+            if qm_created {
+                self.quick_mask_texture_filters.insert(doc_id, tex_filter);
+            } else if self.quick_mask_texture_filters.get(&doc_id) != Some(&tex_filter) {
+                let alpha = sel_opt
+                    .and_then(|s| s.raw_mask().first().copied())
+                    .map_or(110u8, |m| (((255u16 - m as u16) * 110) / 255) as u8);
+                let px0 = ColorImage::from_rgba_unmultiplied([1, 1], &[220, 40, 40, alpha]);
+                qm_tex.set_partial([0, 0], px0, tex_opts);
+                self.quick_mask_texture_filters.insert(doc_id, tex_filter);
+            }
             let mut mesh = egui::Mesh::with_texture(qm_tex.id());
             let uvs = [
                 Pos2::new(0.0, 0.0),
@@ -12569,53 +14397,53 @@ impl PainterGuiApp {
             doc_painter.add(egui::Shape::mesh(mesh));
         }
 
-        // 8. Extras overlays (Grid, Guides, Pixel Grid >= 600%)
+        // 8. Extras overlays (Configurable Grid, User Guides, Smart Guides, Pixel Grid >= 600%)
         if state.show_extras {
             if state.show_grid {
-                let grid_stroke =
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(128, 128, 128, 70));
-                let step = 64.0_f32;
-                let mut gx = step;
-                while gx < doc_size.x {
-                    doc_painter.line_segment(
-                        [
-                            tf.map_to_widget(Pos2::new(gx, 0.0)),
-                            tf.map_to_widget(Pos2::new(gx, doc_size.y)),
-                        ],
-                        grid_stroke,
-                    );
-                    gx += step;
-                }
-                let mut gy = step;
-                while gy < doc_size.y {
-                    doc_painter.line_segment(
-                        [
-                            tf.map_to_widget(Pos2::new(0.0, gy)),
-                            tf.map_to_widget(Pos2::new(doc_size.x, gy)),
-                        ],
-                        grid_stroke,
-                    );
-                    gy += step;
-                }
+                let ui_grid = ui_grid_from_proto(state.grid_config);
+                paint_configurable_grid(&doc_painter, &tf, doc_size, &ui_grid);
             }
 
-            if state.show_guides {
-                let guide_stroke =
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(59, 130, 246, 115));
-                doc_painter.line_segment(
-                    [
-                        tf.map_to_widget(Pos2::new(doc_size.x * 0.5, 0.0)),
-                        tf.map_to_widget(Pos2::new(doc_size.x * 0.5, doc_size.y)),
-                    ],
-                    guide_stroke,
+            if state.show_guides || self.active_guide_drag.is_some() {
+                let ui_guides: Vec<UiGuideLine> = doc
+                    .guides
+                    .iter()
+                    .filter(|g| {
+                        self.active_guide_drag
+                            .is_none_or(|(drag_id, _, _)| drag_id != Some(g.id))
+                    })
+                    .map(|g| ui_guide_from_proto(*g))
+                    .collect();
+                let preview = self.active_guide_drag.map(|(_, o, pos)| {
+                    (
+                        match o {
+                            GuideOrientation::Horizontal => UiGuideOrientation::Horizontal,
+                            GuideOrientation::Vertical => UiGuideOrientation::Vertical,
+                        },
+                        pos,
+                    )
+                });
+                let ptr = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+                paint_user_guides(
+                    &painter,
+                    viewport_rect,
+                    &tf,
+                    doc_size,
+                    &ui_guides,
+                    hovered_guide_id,
+                    preview,
+                    ptr,
+                    state.guides_locked,
                 );
-                doc_painter.line_segment(
-                    [
-                        tf.map_to_widget(Pos2::new(0.0, doc_size.y * 0.5)),
-                        tf.map_to_widget(Pos2::new(doc_size.x, doc_size.y * 0.5)),
-                    ],
-                    guide_stroke,
-                );
+            }
+
+            if state.snap_config.show_smart_guides && !self.active_smart_guides.is_empty() {
+                let ui_segs: Vec<UiSmartGuideSegment> = self
+                    .active_smart_guides
+                    .iter()
+                    .map(ui_smart_guide_from_core)
+                    .collect();
+                paint_smart_guides(&painter, &tf, &ui_segs);
             }
 
             if state.show_pixel_grid {
@@ -12780,6 +14608,24 @@ impl PainterGuiApp {
             );
         }
 
+        // Live freehand 3-Slice Art Ribbon path guide while dragging
+        if let Some((did, _, pts)) = self.active_ribbon_stroke.as_ref()
+            && *did == doc.id
+            && pts.len() >= 2
+        {
+            let screen_pts: Vec<Pos2> = pts.iter().map(|&p| tf.map_to_widget(p)).collect();
+            for pair in screen_pts.windows(2) {
+                painter.line_segment(
+                    [pair[0], pair[1]],
+                    Stroke::new(3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 140)),
+                );
+                painter.line_segment(
+                    [pair[0], pair[1]],
+                    Stroke::new(1.5, Color32::from_rgb(56, 189, 248)),
+                );
+            }
+        }
+
         // Shift+Click straight-line preview when holding Shift with Brush/Eraser
         if is_paint_tool
             && shift_down
@@ -12803,8 +14649,11 @@ impl PainterGuiApp {
         }
 
         // Live Footprint Brush Cursor Outline (round / ellipse / square + center +)
+        let quick_sampler_held = (ctrl_down && is_quick_sampler_host_tool(state.active_tool))
+            || (alt_down && is_alt_quick_sampler_host_tool(state.active_tool));
         if is_paint_tool
             && !nav_chord
+            && !quick_sampler_held
             && can_paint_active
             && brush_resize_preview.is_none()
             && resp.hovered()
@@ -12999,8 +14848,8 @@ impl PainterGuiApp {
                             .inner_margin(Margin::same(4))
                             .show(ui, |ui| {
                                 ui.set_min_width(176.0);
-                                for (lid, label) in &entries {
-                                    let selected = self.move_tool.selected_layer_ids.contains(lid);
+                                for (target, label) in &entries {
+                                    let selected = self.move_tool.selected_targets.contains(target);
                                     let icon = selected.then_some(PainterIcon::Check);
                                     if sharp_button(
                                         ui,
@@ -13011,8 +14860,10 @@ impl PainterGuiApp {
                                     )
                                     .clicked()
                                     {
-                                        self.move_tool.selected_layer_ids = vec![*lid];
-                                        self.dispatch(AppCommand::SelectLayer { id: *lid });
+                                        self.move_tool.set_targets(vec![*target]);
+                                        self.dispatch(AppCommand::SelectLayer {
+                                            id: target.layer_id(),
+                                        });
                                         close_menu = true;
                                     }
                                 }
@@ -13020,16 +14871,18 @@ impl PainterGuiApp {
                                     ui.add_space(2.0);
                                     if sharp_button(
                                         ui,
-                                        "Select All Layers Here",
+                                        "Select All Objects Here",
                                         None,
                                         ButtonVariant::Secondary,
                                         Vec2::new(168.0, 22.0),
                                     )
                                     .clicked()
                                     {
-                                        self.move_tool.selected_layer_ids =
-                                            entries.iter().map(|(id, _)| *id).collect();
-                                        self.dispatch(AppCommand::SelectLayer { id: entries[0].0 });
+                                        self.move_tool
+                                            .set_targets(entries.iter().map(|(t, _)| *t).collect());
+                                        self.dispatch(AppCommand::SelectLayer {
+                                            id: entries[0].0.layer_id(),
+                                        });
                                         close_menu = true;
                                     }
                                 }
@@ -13048,7 +14901,7 @@ impl PainterGuiApp {
             }
         }
 
-        // SelectShape (object-level) overlay, plus vector Move when shapes are selected.
+        // Path Selection / Direct Selection overlay
         if state.active_tool == ToolId::SelectShape
             || (state.active_tool == ToolId::Move
                 && !self.select_shape_tool.selected_ids.is_empty())
@@ -13057,19 +14910,33 @@ impl PainterGuiApp {
             if let Ok(lid) = self.check_vector_edit_target(doc)
                 && let Some(items) = self.vector_layers.get(&lid)
             {
-                let marquee = self
-                    .select_shape_drag
-                    .as_ref()
-                    .filter(|sess| sess.mode == SelectShapeDragMode::MarqueeSelect)
-                    .and_then(|sess| sess.marquee);
-                paint_select_shape_overlay(
-                    &painter,
-                    &tf,
-                    items,
-                    &self.select_shape_tool.selected_ids,
-                    marquee,
-                    p.accent,
-                );
+                if state.active_tool == ToolId::SelectShape
+                    && self.select_shape_tool.mode == PathSelectMode::DirectSelection
+                {
+                    paint_direct_select_overlay(
+                        &painter,
+                        &tf,
+                        items,
+                        &self.select_shape_tool.selected_nodes,
+                        self.select_shape_tool.direct_hover_target,
+                        self.select_shape_tool.direct_marquee,
+                        p.accent,
+                    );
+                } else {
+                    let marquee = self
+                        .select_shape_drag
+                        .as_ref()
+                        .filter(|sess| sess.mode == SelectShapeDragMode::MarqueeSelect)
+                        .and_then(|sess| sess.marquee);
+                    paint_select_shape_overlay(
+                        &painter,
+                        &tf,
+                        items,
+                        &self.select_shape_tool.selected_ids,
+                        marquee,
+                        p.accent,
+                    );
+                }
             }
         }
 
@@ -13499,7 +15366,10 @@ impl PainterGuiApp {
                     ("Ctrl+X / Ctrl+C / Ctrl+V", s.menu_paste),
                     ("Ctrl+Shift+C", s.menu_copy_merged),
                     ("Ctrl+Shift+V", s.menu_paste_into_selection),
-                    ("Alt+Bksp / Ctrl+Bksp", s.menu_fill_fg),
+                    (
+                        "Alt+Bksp / Ctrl+Bksp / Shift+F5",
+                        "Fill FG / BG / Fill Dialog",
+                    ),
                     ("Ctrl+T", s.menu_free_transform),
                     (
                         "1-5 / Alt+H,V,R / Enter / Esc",
@@ -13546,6 +15416,7 @@ impl PainterGuiApp {
                     ("1 / 2 / 3 / Ctrl+Alt+0", s.fit_canvas),
                     ("4 / 5 / 6 / M", s.menu_mirror_view),
                     ("Ctrl+R / Ctrl+' / Ctrl+;", s.show_rulers),
+                    ("Ctrl+Shift+; / Ctrl+Alt+;", "Snap / Lock Guides"),
                     ("Ctrl+Shift+H", s.show_extras),
                     ("Space+Drag / Tab / F11", s.menu_canvas_only),
                 ],
@@ -13600,6 +15471,9 @@ impl PainterGuiApp {
         self.brush_resize_anchor = None;
         self.active_brush_session = None;
         self.active_mask_stroke = None;
+        self.active_ribbon_stroke = None;
+        self.active_guide_drag = None;
+        self.active_smart_guides.clear();
         self.clone_tool.active_session = None;
         self.blur_tool.active_session = None;
         self.dodge_tool.active_session = None;
@@ -13828,7 +15702,9 @@ impl PainterGuiApp {
             || self.active_image_size_dialog.is_some()
             || self.active_selection_modify_dialog.is_some()
             || self.active_gradient_editor.is_some()
-            || self.active_gradient_manager.is_some();
+            || self.active_gradient_manager.is_some()
+            || self.active_brush_style_dialog.is_some()
+            || self.active_brush_manager_dialog.is_some();
         if !any_modal && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_down(Key::Space)) {
             if let Some(fid) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(fid));
@@ -13955,6 +15831,336 @@ impl PainterGuiApp {
                 ));
             } else if !out.closed {
                 self.active_gradient_manager = Some(mgr);
+            }
+        }
+        if let Some(mut dlg) = self.active_brush_style_dialog.take() {
+            let colors_changed =
+                self.brush_preview_colors != Some((state.fg_color, state.bg_color));
+            if dlg.preview_dirty || self.brush_preview_tex.is_none() || colors_changed {
+                let img =
+                    render_brush_preview_image(&dlg.spec, state.fg_color, state.bg_color, 480, 62);
+                self.brush_preview_tex =
+                    Some(ctx.load_texture("brush_style_preview", img, TextureOptions::LINEAR));
+                self.brush_preview_colors = Some((state.fg_color, state.bg_color));
+                dlg.preview_dirty = false;
+            }
+            if dlg.ribbon_tex_dirty {
+                self.brush_ribbon_preview_tex = dlg.spec.art_ribbon_image.as_ref().map(|r| {
+                    let img = ColorImage::from_rgba_unmultiplied(
+                        [r.width as usize, r.height as usize],
+                        &r.rgba,
+                    );
+                    (
+                        ctx.load_texture("brush_ribbon_guide_tex", img, TextureOptions::LINEAR),
+                        [r.width, r.height],
+                    )
+                });
+                dlg.ribbon_tex_dirty = false;
+            }
+            let grad_builtins = builtin_gradient_entries(state.fg_color, state.bg_color, &strings);
+            let ribbon_tex_info = self
+                .brush_ribbon_preview_tex
+                .as_ref()
+                .map(|(t, dims)| (t.id(), *dims));
+            let out = show_brush_style_dialog(
+                &ctx,
+                &mut dlg,
+                &mut self.custom_brush_presets,
+                &grad_builtins,
+                &self.gradient_tool.custom_presets,
+                self.brush_preview_tex.as_ref().map(|t| t.id()),
+                ribbon_tex_info,
+                &strings,
+            );
+            if out.capture_tip_from_layer
+                && let Some(doc) = state.active_document()
+                && let Some((w, h, buf)) = self.layer_pixels.get(&doc.active_layer_id)
+            {
+                let sel = self.selections_by_doc.get(&doc.id);
+                if let Some(mask) = CustomBrushTipMask::from_rgba_surface(buf, *w, *h, sel, 128) {
+                    dlg.spec.custom_tip = Some(custom_tip_to_ui(&mask));
+                    dlg.dirty = true;
+                    dlg.preview_dirty = true;
+                    self.status_notice = Some(format!(
+                        "Captured {}x{} custom brush tip from active layer",
+                        mask.width, mask.height
+                    ));
+                } else {
+                    self.status_notice =
+                        Some("Active layer/selection is empty — cannot capture tip".to_owned());
+                }
+            }
+            if out.import_tip_from_file {
+                let filters = vec![FileFilterSpec::new(
+                    "Image Files",
+                    &["png", "jpg", "jpeg", "webp", "bmp", "tga"],
+                )];
+                self.import_brush_tip_dialog.open_files(
+                    &ctx,
+                    "Import Brush Tip Image",
+                    None,
+                    filters,
+                );
+            }
+            if out.capture_ribbon_from_layer
+                && let Some(doc) = state.active_document()
+                && let Some((w, h, buf)) = self.layer_pixels.get(&doc.active_layer_id)
+            {
+                let sel = self.selections_by_doc.get(&doc.id);
+                if let Some(ribbon) = ArtRibbonImage::from_rgba_surface(buf, *w, *h, sel, 256) {
+                    dlg.spec.art_ribbon_image = Some(art_ribbon_to_ui(&ribbon));
+                    dlg.spec.art_ribbon_enabled = true;
+                    dlg.dirty = true;
+                    dlg.preview_dirty = true;
+                    dlg.ribbon_tex_dirty = true;
+                    self.status_notice = Some(format!(
+                        "Captured {}x{} 3-Slice Art Ribbon from active layer",
+                        ribbon.width, ribbon.height
+                    ));
+                } else {
+                    self.status_notice =
+                        Some("Active layer/selection is empty — cannot capture ribbon".to_owned());
+                }
+            }
+            if out.import_ribbon_from_file {
+                let filters = vec![FileFilterSpec::new(
+                    "Image Files",
+                    &["png", "jpg", "jpeg", "webp", "bmp", "tga"],
+                )];
+                self.import_art_ribbon_dialog.open_files(
+                    &ctx,
+                    "Import 3-Slice Art Ribbon Image",
+                    None,
+                    filters,
+                );
+            }
+            if out.presets_changed {
+                save_brush_presets(&self.host.paths.config_dir, &self.custom_brush_presets);
+            }
+            if out.applied {
+                self.brush_style = style_config_from_ui_spec(&dlg.spec);
+                self.active_brush_custom_tip = custom_tip_from_ui(&dlg.spec.custom_tip);
+                self.active_art_ribbon = art_ribbon_from_ui(&dlg.spec.art_ribbon_image);
+                self.active_brush_preset = if dlg.dirty {
+                    BrushPresetRef::Detached
+                } else {
+                    dlg.source_preset
+                };
+                let pid = match self.active_brush_preset {
+                    BrushPresetRef::BuiltIn(i) => BUILTIN_BRUSH_PRESETS
+                        .get(i)
+                        .map(|p| p.id.to_owned())
+                        .unwrap_or_else(|| "custom".to_owned()),
+                    BrushPresetRef::Custom(i) => format!("custom_{i}"),
+                    BrushPresetRef::Detached => "custom".to_owned(),
+                };
+                self.dispatch(apply_ui_brush_spec_command(pid, &dlg.spec));
+            } else if !out.cancelled {
+                self.active_brush_style_dialog = Some(dlg);
+            }
+        }
+        if let Some(mut mgr) = self.active_brush_manager_dialog.take() {
+            let builtins = builtin_brush_entries();
+            let colors_changed =
+                self.brush_preview_colors != Some((state.fg_color, state.bg_color));
+            if mgr.preview_dirty || self.brush_preview_tex.is_none() || colors_changed {
+                let preview_spec = match mgr.selected {
+                    BrushPresetRef::BuiltIn(i) => {
+                        builtins.get(i).map(|b| b.spec.clone()).unwrap_or_default()
+                    }
+                    BrushPresetRef::Custom(i) => self
+                        .custom_brush_presets
+                        .get(i)
+                        .map(|c| c.spec.clone())
+                        .unwrap_or_default(),
+                    BrushPresetRef::Detached => current_ui_brush_spec(
+                        &state,
+                        &self.brush_style,
+                        &self.active_brush_custom_tip,
+                        &self.active_art_ribbon,
+                    ),
+                };
+                let img = render_brush_preview_image(
+                    &preview_spec,
+                    state.fg_color,
+                    state.bg_color,
+                    220,
+                    52,
+                );
+                self.brush_preview_tex =
+                    Some(ctx.load_texture("brush_mgr_preview", img, TextureOptions::LINEAR));
+                self.brush_preview_colors = Some((state.fg_color, state.bg_color));
+                mgr.preview_dirty = false;
+            }
+            let cur_spec = current_ui_brush_spec(
+                &state,
+                &self.brush_style,
+                &self.active_brush_custom_tip,
+                &self.active_art_ribbon,
+            );
+            let out = show_brush_manager_dialog(
+                &ctx,
+                &mut mgr,
+                &builtins,
+                &mut self.custom_brush_presets,
+                &cur_spec,
+                self.brush_preview_tex.as_ref().map(|t| t.id()),
+                &strings,
+            );
+            if out.presets_changed {
+                if let BrushPresetRef::Custom(idx) = self.active_brush_preset
+                    && idx >= self.custom_brush_presets.len()
+                {
+                    self.active_brush_preset = BrushPresetRef::Detached;
+                }
+                save_brush_presets(&self.host.paths.config_dir, &self.custom_brush_presets);
+            }
+            if let Some(picked) = out.use_preset {
+                match picked {
+                    BrushPresetRef::BuiltIn(idx) => {
+                        if let Some(bp) = BUILTIN_BRUSH_PRESETS.get(idx) {
+                            self.active_brush_preset = BrushPresetRef::BuiltIn(idx);
+                            self.brush_style = bp.style_config();
+                            self.active_brush_custom_tip = None;
+                            self.active_art_ribbon = None;
+                            self.apply_builtin_preset(bp.id);
+                        }
+                    }
+                    BrushPresetRef::Custom(idx) => {
+                        if let Some(cp) = self.custom_brush_presets.get(idx).cloned() {
+                            self.active_brush_preset = BrushPresetRef::Custom(idx);
+                            self.brush_style = style_config_from_ui_spec(&cp.spec);
+                            self.active_brush_custom_tip = custom_tip_from_ui(&cp.spec.custom_tip);
+                            self.active_art_ribbon = art_ribbon_from_ui(&cp.spec.art_ribbon_image);
+                            self.dispatch(apply_ui_brush_spec_command(
+                                format!("custom_{idx}"),
+                                &cp.spec,
+                            ));
+                        }
+                    }
+                    BrushPresetRef::Detached => {}
+                }
+            }
+            if let Some(custom_idx) = out.edit_custom {
+                if let Some(cp) = self.custom_brush_presets.get(custom_idx).cloned() {
+                    self.active_brush_style_dialog = Some(BrushStyleDialogState::open(
+                        cp.spec,
+                        BrushPresetRef::Custom(custom_idx),
+                        cp.name,
+                    ));
+                }
+            } else if !out.closed {
+                self.active_brush_manager_dialog = Some(mgr);
+            }
+        }
+        if let Some(mut dlg) = self.active_grid_snap_dialog.take() {
+            let out = show_grid_snap_dialog(&ctx, &mut dlg, &strings);
+            if out.applied {
+                self.dispatch(AppCommand::UpdateGridConfig {
+                    config: proto_grid_from_ui(dlg.grid),
+                });
+                self.dispatch(AppCommand::UpdateSnapConfig {
+                    config: proto_snap_from_ui(dlg.snap),
+                });
+            } else if !out.cancelled {
+                self.active_grid_snap_dialog = Some(dlg);
+            }
+        }
+        if let Some(mut dlg) = self.active_new_guide_dialog.take() {
+            let (dw, dh) = state
+                .active_document()
+                .map(|d| (d.width, d.height))
+                .unwrap_or((1920, 1080));
+            let out = show_new_guide_dialog(&ctx, &mut dlg, dw, dh, &strings);
+            if let Some((orient, val, is_pct)) = out.add_single {
+                let (proto_o, axis) = match orient {
+                    UiGuideOrientation::Vertical => (GuideOrientation::Vertical, dw as f32),
+                    UiGuideOrientation::Horizontal => (GuideOrientation::Horizontal, dh as f32),
+                };
+                let pos_px = if is_pct { val * 0.01 * axis } else { val };
+                self.dispatch(AppCommand::AddGuide {
+                    orientation: proto_o,
+                    pos_px,
+                });
+            } else if let Some((cols, rows, margin_px, gutter_px, clear_existing)) =
+                out.apply_layout
+            {
+                self.dispatch(AppCommand::ApplyGuideLayout {
+                    cols,
+                    rows,
+                    margin_px,
+                    gutter_px,
+                    clear_existing,
+                });
+            } else if !out.cancelled {
+                self.active_new_guide_dialog = Some(dlg);
+            }
+        }
+        if let Some((mut dlg, mut tile, mut tex_opt)) = self.active_define_pattern_dialog.take() {
+            if tex_opt.is_none() {
+                let img = ColorImage::from_rgba_unmultiplied(
+                    [tile.width as usize, tile.height as usize],
+                    &tile.rgba,
+                );
+                tex_opt =
+                    Some(ctx.load_texture("define_pattern_preview", img, TextureOptions::LINEAR));
+            }
+            let out = show_define_pattern_dialog(
+                &ctx,
+                &mut dlg,
+                tex_opt.as_ref().map(|t| t.id()),
+                &strings,
+            );
+            if let Some(name) = out.confirmed_name {
+                tile.name = name.clone();
+                self.patterns.push(tile);
+                save_user_patterns(&self.host.paths.config_dir, &self.patterns);
+                self.status_notice = Some(format!("Defined pattern \"{name}\""));
+            } else if !out.cancelled {
+                self.active_define_pattern_dialog = Some((dlg, tile, tex_opt));
+            }
+        }
+        if let Some(mut dlg) = self.active_edit_fill_dialog.take() {
+            // Ensure thumbnail textures exist for all patterns
+            for pat in &self.patterns {
+                if !self.pattern_preview_textures.contains_key(&pat.id) {
+                    let img = ColorImage::from_rgba_unmultiplied(
+                        [pat.width as usize, pat.height as usize],
+                        &pat.rgba,
+                    );
+                    let tex = ctx.load_texture(
+                        format!("pat_thumb_{}", pat.id),
+                        img,
+                        TextureOptions::LINEAR,
+                    );
+                    self.pattern_preview_textures.insert(pat.id.clone(), tex);
+                }
+            }
+            let ui_patterns: Vec<UiPatternEntry> = self
+                .patterns
+                .iter()
+                .map(|p| UiPatternEntry {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    width: p.width,
+                    height: p.height,
+                    builtin: p.builtin,
+                    preview_tex: self.pattern_preview_textures.get(&p.id).map(|t| t.id()),
+                })
+                .collect();
+            let has_sel = state
+                .active_document()
+                .is_some_and(|d| self.has_active_selection(d.id));
+            let out = show_edit_fill_dialog(&ctx, &mut dlg, &ui_patterns, has_sel, &strings);
+            if let Some(del_id) = out.delete_pattern_id {
+                self.patterns.retain(|p| p.builtin || p.id != del_id);
+                self.pattern_preview_textures.remove(&del_id);
+                save_user_patterns(&self.host.paths.config_dir, &self.patterns);
+            }
+            if out.applied {
+                self.apply_edit_fill_from_dialog(&state, &dlg, &strings);
+            } else if !out.cancelled {
+                self.active_edit_fill_dialog = Some(dlg);
             }
         }
         self.render_new_document_dialog(&ctx, &strings);
@@ -14434,6 +16640,143 @@ fn compute_visible_layer_tree(layers: &[LayerItem]) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+fn ui_grid_from_proto(cfg: GridConfig) -> UiGridConfig {
+    UiGridConfig {
+        spacing_px: cfg.spacing_px,
+        subdivisions: cfg.subdivisions,
+        style: match cfg.style {
+            GridStyle::Lines => UiGridStyle::Lines,
+            GridStyle::Dashed => UiGridStyle::Dashed,
+            GridStyle::Dots => UiGridStyle::Dots,
+        },
+        color_rgba: cfg.color_rgba,
+        sub_color_rgba: cfg.sub_color_rgba,
+    }
+}
+
+fn proto_grid_from_ui(cfg: UiGridConfig) -> GridConfig {
+    GridConfig {
+        spacing_px: cfg.spacing_px,
+        subdivisions: cfg.subdivisions,
+        style: match cfg.style {
+            UiGridStyle::Lines => GridStyle::Lines,
+            UiGridStyle::Dashed => GridStyle::Dashed,
+            UiGridStyle::Dots => GridStyle::Dots,
+        },
+        color_rgba: cfg.color_rgba,
+        sub_color_rgba: cfg.sub_color_rgba,
+    }
+}
+
+fn ui_snap_from_proto(cfg: SnapConfig) -> UiSnapConfig {
+    UiSnapConfig {
+        enabled: cfg.enabled,
+        snap_to_grid: cfg.snap_to_grid,
+        snap_to_guides: cfg.snap_to_guides,
+        snap_to_document_bounds: cfg.snap_to_document_bounds,
+        snap_to_layers: cfg.snap_to_layers,
+        show_smart_guides: cfg.show_smart_guides,
+        threshold_px: cfg.threshold_px,
+    }
+}
+
+fn proto_snap_from_ui(cfg: UiSnapConfig) -> SnapConfig {
+    SnapConfig {
+        enabled: cfg.enabled,
+        snap_to_grid: cfg.snap_to_grid,
+        snap_to_guides: cfg.snap_to_guides,
+        snap_to_document_bounds: cfg.snap_to_document_bounds,
+        snap_to_layers: cfg.snap_to_layers,
+        show_smart_guides: cfg.show_smart_guides,
+        threshold_px: cfg.threshold_px,
+    }
+}
+
+fn ui_guide_from_proto(g: GuideLine) -> UiGuideLine {
+    UiGuideLine {
+        id: g.id,
+        orientation: match g.orientation {
+            GuideOrientation::Horizontal => UiGuideOrientation::Horizontal,
+            GuideOrientation::Vertical => UiGuideOrientation::Vertical,
+        },
+        pos_px: g.pos_px(),
+    }
+}
+
+fn ui_smart_guide_from_core(s: &SmartGuideSegment) -> UiSmartGuideSegment {
+    UiSmartGuideSegment {
+        x0: s.x0,
+        y0: s.y0,
+        x1: s.x1,
+        y1: s.y1,
+        kind: match s.kind {
+            SmartGuideKind::AlignmentEdge => UiSmartGuideKind::AlignmentEdge,
+            SmartGuideKind::AlignmentCenter => UiSmartGuideKind::AlignmentCenter,
+            SmartGuideKind::DistanceSpan => UiSmartGuideKind::DistanceSpan,
+        },
+        label: s.label.clone(),
+    }
+}
+
+fn load_user_patterns(config_dir: &Path) -> Vec<PatternTile> {
+    let index_path = config_dir.join("patterns.json");
+    let Ok(json) = std::fs::read_to_string(&index_path) else {
+        return Vec::new();
+    };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&json)
+    else {
+        return Vec::new();
+    };
+    let pat_dir = config_dir.join("patterns");
+    let mut out = Vec::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Pattern");
+        let png_path = pat_dir.join(format!("{id}.png"));
+        if let Ok(dyn_img) = image::open(&png_path) {
+            let rgba = dyn_img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            out.push(PatternTile {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                width: w,
+                height: h,
+                rgba: rgba.into_raw(),
+                builtin: false,
+            });
+        }
+    }
+    out
+}
+
+fn save_user_patterns(config_dir: &Path, patterns: &[PatternTile]) {
+    let pat_dir = config_dir.join("patterns");
+    let _ = std::fs::create_dir_all(&pat_dir);
+    let mut metas = Vec::new();
+    for p in patterns.iter().filter(|p| !p.builtin) {
+        if let Some(img) = image::RgbaImage::from_raw(p.width, p.height, p.rgba.clone()) {
+            let png_path = pat_dir.join(format!("{}.png", p.id));
+            if img.save(&png_path).is_ok() {
+                metas.push(serde_json::json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "width": p.width,
+                    "height": p.height,
+                }));
+            }
+        }
+    }
+    let index_path = config_dir.join("patterns.json");
+    if let Ok(json) = serde_json::to_string_pretty(&metas) {
+        let _ = std::fs::write(index_path, json);
+    }
 }
 
 #[cfg(test)]

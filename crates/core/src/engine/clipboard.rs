@@ -2,6 +2,7 @@
 
 use crate::engine::selection::SelectionMask;
 use crate::engine::surface::{PixelPatchUndo, PixelRect, extract_rgba_patch};
+use crate::engine::transform::non_transparent_bounds;
 
 /// In-memory RGBA8 clipboard image with original document placement offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,8 +14,12 @@ pub struct ClipboardImage {
     pub rgba: Vec<u8>,
 }
 
-/// Extract the selected region (or full surface when `selection` is `None`/empty)
-/// into a tightly cropped [`ClipboardImage`].
+/// Extract the selected region (or the non-transparent painted bounds when `selection` is
+/// `None`/empty) into a tightly cropped [`ClipboardImage`].
+///
+/// Any empty transparent margins around the copied pixels are trimmed while preserving the exact
+/// document-space `(origin_x, origin_y)` of the tight bounding box. Returns `None` if there are
+/// no non-transparent pixels in the target region.
 pub fn copy_region_rgba(
     src: &[u8],
     doc_w: u32,
@@ -28,12 +33,7 @@ pub fn copy_region_rgba(
     let rect = if let Some(sel) = active_sel {
         sel.bounds()?
     } else {
-        PixelRect {
-            x0: 0,
-            y0: 0,
-            x1: doc_w,
-            y1: doc_h,
-        }
+        non_transparent_bounds(src, doc_w, doc_h)?
     };
     if rect.is_empty() {
         return None;
@@ -63,13 +63,27 @@ pub fn copy_region_rgba(
         }
     }
 
-    Some(ClipboardImage {
-        width: cw,
-        height: ch,
-        origin_x: rect.x0 as i32,
-        origin_y: rect.y0 as i32,
-        rgba: out,
-    })
+    // Trim any transparent padding inside the selection rectangle so floating paste frames hug
+    // the actual painted pixels tightly while preserving exact document placement.
+    let tight = non_transparent_bounds(&out, cw, ch)?;
+    if tight.x0 == 0 && tight.y0 == 0 && tight.x1 == cw && tight.y1 == ch {
+        Some(ClipboardImage {
+            width: cw,
+            height: ch,
+            origin_x: rect.x0 as i32,
+            origin_y: rect.y0 as i32,
+            rgba: out,
+        })
+    } else {
+        let trimmed = extract_rgba_patch(&out, cw, tight);
+        Some(ClipboardImage {
+            width: tight.width(),
+            height: tight.height(),
+            origin_x: rect.x0 as i32 + tight.x0 as i32,
+            origin_y: rect.y0 as i32 + tight.y0 as i32,
+            rgba: trimmed,
+        })
+    }
 }
 
 /// Alpha-over composite a [`ClipboardImage`] onto `dst` at `(offset_x, offset_y)`,

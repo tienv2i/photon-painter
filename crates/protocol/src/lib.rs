@@ -525,6 +525,119 @@ impl LayerItem {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuideOrientation {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl GuideOrientation {
+    pub const ALL: [Self; 2] = [Self::Horizontal, Self::Vertical];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Horizontal => "Horizontal",
+            Self::Vertical => "Vertical",
+        }
+    }
+}
+
+/// Persistent per-document user guide line (`pos_tenths` stores `0.1 px` units to preserve `Eq`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct GuideLine {
+    pub id: u64,
+    pub orientation: GuideOrientation,
+    pub pos_tenths: i32,
+}
+
+impl GuideLine {
+    pub fn from_px(id: u64, orientation: GuideOrientation, pos_px: f32) -> Self {
+        Self {
+            id,
+            orientation,
+            pos_tenths: (pos_px * 10.0).round() as i32,
+        }
+    }
+
+    pub fn pos_px(self) -> f32 {
+        self.pos_tenths as f32 * 0.1
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GridStyle {
+    #[default]
+    Lines,
+    Dashed,
+    Dots,
+}
+
+impl GridStyle {
+    pub const ALL: [Self; 3] = [Self::Lines, Self::Dashed, Self::Dots];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lines => "Lines",
+            Self::Dashed => "Dashed",
+            Self::Dots => "Dots",
+        }
+    }
+}
+
+/// Configurable document grid settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct GridConfig {
+    pub spacing_px: u16,
+    pub subdivisions: u8,
+    pub style: GridStyle,
+    pub color_rgba: [u8; 4],
+    pub sub_color_rgba: [u8; 4],
+}
+
+impl Default for GridConfig {
+    fn default() -> Self {
+        Self {
+            spacing_px: 64,
+            subdivisions: 4,
+            style: GridStyle::Lines,
+            color_rgba: [128, 134, 148, 96],
+            sub_color_rgba: [128, 134, 148, 42],
+        }
+    }
+}
+
+/// Global snap & Smart Guide configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SnapConfig {
+    pub enabled: bool,
+    pub snap_to_grid: bool,
+    pub snap_to_guides: bool,
+    pub snap_to_document_bounds: bool,
+    pub snap_to_layers: bool,
+    pub show_smart_guides: bool,
+    /// Screen-space snap capture radius in pixels (`2..=24`).
+    pub threshold_px: u8,
+}
+
+impl Default for SnapConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            snap_to_grid: true,
+            snap_to_guides: true,
+            snap_to_document_bounds: true,
+            snap_to_layers: true,
+            show_smart_guides: true,
+            threshold_px: 8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentTab {
     pub id: u64,
@@ -552,6 +665,8 @@ pub struct DocumentTab {
     pub dirty: bool,
     pub layers: Vec<LayerItem>,
     pub active_layer_id: u64,
+    #[serde(default)]
+    pub guides: Vec<GuideLine>,
 }
 
 const fn default_bg_rgba() -> [u8; 4] {
@@ -630,6 +745,173 @@ pub enum BrushTipShape {
     #[default]
     Round,
     Square,
+    SoftStar,
+    Chalk,
+}
+
+impl BrushTipShape {
+    pub const ALL: [Self; 4] = [Self::Round, Self::Square, Self::SoftStar, Self::Chalk];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Round => "Round",
+            Self::Square => "Square",
+            Self::SoftStar => "Soft Star",
+            Self::Chalk => "Chalk",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushColorSource {
+    #[default]
+    Solid,
+    FgBgJitter,
+    GradientAlongStroke,
+    GradientPerDab,
+}
+
+impl BrushColorSource {
+    pub const ALL: [Self; 4] = [
+        Self::Solid,
+        Self::FgBgJitter,
+        Self::GradientAlongStroke,
+        Self::GradientPerDab,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid (FG)",
+            Self::FgBgJitter => "FG / BG Jitter",
+            Self::GradientAlongStroke => "Gradient (Stroke)",
+            Self::GradientPerDab => "Gradient (Random)",
+        }
+    }
+}
+
+/// Photoshop-inspired modular Brush Style & Dynamics configuration (serializable for presets).
+/// How the middle body section (`head_slice_pct..tail_slice_pct`) of a 3-Slice Art Ribbon
+/// behaves when mapped along a stroke or vector path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtRibbonBodyMode {
+    /// Stretch only the body between the fixed-proportion Head and Tail.
+    #[default]
+    Stretch,
+    /// Tile/repeat the body seamlessly between the fixed-proportion Head and Tail.
+    Tile,
+}
+
+impl ArtRibbonBodyMode {
+    pub const ALL: [Self; 2] = [Self::Stretch, Self::Tile];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Stretch => "Stretch Body",
+            Self::Tile => "Tile Body",
+        }
+    }
+}
+
+/// 3-Slice Art-Ribbon Brush configuration (Head – Body – Tail):
+/// Head (`0..head_slice_pct`) and Tail (`tail_slice_pct..100`) keep their natural aspect ratio
+/// without stretching; only the middle Body stretches or tiles along the path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ArtRibbonConfig {
+    pub enabled: bool,
+    /// Normalized head boundary in percent (`0..=90`, must be `< tail_slice_pct`).
+    pub head_slice_pct: u8,
+    /// Normalized tail boundary in percent (`10..=100`, must be `> head_slice_pct`).
+    pub tail_slice_pct: u8,
+    pub body_mode: ArtRibbonBodyMode,
+    /// Flip artwork vertically across the path normal.
+    pub flip_y: bool,
+    /// Multiply artwork luminance/alpha by the active Foreground color instead of using full RGBA.
+    pub tint_with_fg: bool,
+}
+
+impl Default for ArtRibbonConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            head_slice_pct: 25,
+            tail_slice_pct: 75,
+            body_mode: ArtRibbonBodyMode::Stretch,
+            flip_y: false,
+            tint_with_fg: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct BrushStyleConfig {
+    // Shape Dynamics & Dual Taper
+    pub shape_dynamics_enabled: bool,
+    pub size_jitter_pct: u8,
+    pub angle_jitter_pct: u8,
+    pub roundness_jitter_pct: u8,
+    pub follow_direction: bool,
+    pub start_taper_pct: u8,
+    pub end_taper_pct: u8,
+
+    // Scattering
+    pub scattering_enabled: bool,
+    pub scatter_pct: u16,
+    pub scatter_count: u8,
+    pub scatter_count_jitter_pct: u8,
+
+    // Color & Gradient Dynamics
+    pub color_dynamics_enabled: bool,
+    pub color_source: BrushColorSource,
+    pub gradient_stops: Vec<GradientStop>,
+    pub gradient_cycle_px: f32,
+    pub gradient_repeat: GradientRepeat,
+    pub hue_jitter_pct: u8,
+    pub saturation_jitter_pct: u8,
+    pub lightness_jitter_pct: u8,
+
+    // Transfer & Blend / Glow
+    pub transfer_enabled: bool,
+    pub opacity_jitter_pct: u8,
+    pub flow_jitter_pct: u8,
+    pub blend_mode: BlendMode,
+
+    // 3-Slice Art Ribbon (Head – Body – Tail)
+    pub art_ribbon: ArtRibbonConfig,
+}
+
+impl Default for BrushStyleConfig {
+    fn default() -> Self {
+        Self {
+            shape_dynamics_enabled: false,
+            size_jitter_pct: 0,
+            angle_jitter_pct: 0,
+            roundness_jitter_pct: 0,
+            follow_direction: false,
+            start_taper_pct: 0,
+            end_taper_pct: 0,
+            scattering_enabled: false,
+            scatter_pct: 0,
+            scatter_count: 1,
+            scatter_count_jitter_pct: 0,
+            color_dynamics_enabled: false,
+            color_source: BrushColorSource::Solid,
+            gradient_stops: Vec::new(),
+            gradient_cycle_px: 256.0,
+            gradient_repeat: GradientRepeat::Alternating,
+            hue_jitter_pct: 0,
+            saturation_jitter_pct: 0,
+            lightness_jitter_pct: 0,
+            transfer_enabled: false,
+            opacity_jitter_pct: 0,
+            flow_jitter_pct: 0,
+            blend_mode: BlendMode::Normal,
+            art_ribbon: ArtRibbonConfig::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -857,6 +1139,12 @@ pub struct AppState {
     pub show_rulers: bool,
     pub show_grid: bool,
     pub show_guides: bool,
+    #[serde(default)]
+    pub guides_locked: bool,
+    #[serde(default)]
+    pub grid_config: GridConfig,
+    #[serde(default)]
+    pub snap_config: SnapConfig,
     #[serde(default = "default_true")]
     pub show_pixel_grid: bool,
     #[serde(default = "default_true")]
@@ -911,6 +1199,7 @@ impl Default for AppState {
                 None,
             )],
             active_layer_id: 2,
+            guides: Vec::new(),
         };
         Self {
             revision: 0,
@@ -937,6 +1226,9 @@ impl Default for AppState {
             show_rulers: true,
             show_grid: false,
             show_guides: true,
+            guides_locked: false,
+            grid_config: GridConfig::default(),
+            snap_config: SnapConfig::default(),
             show_pixel_grid: true,
             show_extras: true,
             zoom_tool_zooms_out: false,
@@ -1137,6 +1429,34 @@ pub enum AppCommand {
     ToggleRulers,
     ToggleGrid,
     ToggleGuides,
+    ToggleLockGuides,
+    ToggleSnap,
+    ToggleSmartGuides,
+    UpdateGridConfig {
+        config: GridConfig,
+    },
+    UpdateSnapConfig {
+        config: SnapConfig,
+    },
+    AddGuide {
+        orientation: GuideOrientation,
+        pos_px: f32,
+    },
+    MoveGuide {
+        id: u64,
+        pos_px: f32,
+    },
+    RemoveGuide {
+        id: u64,
+    },
+    ClearGuides,
+    ApplyGuideLayout {
+        cols: u8,
+        rows: u8,
+        margin_px: f32,
+        gutter_px: f32,
+        clear_existing: bool,
+    },
     TogglePixelGrid,
     ToggleExtras,
     SetZoomToolOptions {
@@ -1198,6 +1518,16 @@ impl ProtocolCommand for AppCommand {
             Self::ToggleRulers => "toggle_rulers",
             Self::ToggleGrid => "toggle_grid",
             Self::ToggleGuides => "toggle_guides",
+            Self::ToggleLockGuides => "toggle_lock_guides",
+            Self::ToggleSnap => "toggle_snap",
+            Self::ToggleSmartGuides => "toggle_smart_guides",
+            Self::UpdateGridConfig { .. } => "update_grid_config",
+            Self::UpdateSnapConfig { .. } => "update_snap_config",
+            Self::AddGuide { .. } => "add_guide",
+            Self::MoveGuide { .. } => "move_guide",
+            Self::RemoveGuide { .. } => "remove_guide",
+            Self::ClearGuides => "clear_guides",
+            Self::ApplyGuideLayout { .. } => "apply_guide_layout",
             Self::TogglePixelGrid => "toggle_pixel_grid",
             Self::ToggleExtras => "toggle_extras",
             Self::SetZoomToolOptions { .. } => "set_zoom_tool_options",

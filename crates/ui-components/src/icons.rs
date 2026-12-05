@@ -44,6 +44,7 @@ pub enum PainterIcon {
     BlurDrop,
     DodgeSun,
     SelectShape,
+    DirectSelect,
     PenTool,
     TextTool,
     ShapeTool,
@@ -201,6 +202,9 @@ impl PainterIcon {
             }
             Self::SelectShape => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff" stroke="#ffffff" stroke-width="0.6" stroke-linejoin="round"><path d="M3.5 2.5v17.2l4.7-4.6 3.1 6.5 3-1.4-3.1-6.4h6.7L3.5 2.5Z"/></svg>"##
+            }
+            Self::DirectSelect => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"><path d="M4 3v16.5l4.6-4.4 3 6.2 2.8-1.3-3-6.1h6.4L4 3Z"/></svg>"##
             }
             Self::PenTool => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><path d="M12 3 4 13l3 7h10l3-7-8-10Z"/><path d="M12 3v9"/><circle cx="12" cy="13" r="1.5"/></svg>"##
@@ -489,6 +493,7 @@ mod tests {
             PainterIcon::BlurDrop,
             PainterIcon::DodgeSun,
             PainterIcon::SelectShape,
+            PainterIcon::DirectSelect,
             PainterIcon::PenTool,
             PainterIcon::TextTool,
             PainterIcon::ShapeTool,

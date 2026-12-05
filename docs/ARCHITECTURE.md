@@ -19,20 +19,22 @@ flowchart TD
 |---|---|
 | `surface.rs` | `PixelRect`, `PixelPatchUndo`, minimal dirty-region RGBA patch extraction & restoration. |
 | `blend.rs` | Blend mode math (`blend_channel`, `composite_stroke_pixel`). |
-| `brush.rs` | `BrushStrokeSession` (Snapshot Compositor + `coverage_acc`), 8 built-in presets, stabilizer, `BrushMaskStrokeSession` for Quick Mask (`Q`). |
+| `brush.rs` | `BrushStrokeSession` (Snapshot Compositor + `coverage_acc`), 8 built-in presets, Stabilizer, `BrushMaskStrokeSession` for Quick Mask (`Q`), and 3-Slice `ArtRibbonImage` engine. |
 | `selection.rs` | 8-bit `SelectionMask`, cached Marching Ants contours, `apply_rect`, `apply_ellipse`, `apply_polygon_ex` (4×4 AA), `apply_magic_wand_ex` (contiguous/global/AA), `apply_layer_alpha`, `feather`/`expand`/`contract`/`border`/`smooth`. |
 | `apply.rs` | Unified 2-axis target resolver (`ApplyTarget` + `clip_to_selection`) enforcing `Paint`, `Group` subtree, `Vector` non-destructive guard, `Locked`, `Hidden`, and `QuickMask` rules. |
 | `history.rs` | `HistoryTransaction` (capped at 64 transactions) unifying `UndoDelta::PixelPatch`, `UndoDelta::VectorLayerPatch`, `UndoDelta::SelectionPatch`, and `UndoDelta::DocumentGeometry`. |
 | `adjust.rs` | `Histogram256`, 256-entry LUT helpers, `AutoContrast`, `AutoLevels`, `AutoColor`, `BrightnessContrast`, `Hsl`, `Levels`, `Curves` (Fritsch-Carlson monotone cubic Hermite spline), `Invert`, `Desaturate`. |
 | `filter.rs` | `PixelFilter` trait (RGBA8 + Gray8 mask), `GaussianBlurFilter` (3-pass separable box blur), `SharpenFilter` (Unsharp Mask), `FilterPreviewSession`. |
-| `transform.rs` | 8 premultiplied-alpha-safe separable resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Catmull-Rom`, `Mitchell`, `Gaussian`, `Lanczos2`, `Lanczos3`), `Exact`/`Pad Fill` image resize, Anchor 3×3 canvas resize, `Crop`, lossless `Rotate 90°/180°` & `Flip H/V`, `FloatingTransformSession` (`Free`, `Skew`, `Distort`, `Perspective` via `QuadInverseHomography`, and 4×4 Bicubic Bézier `Warp`). |
+| `transform.rs` | 8 premultiplied-alpha-safe separable resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Catmull-Rom`, `Mitchell`, `Gaussian`, `Lanczos2`, `Lanczos3`), `Exact`/`Pad Fill` image resize, Anchor 3×3 canvas resize, `Crop`, lossless `Rotate 90°/180°` & `Flip H/V`, and `FloatingTransformSession` (`Free`, `Skew`, `Distort`, `Perspective` via `QuadInverseHomography`, 4×4 Bicubic Bézier `Warp`, plus `from_pasted_rgba` / `clip_mask` / `render_transformed_isolated` for non-destructive Floating Paste & `To Layer`). |
+| `guides.rs` | Grid layout math (`generate_guide_layout`), `snap_point_2d`, `snap_rect_translation` prioritizing user Guides and object Smart Guides (`SmartGuideSegment`) over Grid lines with live distance callouts. |
+| `pattern.rs` | Seamless `PatternTile` (`define_from_rgba`, 6 built-in tiles) & `Edit > Fill...` (`EditFillContent`: FG, BG, Black/50% Gray/White, `Pattern`, and `ContentAware` multi-ring harmonic inpainting). |
 | `align.rs` | Multi-layer Align (6 edges/centers) & Distribute (6 spacing/center modes) against selection bounds or canvas. |
 | `fill.rs` | Scanline flood-fill (`Tolerance`, `Grow`, `Contiguous`, `Sample All Layers`, `SelectionMask`, `AlphaLock`) + `sample_color_average` (`1×1`/`3×3`/`5×5`). |
 | `gradient.rs` | 6 gradient geometries (`Linear`, `Bilinear`, `Radial`, `Square`, `Conical`, `Spiral`), 3 repeat modes (`None`, `Forwards`, `Alternating`), multi-stop RGBA ramps, deterministic 4×4 Bayer dither, Quick Mask gradient rendering. |
 | `vector.rs` | `BezierNode`, `VectorShapeItem` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`, and live `Text` objects), de Casteljau midpoint split, 4×4 AA scanline fill + capsule SDF stroke rasterizer, hit-testing, and `render_vector_layer_rgba`. |
 | `retouch.rs` | `Clone Stamp`, `Blur / Sharpen / Smudge`, and `Dodge / Burn / Sponge` stroke processors with `PixelPatchUndo`. |
 | `channel.rs` | RGB/R/G/B channel isolation views and named saved selection masks. |
-| `clipboard.rs` | Internal RGBA clipboard + selection-masked `Cut` / `Copy` / `Copy Merged` / `Paste` / `Paste into Selection`. |
+| `clipboard.rs` | Internal + OS RGBA clipboard (`copy_region_rgba` tight-cropping to `non_transparent_bounds`, `paste_rgba_onto_layer`) and selection-masked `Cut` / `Copy` / `Copy Merged` / Floating `Paste` / `Paste into Selection`. |
 | `liquify.rs` | Interactive mesh-warp engine (`Push`, `Bloat`, `Pucker`, `Twirl`, `Freeze`, `Reconstruct`). |
 
 ---
@@ -54,5 +56,5 @@ See the full standard in [UI Component & Layout Guidelines](UI_GUIDELINES.md). K
 - **Zero corner radius (`CornerRadius::ZERO`)** across all panels, buttons, dialogs, and canvas widgets.
 - **100% SVG icons** (`resvg` DPI-aware rasterization) — zero Unicode/emoji UI glyphs.
 - **Single-active embedded font** (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, full Vietnamese support, 0 OS font scans).
-- **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `new_document`, `gradient_ui`, `studio_dialogs`).
+- **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `new_document`, `gradient_ui`, `brush_studio`, `guides_ui`, `pattern_fill_ui`, `studio_dialogs`).
 - **True-color Live Preview**: Filter, Adjustment, Image Size, and Canvas Size dialogs set `dim_backdrop: false` on `SharpDialogSpec` so canvas colors are never dimmed while editing.

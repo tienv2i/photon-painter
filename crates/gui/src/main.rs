@@ -1,4 +1,5 @@
 mod app;
+mod brush_bridge;
 mod clipboard_io;
 mod crash;
 mod debug_hooks;

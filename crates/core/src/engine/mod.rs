@@ -10,8 +10,10 @@ pub mod clipboard;
 pub mod fill;
 pub mod filter;
 pub mod gradient;
+pub mod guides;
 pub mod history;
 pub mod liquify;
+pub mod pattern;
 pub mod retouch;
 pub mod selection;
 pub mod surface;
@@ -33,8 +35,10 @@ pub use apply::{
 };
 pub use blend::{blend_channel, composite_stroke_pixel};
 pub use brush::{
-    BUILTIN_BRUSH_PRESETS, BrushMaskStrokeSession, BrushPresetSpec, BrushStrokeParams,
-    BrushStrokeSession, find_builtin_preset, proportional_brush_size,
+    ArtRibbonImage, BUILTIN_BRUSH_PRESETS, BrushMaskStrokeSession, BrushPresetSpec,
+    BrushStrokeParams, BrushStrokeSession, CustomBrushTipMask, find_builtin_preset,
+    map_3slice_ribbon_u, proportional_brush_size, render_art_ribbon_along_polyline,
+    stroke_polyline_with_brush,
 };
 pub use channel::{
     SavedChannel, channel_mask_to_grayscale_rgba, extract_channel_mask, render_channel_view_rgba,
@@ -49,10 +53,17 @@ pub use filter::{
 pub use gradient::{
     eval_gradient_t, render_gradient_mask, render_gradient_rgba, sample_gradient_ramp,
 };
+pub use guides::{
+    RectF, SmartGuideKind, SmartGuideSegment, SnapContext, SnapPointResult, SnapRectResult,
+    generate_guide_layout, snap_point_2d, snap_rect_translation,
+};
 pub use history::{
     HistoryTransaction, MAX_HISTORY_TRANSACTIONS, UndoDelta, push_history_transaction,
 };
 pub use liquify::{LiquifyMesh, LiquifyTool};
+pub use pattern::{
+    EditFillContent, EditFillParams, PatternTile, apply_edit_fill_rgba, builtin_patterns,
+};
 pub use retouch::{
     BlurBrushMode, BlurBrushParams, BlurBrushSession, CloneStampParams, CloneStampSession,
     DodgeBurnMode, DodgeBurnParams, DodgeBurnSession, ToneRange,
@@ -84,6 +95,7 @@ mod tests {
     fn test_params(opacity: f32, flow: f32) -> BrushStrokeParams {
         BrushStrokeParams {
             color: [255, 0, 0],
+            bg_color: [0, 0, 255],
             tip_shape: BrushTipShape::Round,
             size: 10.0,
             hardness: 1.0,
@@ -97,7 +109,341 @@ mod tests {
             blend_mode: BlendMode::Normal,
             alpha_locked: false,
             eraser_mode: false,
+            style: painter_protocol::BrushStyleConfig::default(),
+            custom_tip: None,
+            art_ribbon: None,
         }
+    }
+
+    #[test]
+    fn brush_style_dual_taper_gradient_scatter_and_custom_tip() {
+        // 1. Dual Taper + Rainbow Gradient along polyline
+        let (w, h) = (160u32, 60u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let rainbow = find_builtin_preset("rainbow_ribbon").expect("rainbow_ribbon exists");
+        let mut params = test_params(1.0, 1.0);
+        params.size = 20.0;
+        params.style = rainbow.style_config();
+        params.style.start_taper_pct = 25;
+        params.style.end_taper_pct = 25;
+        let pts = [(15.0, 30.0), (80.0, 30.0), (145.0, 30.0)];
+        let undo = stroke_polyline_with_brush(1, 1, w, h, &mut buf, None, params, &pts);
+        assert!(undo.is_some());
+        // Left end (red-ish) vs middle (green/cyan-ish) should have distinct RGB colors
+        let left_off = (30 * w + 25) as usize * 4;
+        let mid_off = (30 * w + 80) as usize * 4;
+        assert!(buf[left_off + 3] > 0 && buf[mid_off + 3] > 0);
+        assert_ne!(&buf[left_off..left_off + 3], &buf[mid_off..mid_off + 3]);
+
+        // 2. Sparkle Scatter (SoftStar + Screen blend + Scatter)
+        let mut glow_buf = vec![0u8; (w * h * 4) as usize];
+        let sparkle = find_builtin_preset("sparkle_scatter").expect("sparkle_scatter exists");
+        let mut sp_params = test_params(0.9, 0.9);
+        sp_params.tip_shape = sparkle.tip_shape;
+        sp_params.size = 24.0;
+        sp_params.style = sparkle.style_config();
+        let sp_undo = stroke_polyline_with_brush(1, 1, w, h, &mut glow_buf, None, sp_params, &pts);
+        assert!(sp_undo.is_some());
+
+        // 3. Custom Image Tip capture & stamping
+        let mut src = vec![0u8; (16 * 16 * 4) as usize];
+        for y in 4..12 {
+            for x in 4..12 {
+                let off = (y * 16 + x) * 4;
+                src[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let mask = CustomBrushTipMask::from_rgba_surface(&src, 16, 16, None, 64)
+            .expect("captures non-empty mask");
+        assert_eq!(mask.width, 8);
+        assert!(mask.sample_bilinear(0.5, 0.5) > 0.9);
+
+        let mut tip_buf = vec![0u8; (40 * 40 * 4) as usize];
+        let mut tip_params = test_params(1.0, 1.0);
+        tip_params.size = 16.0;
+        tip_params.custom_tip = Some(std::sync::Arc::new(mask));
+        let (sess, dirty) =
+            BrushStrokeSession::begin(1, 1, 40, 40, &mut tip_buf, None, tip_params, 20.0, 20.0);
+        assert!(dirty.is_some());
+        assert!(sess.finish(&tip_buf).is_some());
+    }
+
+    #[test]
+    fn art_ribbon_3slice_preserves_head_tail_and_stretches_or_tiles_body() {
+        use painter_protocol::{ArtRibbonBodyMode, ArtRibbonConfig};
+
+        // Synthetic 40x20 "Dog" ribbon:
+        //   Head (x=0..10, u=0.0..0.25): Red [255, 0, 0]
+        //   Body (x=10..30, u=0.25..0.75): Green [0, 255, 0]
+        //   Tail (x=30..40, u=0.75..1.0): Blue [0, 0, 255]
+        let (rw, rh) = (40u32, 20u32);
+        let mut r_rgba = vec![0u8; (rw * rh * 4) as usize];
+        for y in 0..rh {
+            for x in 0..rw {
+                let off = (y * rw + x) as usize * 4;
+                let rgb = if x < 10 {
+                    [255, 0, 0]
+                } else if x < 30 {
+                    [0, 255, 0]
+                } else {
+                    [0, 0, 255]
+                };
+                r_rgba[off..off + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+        let ribbon = ArtRibbonImage::from_rgba_surface(&r_rgba, rw, rh, None, 256)
+            .expect("captures full ribbon");
+        assert_eq!((ribbon.width, ribbon.height), (40, 20));
+
+        let cfg = ArtRibbonConfig {
+            enabled: true,
+            head_slice_pct: 25,
+            tail_slice_pct: 75,
+            body_mode: ArtRibbonBodyMode::Stretch,
+            flip_y: false,
+            tint_with_fg: false,
+        };
+        // Natural ribbon width at height=20 is 40px -> Head=10px, Tail=10px.
+        // On a 120px long path:
+        //   s=5 (mid-head) => u=0.125 (unstretched!)
+        //   s=60 (mid-body) => u=0.50
+        //   s=115 (mid-tail) => u=0.875 (unstretched!)
+        let u_head = map_3slice_ribbon_u(5.0, 120.0, 20.0, 2.0, &cfg);
+        let u_body = map_3slice_ribbon_u(60.0, 120.0, 20.0, 2.0, &cfg);
+        let u_tail = map_3slice_ribbon_u(115.0, 120.0, 20.0, 2.0, &cfg);
+        assert!((u_head - 0.125).abs() < 1e-3, "u_head={u_head}");
+        assert!((u_body - 0.50).abs() < 1e-3, "u_body={u_body}");
+        assert!((u_tail - 0.875).abs() < 1e-3, "u_tail={u_tail}");
+
+        // Render along a 120px straight path at y=30
+        let (cw, ch) = (160u32, 60u32);
+        let mut canvas = vec![0u8; (cw * ch * 4) as usize];
+        let mut params = test_params(1.0, 1.0);
+        params.size = 20.0;
+        params.style.art_ribbon = cfg.clone();
+        params.art_ribbon = Some(std::sync::Arc::new(ribbon.clone()));
+        let pts = [(20.0_f32, 30.0), (140.0, 30.0)];
+        let undo = stroke_polyline_with_brush(1, 1, cw, ch, &mut canvas, None, params, &pts);
+        assert!(undo.is_some());
+
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let off = (y * cw + x) as usize * 4;
+            [
+                canvas[off],
+                canvas[off + 1],
+                canvas[off + 2],
+                canvas[off + 3],
+            ]
+        };
+        // Head at x=24 (s=4) is Red; Body at x=80 (s=60) is Green; Tail at x=136 (s=116) is Blue!
+        assert!(
+            px(24, 30)[0] > 220 && px(24, 30)[1] < 30,
+            "head must be red"
+        );
+        assert!(
+            px(80, 30)[1] > 220 && px(80, 30)[0] < 30,
+            "stretched body must be green"
+        );
+        assert!(
+            px(136, 30)[2] > 220 && px(136, 30)[1] < 30,
+            "tail must be blue"
+        );
+
+        // Tile mode repeats body UV cleanly
+        let tile_cfg = ArtRibbonConfig {
+            body_mode: ArtRibbonBodyMode::Tile,
+            ..cfg
+        };
+        let u_t1 = map_3slice_ribbon_u(15.0, 120.0, 20.0, 2.0, &tile_cfg);
+        let u_t2 = map_3slice_ribbon_u(35.0, 120.0, 20.0, 2.0, &tile_cfg);
+        assert!(
+            (u_t1 - u_t2).abs() < 1e-3,
+            "body tile period=20px: u_t1={u_t1} u_t2={u_t2}"
+        );
+    }
+
+    #[test]
+    fn guides_layout_snap_point_and_smart_guides_align_with_distance_callout() {
+        use painter_protocol::{GridConfig, GuideLine, GuideOrientation, SnapConfig};
+
+        let mut next_id = 1u64;
+        let layout = generate_guide_layout(1000.0, 600.0, 2, 2, 40.0, 20.0, || {
+            let id = next_id;
+            next_id += 1;
+            id
+        });
+        // 4 margin guides + 2 vertical gutter guides + 2 horizontal gutter guides = 8
+        assert_eq!(layout.len(), 8);
+
+        let guides = vec![
+            GuideLine::from_px(1, GuideOrientation::Vertical, 100.0),
+            GuideLine::from_px(2, GuideOrientation::Horizontal, 200.0),
+        ];
+        let siblings = vec![RectF::from_xywh(300.0, 50.0, 100.0, 80.0)];
+        let ctx = SnapContext {
+            doc_width: 1000.0,
+            doc_height: 600.0,
+            zoom: 1.0,
+            show_grid: true,
+            show_guides: true,
+            grid: GridConfig {
+                spacing_px: 64,
+                subdivisions: 4,
+                ..GridConfig::default()
+            },
+            snap: SnapConfig::default(),
+            guides: &guides,
+            sibling_rects: &siblings,
+        };
+
+        // 1. Point snaps to user guide within threshold
+        let pt = snap_point_2d(104.0, 196.0, &ctx);
+        assert!(pt.snapped_x && (pt.x - 100.0).abs() < 1e-3);
+        assert!(pt.snapped_y && (pt.y - 200.0).abs() < 1e-3);
+
+        // 2. Moving rect snaps left edge to sibling left edge (300.0) and emits Smart Guide + distance span
+        let moving = RectF::from_xywh(200.0, 200.0, 80.0, 60.0);
+        let res = snap_rect_translation(moving, 103.0, 0.0, &ctx);
+        assert!(res.snapped_x);
+        assert!((res.dx - 100.0).abs() < 1e-3, "dx={}", res.dx);
+        assert!(
+            res.smart_guides
+                .iter()
+                .any(|g| g.kind == SmartGuideKind::AlignmentEdge && (g.x0 - 300.0).abs() < 1e-3)
+        );
+        assert!(
+            res.smart_guides
+                .iter()
+                .any(|g| g.kind == SmartGuideKind::DistanceSpan
+                    && g.label.as_deref() == Some("70 px"))
+        );
+
+        // 3. Moving rect center snaps to document center (500.0, 300.0)
+        let res_center = snap_rect_translation(moving, 258.0, 72.0, &ctx);
+        assert!(res_center.snapped_x && res_center.snapped_y);
+        let final_r = moving.translate(res_center.dx, res_center.dy);
+        assert!((final_r.center_x() - 500.0).abs() < 1e-3);
+        assert!((final_r.center_y() - 300.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn pattern_define_tile_fill_and_content_aware_inpainting() {
+        // 1. Built-in patterns exist and have non-empty RGBA
+        let builtins = builtin_patterns();
+        assert_eq!(builtins.len(), 6);
+        assert!(
+            builtins
+                .iter()
+                .all(|p| p.builtin && p.width > 0 && p.height > 0)
+        );
+
+        // 2. Define Pattern from an active selection
+        let (w, h) = (32u32, 32u32);
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y * w + x) as usize * 4;
+                src[off..off + 4].copy_from_slice(&[20, 180, 90, 255]);
+            }
+        }
+        let mut sel = SelectionMask::new_empty(w, h);
+        sel.apply_rect(
+            PixelRect {
+                x0: 8,
+                y0: 8,
+                x1: 24,
+                y1: 24,
+            },
+            SelectionOp::Replace,
+        );
+        let pat = PatternTile::define_from_rgba(
+            "p1".into(),
+            "Green Tile".into(),
+            &src,
+            w,
+            h,
+            Some(&sel),
+            256,
+        )
+        .expect("defines pattern from selection");
+        assert_eq!((pat.width, pat.height), (16, 16));
+
+        // 3. Pattern Fill onto transparent canvas
+        let mut dst = vec![0u8; (w * h * 4) as usize];
+        let undo = apply_edit_fill_rgba(
+            1,
+            1,
+            &mut dst,
+            w,
+            h,
+            None,
+            Some(&pat),
+            EditFillParams {
+                content: EditFillContent::Pattern,
+                fg_color: [0, 0, 0],
+                bg_color: [255, 255, 255],
+                blend_mode: BlendMode::Normal,
+                opacity: 1.0,
+                preserve_transparency: false,
+                pattern_scale_pct: 100.0,
+                pattern_offset_x: 0,
+                pattern_offset_y: 0,
+            },
+        );
+        assert!(undo.is_some());
+        assert_eq!(&dst[0..4], &[20, 180, 90, 255]);
+
+        // 4. Content-Aware Fill removes a black square inside a solid orange background
+        let mut scene = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y * w + x) as usize * 4;
+                if (12..20).contains(&x) && (12..20).contains(&y) {
+                    scene[off..off + 4].copy_from_slice(&[0, 0, 0, 255]);
+                } else {
+                    scene[off..off + 4].copy_from_slice(&[240, 120, 30, 255]);
+                }
+            }
+        }
+        let mut hole = SelectionMask::new_empty(w, h);
+        hole.apply_rect(
+            PixelRect {
+                x0: 12,
+                y0: 12,
+                x1: 20,
+                y1: 20,
+            },
+            SelectionOp::Replace,
+        );
+        let ca_undo = apply_edit_fill_rgba(
+            1,
+            1,
+            &mut scene,
+            w,
+            h,
+            Some(&hole),
+            None,
+            EditFillParams {
+                content: EditFillContent::ContentAware,
+                fg_color: [0, 0, 0],
+                bg_color: [255, 255, 255],
+                blend_mode: BlendMode::Normal,
+                opacity: 1.0,
+                preserve_transparency: false,
+                pattern_scale_pct: 100.0,
+                pattern_offset_x: 0,
+                pattern_offset_y: 0,
+            },
+        );
+        assert!(ca_undo.is_some());
+        let center_off = (16 * w + 16) as usize * 4;
+        assert!(
+            scene[center_off] > 230
+                && (scene[center_off + 1] as i32 - 120).abs() <= 5
+                && (scene[center_off + 2] as i32 - 30).abs() <= 5,
+            "content-aware center reconstructed: {:?}",
+            &scene[center_off..center_off + 4]
+        );
     }
 
     #[test]
@@ -210,6 +556,7 @@ mod tests {
             dirty: false,
             layers,
             active_layer_id,
+            guides: Vec::new(),
         }
     }
 
@@ -1831,6 +2178,12 @@ mod tests {
         assert_eq!((clip.origin_x, clip.origin_y), (2, 3));
         assert_eq!(&clip.rgba[0..4], &[10, 200, 30, 255]);
 
+        // Without an active selection, copy_region_rgba tightly crops to non-transparent painted bounds
+        let tight_no_sel = copy_region_rgba(&src, w, h, None).expect("tight raster copy");
+        assert_eq!((tight_no_sel.width, tight_no_sel.height), (4, 4));
+        assert_eq!((tight_no_sel.origin_x, tight_no_sel.origin_y), (2, 3));
+        assert_eq!(&tight_no_sel.rgba[0..4], &[10, 200, 30, 255]);
+
         let mut dst = vec![0u8; (w * h * 4) as usize];
         let paste_undo =
             paste_rgba_onto_layer(1, 2, &mut dst, w, h, &clip, 8, 9, None, false).expect("paste");
@@ -1990,5 +2343,76 @@ mod tests {
                 y1: 9,
             })
         );
+    }
+
+    #[test]
+    fn floating_paste_session_preview_clip_restore_and_promote_isolated() {
+        let (w, h) = (16u32, 16u32);
+        // Existing layer: solid opaque blue background
+        let mut layer = vec![0u8; (w * h * 4) as usize];
+        for px in layer.as_chunks_mut::<4>().0 {
+            *px = [0, 0, 200, 255];
+        }
+        let orig_layer = layer.clone();
+
+        // Pasted 4x4 opaque red patch
+        let pasted = [255u8, 0, 0, 255].repeat(16);
+
+        // Clip mask covering x=6..10, y=6..10 (Paste Into Selection)
+        let mut clip_sel = SelectionMask::new_empty(w, h);
+        clip_sel.apply_rect(
+            PixelRect {
+                x0: 6,
+                y0: 6,
+                x1: 10,
+                y1: 10,
+            },
+            SelectionOp::Replace,
+        );
+
+        let mut sess = FloatingTransformSession::from_pasted_rgba(
+            1,
+            10,
+            w,
+            h,
+            &layer,
+            &pasted,
+            4,
+            4,
+            4,
+            4,
+            Some(&clip_sel),
+        )
+        .expect("floating paste session");
+        sess.filter = painter_protocol::ResampleFilter::Nearest;
+        assert_eq!(sess.floating_size(), (4, 4));
+        assert!(sess.is_clipped_to_selection());
+
+        // Initial preview at (4..8, 4..8) clipped to (6..10, 6..10) -> only (6..8, 6..8) is red
+        sess.render_preview(&mut layer, None);
+        assert_eq!(&layer[(6 * w as usize + 6) * 4..][..4], &[255, 0, 0, 255]);
+        assert_eq!(&layer[(4 * w as usize + 4) * 4..][..4], &[0, 0, 200, 255]);
+
+        // Translate (+2, +2) -> floating patch now covers (6..10, 6..10), fully inside clip mask
+        sess.transform.center_x += 2.0;
+        sess.transform.center_y += 2.0;
+        sess.render_preview(&mut layer, None);
+        assert_eq!(&layer[(9 * w as usize + 9) * 4..][..4], &[255, 0, 0, 255]);
+
+        // render_transformed_isolated returns only the pasted red pixels on transparent backdrop
+        let isolated = sess.render_transformed_isolated();
+        assert_eq!(
+            &isolated[(9 * w as usize + 9) * 4..][..4],
+            &[255, 0, 0, 255]
+        );
+        assert_eq!(&isolated[0..4], &[0, 0, 0, 0]);
+
+        // Commit produces a single undoable PixelPatch delta
+        let tx = sess.commit_transaction("Paste Into Selection", &layer, None);
+        assert_eq!(tx.deltas.len(), 1);
+
+        // Restore cleanly reverts layer back to untouched original blue background
+        sess.restore(&mut layer, None);
+        assert_eq!(layer, orig_layer);
     }
 }

@@ -7,18 +7,308 @@
 //!   8 built-in Krita/Patchy presets.
 //! - **Direct Quick Mask painting**: can also paint directly into a `SelectionMask` (`Q` mode).
 
-use painter_protocol::{BlendMode, BrushSmoothingMode, BrushTipShape};
+use std::sync::Arc;
+
+use painter_protocol::{
+    ArtRibbonBodyMode, ArtRibbonConfig, BlendMode, BrushColorSource, BrushSmoothingMode,
+    BrushStyleConfig, BrushTipShape, GradientRepeat, GradientStop,
+};
 
 use crate::engine::blend::composite_stroke_pixel;
+use crate::engine::gradient::sample_gradient_ramp;
 use crate::engine::history::UndoDelta;
 use crate::engine::selection::SelectionMask;
 use crate::engine::surface::{PixelPatchUndo, PixelRect, extract_rgba_patch};
 
-/// Built-in Krita + Patchy brush preset definition.
+/// Captured 8-bit grayscale alpha mask for a custom image brush tip (0 = transparent, 255 = opaque).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomBrushTipMask {
+    pub width: u32,
+    pub height: u32,
+    pub alpha: Vec<u8>,
+}
+
+impl CustomBrushTipMask {
+    /// Sample normalized UV coordinates `(u, v)` in `[0.0, 1.0]` with bilinear interpolation.
+    pub fn sample_bilinear(&self, u: f32, v: f32) -> f32 {
+        if self.width == 0
+            || self.height == 0
+            || !(0.0..=1.0).contains(&u)
+            || !(0.0..=1.0).contains(&v)
+        {
+            return 0.0;
+        }
+        let fx = u * (self.width.saturating_sub(1)) as f32;
+        let fy = v * (self.height.saturating_sub(1)) as f32;
+        let x0 = (fx.floor() as u32).min(self.width - 1);
+        let y0 = (fy.floor() as u32).min(self.height - 1);
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let w = self.width as usize;
+        let a00 = self.alpha[y0 as usize * w + x0 as usize] as f32 / 255.0;
+        let a10 = self.alpha[y0 as usize * w + x1 as usize] as f32 / 255.0;
+        let a01 = self.alpha[y1 as usize * w + x0 as usize] as f32 / 255.0;
+        let a11 = self.alpha[y1 as usize * w + x1 as usize] as f32 / 255.0;
+        let top = a00 + (a10 - a00) * tx;
+        let bot = a01 + (a11 - a01) * tx;
+        (top + (bot - top) * ty).clamp(0.0, 1.0)
+    }
+
+    /// Capture a custom brush tip alpha mask from an RGBA surface (clipped to active selection
+    /// and cropped to the non-transparent bounding box, scaled down to `<= max_dim`).
+    pub fn from_rgba_surface(
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        selection: Option<&SelectionMask>,
+        max_dim: u32,
+    ) -> Option<Self> {
+        if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+            return None;
+        }
+        let mut min_x = width;
+        let mut min_y = height;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for y in 0..height {
+            for x in 0..width {
+                let sel_a = selection.map_or(1.0, |s| s.alpha_at(x, y));
+                if sel_a <= 1e-4 {
+                    continue;
+                }
+                let off = (y as usize * width as usize + x as usize) * 4;
+                let a = rgba[off + 3];
+                if a > 4 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x + 1);
+                    max_y = max_y.max(y + 1);
+                }
+            }
+        }
+        if min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+        let bw = max_x - min_x;
+        let bh = max_y - min_y;
+        let max_side = bw.max(bh);
+        let dst_side = max_side.min(max_dim.max(8));
+        let mut out = vec![0u8; (dst_side as usize) * (dst_side as usize)];
+        // Center the cropped artwork inside a square mask so rotation stays centered.
+        let pad_x = (max_side - bw) as f32 * 0.5;
+        let pad_y = (max_side - bh) as f32 * 0.5;
+        for dy in 0..dst_side {
+            let sy_f = (dy as f32 + 0.5) / dst_side as f32 * max_side as f32 - pad_y;
+            if sy_f < 0.0 || sy_f >= bh as f32 {
+                continue;
+            }
+            let sy = (min_y + sy_f.floor() as u32).min(height - 1);
+            for dx in 0..dst_side {
+                let sx_f = (dx as f32 + 0.5) / dst_side as f32 * max_side as f32 - pad_x;
+                if sx_f < 0.0 || sx_f >= bw as f32 {
+                    continue;
+                }
+                let sx = (min_x + sx_f.floor() as u32).min(width - 1);
+                let sel_a = selection.map_or(1.0, |s| s.alpha_at(sx, sy));
+                let off = (sy as usize * width as usize + sx as usize) * 4;
+                let a = (rgba[off + 3] as f32 * sel_a).round().clamp(0.0, 255.0) as u8;
+                out[dy as usize * dst_side as usize + dx as usize] = a;
+            }
+        }
+        Some(Self {
+            width: dst_side,
+            height: dst_side,
+            alpha: out,
+        })
+    }
+}
+
+/// Captured full-color RGBA8 artwork for a 3-Slice Art-Ribbon Brush (Head – Body – Tail).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtRibbonImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl ArtRibbonImage {
+    /// Capture a cropped RGBA8 ribbon image from a layer surface (respecting active selection),
+    /// preserving original aspect ratio and downscaling longest side to `<= max_dim`.
+    pub fn from_rgba_surface(
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        selection: Option<&SelectionMask>,
+        max_dim: u32,
+    ) -> Option<Self> {
+        if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+            return None;
+        }
+        let mut min_x = width;
+        let mut min_y = height;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for y in 0..height {
+            for x in 0..width {
+                let sel_a = selection.map_or(1.0, |s| s.alpha_at(x, y));
+                if sel_a <= 1e-4 {
+                    continue;
+                }
+                let off = (y as usize * width as usize + x as usize) * 4;
+                if rgba[off + 3] > 4 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x + 1);
+                    max_y = max_y.max(y + 1);
+                }
+            }
+        }
+        if min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+        let bw = max_x - min_x;
+        let bh = max_y - min_y;
+        let max_side = bw.max(bh);
+        let limit = max_dim.max(8);
+        let (dst_w, dst_h) = if max_side <= limit {
+            (bw, bh)
+        } else {
+            let scale = limit as f32 / max_side as f32;
+            (
+                ((bw as f32 * scale).round() as u32).max(1),
+                ((bh as f32 * scale).round() as u32).max(1),
+            )
+        };
+        let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+        for dy in 0..dst_h {
+            let sy = (min_y + ((dy as f32 + 0.5) / dst_h as f32 * bh as f32).floor() as u32)
+                .min(height - 1);
+            for dx in 0..dst_w {
+                let sx = (min_x + ((dx as f32 + 0.5) / dst_w as f32 * bw as f32).floor() as u32)
+                    .min(width - 1);
+                let sel_a = selection.map_or(1.0, |s| s.alpha_at(sx, sy));
+                let soff = (sy as usize * width as usize + sx as usize) * 4;
+                let doff = (dy as usize * dst_w as usize + dx as usize) * 4;
+                out[doff] = rgba[soff];
+                out[doff + 1] = rgba[soff + 1];
+                out[doff + 2] = rgba[soff + 2];
+                out[doff + 3] = (rgba[soff + 3] as f32 * sel_a).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        Some(Self {
+            width: dst_w,
+            height: dst_h,
+            rgba: out,
+        })
+    }
+
+    /// Premultiplied-alpha-safe bilinear RGBA sample in `[0.0, 1.0]` UV space.
+    pub fn sample_bilinear_rgba(&self, u: f32, v: f32) -> [f32; 4] {
+        if self.width == 0
+            || self.height == 0
+            || !(0.0..=1.0).contains(&u)
+            || !(0.0..=1.0).contains(&v)
+        {
+            return [0.0; 4];
+        }
+        let fx = u * (self.width.saturating_sub(1)) as f32;
+        let fy = v * (self.height.saturating_sub(1)) as f32;
+        let x0 = (fx.floor() as u32).min(self.width - 1);
+        let y0 = (fy.floor() as u32).min(self.height - 1);
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let w = self.width as usize;
+
+        let fetch_pm = |x: u32, y: u32| -> [f32; 4] {
+            let off = (y as usize * w + x as usize) * 4;
+            let a = self.rgba[off + 3] as f32 / 255.0;
+            [
+                (self.rgba[off] as f32 / 255.0) * a,
+                (self.rgba[off + 1] as f32 / 255.0) * a,
+                (self.rgba[off + 2] as f32 / 255.0) * a,
+                a,
+            ]
+        };
+        let p00 = fetch_pm(x0, y0);
+        let p10 = fetch_pm(x1, y0);
+        let p01 = fetch_pm(x0, y1);
+        let p11 = fetch_pm(x1, y1);
+        let mut pm = [0.0f32; 4];
+        for c in 0..4 {
+            let top = p00[c] + (p10[c] - p00[c]) * tx;
+            let bot = p01[c] + (p11[c] - p01[c]) * tx;
+            pm[c] = (top + (bot - top) * ty).clamp(0.0, 1.0);
+        }
+        if pm[3] <= 1e-5 {
+            [0.0; 4]
+        } else {
+            [
+                (pm[0] / pm[3]).clamp(0.0, 1.0),
+                (pm[1] / pm[3]).clamp(0.0, 1.0),
+                (pm[2] / pm[3]).clamp(0.0, 1.0),
+                pm[3],
+            ]
+        }
+    }
+}
+
+/// Map path arc-length `s_px` in `[0, total_len_px]` to normalized horizontal texture coordinate
+/// `u` in `[0, 1]` using 3-Slice Guides (Head – Stretch/Tile Body – Tail).
+pub fn map_3slice_ribbon_u(
+    s_px: f32,
+    total_len_px: f32,
+    ribbon_height_px: f32,
+    image_aspect: f32,
+    cfg: &ArtRibbonConfig,
+) -> f32 {
+    let total = total_len_px.max(1e-4);
+    let s = s_px.clamp(0.0, total);
+    let head_u = (cfg.head_slice_pct as f32 / 100.0).clamp(0.0, 0.90);
+    let tail_u = (cfg.tail_slice_pct as f32 / 100.0).clamp((head_u + 0.05).min(1.0), 1.0);
+    let nat_w = (ribbon_height_px.max(1.0) * image_aspect.max(0.05)).max(1.0);
+    let head_len = nat_w * head_u;
+    let tail_len = nat_w * (1.0 - tail_u);
+    let fixed_len = head_len + tail_len;
+
+    if total <= fixed_len {
+        if fixed_len <= 1e-4 {
+            return (s / total).clamp(0.0, 1.0);
+        }
+        let split = total * (head_len / fixed_len);
+        if s <= split {
+            (s / split.max(1e-4)) * head_u
+        } else {
+            let rem = (total - split).max(1e-4);
+            tail_u + ((s - split) / rem) * (1.0 - tail_u)
+        }
+    } else if s < head_len {
+        (s / head_len.max(1e-4)) * head_u
+    } else if s > total - tail_len {
+        tail_u + ((s - (total - tail_len)) / tail_len.max(1e-4)) * (1.0 - tail_u)
+    } else {
+        let body_s = s - head_len;
+        let body_span = (total - fixed_len).max(1e-4);
+        let body_u_span = (tail_u - head_u).max(1e-4);
+        match cfg.body_mode {
+            ArtRibbonBodyMode::Stretch => head_u + (body_s / body_span) * body_u_span,
+            ArtRibbonBodyMode::Tile => {
+                let tile_len = (nat_w * body_u_span).max(1.0);
+                head_u + ((body_s % tile_len) / tile_len) * body_u_span
+            }
+        }
+    }
+}
+
+/// Built-in Krita + Photoshop FX brush preset definition.
 #[derive(Debug, Clone, Copy)]
 pub struct BrushPresetSpec {
     pub id: &'static str,
     pub name: &'static str,
+    pub category: &'static str,
     pub tip_shape: BrushTipShape,
     pub size: u16,
     pub hardness: u8,
@@ -32,10 +322,140 @@ pub struct BrushPresetSpec {
     pub eraser_mode: bool,
 }
 
+impl BrushPresetSpec {
+    /// Return the default Photoshop-style dynamics & color configuration for this built-in preset.
+    pub fn style_config(&self) -> BrushStyleConfig {
+        match self.id {
+            "tapered_ink" => BrushStyleConfig {
+                shape_dynamics_enabled: true,
+                follow_direction: true,
+                start_taper_pct: 26,
+                end_taper_pct: 28,
+                ..BrushStyleConfig::default()
+            },
+            "light_glow" => BrushStyleConfig {
+                shape_dynamics_enabled: true,
+                size_jitter_pct: 15,
+                angle_jitter_pct: 20,
+                start_taper_pct: 22,
+                end_taper_pct: 22,
+                transfer_enabled: true,
+                blend_mode: BlendMode::Screen,
+                ..BrushStyleConfig::default()
+            },
+            "sparkle_scatter" => BrushStyleConfig {
+                shape_dynamics_enabled: true,
+                size_jitter_pct: 65,
+                angle_jitter_pct: 100,
+                scattering_enabled: true,
+                scatter_pct: 180,
+                scatter_count: 3,
+                scatter_count_jitter_pct: 40,
+                transfer_enabled: true,
+                opacity_jitter_pct: 45,
+                blend_mode: BlendMode::Screen,
+                ..BrushStyleConfig::default()
+            },
+            "rainbow_ribbon" => BrushStyleConfig {
+                shape_dynamics_enabled: true,
+                follow_direction: true,
+                start_taper_pct: 12,
+                end_taper_pct: 12,
+                color_dynamics_enabled: true,
+                color_source: BrushColorSource::GradientAlongStroke,
+                gradient_stops: vec![
+                    GradientStop {
+                        pos: 0.0,
+                        color: [255, 45, 85],
+                        alpha: 1.0,
+                    },
+                    GradientStop {
+                        pos: 0.2,
+                        color: [255, 195, 0],
+                        alpha: 1.0,
+                    },
+                    GradientStop {
+                        pos: 0.4,
+                        color: [40, 215, 110],
+                        alpha: 1.0,
+                    },
+                    GradientStop {
+                        pos: 0.6,
+                        color: [0, 190, 255],
+                        alpha: 1.0,
+                    },
+                    GradientStop {
+                        pos: 0.8,
+                        color: [110, 75, 255],
+                        alpha: 1.0,
+                    },
+                    GradientStop {
+                        pos: 1.0,
+                        color: [255, 45, 180],
+                        alpha: 1.0,
+                    },
+                ],
+                gradient_cycle_px: 280.0,
+                gradient_repeat: GradientRepeat::Forwards,
+                ..BrushStyleConfig::default()
+            },
+            "sunset_mist" => BrushStyleConfig {
+                shape_dynamics_enabled: true,
+                size_jitter_pct: 35,
+                scattering_enabled: true,
+                scatter_pct: 90,
+                scatter_count: 2,
+                color_dynamics_enabled: true,
+                color_source: BrushColorSource::GradientAlongStroke,
+                gradient_stops: vec![
+                    GradientStop {
+                        pos: 0.0,
+                        color: [30, 27, 75],
+                        alpha: 1.0,
+                    },
+                    GradientStop {
+                        pos: 0.35,
+                        color: [190, 24, 93],
+                        alpha: 1.0,
+                    },
+                    GradientStop {
+                        pos: 0.72,
+                        color: [249, 115, 22],
+                        alpha: 1.0,
+                    },
+                    GradientStop {
+                        pos: 1.0,
+                        color: [253, 224, 71],
+                        alpha: 1.0,
+                    },
+                ],
+                gradient_cycle_px: 240.0,
+                gradient_repeat: GradientRepeat::Alternating,
+                transfer_enabled: true,
+                opacity_jitter_pct: 35,
+                ..BrushStyleConfig::default()
+            },
+            "chalk_dust" => BrushStyleConfig {
+                shape_dynamics_enabled: true,
+                size_jitter_pct: 25,
+                angle_jitter_pct: 80,
+                scattering_enabled: true,
+                scatter_pct: 35,
+                scatter_count: 2,
+                transfer_enabled: true,
+                opacity_jitter_pct: 30,
+                ..BrushStyleConfig::default()
+            },
+            _ => BrushStyleConfig::default(),
+        }
+    }
+}
+
 pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
     BrushPresetSpec {
         id: "hard_round",
         name: "Hard Round",
+        category: "Painting",
         tip_shape: BrushTipShape::Round,
         size: 24,
         hardness: 88,
@@ -51,6 +471,7 @@ pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
     BrushPresetSpec {
         id: "soft_round",
         name: "Soft Round",
+        category: "Painting",
         tip_shape: BrushTipShape::Round,
         size: 48,
         hardness: 15,
@@ -66,6 +487,7 @@ pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
     BrushPresetSpec {
         id: "ink_gpen",
         name: "Ink G-Pen",
+        category: "Painting",
         tip_shape: BrushTipShape::Round,
         size: 8,
         hardness: 96,
@@ -81,6 +503,7 @@ pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
     BrushPresetSpec {
         id: "pencil_2b",
         name: "Pencil 2B",
+        category: "Painting",
         tip_shape: BrushTipShape::Round,
         size: 5,
         hardness: 65,
@@ -96,6 +519,7 @@ pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
     BrushPresetSpec {
         id: "airbrush_soft",
         name: "Airbrush Soft",
+        category: "Painting",
         tip_shape: BrushTipShape::Round,
         size: 90,
         hardness: 0,
@@ -111,6 +535,7 @@ pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
     BrushPresetSpec {
         id: "flat_marker",
         name: "Flat Marker",
+        category: "Painting",
         tip_shape: BrushTipShape::Square,
         size: 32,
         hardness: 92,
@@ -126,6 +551,7 @@ pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
     BrushPresetSpec {
         id: "pixel_square",
         name: "Pixel 1px",
+        category: "Painting",
         tip_shape: BrushTipShape::Square,
         size: 1,
         hardness: 100,
@@ -141,6 +567,7 @@ pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
     BrushPresetSpec {
         id: "soft_eraser",
         name: "Soft Eraser",
+        category: "Painting",
         tip_shape: BrushTipShape::Round,
         size: 40,
         hardness: 25,
@@ -152,6 +579,103 @@ pub const BUILTIN_BRUSH_PRESETS: &[BrushPresetSpec] = &[
         smoothing_mode: BrushSmoothingMode::Basic,
         smoothing_pct: 15,
         eraser_mode: true,
+    },
+    // --- Photoshop-style FX & Gradient Brushes ---
+    BrushPresetSpec {
+        id: "tapered_ink",
+        name: "Tapered Ink",
+        category: "Effects",
+        tip_shape: BrushTipShape::Round,
+        size: 14,
+        hardness: 94,
+        opacity: 100,
+        flow: 100,
+        spacing_pct: 8,
+        roundness_pct: 80,
+        angle_deg: 0,
+        smoothing_mode: BrushSmoothingMode::Stabilizer,
+        smoothing_pct: 55,
+        eraser_mode: false,
+    },
+    BrushPresetSpec {
+        id: "light_glow",
+        name: "Light Glow",
+        category: "Effects",
+        tip_shape: BrushTipShape::SoftStar,
+        size: 56,
+        hardness: 15,
+        opacity: 85,
+        flow: 60,
+        spacing_pct: 18,
+        roundness_pct: 100,
+        angle_deg: 0,
+        smoothing_mode: BrushSmoothingMode::Basic,
+        smoothing_pct: 25,
+        eraser_mode: false,
+    },
+    BrushPresetSpec {
+        id: "sparkle_scatter",
+        name: "Sparkle Scatter",
+        category: "Effects",
+        tip_shape: BrushTipShape::SoftStar,
+        size: 28,
+        hardness: 40,
+        opacity: 90,
+        flow: 85,
+        spacing_pct: 45,
+        roundness_pct: 100,
+        angle_deg: 0,
+        smoothing_mode: BrushSmoothingMode::Basic,
+        smoothing_pct: 15,
+        eraser_mode: false,
+    },
+    BrushPresetSpec {
+        id: "rainbow_ribbon",
+        name: "Rainbow Ribbon",
+        category: "Effects",
+        tip_shape: BrushTipShape::Round,
+        size: 28,
+        hardness: 90,
+        opacity: 100,
+        flow: 100,
+        spacing_pct: 6,
+        roundness_pct: 45,
+        angle_deg: 0,
+        smoothing_mode: BrushSmoothingMode::Stabilizer,
+        smoothing_pct: 50,
+        eraser_mode: false,
+    },
+    BrushPresetSpec {
+        id: "sunset_mist",
+        name: "Sunset Mist",
+        category: "Effects",
+        tip_shape: BrushTipShape::Round,
+        size: 52,
+        hardness: 10,
+        opacity: 75,
+        flow: 45,
+        spacing_pct: 22,
+        roundness_pct: 100,
+        angle_deg: 0,
+        smoothing_mode: BrushSmoothingMode::Basic,
+        smoothing_pct: 20,
+        eraser_mode: false,
+    },
+    BrushPresetSpec {
+        id: "chalk_dust",
+        name: "Chalk Dust",
+        category: "Effects",
+        tip_shape: BrushTipShape::Chalk,
+        size: 34,
+        hardness: 72,
+        opacity: 85,
+        flow: 75,
+        spacing_pct: 16,
+        roundness_pct: 75,
+        angle_deg: -20,
+        smoothing_mode: BrushSmoothingMode::Basic,
+        smoothing_pct: 15,
+        eraser_mode: false,
     },
 ];
 
@@ -171,9 +695,10 @@ pub fn proportional_brush_size(current: u16, grow: bool) -> u16 {
 }
 
 /// Active parameters for a single live brush stroke.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct BrushStrokeParams {
     pub color: [u8; 3],
+    pub bg_color: [u8; 3],
     pub tip_shape: BrushTipShape,
     pub size: f32,
     pub hardness: f32,  // 0.0..=1.0
@@ -187,9 +712,14 @@ pub struct BrushStrokeParams {
     pub blend_mode: BlendMode,
     pub alpha_locked: bool,
     pub eraser_mode: bool,
+    pub style: BrushStyleConfig,
+    pub custom_tip: Option<Arc<CustomBrushTipMask>>,
+    pub art_ribbon: Option<Arc<ArtRibbonImage>>,
 }
 
-/// Live per-stroke painting session with Snapshot Compositor + Weighted Stabilizer.
+/// Live per-stroke painting session with Snapshot Compositor, Weighted Stabilizer,
+/// Photoshop-style Dynamics (Scatter, Dual Taper, Angle Follow, Color/Gradient, Transfer),
+/// and optional Custom Image Brush Tip.
 pub struct BrushStrokeSession {
     doc_id: u64,
     layer_id: u64,
@@ -202,6 +732,10 @@ pub struct BrushStrokeSession {
     last_raw: (f32, f32),
     last_smooth: (f32, f32),
     spacing_carry: f32,
+    arc_length: f32,
+    expected_total_length: Option<f32>,
+    last_tangent_rad: f32,
+    rng_state: u64,
     cos_a: f32,
     sin_a: f32,
 }
@@ -221,7 +755,35 @@ impl BrushStrokeSession {
         x: f32,
         y: f32,
     ) -> (Self, Option<PixelRect>) {
+        Self::begin_with_length(
+            doc_id,
+            layer_id,
+            width,
+            height,
+            target_rgba,
+            selection,
+            params,
+            x,
+            y,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_with_length(
+        doc_id: u64,
+        layer_id: u64,
+        width: u32,
+        height: u32,
+        target_rgba: &mut [u8],
+        selection: Option<&SelectionMask>,
+        params: BrushStrokeParams,
+        x: f32,
+        y: f32,
+        expected_total_length: Option<f32>,
+    ) -> (Self, Option<PixelRect>) {
         let rad = (-params.angle_deg).to_radians();
+        let seed = ((x.to_bits() as u64) << 32) ^ (y.to_bits() as u64) ^ 0x9E37_79B9_7F4A_7C15;
         let mut session = Self {
             doc_id,
             layer_id,
@@ -234,12 +796,31 @@ impl BrushStrokeSession {
             last_raw: (x, y),
             last_smooth: (x, y),
             spacing_carry: 0.0,
+            arc_length: 0.0,
+            expected_total_length,
+            last_tangent_rad: 0.0,
+            rng_state: if seed == 0 { 0xCAFE_BABE } else { seed },
             cos_a: rad.cos(),
             sin_a: rad.sin(),
         };
         let dirty = session.stamp_dab(target_rgba, selection, x, y);
         session.total_dirty = PixelRect::union_opt(session.total_dirty, dirty);
         (session, dirty)
+    }
+
+    #[inline]
+    fn next_f32(&mut self) -> f32 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        ((x >> 40) as f32) / ((1u32 << 24) as f32)
+    }
+
+    #[inline]
+    fn next_signed(&mut self) -> f32 {
+        self.next_f32() * 2.0 - 1.0
     }
 
     pub fn doc_id(&self) -> u64 {
@@ -332,6 +913,7 @@ impl BrushStrokeSession {
         if dist < 1e-4 {
             return None;
         }
+        self.last_tangent_rad = dy.atan2(dx);
         let step = (self.params.size * self.params.spacing.clamp(0.02, 2.0)).max(0.75);
         let mut d = step - self.spacing_carry;
         let mut dirty = None;
@@ -339,11 +921,130 @@ impl BrushStrokeSession {
             let t = d / dist;
             let px = a.0 + dx * t;
             let py = a.1 + dy * t;
+            self.arc_length += step;
             dirty = PixelRect::union_opt(dirty, self.stamp_dab(target_rgba, selection, px, py));
             d += step;
         }
         self.spacing_carry = (dist - (d - step)).max(0.0);
         dirty
+    }
+
+    fn compute_taper_scale(&self) -> f32 {
+        let st = &self.params.style;
+        if !st.shape_dynamics_enabled || (st.start_taper_pct == 0 && st.end_taper_pct == 0) {
+            return 1.0;
+        }
+        if let Some(total) = self.expected_total_length
+            && total > 1e-3
+        {
+            let u = (self.arc_length / total).clamp(0.0, 1.0);
+            let mut scale = 1.0_f32;
+            let start_frac = (st.start_taper_pct as f32 / 100.0).clamp(0.0, 0.5);
+            let end_frac = (st.end_taper_pct as f32 / 100.0).clamp(0.0, 0.5);
+            if start_frac > 1e-4 && u < start_frac {
+                let t = (u / start_frac).clamp(0.0, 1.0);
+                scale = scale.min(0.08 + 0.92 * (t * (2.0 - t)));
+            }
+            if end_frac > 1e-4 && u > 1.0 - end_frac {
+                let t = ((1.0 - u) / end_frac).clamp(0.0, 1.0);
+                scale = scale.min(0.08 + 0.92 * (t * (2.0 - t)));
+            }
+            return scale;
+        }
+        // Live freehand lead-in taper over initial distance proportional to brush size
+        if st.start_taper_pct > 0 {
+            let lead_px = (self.params.size * 3.5 * (st.start_taper_pct as f32 / 50.0)).max(12.0);
+            if self.arc_length < lead_px {
+                let t = (self.arc_length / lead_px).clamp(0.0, 1.0);
+                return 0.12 + 0.88 * (t * (2.0 - t));
+            }
+        }
+        1.0
+    }
+
+    fn resolve_dab_color(&mut self) -> ([u8; 3], f32) {
+        if !self.params.style.color_dynamics_enabled || self.params.eraser_mode {
+            return (self.params.color, 1.0);
+        }
+        let color_source = self.params.style.color_source;
+        let hue_j = self.params.style.hue_jitter_pct;
+        let sat_j = self.params.style.saturation_jitter_pct;
+        let lit_j = self.params.style.lightness_jitter_pct;
+
+        let (mut rgb, grad_a) = match color_source {
+            BrushColorSource::Solid => (self.params.color, 1.0),
+            BrushColorSource::FgBgJitter => {
+                let f = self.next_f32();
+                let fg = self.params.color;
+                let bg = self.params.bg_color;
+                let mix = |a: u8, b: u8| -> u8 {
+                    (a as f32 + (b as f32 - a as f32) * f)
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                };
+                (
+                    [mix(fg[0], bg[0]), mix(fg[1], bg[1]), mix(fg[2], bg[2])],
+                    1.0,
+                )
+            }
+            BrushColorSource::GradientAlongStroke => {
+                if self.params.style.gradient_stops.is_empty() {
+                    (self.params.color, 1.0)
+                } else {
+                    let t = if let Some(total) = self.expected_total_length
+                        && total > 1e-3
+                    {
+                        (self.arc_length / total) as f64
+                    } else {
+                        let cycle = self.params.style.gradient_cycle_px.max(16.0);
+                        (self.arc_length / cycle) as f64
+                    };
+                    let rgba = sample_gradient_ramp(
+                        &self.params.style.gradient_stops,
+                        t,
+                        self.params.style.gradient_repeat,
+                        false,
+                    );
+                    (
+                        [
+                            (rgba[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                            (rgba[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                            (rgba[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                        ],
+                        rgba[3],
+                    )
+                }
+            }
+            BrushColorSource::GradientPerDab => {
+                if self.params.style.gradient_stops.is_empty() {
+                    (self.params.color, 1.0)
+                } else {
+                    let t = self.next_f32() as f64;
+                    let rgba = sample_gradient_ramp(
+                        &self.params.style.gradient_stops,
+                        t,
+                        GradientRepeat::None,
+                        false,
+                    );
+                    (
+                        [
+                            (rgba[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                            (rgba[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                            (rgba[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                        ],
+                        rgba[3],
+                    )
+                }
+            }
+        };
+
+        if hue_j > 0 || sat_j > 0 || lit_j > 0 {
+            let dh = self.next_signed() * (hue_j as f32 / 100.0) * 180.0;
+            let ds = self.next_signed() * (sat_j as f32 / 100.0);
+            let dl = self.next_signed() * (lit_j as f32 / 100.0) * 0.5;
+            rgb = jitter_rgb_hsl(rgb, dh, ds, dl);
+        }
+        (rgb, grad_a.clamp(0.0, 1.0))
     }
 
     fn stamp_dab(
@@ -356,8 +1057,109 @@ impl BrushStrokeSession {
         if self.params.opacity <= 0.001 || self.params.flow <= 0.001 {
             return None;
         }
-        let radius = (self.params.size * 0.5).max(0.5);
-        let is_one_px = self.params.size <= 1.25;
+        let count = if self.params.style.scattering_enabled {
+            let base = self.params.style.scatter_count.clamp(1, 8) as f32;
+            let jitter = self.params.style.scatter_count_jitter_pct as f32 / 100.0;
+            let eff = if jitter > 0.0 {
+                (base * (1.0 - self.next_f32() * jitter)).round().max(1.0)
+            } else {
+                base
+            };
+            eff as usize
+        } else {
+            1
+        };
+
+        let mut total_dirty = None;
+        let perp_x = -self.last_tangent_rad.sin();
+        let perp_y = self.last_tangent_rad.cos();
+        let tang_x = self.last_tangent_rad.cos();
+        let tang_y = self.last_tangent_rad.sin();
+
+        for _ in 0..count {
+            let (dx_off, dy_off) =
+                if self.params.style.scattering_enabled && self.params.style.scatter_pct > 0 {
+                    let spread = self.params.size * (self.params.style.scatter_pct as f32 / 100.0);
+                    let p_off = self.next_signed() * spread;
+                    let t_off = self.next_signed() * spread * 0.35;
+                    (
+                        perp_x * p_off + tang_x * t_off,
+                        perp_y * p_off + tang_y * t_off,
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+            let d = self.stamp_single_dab(target_rgba, selection, cx + dx_off, cy + dy_off);
+            total_dirty = PixelRect::union_opt(total_dirty, d);
+        }
+        total_dirty
+    }
+
+    fn stamp_single_dab(
+        &mut self,
+        target_rgba: &mut [u8],
+        selection: Option<&SelectionMask>,
+        cx: f32,
+        cy: f32,
+    ) -> Option<PixelRect> {
+        let taper = self.compute_taper_scale();
+        let mut eff_size = self.params.size * taper;
+        let mut eff_roundness = self.params.roundness.clamp(0.1, 1.0);
+        let mut eff_angle_rad = (-self.params.angle_deg).to_radians();
+
+        if self.params.style.shape_dynamics_enabled {
+            if self.params.style.size_jitter_pct > 0 {
+                let j = self.params.style.size_jitter_pct as f32 / 100.0;
+                eff_size *= (1.0 - self.next_f32() * j).max(0.08);
+            }
+            if self.params.style.roundness_jitter_pct > 0 {
+                let j = self.params.style.roundness_jitter_pct as f32 / 100.0;
+                eff_roundness = (eff_roundness * (1.0 - self.next_f32() * j)).clamp(0.1, 1.0);
+            }
+            if self.params.style.follow_direction {
+                eff_angle_rad -= self.last_tangent_rad;
+            }
+            if self.params.style.angle_jitter_pct > 0 {
+                let j = self.params.style.angle_jitter_pct as f32 / 100.0;
+                eff_angle_rad += self.next_signed() * std::f32::consts::PI * j;
+            }
+        }
+
+        let (cos_a, sin_a) = if self.params.style.shape_dynamics_enabled {
+            (eff_angle_rad.cos(), eff_angle_rad.sin())
+        } else {
+            (self.cos_a, self.sin_a)
+        };
+
+        let (dab_color, grad_alpha) = self.resolve_dab_color();
+        let mut flow = self.params.flow.clamp(0.0, 1.0) * grad_alpha;
+        let mut opacity = self.params.opacity.clamp(0.0, 1.0);
+        if self.params.style.transfer_enabled {
+            if self.params.style.opacity_jitter_pct > 0 {
+                let j = self.params.style.opacity_jitter_pct as f32 / 100.0;
+                opacity *= (1.0 - self.next_f32() * j).max(0.05);
+            }
+            if self.params.style.flow_jitter_pct > 0 {
+                let j = self.params.style.flow_jitter_pct as f32 / 100.0;
+                flow *= (1.0 - self.next_f32() * j).max(0.05);
+            }
+        }
+        if opacity <= 0.001 || flow <= 0.001 {
+            return None;
+        }
+
+        let eff_blend = if self.params.style.transfer_enabled
+            && self.params.style.blend_mode != BlendMode::Normal
+        {
+            self.params.style.blend_mode
+        } else {
+            self.params.blend_mode
+        };
+        let per_dab_color_mode =
+            self.params.style.color_dynamics_enabled && !self.params.eraser_mode;
+
+        let radius = (eff_size * 0.5).max(0.5);
+        let is_one_px = eff_size <= 1.25 && self.params.custom_tip.is_none();
         let r_ceil = if is_one_px {
             1
         } else {
@@ -380,12 +1182,10 @@ impl BrushStrokeSession {
         let bounds = PixelRect::from_clamped(bx0, by0, bx1, by1, self.width, self.height)?;
 
         let w = self.width as usize;
-        let roundness = self.params.roundness.clamp(0.1, 1.0);
         let hardness = self.params.hardness.clamp(0.0, 1.0);
-        let flow = self.params.flow.clamp(0.0, 1.0);
-        let opacity = self.params.opacity.clamp(0.0, 1.0);
         let snap_px_x = cx.floor() as u32;
         let snap_px_y = cy.floor() as u32;
+        let custom_tip = self.params.custom_tip.as_deref();
 
         let mut mod_x0 = u32::MAX;
         let mut mod_y0 = u32::MAX;
@@ -400,35 +1200,29 @@ impl BrushStrokeSession {
                     continue;
                 }
 
-                let dab_cov = if is_one_px {
-                    if px == snap_px_x && py == snap_px_y {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                } else {
+                let dab_cov = if let Some(mask) = custom_tip {
                     let dx = px as f32 + 0.5 - cx;
-                    // Rotate into local brush tip space & apply roundness
-                    let lx = dx * self.cos_a - dy * self.sin_a;
-                    let ly = (dx * self.sin_a + dy * self.cos_a) / roundness;
-                    let norm_dist = match self.params.tip_shape {
-                        BrushTipShape::Round => (lx * lx + ly * ly).sqrt() / radius,
-                        BrushTipShape::Square => lx.abs().max(ly.abs()) / radius,
-                    };
-                    if norm_dist >= 1.0 {
-                        0.0
-                    } else if hardness >= 0.99 {
-                        1.0
-                    } else {
-                        let inner = hardness * 0.92;
-                        if norm_dist <= inner {
-                            1.0
-                        } else {
-                            let t = ((norm_dist - inner) / (1.0 - inner)).clamp(0.0, 1.0);
-                            // Smooth cubic falloff (zero harsh rings)
-                            1.0 - (t * t * (3.0 - 2.0 * t))
-                        }
-                    }
+                    let lx = dx * cos_a - dy * sin_a;
+                    let ly = (dx * sin_a + dy * cos_a) / eff_roundness;
+                    let u = (lx / (radius * 2.0)) + 0.5;
+                    let v = (ly / (radius * 2.0)) + 0.5;
+                    mask.sample_bilinear(u, v)
+                } else {
+                    eval_dab_coverage(
+                        self.params.tip_shape,
+                        is_one_px,
+                        snap_px_x,
+                        snap_px_y,
+                        px,
+                        py,
+                        cx,
+                        dy,
+                        cos_a,
+                        sin_a,
+                        eff_roundness,
+                        radius,
+                        hardness,
+                    )
                 };
 
                 if dab_cov <= 1e-4 {
@@ -436,27 +1230,46 @@ impl BrushStrokeSession {
                 }
 
                 let pidx = (py as usize) * w + (px as usize);
-                let eff_dab = dab_cov * flow * sel_a;
-                let acc = self.coverage_acc[pidx];
-                let next_acc = (acc + eff_dab * (1.0 - acc)).min(1.0);
-                self.coverage_acc[pidx] = next_acc;
-
-                let stroke_alpha = next_acc.min(opacity * sel_a);
                 let off = pidx * 4;
-                let snap = [
-                    self.snapshot_rgba[off],
-                    self.snapshot_rgba[off + 1],
-                    self.snapshot_rgba[off + 2],
-                    self.snapshot_rgba[off + 3],
-                ];
-                let out = composite_stroke_pixel(
-                    snap,
-                    self.params.color,
-                    stroke_alpha,
-                    self.params.blend_mode,
-                    self.params.alpha_locked,
-                    self.params.eraser_mode,
-                );
+                let out = if per_dab_color_mode {
+                    let dst = [
+                        target_rgba[off],
+                        target_rgba[off + 1],
+                        target_rgba[off + 2],
+                        target_rgba[off + 3],
+                    ];
+                    let dab_alpha = (dab_cov * flow * opacity * sel_a).clamp(0.0, 1.0);
+                    composite_stroke_pixel(
+                        dst,
+                        dab_color,
+                        dab_alpha,
+                        eff_blend,
+                        self.params.alpha_locked,
+                        false,
+                    )
+                } else {
+                    let eff_dab = dab_cov * flow * sel_a;
+                    let acc = self.coverage_acc[pidx];
+                    let next_acc = (acc + eff_dab * (1.0 - acc)).min(1.0);
+                    self.coverage_acc[pidx] = next_acc;
+
+                    let stroke_alpha = next_acc.min(opacity * sel_a);
+                    let snap = [
+                        self.snapshot_rgba[off],
+                        self.snapshot_rgba[off + 1],
+                        self.snapshot_rgba[off + 2],
+                        self.snapshot_rgba[off + 3],
+                    ];
+                    composite_stroke_pixel(
+                        snap,
+                        dab_color,
+                        stroke_alpha,
+                        eff_blend,
+                        self.params.alpha_locked,
+                        self.params.eraser_mode,
+                    )
+                };
+
                 if target_rgba[off..off + 4] != out {
                     target_rgba[off..off + 4].copy_from_slice(&out);
                     mod_x0 = mod_x0.min(px);
@@ -478,6 +1291,318 @@ impl BrushStrokeSession {
             None
         }
     }
+}
+
+/// Render a 3-Slice Art-Ribbon image (Head – Stretch/Tile Body – Tail) warped cleanly along any
+/// polyline path, returning a lightweight `PixelPatchUndo` covering the modified bounding box.
+#[allow(clippy::too_many_arguments)]
+pub fn render_art_ribbon_along_polyline(
+    doc_id: u64,
+    layer_id: u64,
+    width: u32,
+    height: u32,
+    target_rgba: &mut [u8],
+    selection: Option<&SelectionMask>,
+    params: &BrushStrokeParams,
+    ribbon: &ArtRibbonImage,
+    points: &[(f32, f32)],
+) -> Option<PixelPatchUndo> {
+    if points.len() < 2 || width == 0 || height == 0 || ribbon.width == 0 || ribbon.height == 0 {
+        return None;
+    }
+    // Build cumulative arc-length table for non-degenerate segments
+    struct RibbonSeg {
+        a: (f32, f32),
+        b: (f32, f32),
+        s0: f32,
+        len: f32,
+        tangent: (f32, f32),
+    }
+    let mut segs: Vec<RibbonSeg> = Vec::new();
+    let mut total_len = 0.0_f32;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for pair in points.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len = dx.hypot(dy);
+        if len < 1e-4 {
+            continue;
+        }
+        let tx = dx / len;
+        let ty = dy / len;
+        segs.push(RibbonSeg {
+            a,
+            b,
+            s0: total_len,
+            len,
+            tangent: (tx, ty),
+        });
+        total_len += len;
+        min_x = min_x.min(a.0).min(b.0);
+        min_y = min_y.min(a.1).min(b.1);
+        max_x = max_x.max(a.0).max(b.0);
+        max_y = max_y.max(a.1).max(b.1);
+    }
+    if segs.is_empty() || total_len < 1e-3 {
+        return None;
+    }
+
+    let ribbon_h = params.size.max(2.0);
+    let half_w = ribbon_h * 0.5;
+    let pad = half_w + 2.0;
+    let mut bx0 = (min_x - pad).floor() as i32;
+    let mut by0 = (min_y - pad).floor() as i32;
+    let mut bx1 = (max_x + pad).ceil() as i32;
+    let mut by1 = (max_y + pad).ceil() as i32;
+    if let Some(sel) = selection
+        && let Some(sb) = sel.bounds()
+    {
+        bx0 = bx0.max(sb.x0 as i32);
+        by0 = by0.max(sb.y0 as i32);
+        bx1 = bx1.min(sb.x1 as i32);
+        by1 = by1.min(sb.y1 as i32);
+    }
+    let bounds = PixelRect::from_clamped(bx0, by0, bx1, by1, width, height)?;
+    let bw = bounds.width() as usize;
+    let bh = bounds.height() as usize;
+
+    // Nearest-segment projection map within `bounds`: (dist2, arc_s, signed_perp)
+    let mut best = vec![(f32::INFINITY, 0.0_f32, 0.0_f32); bw * bh];
+    let max_d = half_w + 1.0;
+    let max_d2 = max_d * max_d;
+
+    for seg in &segs {
+        let (a, b, s0, seg_len, (tx, ty)) = (seg.a, seg.b, seg.s0, seg.len, seg.tangent);
+        let sx0 = ((a.0.min(b.0) - max_d).floor() as i32).max(bounds.x0 as i32) as u32;
+        let sy0 = ((a.1.min(b.1) - max_d).floor() as i32).max(bounds.y0 as i32) as u32;
+        let sx1 = ((a.0.max(b.0) + max_d).ceil() as i32).min(bounds.x1 as i32) as u32;
+        let sy1 = ((a.1.max(b.1) + max_d).ceil() as i32).min(bounds.y1 as i32) as u32;
+        if sx0 >= sx1 || sy0 >= sy1 {
+            continue;
+        }
+        // Normal pointing "down/right" of tangent
+        let nx = -ty;
+        let ny = tx;
+        for py in sy0..sy1 {
+            let cy = py as f32 + 0.5 - a.1;
+            let row = (py - bounds.y0) as usize * bw;
+            for px in sx0..sx1 {
+                let cx = px as f32 + 0.5 - a.0;
+                let proj = cx * tx + cy * ty;
+                let t_clamped = proj.clamp(0.0, seg_len);
+                let qx = cx - tx * t_clamped;
+                let qy = cy - ty * t_clamped;
+                let d2 = qx * qx + qy * qy;
+                if d2 > max_d2 {
+                    continue;
+                }
+                let idx = row + (px - bounds.x0) as usize;
+                if d2 < best[idx].0 {
+                    // Preserve signed perpendicular side relative to segment normal
+                    let signed_perp = cx * nx + cy * ny;
+                    best[idx] = (d2, s0 + t_clamped, signed_perp);
+                }
+            }
+        }
+    }
+
+    let before = extract_rgba_patch(target_rgba, width, bounds);
+    let aspect = ribbon.width as f32 / ribbon.height as f32;
+    let cfg = &params.style.art_ribbon;
+    let opacity = params.opacity.clamp(0.0, 1.0);
+    let eff_blend = if params.style.transfer_enabled {
+        params.style.blend_mode
+    } else {
+        params.blend_mode
+    };
+    let w_usize = width as usize;
+    let mut modified = false;
+
+    for ly in 0..bh {
+        let py = bounds.y0 + ly as u32;
+        let row = ly * bw;
+        for lx in 0..bw {
+            let (d2, arc_s, signed_perp) = best[row + lx];
+            if !d2.is_finite() {
+                continue;
+            }
+            let abs_d = d2.sqrt();
+            if abs_d > half_w + 0.75 {
+                continue;
+            }
+            let px = bounds.x0 + lx as u32;
+            let sel_a = selection.map_or(1.0, |s| s.alpha_at(px, py));
+            if sel_a <= 1e-4 {
+                continue;
+            }
+            let edge_aa = if abs_d <= half_w - 0.5 {
+                1.0
+            } else {
+                ((half_w + 0.75 - abs_d) / 1.25).clamp(0.0, 1.0)
+            };
+            let signed_d = abs_d.copysign(signed_perp);
+            let mut v = (signed_d / ribbon_h) + 0.5;
+            if cfg.flip_y {
+                v = 1.0 - v;
+            }
+            if !(0.0..=1.0).contains(&v) {
+                continue;
+            }
+            let u = map_3slice_ribbon_u(arc_s, total_len, ribbon_h, aspect, cfg);
+            let sample = ribbon.sample_bilinear_rgba(u, v);
+            let eff_a = (sample[3] * edge_aa * opacity * sel_a).clamp(0.0, 1.0);
+            if eff_a <= 1e-4 {
+                continue;
+            }
+            let src_rgb = if cfg.tint_with_fg {
+                params.color
+            } else {
+                [
+                    (sample[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (sample[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (sample[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]
+            };
+            let off = (py as usize * w_usize + px as usize) * 4;
+            let dst = [
+                target_rgba[off],
+                target_rgba[off + 1],
+                target_rgba[off + 2],
+                target_rgba[off + 3],
+            ];
+            let out = composite_stroke_pixel(
+                dst,
+                src_rgb,
+                eff_a,
+                eff_blend,
+                params.alpha_locked,
+                params.eraser_mode,
+            );
+            target_rgba[off..off + 4].copy_from_slice(&out);
+            modified = true;
+        }
+    }
+
+    if !modified {
+        return None;
+    }
+    let after = extract_rgba_patch(target_rgba, width, bounds);
+    Some(PixelPatchUndo {
+        doc_id,
+        layer_id,
+        rect: bounds,
+        before,
+        after,
+    })
+}
+
+/// Stroke an entire polyline (e.g. a live preview curve or a flattened Vector Path) with exact
+/// total arc-length so both Start Taper & End Taper, Gradient Along Stroke, and 3-Slice Art
+/// Ribbons map cleanly from `0.0` to `1.0`.
+#[allow(clippy::too_many_arguments)]
+pub fn stroke_polyline_with_brush(
+    doc_id: u64,
+    layer_id: u64,
+    width: u32,
+    height: u32,
+    target_rgba: &mut [u8],
+    selection: Option<&SelectionMask>,
+    params: BrushStrokeParams,
+    points: &[(f32, f32)],
+) -> Option<PixelPatchUndo> {
+    if points.is_empty() {
+        return None;
+    }
+    if params.style.art_ribbon.enabled
+        && let Some(ribbon) = params.art_ribbon.as_deref()
+    {
+        return render_art_ribbon_along_polyline(
+            doc_id,
+            layer_id,
+            width,
+            height,
+            target_rgba,
+            selection,
+            &params,
+            ribbon,
+            points,
+        );
+    }
+    let mut total_len = 0.0_f32;
+    for pair in points.windows(2) {
+        total_len += (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1);
+    }
+    let (mut session, _) = BrushStrokeSession::begin_with_length(
+        doc_id,
+        layer_id,
+        width,
+        height,
+        target_rgba,
+        selection,
+        params,
+        points[0].0,
+        points[0].1,
+        Some(total_len.max(1.0)),
+    );
+    for pair in points.windows(2) {
+        let dirty = session.stroke_segment(target_rgba, selection, pair[0], pair[1]);
+        session.total_dirty = PixelRect::union_opt(session.total_dirty, dirty);
+    }
+    session.finish(target_rgba)
+}
+
+fn jitter_rgb_hsl(rgb: [u8; 3], dh_deg: f32, ds: f32, dl: f32) -> [u8; 3] {
+    let r = rgb[0] as f32 / 255.0;
+    let g = rgb[1] as f32 / 255.0;
+    let b = rgb[2] as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let mut l = (max + min) * 0.5;
+    let mut s = if d <= 1e-6 {
+        0.0
+    } else {
+        d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-6)
+    };
+    let mut h = if d <= 1e-6 {
+        0.0
+    } else if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    h = (h + dh_deg).rem_euclid(360.0);
+    s = (s + ds).clamp(0.0, 1.0);
+    l = (l + dl).clamp(0.0, 1.0);
+
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = l - c * 0.5;
+    let (rr, gg, bb) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    [
+        ((rr + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((gg + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((bb + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
 }
 
 fn smooth_point(
@@ -532,21 +1657,69 @@ fn eval_dab_coverage(
     let dx = px as f32 + 0.5 - cx;
     let lx = dx * cos_a - dy * sin_a;
     let ly = (dx * sin_a + dy * cos_a) / roundness;
-    let norm_dist = match tip_shape {
-        BrushTipShape::Round => (lx * lx + ly * ly).sqrt() / radius,
-        BrushTipShape::Square => lx.abs().max(ly.abs()) / radius,
-    };
-    if norm_dist >= 1.0 {
-        0.0
-    } else if hardness >= 0.99 {
-        1.0
-    } else {
-        let inner = hardness * 0.92;
-        if norm_dist <= inner {
-            1.0
-        } else {
-            let t = ((norm_dist - inner) / (1.0 - inner)).clamp(0.0, 1.0);
-            1.0 - (t * t * (3.0 - 2.0 * t))
+    match tip_shape {
+        BrushTipShape::Round | BrushTipShape::Square => {
+            let norm_dist = match tip_shape {
+                BrushTipShape::Round => (lx * lx + ly * ly).sqrt() / radius,
+                _ => lx.abs().max(ly.abs()) / radius,
+            };
+            if norm_dist >= 1.0 {
+                0.0
+            } else if hardness >= 0.99 {
+                1.0
+            } else {
+                let inner = hardness * 0.92;
+                if norm_dist <= inner {
+                    1.0
+                } else {
+                    let t = ((norm_dist - inner) / (1.0 - inner)).clamp(0.0, 1.0);
+                    1.0 - (t * t * (3.0 - 2.0 * t))
+                }
+            }
+        }
+        BrushTipShape::SoftStar => {
+            // 4-point sparkle/glow star: bright soft core + crisp tapered cardinal rays
+            let nx = (lx / radius).abs();
+            let ny = (ly / radius).abs();
+            let r = (nx * nx + ny * ny).sqrt();
+            if r >= 1.0 {
+                return 0.0;
+            }
+            let core = (1.0 - (r / 0.42).min(1.0)).powi(2);
+            let ray_x =
+                ((1.0 - nx) * (1.0 - (ny / (0.18 * (1.0 - nx * 0.7).max(0.15))).min(1.0))).max(0.0);
+            let ray_y =
+                ((1.0 - ny) * (1.0 - (nx / (0.18 * (1.0 - ny * 0.7).max(0.15))).min(1.0))).max(0.0);
+            let star = core.max(ray_x).max(ray_y);
+            let boost = 0.6 + 0.4 * hardness;
+            (star * boost / 0.6).clamp(0.0, 1.0)
+        }
+        BrushTipShape::Chalk => {
+            let norm_dist = (lx * lx + ly * ly).sqrt() / radius;
+            if norm_dist >= 1.0 {
+                return 0.0;
+            }
+            let base = if hardness >= 0.99 {
+                1.0
+            } else {
+                let inner = hardness * 0.85;
+                if norm_dist <= inner {
+                    1.0
+                } else {
+                    let t = ((norm_dist - inner) / (1.0 - inner)).clamp(0.0, 1.0);
+                    1.0 - (t * t * (3.0 - 2.0 * t))
+                }
+            };
+            // Deterministic spatial chalk grain hash
+            let h = (px.wrapping_mul(374_761_393) ^ py.wrapping_mul(668_265_263))
+                .wrapping_mul(1_274_126_177);
+            let grain = ((h >> 24) as f32) / 255.0;
+            let threshold = 0.28 + (1.0 - base) * 0.45;
+            if grain < threshold {
+                0.0
+            } else {
+                (base * ((grain - threshold) / (1.0 - threshold).max(0.05))).clamp(0.0, 1.0)
+            }
         }
     }
 }

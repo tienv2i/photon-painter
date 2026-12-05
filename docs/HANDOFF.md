@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-05
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **60/60 passed**, `cargo build -p painter-gui -p painter-cli -p painter-mcp`).
+- **Workspace Status**: All checks green (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **65/65 passed**, `cargo build -p painter-gui`).
 
 ---
 
@@ -59,6 +59,17 @@
 - [x] Upgraded Gradient Tool to a 3-surface Tier 2 UX (`crates/ui-components/src/gradient_ui.rs`): read-only `gradient_preset_dropdown` (8 built-in presets with dynamic `FG->BG` / `FG->Transparent` auto-sync + JSON-persisted `gradient_presets.json` custom presets), Studio 2-Column `show_gradient_editor_dialog` (native `color_cube_picker` + full `ColorPickerDialog` / OS Screen Color Picker + read-only built-in `Update` lock), Master–Detail `show_gradient_manager_dialog`, `Blend Mode` & `Opacity %`, and interactive live preview with on-canvas Start/End handle dragging + `Apply (Enter)` / `Cancel (Esc)`.
 - [x] Extracted `Shortcuts`, `Crash Log`, `Unsaved Close`, and `About` modal dialogs from Tier 3 into Tier 2 (`crates/ui-components/src/studio_dialogs.rs`).
 
+### Upgrade Wave 7 — Brush Studio 3-Slice Ribbon, Guides & Smart Guides, Pattern/Fill, Unified Move (`Object`), Direct Select & Floating Paste
+- [x] **Immediate Brush/Eraser Input & Crisp Pixel Filtering**: Pointer-down initiates strokes on frame 1 (supporting single-tap dots cleanly), Shift+Drag 1:1 brush resize anchored on press, Photoshop `Alt+Click/Drag` quick eyedropper (`Shift+Alt`/`Ctrl+Alt` for BG), and dynamic `TextureFilter::Nearest` at `>= 200%` zoom (or `>= 100%` grid/mask views) via `display_texture_filter`.
+- [x] **Brush Studio Phase 3 (`brush_studio.rs`, `brush_bridge.rs`, `brush.rs`)**: 3-Slice Art-Ribbon engine (`ArtRibbonBodyMode`, `map_3slice_ribbon_u`, `render_art_ribbon_along_polyline`) with draggable cyan Head / amber Tail guide box (`paint_3slice_guide_box`), custom Tip & Ribbon file import, Freehand Art-Ribbon stroking, `Stroke Brush` along vector paths (`Pen` / `SelectShape`), and fixed `brush_preset_dropdown` popup width.
+- [x] **Grid, Guides, Snap & Smart Guides (`guides.rs`, `guides_ui.rs`)**: Drag rulers to create guides, drag guides to move or drop back onto rulers to delete, `View > Grid & Snap...` & `New Guide...`, magenta object alignment & spacing `SmartGuideSegment` overlays with distance callouts wired into `Move`, `SelectShape`, and `Shape` (`Ctrl+Shift+;` / `Ctrl+Alt+;`).
+- [x] **Define Pattern & Edit > Fill (`pattern.rs`, `pattern_fill_ui.rs`)**: 6 built-in patterns + persisted user `patterns.json` + PNG tiles, `Edit > Define Pattern...`, and `Edit > Fill...` (`Shift+F5`) supporting FG, BG, Color (`color_cube_picker`), Black / 50% Gray / White, `Pattern`, and `Content-Aware` inpainting.
+- [x] **Move Tool (`V`) `Object`/`Layer`/`Group` + Direct Selection (`Shift+A`)**: Transparent pixels & hollow shapes pass clicks through to layers below; `MoveTarget` (`Layer` | `VectorObject`) selects individual Vector/Text items across layers or whole Raster layers; `SelectShape` Tool Rail flyout pairs **Path Selection (`A`)** with **Direct Selection (`Shift+A`)** featuring multi-node selection, `14px`/`13px`/`9px` generous hit zones, crisp haloed handles, and direct Bézier segment dragging.
+- [x] **Non-Destructive Floating Paste & Vector/Raster Clipboard (`transform.rs`, `clipboard.rs`, `clipboard_io.rs`)**:
+  - Handled `egui::Event::PasteImage` alongside `Event::Paste` & `Key::V`; tight-cropped `copy_region_rgba` to `non_transparent_bounds`; synced copied vector shapes as raster OS clipboard images with `has_external_image_update()`.
+  - Raster `Ctrl+V` / `Ctrl+Shift+V` opens `FloatingTransformSession::from_pasted_rgba` with interactive transform frame, `To Layer` button (`render_transformed_isolated`), live mask clipping (`Paste Into Selection`), auto-commit on repeat `Ctrl+V`, centered placement on image, clears old selection, and switches to `Move Tool`.
+  - Vector `Ctrl+V` creates a new `Pasted Vector` layer centered on the document (preserving coordinates on `Ctrl+Shift+V`) and activates `Move Tool` transform controls immediately.
+
 ---
 
 ## Verification Summary
@@ -67,12 +78,13 @@
 |---|---|
 | `cargo fmt --all -- --check` | PASS |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (0 warnings) |
-| `cargo test --workspace` | PASS (**60/60**: 30 `painter-core`, 8 `painter-gui`, 22 `painter-ui-components`) |
-| `cargo build -p painter-gui -p painter-cli -p painter-mcp` | PASS |
+| `cargo test --workspace` | PASS (**65/65**: 35 `painter-core`, 8 `painter-gui`, 22 `painter-ui-components`) |
+| `cargo build -p painter-gui` | PASS |
 
 ---
 
-## Next Backlog Ideas
+## Next Planned Wave & Backlog
+- **Planned (Wave 8)**: [Vector Shape/Path as Independent Sub-Layers + Full Layer Copy/Paste Data](plans/vector-layer-group-and-layer-clipboard.md) — treat each `VectorShapeItem` as a sub-layer inside an expandable `Vector` Group (`visible`, `locked`, `opacity_pct`, `blend_mode`, z-order, two-way Layers Panel ↔ canvas sync), fix `duplicate_layer_with_pixels` to also clone `vector_layers`, and add full `LayerClipboardBundle` (`Copy Layer` / `Paste Layer`).
 - Scale vector coordinates automatically during `Image Size` / `Canvas Size` / `Crop`.
 - Non-destructive `Filter Mask` & `Transform Mask` live compositing pipeline.
 - Standalone SVG export for `Vector` layers.

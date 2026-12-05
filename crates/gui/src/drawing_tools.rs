@@ -39,9 +39,22 @@ pub fn is_quick_sampler_host_tool(tool: ToolId) -> bool {
     )
 }
 
-/// Krita-style smooth proportional horizontal brush resize formula.
-pub fn compute_quick_brush_size(start_size: f32, dx: f32) -> f32 {
-    (start_size * (1.0 + dx / 120.0)).clamp(1.0, 500.0)
+/// Tools that support Photoshop `Alt + Click/Drag` quick color sampling on canvas
+/// (excludes Shape/Pen/Clone where `Alt` is reserved for draw-from-center, handle break, and clone source).
+pub fn is_alt_quick_sampler_host_tool(tool: ToolId) -> bool {
+    matches!(
+        tool,
+        ToolId::Brush | ToolId::Eraser | ToolId::Fill | ToolId::Gradient
+    )
+}
+
+/// Exact 1:1 screen-space horizontal brush resize formula:
+/// dragging `dx_screen` pixels right expands the brush rim by `dx_screen` screen pixels
+/// (`diameter_doc += 2 * dx_screen / zoom`), keeping cursor and brush outline 100% in sync
+/// across all zoom levels and brush sizes.
+pub fn compute_quick_brush_size(start_size: f32, dx_screen: f32, zoom: f32) -> f32 {
+    let z = zoom.max(0.01);
+    (start_size + (2.0 * dx_screen / z)).clamp(1.0, 500.0)
 }
 
 /// Snap the vector `start -> end` to the nearest 15° angle increment.
@@ -814,7 +827,49 @@ pub enum TransformHandle {
     Rotate,
 }
 
-/// Current mouse interaction of the `SelectShape` tool. Drag payloads live on the app so this
+/// Sub-tool mode for the unified `A` flyout group (`Path Selection` vs `Direct Selection`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PathSelectMode {
+    /// Select & transform whole Paths / Shapes (`Path Selection`, filled arrow).
+    #[default]
+    PathSelection,
+    /// Select & edit individual Anchor Nodes and Bézier Handles (`Direct Selection`, hollow arrow).
+    DirectSelection,
+}
+
+/// Live hover / hit target for `Direct Selection` (`A` / `Shift+A`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DirectSelectHoverTarget {
+    #[default]
+    None,
+    HandleIn(u64, usize),
+    HandleOut(u64, usize),
+    Anchor(u64, usize),
+    /// Segment between `(node_a, node_b)` on `item_id` (dragging moves both endpoints).
+    Segment(u64, usize, usize),
+}
+
+/// Active mouse drag mode inside `Direct Selection`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DirectSelectDragMode {
+    #[default]
+    None,
+    MoveNodes,
+    HandleIn,
+    HandleOut,
+    MarqueeNodes,
+}
+
+/// Inspector actions emitted by the `Direct Selection` options bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectSelectInspectorAction {
+    ToggleSmooth,
+    SplitSegment,
+    DeleteNodes,
+    ToggleClosed,
+}
+
+/// Current mouse interaction of the `Path Selection` tool. Drag payloads live on the app so this
 /// state stays cheap to clone/reset when the document or active layer changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SelectShapeDragMode {
@@ -826,30 +881,63 @@ pub enum SelectShapeDragMode {
     Rotate,
 }
 
-/// Object-level (Krita "Select Shapes") selection state for Vector Layers.
+/// Unified `Path Selection` + `Direct Selection` (`A`) state for Vector Layers.
 #[derive(Debug, Clone, Default)]
 pub struct SelectShapeToolState {
-    /// Shape ids selected on `active_layer_id`.
+    /// Active flyout sub-tool (`PathSelection` or `DirectSelection`).
+    pub mode: PathSelectMode,
+    /// Shape/path ids selected on `active_layer_id` (Path Selection).
     pub selected_ids: Vec<u64>,
+    /// Multi-node selection `(item_id, node_idx)` (Direct Selection).
+    pub selected_nodes: Vec<(u64, usize)>,
     /// Layer the selection belongs to; cleared when the active layer changes.
     pub active_layer_id: Option<u64>,
     /// Document the selection belongs to; cleared when the active document changes.
     pub active_doc_id: Option<u64>,
     pub drag_mode: SelectShapeDragMode,
+    // Direct Selection transient drag state
+    pub direct_drag_mode: DirectSelectDragMode,
+    pub direct_drag_start_doc: [f32; 2],
+    pub direct_drag_before: Option<Vec<VectorShapeItem>>,
+    pub direct_marquee: Option<[f32; 4]>,
+    pub direct_marquee_additive: bool,
+    pub direct_active_handle: Option<(u64, usize)>,
+    pub direct_hover_target: DirectSelectHoverTarget,
 }
 
 impl SelectShapeToolState {
     pub fn clear(&mut self) {
         self.selected_ids.clear();
+        self.selected_nodes.clear();
         self.drag_mode = SelectShapeDragMode::None;
+        self.clear_direct_drag();
     }
 
-    /// Drop ids that no longer exist on the layer (e.g. after Undo/Redo or shape deletion).
+    pub fn clear_direct_drag(&mut self) {
+        self.direct_drag_mode = DirectSelectDragMode::None;
+        self.direct_drag_before = None;
+        self.direct_marquee = None;
+        self.direct_marquee_additive = false;
+        self.direct_active_handle = None;
+    }
+
+    /// Drop ids/nodes that no longer exist on the layer (e.g. after Undo/Redo or deletion).
     pub fn prune(&mut self, live_ids: &[u64]) {
         self.selected_ids.retain(|id| live_ids.contains(id));
+        self.selected_nodes.retain(|(id, _)| live_ids.contains(id));
         if self.selected_ids.is_empty() {
             self.drag_mode = SelectShapeDragMode::None;
         }
+    }
+
+    /// Prune selected nodes against exact per-item node counts.
+    pub fn prune_nodes(&mut self, items: &[VectorShapeItem]) {
+        self.selected_nodes.retain(|&(item_id, nidx)| {
+            items
+                .iter()
+                .find(|it| it.id == item_id)
+                .is_some_and(|it| nidx < it.nodes.len())
+        });
     }
 }
 
@@ -1535,6 +1623,375 @@ pub fn paint_vector_edit_overlay(
     }
 }
 
+/// Options bar Inspector for `Direct Selection` (`A` flyout sub-tool):
+/// node count badge, Corner/Smooth toggle, Add Node (Split), Delete Node(s), and Close/Open Path.
+pub fn render_direct_select_options(
+    ui: &mut Ui,
+    items: &[VectorShapeItem],
+    selected_nodes: &[(u64, usize)],
+) -> Option<DirectSelectInspectorAction> {
+    let mut action = None;
+    let p = sharp_palette(ui.ctx());
+    let has_nodes = !selected_nodes.is_empty();
+
+    let status = if selected_nodes.is_empty() {
+        "Direct Selection — click or drag marquee to select nodes".to_owned()
+    } else if selected_nodes.len() == 1 {
+        let (iid, nidx) = selected_nodes[0];
+        if let Some(node) = items
+            .iter()
+            .find(|it| it.id == iid)
+            .and_then(|it| it.nodes.get(nidx))
+        {
+            format!(
+                "1 node ({:.0}, {:.0} px) — {}",
+                node.pos[0],
+                node.pos[1],
+                if node.smooth { "Smooth" } else { "Corner" }
+            )
+        } else {
+            "1 node".to_owned()
+        }
+    } else {
+        format!("{} nodes selected", selected_nodes.len())
+    };
+    ui.label(egui::RichText::new(status).small().color(p.text_secondary));
+
+    toolbar_divider(ui);
+
+    ui.add_enabled_ui(has_nodes, |ui| {
+        if sharp_button(
+            ui,
+            "Smooth / Corner",
+            None,
+            ButtonVariant::Secondary,
+            Vec2::new(104.0, 22.0),
+        )
+        .on_hover_text(
+            "Toggle selected anchor node(s) between Smooth and Corner (or double-click node)",
+        )
+        .clicked()
+        {
+            action = Some(DirectSelectInspectorAction::ToggleSmooth);
+        }
+        if sharp_button(
+            ui,
+            "Split Segment",
+            Some(PainterIcon::Plus),
+            ButtonVariant::Secondary,
+            Vec2::new(100.0, 22.0),
+        )
+        .on_hover_text("Insert a midpoint anchor node after the selected node (de Casteljau)")
+        .clicked()
+        {
+            action = Some(DirectSelectInspectorAction::SplitSegment);
+        }
+        if sharp_button(
+            ui,
+            "Close Path",
+            None,
+            ButtonVariant::Secondary,
+            Vec2::new(76.0, 22.0),
+        )
+        .on_hover_text("Toggle open / closed state on the path containing the selected node(s)")
+        .clicked()
+        {
+            action = Some(DirectSelectInspectorAction::ToggleClosed);
+        }
+        if sharp_icon_button(
+            ui,
+            PainterIcon::Trash,
+            Vec2::new(24.0, 22.0),
+            false,
+            "Delete selected anchor node(s) (Del)",
+        )
+        .clicked()
+        {
+            action = Some(DirectSelectInspectorAction::DeleteNodes);
+        }
+    });
+
+    action
+}
+
+/// Generous, closest-wins hit-test for `Direct Selection`:
+/// 1. Bézier handles (`14px` radius) of visible handles (selected nodes + adjacent curve endpoints)
+/// 2. Anchor nodes (`13px` radius)
+/// 3. Path segments (`9px` radius) so clicking/dragging a segment moves both endpoints cleanly!
+pub fn hit_test_direct_select(
+    tf: &CanvasViewTransform,
+    items: &[VectorShapeItem],
+    selected_nodes: &[(u64, usize)],
+    pointer_screen: Pos2,
+) -> DirectSelectHoverTarget {
+    let shows_handles = |item: &VectorShapeItem, nidx: usize| -> bool {
+        if selected_nodes.contains(&(item.id, nidx)) {
+            return true;
+        }
+        let n = item.nodes.len();
+        if n < 2 {
+            return false;
+        }
+        let prev = if nidx == 0 {
+            if item.closed { Some(n - 1) } else { None }
+        } else {
+            Some(nidx - 1)
+        };
+        let next = if nidx + 1 == n {
+            if item.closed { Some(0) } else { None }
+        } else {
+            Some(nidx + 1)
+        };
+        prev.is_some_and(|p| selected_nodes.contains(&(item.id, p)))
+            || next.is_some_and(|nx| selected_nodes.contains(&(item.id, nx)))
+    };
+
+    // 1. Closest visible Bézier handle within 14px
+    let mut best_handle: Option<(f32, DirectSelectHoverTarget)> = None;
+    for item in items.iter().rev() {
+        if item.is_text() {
+            continue;
+        }
+        for (nidx, node) in item.nodes.iter().enumerate() {
+            if !shows_handles(item, nidx) {
+                continue;
+            }
+            if node.handle_in != node.pos {
+                let hi = tf.map_to_widget(Pos2::new(node.handle_in[0], node.handle_in[1]));
+                let d = pointer_screen.distance(hi);
+                if d <= 14.0 && best_handle.is_none_or(|b| d < b.0) {
+                    best_handle = Some((d, DirectSelectHoverTarget::HandleIn(item.id, nidx)));
+                }
+            }
+            if node.handle_out != node.pos {
+                let ho = tf.map_to_widget(Pos2::new(node.handle_out[0], node.handle_out[1]));
+                let d = pointer_screen.distance(ho);
+                if d <= 14.0 && best_handle.is_none_or(|b| d < b.0) {
+                    best_handle = Some((d, DirectSelectHoverTarget::HandleOut(item.id, nidx)));
+                }
+            }
+        }
+    }
+    if let Some((_, target)) = best_handle {
+        return target;
+    }
+
+    // 2. Closest anchor node within 13px
+    let mut best_anchor: Option<(f32, DirectSelectHoverTarget)> = None;
+    for item in items.iter().rev() {
+        if item.is_text() {
+            continue;
+        }
+        for (nidx, node) in item.nodes.iter().enumerate() {
+            let pos = tf.map_to_widget(Pos2::new(node.pos[0], node.pos[1]));
+            let d = pointer_screen.distance(pos);
+            if d <= 13.0 && best_anchor.is_none_or(|b| d < b.0) {
+                best_anchor = Some((d, DirectSelectHoverTarget::Anchor(item.id, nidx)));
+            }
+        }
+    }
+    if let Some((_, target)) = best_anchor {
+        return target;
+    }
+
+    // 3. Closest path segment within 9px
+    let mut best_seg: Option<(f32, DirectSelectHoverTarget)> = None;
+    for item in items.iter().rev() {
+        if item.is_text() || item.nodes.len() < 2 {
+            continue;
+        }
+        let n = item.nodes.len();
+        let seg_count = if item.closed { n } else { n - 1 };
+        let steps = 12usize;
+        for si in 0..seg_count {
+            let next_i = (si + 1) % n;
+            let a = &item.nodes[si];
+            let b = &item.nodes[next_i];
+            let mut prev_pt = tf.map_to_widget(Pos2::new(a.pos[0], a.pos[1]));
+            for step in 1..=steps {
+                let t = step as f32 / steps as f32;
+                let u = 1.0 - t;
+                let px = u * u * u * a.pos[0]
+                    + 3.0 * u * u * t * a.handle_out[0]
+                    + 3.0 * u * t * t * b.handle_in[0]
+                    + t * t * t * b.pos[0];
+                let py = u * u * u * a.pos[1]
+                    + 3.0 * u * u * t * a.handle_out[1]
+                    + 3.0 * u * t * t * b.handle_in[1]
+                    + t * t * t * b.pos[1];
+                let cur_pt = tf.map_to_widget(Pos2::new(px, py));
+                let d = dist_point_to_segment(pointer_screen, prev_pt, cur_pt);
+                if d <= 9.0 && best_seg.is_none_or(|best| d < best.0) {
+                    best_seg = Some((d, DirectSelectHoverTarget::Segment(item.id, si, next_i)));
+                }
+                prev_pt = cur_pt;
+            }
+        }
+    }
+    if let Some((_, target)) = best_seg {
+        return target;
+    }
+
+    DirectSelectHoverTarget::None
+}
+
+/// Paint the `Direct Selection` multi-node & Bézier handle overlay over all editable paths
+/// on the active Vector layer, with generous high-contrast nodes, live hover glow, and marquee.
+pub fn paint_direct_select_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    items: &[VectorShapeItem],
+    selected_nodes: &[(u64, usize)],
+    hover_target: DirectSelectHoverTarget,
+    marquee: Option<[f32; 4]>,
+    accent: Color32,
+) {
+    let path_stroke = Stroke::new(
+        1.25,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 210),
+    );
+    let hover_seg_stroke = Stroke::new(2.5, Color32::from_rgb(56, 189, 248));
+    let handle_line = Stroke::new(1.25, Color32::from_rgb(56, 189, 248));
+    let halo_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+
+    for item in items {
+        if item.is_text() || item.nodes.is_empty() {
+            continue;
+        }
+        // Thin vector path contour
+        let poly = flatten_bezier_path(item, 16);
+        for seg in poly.windows(2) {
+            let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
+            let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
+            painter.line_segment([a, b], path_stroke);
+        }
+
+        // Highlight hovered segment so user clearly sees they can drag it
+        if let DirectSelectHoverTarget::Segment(hid, si, next_i) = hover_target
+            && hid == item.id
+            && si < item.nodes.len()
+            && next_i < item.nodes.len()
+        {
+            let a = &item.nodes[si];
+            let b = &item.nodes[next_i];
+            let steps = 16usize;
+            let mut prev_pt = tf.map_to_widget(Pos2::new(a.pos[0], a.pos[1]));
+            for step in 1..=steps {
+                let t = step as f32 / steps as f32;
+                let u = 1.0 - t;
+                let px = u * u * u * a.pos[0]
+                    + 3.0 * u * u * t * a.handle_out[0]
+                    + 3.0 * u * t * t * b.handle_in[0]
+                    + t * t * t * b.pos[0];
+                let py = u * u * u * a.pos[1]
+                    + 3.0 * u * u * t * a.handle_out[1]
+                    + 3.0 * u * t * t * b.handle_in[1]
+                    + t * t * t * b.pos[1];
+                let cur_pt = tf.map_to_widget(Pos2::new(px, py));
+                painter.line_segment([prev_pt, cur_pt], hover_seg_stroke);
+                prev_pt = cur_pt;
+            }
+        }
+
+        let n = item.nodes.len();
+        for (nidx, node) in item.nodes.iter().enumerate() {
+            let is_sel = selected_nodes.contains(&(item.id, nidx));
+            let is_adj = if n >= 2 {
+                let prev = if nidx == 0 {
+                    if item.closed { Some(n - 1) } else { None }
+                } else {
+                    Some(nidx - 1)
+                };
+                let next = if nidx + 1 == n {
+                    if item.closed { Some(0) } else { None }
+                } else {
+                    Some(nidx + 1)
+                };
+                prev.is_some_and(|p| selected_nodes.contains(&(item.id, p)))
+                    || next.is_some_and(|nx| selected_nodes.contains(&(item.id, nx)))
+            } else {
+                false
+            };
+            let pos = tf.map_to_widget(Pos2::new(node.pos[0], node.pos[1]));
+
+            if is_sel || is_adj {
+                if node.handle_in != node.pos {
+                    let hi = tf.map_to_widget(Pos2::new(node.handle_in[0], node.handle_in[1]));
+                    let hovered = hover_target == DirectSelectHoverTarget::HandleIn(item.id, nidx);
+                    let r = if hovered { 6.5 } else { 5.0 };
+                    painter.line_segment([pos, hi], handle_line);
+                    painter.circle_filled(
+                        hi,
+                        r,
+                        if hovered {
+                            Color32::from_rgb(56, 189, 248)
+                        } else {
+                            Color32::WHITE
+                        },
+                    );
+                    painter.circle_stroke(hi, r, Stroke::new(1.5, Color32::from_rgb(14, 116, 144)));
+                }
+                if node.handle_out != node.pos {
+                    let ho = tf.map_to_widget(Pos2::new(node.handle_out[0], node.handle_out[1]));
+                    let hovered = hover_target == DirectSelectHoverTarget::HandleOut(item.id, nidx);
+                    let r = if hovered { 6.5 } else { 5.0 };
+                    painter.line_segment([pos, ho], handle_line);
+                    painter.circle_filled(
+                        ho,
+                        r,
+                        if hovered {
+                            Color32::from_rgb(56, 189, 248)
+                        } else {
+                            Color32::WHITE
+                        },
+                    );
+                    painter.circle_stroke(ho, r, Stroke::new(1.5, Color32::from_rgb(14, 116, 144)));
+                }
+            }
+
+            // High-visibility anchor square (8x8 unselected, 10x10 selected/hovered) with dark halo
+            let is_hovered = hover_target == DirectSelectHoverTarget::Anchor(item.id, nidx);
+            let (sz, fill, border) = if is_sel {
+                (10.0, accent, Stroke::new(1.5, Color32::WHITE))
+            } else if is_hovered {
+                (
+                    10.0,
+                    Color32::from_rgb(56, 189, 248),
+                    Stroke::new(1.5, Color32::WHITE),
+                )
+            } else {
+                (8.0, Color32::WHITE, Stroke::new(1.5, accent))
+            };
+            let rect = Rect::from_center_size(pos, Vec2::splat(sz));
+            painter.rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::ZERO,
+                halo_stroke,
+                StrokeKind::Outside,
+            );
+            painter.rect_filled(rect, CornerRadius::ZERO, fill);
+            painter.rect_stroke(rect, CornerRadius::ZERO, border, StrokeKind::Inside);
+        }
+    }
+
+    if let Some([x0, y0, x1, y1]) = marquee {
+        let a = tf.map_to_widget(Pos2::new(x0, y0));
+        let b = tf.map_to_widget(Pos2::new(x1, y1));
+        let rect = Rect::from_two_pos(a, b);
+        painter.rect_filled(
+            rect,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36),
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, accent),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 /// Paint the `SelectShape` (object-level) overlay: a thin highlight per selected shape, the
 /// shared bounding box with eight square scale handles and a round rotate button, plus the
 /// dashed rubber-band rectangle while a marquee drag is in progress.
@@ -1662,43 +2119,45 @@ pub fn hit_test_vector_node_or_handle(
     PenNodeDragTarget::None
 }
 
-/// Hit-test which vector item is under `pointer_screen`, front-to-back (top of Z-order first).
-///
-/// Order of checks for each item:
-/// 1. Bézier anchors / tangent handles (for the Pen tool).
-/// 2. Flattened outline, with half the stroke width (converted to screen px) added to the
-///    hit radius so thick strokes are easy to grab.
-/// 3. Filled interior for closed, filled shapes.
+/// True geometry-aware hit-test for a single `VectorShapeItem` (exact stroke distance +
+/// interior fill polygon for closed filled/text shapes; hollow strokes pass through inside).
+pub fn hit_test_single_vector_item(
+    tf: &CanvasViewTransform,
+    item: &VectorShapeItem,
+    pointer_screen: Pos2,
+    hit_radius_px: f32,
+) -> bool {
+    let doc_pt = tf.map_to_document(pointer_screen);
+    let stroke_half_screen = if item.stroke.is_some() {
+        (item.stroke_width * 0.5) as f64 * tf.zoom().abs()
+    } else {
+        0.0
+    } as f32;
+    let edge_radius = hit_radius_px + stroke_half_screen;
+    let poly = flatten_bezier_path(item, 12);
+    for seg in poly.windows(2) {
+        let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
+        let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
+        if dist_point_to_segment(pointer_screen, a, b) <= edge_radius {
+            return true;
+        }
+    }
+    item.closed
+        && (item.fill.is_some() || item.is_text())
+        && point_in_vector_item_fill(item, [doc_pt.x, doc_pt.y])
+}
+
+/// Hit-test the topmost `VectorShapeItem` under `pointer_screen` (nodes/handles, stroke, or fill).
 pub fn hit_test_vector_item(
     tf: &CanvasViewTransform,
     items: &[VectorShapeItem],
     pointer_screen: Pos2,
     hit_radius_px: f32,
 ) -> Option<usize> {
-    let doc_pt = tf.map_to_document(pointer_screen);
     for (idx, item) in items.iter().enumerate().rev() {
         if hit_test_vector_node_or_handle(tf, item, pointer_screen, hit_radius_px)
             != PenNodeDragTarget::None
-        {
-            return Some(idx);
-        }
-        let stroke_half_screen = if item.stroke.is_some() {
-            (item.stroke_width * 0.5) as f64 * tf.zoom().abs()
-        } else {
-            0.0
-        } as f32;
-        let edge_radius = hit_radius_px + stroke_half_screen;
-        let poly = flatten_bezier_path(item, 12);
-        for seg in poly.windows(2) {
-            let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
-            let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
-            if dist_point_to_segment(pointer_screen, a, b) <= edge_radius {
-                return Some(idx);
-            }
-        }
-        if item.closed
-            && (item.fill.is_some() || item.is_text())
-            && point_in_vector_item_fill(item, [doc_pt.x, doc_pt.y])
+            || hit_test_single_vector_item(tf, item, pointer_screen, hit_radius_px)
         {
             return Some(idx);
         }
