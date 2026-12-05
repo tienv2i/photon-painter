@@ -8,13 +8,1029 @@ use egui::{
     StrokeKind, Ui, Vec2, epaint::Vertex,
 };
 
+use crate::button::{ButtonVariant, sharp_button, sharp_icon_button};
+use crate::chrome::{
+    color_cube_picker, sharp_popup_frame, sharp_scrubber, sharp_section_frame, sharp_text_input,
+};
+use crate::color_picker::parse_picker_hex;
+use crate::dialog::{
+    SharpDialogSpec, SharpDialogState, setting_row, sharp_checkbox, sharp_modal_dialog,
+};
+use crate::i18n::Strings;
+use crate::icons::{PainterIcon, paint_svg_icon};
 use crate::theme::sharp_palette;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UiGradientStop {
     pub pos: f32,
     pub color: [u8; 3],
     pub alpha: f32,
+}
+
+/// User-saved custom gradient preset persisted in `gradient_presets.json`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UserGradientPreset {
+    pub name: String,
+    pub stops: Vec<UiGradientStop>,
+}
+
+/// Which preset an active gradient ramp currently tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradientPresetRef {
+    BuiltIn(usize),
+    Custom(usize),
+    Detached,
+}
+
+/// Read-only view of a built-in gradient preset passed into Tier 2 pickers/dialogs.
+#[derive(Debug, Clone)]
+pub struct GradientPresetEntry {
+    pub name: String,
+    pub stops: Vec<UiGradientStop>,
+}
+
+/// Tier 2 read-only Gradient Preset Dropdown (`168×22px`) for the options toolbar.
+/// Opens a padded `sharp_popup_frame` listing Built-in (read-only lock icon) and Custom presets.
+/// Returns `Some(GradientPresetRef)` when the user selects a preset.
+pub fn gradient_preset_dropdown(
+    ui: &mut Ui,
+    active_stops: &[UiGradientStop],
+    active_label: &str,
+    active_preset: GradientPresetRef,
+    reverse: bool,
+    builtins: &[GradientPresetEntry],
+    customs: &[UserGradientPreset],
+) -> Option<GradientPresetRef> {
+    let p = sharp_palette(ui.ctx());
+    let (dd_rect, dd_resp) = ui.allocate_exact_size(Vec2::new(168.0, 22.0), Sense::click());
+    {
+        let painter = ui.painter();
+        let bg_col = if dd_resp.hovered() {
+            p.bg_hover
+        } else {
+            p.bg_surface
+        };
+        let border_col = if dd_resp.hovered() {
+            p.accent
+        } else {
+            p.border_strong
+        };
+        painter.rect_filled(dd_rect, CornerRadius::ZERO, bg_col);
+        painter.rect_stroke(
+            dd_rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, border_col),
+            StrokeKind::Inside,
+        );
+        let swatch_rect = Rect::from_min_size(
+            Pos2::new(dd_rect.left() + 4.0, dd_rect.top() + 4.0),
+            Vec2::new(42.0, 14.0),
+        );
+        paint_gradient_swatch(
+            painter,
+            swatch_rect,
+            active_stops,
+            reverse,
+            Stroke::new(1.0, p.border),
+        );
+        let text_rect = Rect::from_min_max(
+            Pos2::new(swatch_rect.right() + 7.0, dd_rect.top()),
+            Pos2::new(dd_rect.right() - 18.0, dd_rect.bottom()),
+        );
+        let galley = painter.layout_no_wrap(
+            active_label.to_owned(),
+            egui::TextStyle::Small.resolve(ui.style()),
+            p.text_primary,
+        );
+        painter.with_clip_rect(text_rect).galley(
+            Pos2::new(text_rect.left(), dd_rect.center().y - galley.size().y * 0.5),
+            galley,
+            p.text_primary,
+        );
+        let chev_rect = Rect::from_center_size(
+            Pos2::new(dd_rect.right() - 9.0, dd_rect.center().y),
+            Vec2::splat(10.0),
+        );
+        paint_svg_icon(
+            painter,
+            chev_rect,
+            PainterIcon::ChevronDown,
+            p.text_secondary,
+        );
+    }
+
+    let dd_resp = dd_resp.on_hover_text("Gradient Presets");
+    let mut picked: Option<GradientPresetRef> = None;
+    egui::Popup::menu(&dd_resp)
+        .frame(sharp_popup_frame(ui.ctx()))
+        .show(|ui| {
+            let p = sharp_palette(ui.ctx());
+            ui.set_min_width(212.0);
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+            ui.label(
+                egui::RichText::new("Built-in")
+                    .small()
+                    .color(p.text_secondary),
+            );
+            for (idx, b) in builtins.iter().enumerate() {
+                let active = active_preset == GradientPresetRef::BuiltIn(idx);
+                if render_preset_list_row(ui, &b.stops, &b.name, active, true, 212.0) {
+                    picked = Some(GradientPresetRef::BuiltIn(idx));
+                    ui.close();
+                }
+            }
+            if !customs.is_empty() {
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new("Custom")
+                        .small()
+                        .color(p.text_secondary),
+                );
+                for (idx, c) in customs.iter().enumerate() {
+                    let active = active_preset == GradientPresetRef::Custom(idx);
+                    if render_preset_list_row(ui, &c.stops, &c.name, active, false, 212.0) {
+                        picked = Some(GradientPresetRef::Custom(idx));
+                        ui.close();
+                    }
+                }
+            }
+        });
+    picked
+}
+
+fn render_preset_list_row(
+    ui: &mut Ui,
+    stops: &[UiGradientStop],
+    name: &str,
+    active: bool,
+    read_only: bool,
+    width: f32,
+) -> bool {
+    let p = sharp_palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let painter = ui.painter();
+    let fill = if active {
+        p.bg_selected
+    } else if resp.hovered() {
+        p.bg_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect_filled(rect, CornerRadius::ZERO, fill);
+    let sw_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 6.0, rect.top() + 5.0),
+        Vec2::new(50.0, 14.0),
+    );
+    paint_gradient_swatch(
+        painter,
+        sw_rect,
+        stops,
+        false,
+        Stroke::new(1.0, if active { p.accent } else { p.border }),
+    );
+    let text_right = if read_only {
+        rect.right() - 22.0
+    } else {
+        rect.right() - 6.0
+    };
+    let text_rect = Rect::from_min_max(
+        Pos2::new(sw_rect.right() + 8.0, rect.top()),
+        Pos2::new(text_right, rect.bottom()),
+    );
+    let galley = painter.layout_no_wrap(
+        name.to_owned(),
+        egui::TextStyle::Small.resolve(ui.style()),
+        p.text_primary,
+    );
+    painter.with_clip_rect(text_rect).galley(
+        Pos2::new(text_rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        p.text_primary,
+    );
+    if read_only {
+        let lock_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 12.0, rect.center().y),
+            Vec2::splat(10.0),
+        );
+        paint_svg_icon(painter, lock_rect, PainterIcon::Lock, p.text_secondary);
+    }
+    resp.clicked()
+}
+
+/// Tier 2 state for the Studio 2-Column `Gradient Editor` modal dialog (Pattern C).
+pub struct GradientEditorDialogState {
+    pub dialog: SharpDialogState,
+    pub stops: Vec<UiGradientStop>,
+    pub selected_stop: usize,
+    pub source_preset: GradientPresetRef,
+    pub reverse: bool,
+    pub save_as_name: String,
+    pub hex_buf: String,
+    pub dirty_stops: bool,
+}
+
+impl GradientEditorDialogState {
+    pub fn open(
+        stops: Vec<UiGradientStop>,
+        selected_stop: usize,
+        source_preset: GradientPresetRef,
+        reverse: bool,
+        default_name: String,
+    ) -> Self {
+        let mut dialog = SharpDialogState::new(Vec2::new(560.0, 388.0), Vec2::new(500.0, 356.0));
+        dialog.request_auto_fit();
+        let sel = selected_stop.min(stops.len().saturating_sub(1));
+        let rgb = stops.get(sel).map(|s| s.color).unwrap_or([0, 0, 0]);
+        Self {
+            dialog,
+            stops,
+            selected_stop: sel,
+            source_preset,
+            reverse,
+            save_as_name: default_name,
+            hex_buf: format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
+            dirty_stops: false,
+        }
+    }
+
+    pub fn set_selected_stop_color(&mut self, rgb: [u8; 3]) {
+        if let Some(st) = self.stops.get_mut(self.selected_stop) {
+            st.color = rgb;
+            self.dirty_stops = true;
+            sync_stop_hex(&self.stops, self.selected_stop, &mut self.hex_buf);
+        }
+    }
+}
+
+fn sync_stop_hex(stops: &[UiGradientStop], selected_stop: usize, hex_buf: &mut String) {
+    if let Some(st) = stops.get(selected_stop) {
+        *hex_buf = format!("#{:02X}{:02X}{:02X}", st.color[0], st.color[1], st.color[2]);
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GradientEditorOutcome {
+    pub applied: bool,
+    pub cancelled: bool,
+    pub presets_changed: bool,
+    pub open_color_picker: Option<[u8; 3]>,
+}
+
+/// Tier 2 Studio 2-Column `Gradient Editor` modal dialog (`dim_backdrop: false`).
+/// Uses native `color_cube_picker`, `setting_row`, `sharp_scrubber`, `sharp_text_input`,
+/// icon-first actions with tooltips, and strict Read-only protection on Built-in presets.
+pub fn show_gradient_editor_dialog(
+    ctx: &egui::Context,
+    dlg: &mut GradientEditorDialogState,
+    custom_presets: &mut Vec<UserGradientPreset>,
+    fg_color: [u8; 3],
+    bg_color: [u8; 3],
+    s: &Strings,
+) -> GradientEditorOutcome {
+    let mut out = GradientEditorOutcome::default();
+    let spec = SharpDialogSpec {
+        id: "painter_gradient_editor_dialog",
+        title: "Gradient Editor",
+        ok_label: s.dialog_ok,
+        cancel_label: s.dialog_cancel,
+        reset_label: None,
+        live_preview_label: None,
+        dim_backdrop: false,
+    };
+
+    let modal_out = sharp_modal_dialog(ctx, &mut dlg.dialog, &spec, None, |ui| {
+        let p = sharp_palette(ui.ctx());
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+        let total_w = ui.available_width();
+
+        // 1. Top Section: Full-width Multi-Stop Ramp Editor + Compact Icon Bar
+        let mut add_stop = false;
+        let mut delete_stop = false;
+        let mut distribute_stops = false;
+        let prev_selected = dlg.selected_stop;
+
+        sharp_section_frame(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            if gradient_ramp_editor(
+                ui,
+                "grad_editor_l2_ramp",
+                &mut dlg.stops,
+                &mut dlg.selected_stop,
+            ) {
+                dlg.dirty_stops = true;
+            }
+            let stop_count = dlg.stops.len();
+            ui.horizontal(|ui| {
+                if sharp_icon_button(
+                    ui,
+                    PainterIcon::Plus,
+                    Vec2::new(24.0, 22.0),
+                    false,
+                    "Add Stop (or click anywhere on the gradient bar)",
+                )
+                .clicked()
+                {
+                    add_stop = true;
+                }
+                ui.add_enabled_ui(stop_count > 2, |ui| {
+                    if sharp_icon_button(
+                        ui,
+                        PainterIcon::Trash,
+                        Vec2::new(24.0, 22.0),
+                        false,
+                        "Delete Selected Stop (or right-click stop marker)",
+                    )
+                    .clicked()
+                    {
+                        delete_stop = true;
+                    }
+                });
+                if sharp_icon_button(
+                    ui,
+                    PainterIcon::AlignCenterH,
+                    Vec2::new(24.0, 22.0),
+                    false,
+                    "Distribute Stops Evenly (0% to 100%)",
+                )
+                .clicked()
+                {
+                    distribute_stops = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    sharp_checkbox(ui, &mut dlg.reverse, s.grad_reverse)
+                        .on_hover_text("Reverse gradient direction");
+                });
+            });
+        });
+
+        if dlg.selected_stop != prev_selected {
+            sync_stop_hex(&dlg.stops, dlg.selected_stop, &mut dlg.hex_buf);
+        }
+        if add_stop && !dlg.stops.is_empty() {
+            let cur = dlg.selected_stop.min(dlg.stops.len() - 1);
+            let next_pos = if cur + 1 < dlg.stops.len() {
+                (dlg.stops[cur].pos + dlg.stops[cur + 1].pos) * 0.5
+            } else if cur > 0 {
+                (dlg.stops[cur - 1].pos + dlg.stops[cur].pos) * 0.5
+            } else {
+                0.5
+            };
+            let (col, alpha) = sample_gradient(&dlg.stops, next_pos);
+            dlg.stops.push(UiGradientStop {
+                pos: next_pos,
+                color: col,
+                alpha,
+            });
+            let last_idx = dlg.stops.len() - 1;
+            dlg.selected_stop = sort_gradient_stops(&mut dlg.stops, last_idx);
+            sync_stop_hex(&dlg.stops, dlg.selected_stop, &mut dlg.hex_buf);
+            dlg.dirty_stops = true;
+        }
+        if delete_stop && dlg.stops.len() > 2 {
+            let rm = dlg.selected_stop.min(dlg.stops.len() - 1);
+            dlg.stops.remove(rm);
+            dlg.selected_stop = rm.min(dlg.stops.len() - 1);
+            sync_stop_hex(&dlg.stops, dlg.selected_stop, &mut dlg.hex_buf);
+            dlg.dirty_stops = true;
+        }
+        if distribute_stops && dlg.stops.len() >= 2 {
+            let last = (dlg.stops.len() - 1) as f32;
+            for (i, st) in dlg.stops.iter_mut().enumerate() {
+                st.pos = i as f32 / last;
+            }
+            dlg.dirty_stops = true;
+        }
+
+        // 2. Bottom 2-Column Studio Layout (Left: Native Color Cube, Right: Stop & Preset Form)
+        let gutter = 10.0;
+        let left_w = 224.0_f32.min((total_w * 0.44).floor());
+        let right_w = (total_w - left_w - gutter).max(200.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gutter;
+
+            // Left Column: App's native SV+Hue color_cube_picker + Hex + FG/BG
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    sharp_section_frame(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        let cur_rgb = dlg
+                            .stops
+                            .get(dlg.selected_stop)
+                            .map(|st| st.color)
+                            .unwrap_or([0, 0, 0]);
+                        if let Some(pick) = color_cube_picker(ui, cur_rgb, 132.0)
+                            && let Some(st) = dlg.stops.get_mut(dlg.selected_stop)
+                        {
+                            st.color = pick.rgb;
+                            sync_stop_hex(&dlg.stops, dlg.selected_stop, &mut dlg.hex_buf);
+                            dlg.dirty_stops = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let (sw_rect, sw_resp) =
+                                ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                            ui.painter().rect_filled(
+                                sw_rect,
+                                CornerRadius::ZERO,
+                                Color32::from_rgb(cur_rgb[0], cur_rgb[1], cur_rgb[2]),
+                            );
+                            ui.painter().rect_stroke(
+                                sw_rect,
+                                CornerRadius::ZERO,
+                                Stroke::new(
+                                    1.0,
+                                    if sw_resp.hovered() {
+                                        p.accent
+                                    } else {
+                                        p.border_strong
+                                    },
+                                ),
+                                StrokeKind::Inside,
+                            );
+                            if sw_resp
+                                .on_hover_text("Open Color Picker (Square / Wheel / Sliders / Palette / Screen Picker)")
+                                .clicked()
+                            {
+                                out.open_color_picker = Some(cur_rgb);
+                            }
+                            let hex_w = (ui.available_width() - 68.0).max(64.0);
+                            let hex_resp = sharp_text_input(
+                                ui,
+                                &mut dlg.hex_buf,
+                                "#RRGGBB",
+                                Vec2::new(hex_w, 22.0),
+                            )
+                            .on_hover_text("Hex color (#RRGGBB)");
+                            if hex_resp.changed()
+                                && let Some(parsed) = parse_picker_hex(&dlg.hex_buf)
+                                && let Some(st) = dlg.stops.get_mut(dlg.selected_stop)
+                            {
+                                st.color = parsed;
+                                dlg.dirty_stops = true;
+                            }
+                            if sharp_button(
+                                ui,
+                                "FG",
+                                None,
+                                ButtonVariant::Secondary,
+                                Vec2::new(30.0, 22.0),
+                            )
+                            .on_hover_text("Use Foreground Color")
+                            .clicked()
+                                && let Some(st) = dlg.stops.get_mut(dlg.selected_stop)
+                            {
+                                st.color = fg_color;
+                                sync_stop_hex(&dlg.stops, dlg.selected_stop, &mut dlg.hex_buf);
+                                dlg.dirty_stops = true;
+                            }
+                            if sharp_button(
+                                ui,
+                                "BG",
+                                None,
+                                ButtonVariant::Secondary,
+                                Vec2::new(30.0, 22.0),
+                            )
+                            .on_hover_text("Use Background Color")
+                            .clicked()
+                                && let Some(st) = dlg.stops.get_mut(dlg.selected_stop)
+                            {
+                                st.color = bg_color;
+                                sync_stop_hex(&dlg.stops, dlg.selected_stop, &mut dlg.hex_buf);
+                                dlg.dirty_stops = true;
+                            }
+                        });
+                    });
+                },
+            );
+
+            // Right Column: Stop Position/Alpha + Preset Save As / Update
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    sharp_section_frame(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
+                        let mut resort = false;
+                        if let Some(st) = dlg.stops.get_mut(dlg.selected_stop) {
+                            setting_row(ui, "Position", |ui| {
+                                let mut pos_pct = (st.pos * 100.0).round();
+                                let w = ui.available_width().max(80.0);
+                                if sharp_scrubber(ui, "", &mut pos_pct, 0.0..=100.0, "%", w) {
+                                    st.pos = (pos_pct / 100.0).clamp(0.0, 1.0);
+                                    resort = true;
+                                    dlg.dirty_stops = true;
+                                }
+                            });
+                            setting_row(ui, s.grad_stop_alpha, |ui| {
+                                let mut alpha_pct = (st.alpha * 100.0).round();
+                                let w = ui.available_width().max(80.0);
+                                if sharp_scrubber(ui, "", &mut alpha_pct, 0.0..=100.0, "%", w) {
+                                    st.alpha = (alpha_pct / 100.0).clamp(0.0, 1.0);
+                                    dlg.dirty_stops = true;
+                                }
+                            });
+                        }
+                        if resort {
+                            dlg.selected_stop =
+                                sort_gradient_stops(&mut dlg.stops, dlg.selected_stop);
+                        }
+
+                        ui.separator();
+
+                        let is_builtin = matches!(dlg.source_preset, GradientPresetRef::BuiltIn(_));
+                        setting_row(ui, "Preset", |ui| {
+                            let w = ui.available_width().max(80.0);
+                            sharp_text_input(
+                                ui,
+                                &mut dlg.save_as_name,
+                                "Preset name...",
+                                Vec2::new(w, 24.0),
+                            )
+                            .on_hover_text("Name for saving as a custom preset");
+                        });
+
+                        let btn_w = ((ui.available_width() - 6.0) * 0.5).max(80.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if sharp_button(
+                                ui,
+                                "Save As",
+                                Some(PainterIcon::Save),
+                                ButtonVariant::Secondary,
+                                Vec2::new(btn_w, 24.0),
+                            )
+                            .on_hover_text("Save as a new custom preset")
+                            .clicked()
+                            {
+                                let trimmed = dlg.save_as_name.trim();
+                                let name = if trimmed.is_empty() {
+                                    format!("Custom {}", custom_presets.len() + 1)
+                                } else {
+                                    trimmed.to_owned()
+                                };
+                                custom_presets.push(UserGradientPreset {
+                                    name,
+                                    stops: dlg.stops.clone(),
+                                });
+                                dlg.source_preset =
+                                    GradientPresetRef::Custom(custom_presets.len() - 1);
+                                dlg.dirty_stops = false;
+                                out.presets_changed = true;
+                            }
+
+                            let can_update =
+                                matches!(dlg.source_preset, GradientPresetRef::Custom(_));
+                            ui.add_enabled_ui(can_update, |ui| {
+                                let tip = if is_builtin {
+                                    "Built-in presets are read-only — use Save As"
+                                } else {
+                                    "Overwrite this custom preset"
+                                };
+                                if sharp_button(
+                                    ui,
+                                    "Update",
+                                    Some(if is_builtin {
+                                        PainterIcon::Lock
+                                    } else {
+                                        PainterIcon::Check
+                                    }),
+                                    ButtonVariant::Secondary,
+                                    Vec2::new(btn_w, 24.0),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                                    && let GradientPresetRef::Custom(idx) = dlg.source_preset
+                                    && let Some(preset) = custom_presets.get_mut(idx)
+                                {
+                                    preset.stops = dlg.stops.clone();
+                                    dlg.dirty_stops = false;
+                                    out.presets_changed = true;
+                                }
+                            });
+                        });
+                    });
+                },
+            );
+        });
+    });
+
+    if modal_out.ok {
+        out.applied = true;
+    } else if modal_out.cancel {
+        out.cancelled = true;
+    }
+    out
+}
+
+/// Tier 2 state for the Master–Detail `Manage Gradient Presets` modal dialog (Pattern D).
+pub struct GradientManagerDialogState {
+    pub dialog: SharpDialogState,
+    pub search_query: String,
+    pub selected: GradientPresetRef,
+    pub renaming: bool,
+    pub rename_buf: String,
+}
+
+impl GradientManagerDialogState {
+    pub fn open(active: GradientPresetRef) -> Self {
+        let mut dialog = SharpDialogState::new(Vec2::new(540.0, 412.0), Vec2::new(480.0, 360.0));
+        dialog.request_auto_fit();
+        let selected = match active {
+            GradientPresetRef::Detached => GradientPresetRef::BuiltIn(0),
+            other => other,
+        };
+        Self {
+            dialog,
+            search_query: String::new(),
+            selected,
+            renaming: false,
+            rename_buf: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GradientManagerOutcome {
+    pub closed: bool,
+    pub use_preset: Option<GradientPresetRef>,
+    pub edit_custom: Option<usize>,
+    pub presets_changed: bool,
+}
+
+/// Tier 2 Master–Detail `Manage Gradient Presets` modal dialog (Pattern D).
+/// Left: Search + clean scrollable list (`[Swatch] Name` + `Lock`).
+/// Right: Large preview + uniform full-width actions (Built-in strictly Read-only).
+pub fn show_gradient_manager_dialog(
+    ctx: &egui::Context,
+    mgr: &mut GradientManagerDialogState,
+    builtins: &[GradientPresetEntry],
+    custom_presets: &mut Vec<UserGradientPreset>,
+    active_stops: &[UiGradientStop],
+    s: &Strings,
+) -> GradientManagerOutcome {
+    let mut out = GradientManagerOutcome::default();
+    let spec = SharpDialogSpec {
+        id: "painter_gradient_manager_dialog",
+        title: "Gradient Presets",
+        ok_label: "Close",
+        cancel_label: s.dialog_cancel,
+        reset_label: None,
+        live_preview_label: None,
+        dim_backdrop: true,
+    };
+
+    // Clamp selected custom index if list shrank
+    if let GradientPresetRef::Custom(idx) = mgr.selected
+        && idx >= custom_presets.len()
+    {
+        mgr.selected = if custom_presets.is_empty() {
+            GradientPresetRef::BuiltIn(0)
+        } else {
+            GradientPresetRef::Custom(custom_presets.len() - 1)
+        };
+        mgr.renaming = false;
+    }
+
+    let modal_out = sharp_modal_dialog(ctx, &mut mgr.dialog, &spec, None, |ui| {
+        let p = sharp_palette(ui.ctx());
+        let total_w = ui.available_width();
+        let gutter = 10.0;
+        let detail_w = 192.0_f32;
+        let master_w = (total_w - detail_w - gutter).max(200.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gutter;
+
+            // Left Column (Master): Search + Clean Scrollable List
+            ui.allocate_ui_with_layout(
+                Vec2::new(master_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let search_w = (ui.available_width() - 28.0).max(80.0);
+                        sharp_text_input(
+                            ui,
+                            &mut mgr.search_query,
+                            "Search...",
+                            Vec2::new(search_w, 24.0),
+                        );
+                        if sharp_icon_button(
+                            ui,
+                            PainterIcon::Plus,
+                            Vec2::new(24.0, 24.0),
+                            false,
+                            "Save active gradient as a new custom preset",
+                        )
+                        .clicked()
+                        {
+                            let name = format!("Custom {}", custom_presets.len() + 1);
+                            custom_presets.push(UserGradientPreset {
+                                name,
+                                stops: active_stops.to_vec(),
+                            });
+                            mgr.selected = GradientPresetRef::Custom(custom_presets.len() - 1);
+                            mgr.renaming = false;
+                            out.presets_changed = true;
+                        }
+                    });
+
+                    let q = mgr.search_query.trim().to_lowercase();
+                    egui::Frame::NONE
+                        .fill(p.bg_elevated)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .inner_margin(egui::Margin::same(4))
+                        .corner_radius(CornerRadius::ZERO)
+                        .show(ui, |ui| {
+                            let list_w = ui.available_width();
+                            egui::ScrollArea::vertical()
+                                .id_salt("grad_mgr_master_list")
+                                .max_height(272.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                                    let row_w = ui.available_width().min(list_w);
+                                    ui.label(
+                                        egui::RichText::new("Built-in")
+                                            .small()
+                                            .color(p.text_secondary),
+                                    );
+                                    for (idx, b) in builtins.iter().enumerate() {
+                                        if !q.is_empty() && !b.name.to_lowercase().contains(&q) {
+                                            continue;
+                                        }
+                                        let sel = mgr.selected == GradientPresetRef::BuiltIn(idx);
+                                        if render_preset_list_row(
+                                            ui, &b.stops, &b.name, sel, true, row_w,
+                                        ) {
+                                            mgr.selected = GradientPresetRef::BuiltIn(idx);
+                                            mgr.renaming = false;
+                                        }
+                                    }
+                                    if !custom_presets.is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.separator();
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            egui::RichText::new("Custom")
+                                                .small()
+                                                .color(p.text_secondary),
+                                        );
+                                        for (idx, c) in custom_presets.iter().enumerate() {
+                                            if !q.is_empty() && !c.name.to_lowercase().contains(&q)
+                                            {
+                                                continue;
+                                            }
+                                            let sel =
+                                                mgr.selected == GradientPresetRef::Custom(idx);
+                                            if render_preset_list_row(
+                                                ui, &c.stops, &c.name, sel, false, row_w,
+                                            ) {
+                                                mgr.selected = GradientPresetRef::Custom(idx);
+                                                mgr.renaming = false;
+                                            }
+                                        }
+                                    }
+                                });
+                        });
+                },
+            );
+
+            // Right Column (Detail): Large Preview + Uniform Full-Width Actions
+            ui.allocate_ui_with_layout(
+                Vec2::new(detail_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    sharp_section_frame(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        let inner_w = ui.available_width();
+                        let (sel_name, sel_stops, is_builtin) = match mgr.selected {
+                            GradientPresetRef::BuiltIn(idx) => {
+                                if let Some(b) = builtins.get(idx) {
+                                    (b.name.clone(), b.stops.clone(), true)
+                                } else {
+                                    (String::new(), Vec::new(), true)
+                                }
+                            }
+                            GradientPresetRef::Custom(idx) => {
+                                if let Some(c) = custom_presets.get(idx) {
+                                    (c.name.clone(), c.stops.clone(), false)
+                                } else {
+                                    (String::new(), Vec::new(), false)
+                                }
+                            }
+                            GradientPresetRef::Detached => (String::new(), Vec::new(), true),
+                        };
+
+                        // Large preview swatch
+                        let (prev_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(inner_w, 42.0), Sense::hover());
+                        paint_gradient_swatch(
+                            ui.painter(),
+                            prev_rect,
+                            &sel_stops,
+                            false,
+                            Stroke::new(1.0, p.border_strong),
+                        );
+
+                        // Title or inline rename input
+                        if mgr.renaming
+                            && let GradientPresetRef::Custom(idx) = mgr.selected
+                        {
+                            let mut commit = false;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let inp_w = (inner_w - 28.0).max(60.0);
+                                let te = sharp_text_input(
+                                    ui,
+                                    &mut mgr.rename_buf,
+                                    "Name...",
+                                    Vec2::new(inp_w, 24.0),
+                                );
+                                if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    commit = true;
+                                }
+                                if sharp_icon_button(
+                                    ui,
+                                    PainterIcon::Check,
+                                    Vec2::new(24.0, 24.0),
+                                    false,
+                                    "Confirm Rename",
+                                )
+                                .clicked()
+                                {
+                                    commit = true;
+                                }
+                            });
+                            if commit {
+                                let trimmed = mgr.rename_buf.trim();
+                                if !trimmed.is_empty()
+                                    && let Some(c) = custom_presets.get_mut(idx)
+                                {
+                                    c.name = trimmed.to_owned();
+                                    out.presets_changed = true;
+                                }
+                                mgr.renaming = false;
+                            }
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if is_builtin {
+                                    let (lk, lk_resp) =
+                                        ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                    paint_svg_icon(
+                                        ui.painter(),
+                                        lk,
+                                        PainterIcon::Lock,
+                                        p.text_secondary,
+                                    );
+                                    lk_resp.on_hover_text("Built-in preset (Read-only)");
+                                }
+                                ui.label(
+                                    egui::RichText::new(&sel_name)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                            });
+                        }
+
+                        ui.label(
+                            egui::RichText::new(format!("{} stops", sel_stops.len()))
+                                .small()
+                                .color(p.text_secondary),
+                        );
+                        ui.separator();
+
+                        // Uniform full-width action buttons
+                        if sharp_button(
+                            ui,
+                            "Use",
+                            Some(PainterIcon::Check),
+                            ButtonVariant::Primary,
+                            Vec2::new(inner_w, 24.0),
+                        )
+                        .on_hover_text("Apply this preset to Gradient Tool")
+                        .clicked()
+                        {
+                            out.use_preset = Some(mgr.selected);
+                        }
+
+                        if sharp_button(
+                            ui,
+                            "Duplicate",
+                            Some(PainterIcon::Plus),
+                            ButtonVariant::Secondary,
+                            Vec2::new(inner_w, 24.0),
+                        )
+                        .on_hover_text("Create an editable custom copy")
+                        .clicked()
+                            && !sel_stops.is_empty()
+                        {
+                            custom_presets.push(UserGradientPreset {
+                                name: format!("{sel_name} Copy"),
+                                stops: sel_stops.clone(),
+                            });
+                            mgr.selected = GradientPresetRef::Custom(custom_presets.len() - 1);
+                            mgr.renaming = false;
+                            out.presets_changed = true;
+                        }
+
+                        if let GradientPresetRef::Custom(idx) = mgr.selected {
+                            if sharp_button(
+                                ui,
+                                "Edit",
+                                Some(PainterIcon::Sliders),
+                                ButtonVariant::Secondary,
+                                Vec2::new(inner_w, 24.0),
+                            )
+                            .on_hover_text("Open in Gradient Editor")
+                            .clicked()
+                            {
+                                out.use_preset = Some(GradientPresetRef::Custom(idx));
+                                out.edit_custom = Some(idx);
+                            }
+
+                            if sharp_button(
+                                ui,
+                                "Rename",
+                                None,
+                                ButtonVariant::Secondary,
+                                Vec2::new(inner_w, 24.0),
+                            )
+                            .on_hover_text("Rename this custom preset")
+                            .clicked()
+                            {
+                                mgr.renaming = true;
+                                mgr.rename_buf = sel_name.clone();
+                            }
+
+                            let half_w = ((inner_w - 4.0) * 0.5).max(40.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.add_enabled_ui(idx > 0, |ui| {
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::ChevronUp,
+                                        Vec2::new(half_w, 24.0),
+                                        false,
+                                        "Move Up",
+                                    )
+                                    .clicked()
+                                    {
+                                        custom_presets.swap(idx, idx - 1);
+                                        mgr.selected = GradientPresetRef::Custom(idx - 1);
+                                        out.presets_changed = true;
+                                    }
+                                });
+                                ui.add_enabled_ui(idx + 1 < custom_presets.len(), |ui| {
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::ChevronDown,
+                                        Vec2::new(half_w, 24.0),
+                                        false,
+                                        "Move Down",
+                                    )
+                                    .clicked()
+                                    {
+                                        custom_presets.swap(idx, idx + 1);
+                                        mgr.selected = GradientPresetRef::Custom(idx + 1);
+                                        out.presets_changed = true;
+                                    }
+                                });
+                            });
+
+                            if sharp_button(
+                                ui,
+                                "Delete",
+                                Some(PainterIcon::Trash),
+                                ButtonVariant::Danger,
+                                Vec2::new(inner_w, 24.0),
+                            )
+                            .on_hover_text("Delete this custom preset")
+                            .clicked()
+                            {
+                                custom_presets.remove(idx);
+                                mgr.renaming = false;
+                                out.presets_changed = true;
+                            }
+                        }
+                    });
+                },
+            );
+        });
+    });
+
+    if modal_out.ok || modal_out.cancel {
+        out.closed = true;
+    }
+    out
 }
 
 const RAMP_BAR_HEIGHT: f32 = 22.0;
@@ -63,6 +1079,72 @@ pub fn sample_gradient(stops: &[UiGradientStop], t: f32) -> ([u8; 3], f32) {
             (rgb, alpha)
         }
         (None, None) => ([0, 0, 0], 1.0),
+    }
+}
+
+/// Sort `stops` by ascending `pos`, returning the new index of `tracked_idx`.
+pub fn sort_gradient_stops(stops: &mut Vec<UiGradientStop>, tracked_idx: usize) -> usize {
+    sort_stops_tracking(stops, tracked_idx)
+}
+
+/// Paint a sharp multi-stop gradient swatch over a transparency checkerboard.
+pub fn paint_gradient_swatch(
+    painter: &Painter,
+    rect: Rect,
+    stops: &[UiGradientStop],
+    reverse: bool,
+    border: Stroke,
+) {
+    let inner = rect.shrink(1.0);
+    paint_checkerboard(painter, inner);
+    if !stops.is_empty() {
+        let inner_w = inner.width().max(1.0);
+        let steps = (inner_w.ceil() as usize).clamp(24, RAMP_SAMPLE_STRIPS);
+        for i in 0..steps {
+            let mut t = (i as f32 + 0.5) / steps as f32;
+            if reverse {
+                t = 1.0 - t;
+            }
+            let (rgb, alpha) = sample_gradient(stops, t);
+            let x0 = inner.left() + (i as f32 / steps as f32) * inner_w;
+            let x1 = inner.left() + ((i + 1) as f32 / steps as f32) * inner_w;
+            let strip =
+                Rect::from_min_max(Pos2::new(x0, inner.top()), Pos2::new(x1, inner.bottom()));
+            let col = Color32::from_rgba_unmultiplied(
+                rgb[0],
+                rgb[1],
+                rgb[2],
+                (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            );
+            painter.rect_filled(strip, CornerRadius::ZERO, col);
+        }
+    }
+    painter.rect_stroke(rect, CornerRadius::ZERO, border, StrokeKind::Inside);
+}
+
+/// Clickable sharp gradient preview button (for toolbar trigger or preset thumbnail grid).
+pub fn gradient_swatch_button(
+    ui: &mut Ui,
+    stops: &[UiGradientStop],
+    reverse: bool,
+    size: Vec2,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let p = sharp_palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let border = if active {
+        Stroke::new(1.5, p.accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0, p.accent_hover)
+    } else {
+        Stroke::new(1.0, p.border_strong)
+    };
+    paint_gradient_swatch(ui.painter(), rect, stops, reverse, border);
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
     }
 }
 

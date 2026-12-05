@@ -19,7 +19,7 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
   - **Free Transform (`Ctrl+T`)**: `Free` (Scale/Rotate), `Skew`, `Distort`, `Perspective` (`QuadInverseHomography`), and **4×4 Bicubic Bézier Warp** (6 presets + `Bend %` + 16 control points), 8 interpolation filters, flip/rotate (`Alt+H`/`Alt+V`/`Alt+R`), mode keys (`1`–`5`), and toolbar `Apply (Enter)` / `Cancel (Esc)`.
 - **Fill, Gradient, Retouch, Vector & Live Text**:
   - `Fill Tool (G)`: Tolerance, `Grow (0..8 px)`, `Contiguous`, `Sample All Layers`, Selection & AlphaLock aware.
-  - `Gradient Tool (Shift+G)`: 6 geometries (`Linear`, `Bilinear`, `Radial`, `Square`, `Conical`, `Spiral`), 3 repeat modes (`None`, `Forwards`, `Alternating`), multi-stop `GradientRampEditor`, Bayer dithering, and Quick Mask support.
+  - `Gradient Tool (Shift+G)`: 6 geometries (`Linear`, `Bilinear`, `Radial`, `Square`, `Conical`, `Spiral`), 3 repeat modes (`None`, `Forwards`, `Alternating`), `Blend Mode`, `Opacity %`, Bayer dithering, Quick Mask support, **interactive live preview + on-canvas Start/End handle dragging + `Apply (Enter)` / `Cancel (Esc)`**, read-only toolbar preset dropdown (8 built-in dynamic/static presets + JSON-persisted custom presets), dedicated Tier 2 **`Gradient Editor`** (native `color_cube_picker` + full `ColorPickerDialog` + `OS Screen Color Picker`) and **`Manage Gradient Presets`** (Master–Detail, built-in read-only protection).
   - **Retouch Tools**: `Clone Stamp (S)`, `Blur / Sharpen / Smudge (Shift+R)`, and `Dodge / Burn / Sponge (O)`.
   - **Vector & Live Text**: `Select Shape (A)`, `Shape Tool (U)` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`), `Pen / Node Edit Tool (P)` (Cubic Bézier + de Casteljau splitting), and **Live Text Objects (`T`)** (`usvg`/`resvg` rasterizer, Bold/Italic/Outline, non-destructive rotation, click/double-click re-editing, `.ora` JSON persistence).
 - **Clipboard, Channels & Atomic `HistoryTransaction` Undo/Redo**:
@@ -34,7 +34,7 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
    - `crates/host`, `crates/headless`, `crates/cli` (`photon-painter-ctl`), `crates/mcp` (`photon-painter-mcp`, Rhai Code Mode MCP server).
 
 2. **Tier 2 — Sharp Studio UI Components (`crates/ui-components`, 0% core / `fw-*`)**
-   - `theme`, `fonts` (single-active embedded `Noto Sans/Serif/Mono`), `icons` (100% SVG via `resvg`), `i18n` (EN/VI), `button`, `dialog` (`dim_backdrop`), `panel`, `sidebar` (1-col/2-col Tool Rail + resizable Right Dock), `chrome`, `canvas_view`, `color_picker`, `new_document`, `brush_ui`, `filter_ui`, `size_ui`, `gradient_ui`.
+   - `theme`, `fonts` (single-active embedded `Noto Sans/Serif/Mono`), `icons` (100% SVG via `resvg`), `i18n` (EN/VI), `button`, `dialog` (`dim_backdrop`), `panel`, `sidebar` (1-col/2-col Tool Rail + resizable Right Dock), `chrome` (`sharp_text_input`, `sharp_section_frame`, `sharp_popup_frame`, `sharp_scrubber`, `sharp_dropdown_tipped`), `canvas_view`, `color_picker`, `new_document`, `brush_ui`, `filter_ui`, `size_ui`, `gradient_ui` (`gradient_preset_dropdown`, `show_gradient_editor_dialog`, `show_gradient_manager_dialog`), `studio_dialogs` (`show_shortcuts_dialog`, `show_crash_log_dialog`, `show_unsaved_close_dialog`, `show_about_dialog`).
 
 3. **Tier 3 — Main GUI Shell (`crates/gui` — `photon-painter`)**
    - `app.rs`, `move_tool.rs`, `filters.rs`, `liquify_dialog.rs`, `size_dialogs.rs`, `selection_ui.rs`, `drawing_tools.rs`, `retouch_text_tools.rs`, `clipboard_io.rs`, `io.rs`, `screen_picker.rs`, `crash.rs`, `debug_hooks.rs`.
@@ -42,6 +42,7 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
 ## Documentation
 
 - [Architecture Overview](docs/ARCHITECTURE.md)
+- [UI Component & Layout Guidelines](docs/UI_GUIDELINES.md)
 - [Handoff & Progress Tracker](docs/HANDOFF.md)
 
 ## Quick Commands

@@ -49,8 +49,10 @@ flowchart TD
 
 ## 3. Tier 2 UI Rules (`crates/ui-components`)
 
+See the full standard in [UI Component & Layout Guidelines](UI_GUIDELINES.md). Key invariants:
+
 - **Zero corner radius (`CornerRadius::ZERO`)** across all panels, buttons, dialogs, and canvas widgets.
 - **100% SVG icons** (`resvg` DPI-aware rasterization) — zero Unicode/emoji UI glyphs.
 - **Single-active embedded font** (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, full Vietnamese support, 0 OS font scans).
-- **Unified Toolbar Chrome**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped` dropdowns, click-to-type `sharp_scrubber` controls with hover tooltips, and `ButtonVariant::Primary` / `ButtonVariant::Danger` for `Apply` / `Cancel`.
+- **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `new_document`, `gradient_ui`, `studio_dialogs`).
 - **True-color Live Preview**: Filter, Adjustment, Image Size, and Canvas Size dialogs set `dim_backdrop: false` on `SharpDialogSpec` so canvas colors are never dimmed while editing.

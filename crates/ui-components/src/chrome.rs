@@ -1908,3 +1908,67 @@ pub fn background_layer_row(
 
     resp
 }
+
+/// Crisp Tier 2 single-line text input with `CornerRadius::ZERO`, exact height (`22px`/`24px`),
+/// `8px` horizontal padding, and `1px` focus/idle border.
+pub fn sharp_text_input(ui: &mut Ui, value: &mut String, hint: &str, size: Vec2) -> egui::Response {
+    let p = sharp_palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, p.bg_surface);
+    let inner = rect.shrink2(Vec2::new(7.0, 2.0));
+    let mut resp_out = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        ui.set_clip_rect(inner);
+        ui.centered_and_justified(|ui| {
+            let te = egui::TextEdit::singleline(value)
+                .hint_text(hint)
+                .frame(egui::Frame::NONE)
+                .desired_width(inner.width().max(24.0));
+            resp_out = Some(ui.add(te));
+        });
+    });
+    let resp = resp_out.expect("text edit always rendered");
+    let border = if resp.has_focus() {
+        p.accent
+    } else if resp.hovered() {
+        p.accent_hover
+    } else {
+        p.border_strong
+    };
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    resp
+}
+
+/// Crisp Tier 2 dialog section container (`bg_elevated`, `1px` `border`, `10×8px` inner margin).
+/// Always enforces `top_down` vertical layout inside so it is safe even inside `horizontal_top`.
+pub fn sharp_section_frame(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let p = sharp_palette(ui.ctx());
+    egui::Frame::NONE
+        .fill(p.bg_elevated)
+        .stroke(Stroke::new(1.0, p.border))
+        .inner_margin(Margin::symmetric(10, 8))
+        .corner_radius(CornerRadius::ZERO)
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                add_contents(ui);
+            });
+        });
+}
+
+/// Crisp Tier 2 popup/dropdown frame (`bg_surface`, `1px` `border_strong`, `6px` inner margin)
+/// so popup content never touches the outer border despite global `menu_margin = 0`.
+pub fn sharp_popup_frame(ctx: &egui::Context) -> egui::Frame {
+    let p = sharp_palette(ctx);
+    egui::Frame::NONE
+        .fill(p.bg_surface)
+        .stroke(Stroke::new(1.0, p.border_strong))
+        .inner_margin(Margin::same(6))
+        .corner_radius(CornerRadius::ZERO)
+}

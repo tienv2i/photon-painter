@@ -3,12 +3,10 @@
 //!
 //! Pure Tier 2 UI primitives (`0%` `fw-*`, `0%` `painter-core`, `CornerRadius::ZERO`).
 
-use egui::{
-    Color32, CornerRadius, Margin, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
-};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::button::sharp_icon_button;
-use crate::chrome::sharp_dropdown;
+use crate::chrome::{sharp_dropdown, sharp_popup_frame};
 use crate::dialog::setting_row;
 use crate::icons::{PainterIcon, paint_svg_icon};
 use crate::theme::sharp_palette;
@@ -986,78 +984,74 @@ pub fn color_preset_dropdown(
     let pop_w = btn_w.max(160.0);
     egui::Popup::menu(&resp)
         .id(popup_id)
+        .frame(sharp_popup_frame(ui.ctx()))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_width(pop_w);
             ui.set_max_width(pop_w);
-            egui::Frame::NONE
-                .fill(p.bg_elevated)
-                .inner_margin(Margin::symmetric(0, 2))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    for &item in items {
-                        let is_sel = *choice == item;
-                        let (r_rect, r_resp) =
-                            ui.allocate_exact_size(Vec2::new(pop_w, 24.0), Sense::click());
-                        if r_resp.hovered() {
-                            ui.painter()
-                                .rect_filled(r_rect, CornerRadius::ZERO, p.bg_hover);
-                        } else if is_sel {
-                            ui.painter()
-                                .rect_filled(r_rect, CornerRadius::ZERO, p.bg_selected);
-                        }
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for &item in items {
+                let is_sel = *choice == item;
+                let (r_rect, r_resp) =
+                    ui.allocate_exact_size(Vec2::new(pop_w, 24.0), Sense::click());
+                if r_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(r_rect, CornerRadius::ZERO, p.bg_hover);
+                } else if is_sel {
+                    ui.painter()
+                        .rect_filled(r_rect, CornerRadius::ZERO, p.bg_selected);
+                }
 
-                        let sw = Rect::from_center_size(
-                            Pos2::new(r_rect.left() + 13.0, r_rect.center().y),
-                            Vec2::splat(12.0),
-                        );
-                        paint_bg_swatch(
-                            ui.painter(),
-                            sw,
-                            item,
-                            custom_rgb,
-                            keep_rgb,
-                            p.border_strong,
-                        );
+                let sw = Rect::from_center_size(
+                    Pos2::new(r_rect.left() + 13.0, r_rect.center().y),
+                    Vec2::splat(12.0),
+                );
+                paint_bg_swatch(
+                    ui.painter(),
+                    sw,
+                    item,
+                    custom_rgb,
+                    keep_rgb,
+                    p.border_strong,
+                );
 
-                        let lbl = if item == UiBgChoice::Custom {
-                            format!(
-                                "{} #{:02X}{:02X}{:02X}",
-                                labels[4], custom_rgb[0], custom_rgb[1], custom_rgb[2]
-                            )
-                        } else {
-                            labels[item.label_index()].to_owned()
-                        };
-                        let galley = ui.painter().layout_no_wrap(
-                            lbl,
-                            egui::TextStyle::Body.resolve(ui.style()),
-                            p.text_primary,
-                        );
-                        ui.painter().galley(
-                            Pos2::new(sw.right() + 7.0, r_rect.center().y - galley.size().y * 0.5),
-                            galley,
-                            p.text_primary,
-                        );
-                        if is_sel {
-                            let chk = Rect::from_center_size(
-                                Pos2::new(r_rect.right() - 12.0, r_rect.center().y),
-                                Vec2::splat(12.0),
-                            );
-                            paint_svg_icon(ui.painter(), chk, PainterIcon::Check, p.accent_hover);
-                        }
+                let lbl = if item == UiBgChoice::Custom {
+                    format!(
+                        "{} #{:02X}{:02X}{:02X}",
+                        labels[4], custom_rgb[0], custom_rgb[1], custom_rgb[2]
+                    )
+                } else {
+                    labels[item.label_index()].to_owned()
+                };
+                let galley = ui.painter().layout_no_wrap(
+                    lbl,
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    p.text_primary,
+                );
+                ui.painter().galley(
+                    Pos2::new(sw.right() + 7.0, r_rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    p.text_primary,
+                );
+                if is_sel {
+                    let chk = Rect::from_center_size(
+                        Pos2::new(r_rect.right() - 12.0, r_rect.center().y),
+                        Vec2::splat(12.0),
+                    );
+                    paint_svg_icon(ui.painter(), chk, PainterIcon::Check, p.accent_hover);
+                }
 
-                        if r_resp.clicked() {
-                            if *choice != item {
-                                *choice = item;
-                                changed = true;
-                            }
-                            if item == UiBgChoice::Custom {
-                                open_custom_picker = true;
-                            }
-                            ui.close();
-                        }
+                if r_resp.clicked() {
+                    if *choice != item {
+                        *choice = item;
+                        changed = true;
                     }
-                });
+                    if item == UiBgChoice::Custom {
+                        open_custom_picker = true;
+                    }
+                    ui.close();
+                }
+            }
         });
 
     (changed, open_custom_picker)

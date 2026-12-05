@@ -8,7 +8,7 @@ use egui::{
 use serde::{Deserialize, Serialize};
 
 use crate::button::{ButtonVariant, sharp_button, sharp_icon_button, sharp_segmented_control};
-use crate::chrome::sharp_dropdown;
+use crate::chrome::{sharp_dropdown, sharp_text_input};
 use crate::dialog::{
     SharpDialogSpec, SharpDialogState, setting_row, sharp_checkbox, sharp_modal_dialog,
 };
@@ -913,9 +913,11 @@ pub fn show_new_document_dialog(
         // 1. Top Row: Search input + single-row Category Chips
         ui.horizontal(|ui| {
             let search_w = (total_w * 0.28).clamp(160.0, 260.0);
-            let sr = ui.add_sized(
+            let sr = sharp_text_input(
+                ui,
+                &mut state.search,
+                s.new_doc_search_hint,
                 Vec2::new(search_w, 24.0),
-                egui::TextEdit::singleline(&mut state.search).hint_text(s.new_doc_search_hint),
             );
             if sr.has_focus() && ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
                 state.search.clear();
@@ -1176,10 +1178,7 @@ pub fn show_new_document_dialog(
             // Name
             setting_row(ui, s.new_doc_name, |ui| {
                 let w = ui.available_width();
-                ui.add_sized(
-                    Vec2::new(w, 22.0),
-                    egui::TextEdit::singleline(&mut state.draft.name),
-                );
+                sharp_text_input(ui, &mut state.draft.name, "", Vec2::new(w, 22.0));
             });
             ui.add_space(4.0);
 
@@ -1205,10 +1204,7 @@ pub fn show_new_document_dialog(
                 }
                 ui.add_space(4.0);
                 let num_w = (w - unit_w - 4.0).max(60.0);
-                let resp = ui.add_sized(
-                    Vec2::new(num_w, 22.0),
-                    egui::TextEdit::singleline(&mut state.width_text),
-                );
+                let resp = sharp_text_input(ui, &mut state.width_text, "", Vec2::new(num_w, 22.0));
                 if resp.changed()
                     && let Ok(v) = state.width_text.trim().parse::<f64>()
                     && v > 0.0
@@ -1238,10 +1234,7 @@ pub fn show_new_document_dialog(
                 }
                 ui.add_space(4.0);
                 let num_w = (w - swap_w - 4.0).max(60.0);
-                let resp = ui.add_sized(
-                    Vec2::new(num_w, 22.0),
-                    egui::TextEdit::singleline(&mut state.height_text),
-                );
+                let resp = sharp_text_input(ui, &mut state.height_text, "", Vec2::new(num_w, 22.0));
                 if resp.changed()
                     && let Ok(v) = state.height_text.trim().parse::<f64>()
                     && v > 0.0
@@ -1257,9 +1250,11 @@ pub fn show_new_document_dialog(
                 let w = ui.available_width();
                 ui.label(egui::RichText::new("PPI").color(p.text_muted));
                 ui.add_space(6.0);
-                let resp = ui.add_sized(
+                let resp = sharp_text_input(
+                    ui,
+                    &mut state.ppi_text,
+                    "",
                     Vec2::new((w - 30.0).max(60.0), 22.0),
-                    egui::TextEdit::singleline(&mut state.ppi_text),
                 );
                 if resp.changed()
                     && let Ok(v) = state.ppi_text.trim().parse::<u32>()

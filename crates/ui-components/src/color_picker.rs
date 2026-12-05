@@ -16,7 +16,7 @@ use egui::{
 use crate::button::{ButtonVariant, sharp_button, sharp_segmented_control};
 use crate::chrome::{
     ColorPickTarget, color_channel_slider, color_cube_picker, hsv_to_rgb, rgb_to_hsv,
-    sharp_dropdown, sharp_scrubber,
+    sharp_dropdown, sharp_scrubber, sharp_text_input,
 };
 use crate::dialog::{SharpDialogSpec, SharpDialogState, sharp_modal_dialog};
 use crate::i18n::Strings;
@@ -661,9 +661,11 @@ pub fn show_color_picker_dialog(
                                         .color(p.text_secondary),
                                 );
                                 ui.label("#");
-                                let hex_resp = ui.add_sized(
+                                let hex_resp = sharp_text_input(
+                                    ui,
+                                    &mut state.hex_input,
+                                    "RRGGBB",
                                     Vec2::new(84.0, 22.0),
-                                    egui::TextEdit::singleline(&mut state.hex_input),
                                 );
                                 if hex_resp.changed()
                                     && let Some(parsed) = parse_picker_hex(&state.hex_input)

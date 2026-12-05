@@ -46,16 +46,16 @@ use crate::clipboard_io::AppClipboard;
 use crate::crash;
 use crate::debug_hooks::{GuiDebugBridge, UiTreeContext};
 use crate::drawing_tools::{
-    EyedropperToolState, FillToolState, GradientToolState, PenNodeDragTarget, PenToolMode,
-    PenToolState, ScaleHandle, SelectShapeDragMode, SelectShapeInspectorAction,
-    SelectShapeToolState, ShapeToolState, TransformHandle, compute_quick_brush_size,
-    cursor_for_transform_handle, hit_test_selection_handles, hit_test_vector_item,
-    hit_test_vector_node_or_handle, is_brush_resize_tool, is_quick_sampler_host_tool,
-    move_vector_node_or_handle, paint_gradient_drag_preview, paint_pen_draft_overlay,
-    paint_select_shape_overlay, paint_vector_edit_overlay, paint_vector_item_preview,
-    render_eyedropper_options, render_fill_options, render_gradient_options, render_pen_options,
-    render_select_shape_options, render_shape_options, shape_kind_label, snap_angle_15_deg,
-    toggle_node_smooth,
+    EyedropperToolState, FillToolState, GradientHandleDrag, GradientLiveDraft, GradientToolState,
+    PenNodeDragTarget, PenToolMode, PenToolState, ScaleHandle, SelectShapeDragMode,
+    SelectShapeInspectorAction, SelectShapeToolState, ShapeToolState, TransformHandle,
+    builtin_gradient_entries, compute_quick_brush_size, cursor_for_transform_handle,
+    hit_test_selection_handles, hit_test_vector_item, hit_test_vector_node_or_handle,
+    is_brush_resize_tool, is_quick_sampler_host_tool, move_vector_node_or_handle,
+    paint_gradient_drag_preview, paint_pen_draft_overlay, paint_select_shape_overlay,
+    paint_vector_edit_overlay, paint_vector_item_preview, render_eyedropper_options,
+    render_fill_options, render_gradient_options, render_pen_options, render_select_shape_options,
+    render_shape_options, shape_kind_label, snap_angle_15_deg, toggle_node_smooth,
 };
 
 use crate::filters::{
@@ -93,11 +93,12 @@ use crate::size_dialogs::{
 use painter_ui_components::{
     BrushPresetUiItem, ButtonVariant, CanvasViewState, CanvasViewTransform, ColorPickTarget,
     ColorPickerDialogState, DocBgMode, DocBitDepth, DocColorModel, DocColorProfile, DocTabItem,
-    DocUnit, EmbeddedFont, EmbeddedFontManager, KritaLayerRowSpec, NewDocumentDialogState,
+    DocUnit, EmbeddedFont, EmbeddedFontManager, GradientEditorDialogState,
+    GradientManagerDialogState, GradientPresetRef, KritaLayerRowSpec, NewDocumentDialogState,
     NewDocumentDraft, NewDocumentPersistence, PainterIcon, PanelTabSpec, SharpDialogSpec,
-    SharpDialogState, SharpThemeController, Strings, UiAnchor3x3, UiLocale, ZOOM_CLICK_SLOP_PX,
-    ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_picker, color_channel_slider,
-    color_cube_picker, display_texture_filter, dock_panel, dock_panel_flex,
+    SharpDialogState, SharpThemeController, Strings, UiAnchor3x3, UiLocale, UserGradientPreset,
+    ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_picker,
+    color_channel_slider, color_cube_picker, display_texture_filter, dock_panel, dock_panel_flex,
     dock_panel_with_header_action, dock_sidebar_right, dock_tool_rail_left_with_toggle,
     document_tab_bar, enable_svg_icons, fg_bg_swatch_pair, format_bytes_human, hsv_to_rgb,
     krita_layer_row, layer_row_tinted, menubar_strip, next_zoom_ladder_step,
@@ -107,10 +108,12 @@ use painter_ui_components::{
     setting_row, sharp_button, sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped,
     sharp_icon_button, sharp_inline_slider_row, sharp_menu, sharp_menu_item,
     sharp_menu_selectable_item, sharp_menu_selectable_item_shortcut, sharp_menu_separator,
-    sharp_modal_dialog, sharp_modal_dialog_with_left_footer, sharp_palette, sharp_scrubber,
-    sharp_segmented_control, sharp_tool_button_flyout, sharp_value_toggle_button,
-    show_color_picker_dialog, show_new_document_dialog, status_bar_strip, status_zoom_control,
-    tool_rail_group_divider, toolbar_divider, toolbar_strip, vertical_spring_reserved,
+    sharp_modal_dialog, sharp_palette, sharp_popup_frame, sharp_scrubber, sharp_segmented_control,
+    sharp_text_input, sharp_tool_button_flyout, sharp_value_toggle_button, show_about_dialog,
+    show_color_picker_dialog, show_crash_log_dialog, show_gradient_editor_dialog,
+    show_gradient_manager_dialog, show_new_document_dialog, show_shortcuts_dialog,
+    show_unsaved_close_dialog, status_bar_strip, status_zoom_control, tool_rail_group_divider,
+    toolbar_divider, toolbar_strip, vertical_spring_reserved,
 };
 
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -243,6 +246,8 @@ pub struct PainterGuiApp {
     show_selection_edges: bool,
     last_deselected_by_doc: HashMap<u64, Vec<u8>>,
     active_selection_modify_dialog: Option<SelectionModifyDialog>,
+    active_gradient_editor: Option<GradientEditorDialogState>,
+    active_gradient_manager: Option<GradientManagerDialogState>,
     undo_stack: Vec<HistoryTransaction>,
     redo_stack: Vec<HistoryTransaction>,
     zoom_drag_start: Option<Pos2>,
@@ -375,6 +380,7 @@ impl PainterGuiApp {
             initial.fg_color[0], initial.fg_color[1], initial.fg_color[2]
         );
         let new_doc_persistence = load_new_doc_persistence(&host.paths.config_dir);
+        let gradient_presets = load_gradient_presets(&host.paths.config_dir);
         let screenshot_dir = host.paths.screenshot_dir.clone();
         Self {
             rt,
@@ -440,6 +446,8 @@ impl PainterGuiApp {
             show_selection_edges: true,
             last_deselected_by_doc: HashMap::new(),
             active_selection_modify_dialog: None,
+            active_gradient_editor: None,
+            active_gradient_manager: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             zoom_drag_start: None,
@@ -488,7 +496,11 @@ impl PainterGuiApp {
             next_vector_item_id: 1,
             eyedropper_tool: EyedropperToolState::default(),
             fill_tool: FillToolState::default(),
-            gradient_tool: GradientToolState::new(initial.fg_color, initial.bg_color),
+            gradient_tool: GradientToolState::new(
+                initial.fg_color,
+                initial.bg_color,
+                gradient_presets,
+            ),
             shape_tool: ShapeToolState::default(),
             pen_tool: PenToolState::default(),
             select_shape_tool: SelectShapeToolState::default(),
@@ -4325,6 +4337,184 @@ impl PainterGuiApp {
         self.status_notice = Some("Free Transform cancelled".to_owned());
     }
 
+    fn update_gradient_live_preview(&mut self, state: &AppState) {
+        let Some((doc_id, lid, quick_mask, start, end)) = self
+            .gradient_tool
+            .live_draft
+            .as_ref()
+            .map(|d| (d.doc_id, d.layer_id, d.quick_mask, d.start, d.end))
+        else {
+            return;
+        };
+        let Some(doc) = state.documents.iter().find(|d| d.id == doc_id) else {
+            return;
+        };
+        let params = self.gradient_tool.to_gradient_params(start, end);
+        let has_span = (end[0] - start[0]).hypot(end[1] - start[1]) >= 0.5;
+        if quick_mask {
+            let sel = self
+                .selections_by_doc
+                .entry(doc_id)
+                .or_insert_with(|| SelectionMask::new_empty(doc.width, doc.height));
+            if let Some(d) = self.gradient_tool.live_draft.as_ref()
+                && sel.raw_mask().len() == d.before_buf.len()
+            {
+                sel.raw_mask_mut().copy_from_slice(&d.before_buf);
+                sel.rebuild_cache();
+            }
+            if has_span {
+                render_gradient_mask(sel, &params);
+            }
+            self.invalidate_quick_mask_texture(doc_id);
+        } else {
+            let alpha_locked = doc
+                .layers
+                .iter()
+                .find(|l| l.id == lid)
+                .is_some_and(|l| l.alpha_locked);
+            if let Some((w, h, buf)) = self.layer_pixels.get_mut(&lid) {
+                if let Some(d) = self.gradient_tool.live_draft.as_ref()
+                    && buf.len() == d.before_buf.len()
+                {
+                    buf.copy_from_slice(&d.before_buf);
+                }
+                if has_span {
+                    let sel_ref = self.selections_by_doc.get(&doc_id);
+                    let _ = render_gradient_rgba(
+                        doc_id,
+                        lid,
+                        buf,
+                        *w,
+                        *h,
+                        sel_ref,
+                        alpha_locked,
+                        &params,
+                    );
+                }
+            }
+            self.reupload_layer_texture_full(lid);
+        }
+    }
+
+    fn commit_gradient_live_draft(&mut self, state: &AppState) {
+        self.gradient_tool.drag_handle = GradientHandleDrag::None;
+        let Some(draft) = self.gradient_tool.live_draft.take() else {
+            return;
+        };
+        let Some(doc) = state.documents.iter().find(|d| d.id == draft.doc_id) else {
+            return;
+        };
+        let has_span = (draft.end[0] - draft.start[0]).hypot(draft.end[1] - draft.start[1]) >= 0.5;
+        let params = self
+            .gradient_tool
+            .to_gradient_params(draft.start, draft.end);
+        if draft.quick_mask {
+            let before = if draft.before_sel_present {
+                Some(draft.before_buf.clone())
+            } else {
+                None
+            };
+            if !has_span {
+                if draft.before_sel_present {
+                    if let Some(sel) = self.selections_by_doc.get_mut(&draft.doc_id)
+                        && sel.raw_mask().len() == draft.before_buf.len()
+                    {
+                        sel.raw_mask_mut().copy_from_slice(&draft.before_buf);
+                        sel.rebuild_cache();
+                    }
+                } else {
+                    self.selections_by_doc.remove(&draft.doc_id);
+                }
+                self.invalidate_quick_mask_texture(draft.doc_id);
+                return;
+            }
+            let sel = self
+                .selections_by_doc
+                .entry(draft.doc_id)
+                .or_insert_with(|| SelectionMask::new_empty(doc.width, doc.height));
+            if sel.raw_mask().len() == draft.before_buf.len() {
+                sel.raw_mask_mut().copy_from_slice(&draft.before_buf);
+                sel.rebuild_cache();
+            }
+            render_gradient_mask(sel, &params);
+            let after = Some(sel.raw_mask().to_vec());
+            self.invalidate_quick_mask_texture(draft.doc_id);
+            self.push_selection_undo(
+                draft.doc_id,
+                "Gradient Quick Mask",
+                doc.width,
+                doc.height,
+                before,
+                after,
+            );
+        } else {
+            let alpha_locked = doc
+                .layers
+                .iter()
+                .find(|l| l.id == draft.layer_id)
+                .is_some_and(|l| l.alpha_locked);
+            let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
+            let buf = &mut self
+                .layer_pixels
+                .entry(draft.layer_id)
+                .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
+                .2;
+            if buf.len() == draft.before_buf.len() {
+                buf.copy_from_slice(&draft.before_buf);
+            }
+            if !has_span {
+                self.reupload_layer_texture_full(draft.layer_id);
+                return;
+            }
+            let sel_ref = self.selections_by_doc.get(&draft.doc_id);
+            if let Some(undo) = render_gradient_rgba(
+                draft.doc_id,
+                draft.layer_id,
+                buf,
+                doc.width,
+                doc.height,
+                sel_ref,
+                alpha_locked,
+                &params,
+            ) {
+                let dirty = undo.rect;
+                self.update_layer_texture_partial(draft.layer_id, dirty);
+                self.push_pixel_undo("Gradient", undo);
+                self.dispatch(AppCommand::MarkDirty { id: draft.doc_id });
+            } else {
+                self.reupload_layer_texture_full(draft.layer_id);
+            }
+        }
+    }
+
+    fn cancel_gradient_live_draft(&mut self) {
+        self.gradient_tool.drag_handle = GradientHandleDrag::None;
+        let Some(draft) = self.gradient_tool.live_draft.take() else {
+            return;
+        };
+        if draft.quick_mask {
+            if draft.before_sel_present {
+                if let Some(sel) = self.selections_by_doc.get_mut(&draft.doc_id)
+                    && sel.raw_mask().len() == draft.before_buf.len()
+                {
+                    sel.raw_mask_mut().copy_from_slice(&draft.before_buf);
+                    sel.rebuild_cache();
+                }
+            } else {
+                self.selections_by_doc.remove(&draft.doc_id);
+            }
+            self.invalidate_quick_mask_texture(draft.doc_id);
+        } else {
+            if let Some((_, _, buf)) = self.layer_pixels.get_mut(&draft.layer_id)
+                && buf.len() == draft.before_buf.len()
+            {
+                buf.copy_from_slice(&draft.before_buf);
+            }
+            self.reupload_layer_texture_full(draft.layer_id);
+        }
+        self.status_notice = Some("Gradient cancelled".to_owned());
+    }
+
     fn render_canvas_size_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
         let Some(mut dlg) = self.active_canvas_size_dialog.take() else {
             return;
@@ -5245,6 +5435,8 @@ impl PainterGuiApp {
             || self.active_canvas_size_dialog.is_some()
             || self.active_image_size_dialog.is_some()
             || self.active_selection_modify_dialog.is_some()
+            || self.active_gradient_editor.is_some()
+            || self.active_gradient_manager.is_some()
             || ctx.egui_wants_keyboard_input()
         {
             return;
@@ -5342,6 +5534,17 @@ impl PainterGuiApp {
                 }
                 if i.key_pressed(Key::Escape) {
                     self.crop_tool.clear();
+                    return;
+                }
+            }
+            // Active Gradient Live Preview shortcuts (Enter = Apply, Esc = Cancel)
+            if state.active_tool == ToolId::Gradient && self.gradient_tool.live_draft.is_some() {
+                if i.key_pressed(Key::Enter) {
+                    self.commit_gradient_live_draft(state);
+                    return;
+                }
+                if i.key_pressed(Key::Escape) {
+                    self.cancel_gradient_live_draft();
                     return;
                 }
             }
@@ -6830,6 +7033,9 @@ impl PainterGuiApp {
         if self.vector_width_undo.is_some() && !ctx.input(|i| i.pointer.any_down()) {
             self.flush_vector_width_undo(state);
         }
+        if state.active_tool != ToolId::Gradient && self.gradient_tool.live_draft.is_some() {
+            self.commit_gradient_live_draft(state);
+        }
         toolbar_strip(ui, |ui| {
             let p = sharp_palette(&ctx);
 
@@ -7501,13 +7707,40 @@ impl PainterGuiApp {
                     render_fill_options(ui, &mut self.fill_tool, s);
                 }
                 ToolId::Gradient => {
-                    render_gradient_options(
+                    let out = render_gradient_options(
                         ui,
                         &mut self.gradient_tool,
                         state.fg_color,
                         state.bg_color,
+                        self.active_gradient_editor.is_some(),
+                        self.active_gradient_manager.is_some(),
                         s,
                     );
+                    if out.open_editor {
+                        let def_name = match self.gradient_tool.active_preset {
+                            GradientPresetRef::Detached => String::new(),
+                            _ => format!("{} Copy", self.gradient_tool.active_preset_label(s)),
+                        };
+                        self.active_gradient_editor = Some(GradientEditorDialogState::open(
+                            self.gradient_tool.stops.clone(),
+                            self.gradient_tool.selected_stop,
+                            self.gradient_tool.active_preset,
+                            self.gradient_tool.reverse,
+                            def_name,
+                        ));
+                    }
+                    if out.open_manager {
+                        self.active_gradient_manager = Some(GradientManagerDialogState::open(
+                            self.gradient_tool.active_preset,
+                        ));
+                    }
+                    if out.apply {
+                        self.commit_gradient_live_draft(state);
+                    } else if out.cancel {
+                        self.cancel_gradient_live_draft();
+                    } else if out.params_changed && self.gradient_tool.live_draft.is_some() {
+                        self.update_gradient_live_preview(state);
+                    }
                 }
                 ToolId::Shape => {
                     render_shape_options(ui, &mut self.shape_tool, s);
@@ -8098,21 +8331,23 @@ impl PainterGuiApp {
                                 false,
                                 s.panel_color,
                             );
-                            egui::Popup::menu(&gear_resp).show(|ui| {
-                                ui.set_width(164.0);
-                                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                for (mode, lbl) in [
-                                    (ColorPanelView::HueCube, s.color_view_cube),
-                                    (ColorPanelView::RgbSliders, s.color_view_rgb),
-                                    (ColorPanelView::HsbSliders, s.color_view_hsb),
-                                    (ColorPanelView::CmykSliders, s.color_view_cmyk),
-                                ] {
-                                    if sharp_menu_selectable_item(ui, lbl, color_view == mode) {
-                                        color_view = mode;
-                                        ui.close();
+                            egui::Popup::menu(&gear_resp)
+                                .frame(sharp_popup_frame(ui.ctx()))
+                                .show(|ui| {
+                                    ui.set_width(164.0);
+                                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                    for (mode, lbl) in [
+                                        (ColorPanelView::HueCube, s.color_view_cube),
+                                        (ColorPanelView::RgbSliders, s.color_view_rgb),
+                                        (ColorPanelView::HsbSliders, s.color_view_hsb),
+                                        (ColorPanelView::CmykSliders, s.color_view_cmyk),
+                                    ] {
+                                        if sharp_menu_selectable_item(ui, lbl, color_view == mode) {
+                                            color_view = mode;
+                                            ui.close();
+                                        }
                                     }
-                                }
-                            });
+                                });
                         } else if sharp_icon_button(
                             ui,
                             PainterIcon::Plus,
@@ -8315,9 +8550,11 @@ impl PainterGuiApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 ui.label("#");
-                                let resp = ui.add_sized(
-                                    Vec2::new(hex_w, 20.0),
-                                    egui::TextEdit::singleline(&mut self.hex_input),
+                                let resp = sharp_text_input(
+                                    ui,
+                                    &mut self.hex_input,
+                                    "RRGGBB",
+                                    Vec2::new(hex_w, 22.0),
                                 );
                                 if resp.changed()
                                     && let Some(parsed) = parse_hex_rgb(&self.hex_input)
@@ -8435,10 +8672,11 @@ impl PainterGuiApp {
                         0 => {
                             let p = sharp_palette(ui.ctx());
                             let toolbar_h = 30.0;
-                            ui.add_sized(
+                            sharp_text_input(
+                                ui,
+                                &mut self.layer_filter,
+                                s.layer_filter_hint,
                                 Vec2::new(ui.available_width(), 22.0),
-                                egui::TextEdit::singleline(&mut self.layer_filter)
-                                    .hint_text(s.layer_filter_hint),
                             );
                             ui.add_space(4.0);
 
@@ -8865,12 +9103,12 @@ impl PainterGuiApp {
                                 }
                                 egui::Popup::menu(&bg_resp)
                                     .id(ui.scope_id().with("bg_layer_popup"))
+                                    .frame(sharp_popup_frame(ui.ctx()))
                                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                                     .show(|ui| {
                                         ui.set_width(224.0);
                                         ui.set_max_width(224.0);
                                         ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                        ui.add_space(4.0);
                                         if sharp_menu_selectable_item(
                                             ui,
                                             s.new_doc_bg_transparent,
@@ -8948,11 +9186,11 @@ impl PainterGuiApp {
                                                 }
                                                 ui.horizontal(|ui| {
                                                     ui.label("#");
-                                                    let resp = ui.add_sized(
-                                                        Vec2::new(72.0, 20.0),
-                                                        egui::TextEdit::singleline(
-                                                            &mut self.bg_hex_input,
-                                                        ),
+                                                    let resp = sharp_text_input(
+                                                        ui,
+                                                        &mut self.bg_hex_input,
+                                                        "RRGGBB",
+                                                        Vec2::new(72.0, 22.0),
                                                     );
                                                     if resp.changed()
                                                         && let Some(rgb) =
@@ -9004,35 +9242,36 @@ impl PainterGuiApp {
                                         false,
                                         s.new_layer,
                                     );
-                                    egui::Popup::menu(&kind_btn).show(|ui| {
-                                        ui.set_width(224.0);
-                                        ui.set_max_width(224.0);
-                                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                        ui.add_space(4.0);
-                                        for (kind, lbl) in [
-                                            (LayerNodeKind::Paint, s.layer_kind_paint),
-                                            (LayerNodeKind::Vector, s.layer_kind_vector),
-                                            (LayerNodeKind::Group, s.layer_kind_group),
-                                            (LayerNodeKind::Fill, s.layer_kind_fill),
-                                            (LayerNodeKind::Clone, s.layer_kind_clone),
-                                            (LayerNodeKind::Filter, s.layer_kind_filter),
-                                            (LayerNodeKind::File, s.layer_kind_file),
-                                            (
-                                                LayerNodeKind::TransparencyMask,
-                                                s.layer_kind_trans_mask,
-                                            ),
-                                        ] {
-                                            if sharp_menu_item(ui, lbl, None) {
-                                                pending_cmds.push(AppCommand::AddLayerOfKind {
-                                                    kind,
-                                                    name: None,
-                                                    parent_id: None,
-                                                });
-                                                ui.close();
+                                    egui::Popup::menu(&kind_btn)
+                                        .frame(sharp_popup_frame(ui.ctx()))
+                                        .show(|ui| {
+                                            ui.set_width(224.0);
+                                            ui.set_max_width(224.0);
+                                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                            for (kind, lbl) in [
+                                                (LayerNodeKind::Paint, s.layer_kind_paint),
+                                                (LayerNodeKind::Vector, s.layer_kind_vector),
+                                                (LayerNodeKind::Group, s.layer_kind_group),
+                                                (LayerNodeKind::Fill, s.layer_kind_fill),
+                                                (LayerNodeKind::Clone, s.layer_kind_clone),
+                                                (LayerNodeKind::Filter, s.layer_kind_filter),
+                                                (LayerNodeKind::File, s.layer_kind_file),
+                                                (
+                                                    LayerNodeKind::TransparencyMask,
+                                                    s.layer_kind_trans_mask,
+                                                ),
+                                            ] {
+                                                if sharp_menu_item(ui, lbl, None) {
+                                                    pending_cmds.push(AppCommand::AddLayerOfKind {
+                                                        kind,
+                                                        name: None,
+                                                        parent_id: None,
+                                                    });
+                                                    ui.close();
+                                                }
                                             }
-                                        }
-                                        ui.add_space(4.0);
-                                    });
+                                            ui.add_space(4.0);
+                                        });
                                     if sharp_icon_button(
                                         ui,
                                         PainterIcon::Folder,
@@ -11188,11 +11427,35 @@ impl PainterGuiApp {
                         }
                         ToolId::Gradient => {
                             let can_grad = state.quick_mask || can_paint_active;
-                            if resp.hovered() || resp.dragged() {
-                                ctx.set_cursor_icon(if can_grad {
-                                    egui::CursorIcon::Crosshair
+                            let lid = doc.active_layer_id;
+                            let hit_handle = self.gradient_tool.live_draft.as_ref().and_then(|d| {
+                                if d.doc_id != doc.id
+                                    || d.layer_id != lid
+                                    || d.quick_mask != state.quick_mask
+                                {
+                                    return None;
+                                }
+                                let ptr_w = tf.map_to_widget(doc_pt);
+                                let a_w = tf.map_to_widget(Pos2::new(d.start[0], d.start[1]));
+                                let b_w = tf.map_to_widget(Pos2::new(d.end[0], d.end[1]));
+                                if ptr_w.distance(a_w) <= 10.0 {
+                                    Some(GradientHandleDrag::Start)
+                                } else if ptr_w.distance(b_w) <= 10.0 {
+                                    Some(GradientHandleDrag::End)
                                 } else {
+                                    None
+                                }
+                            });
+                            if resp.hovered() || resp.dragged() {
+                                ctx.set_cursor_icon(if !can_grad {
                                     egui::CursorIcon::NotAllowed
+                                } else if self.gradient_tool.drag_handle != GradientHandleDrag::None
+                                {
+                                    egui::CursorIcon::Grabbing
+                                } else if hit_handle.is_some() {
+                                    egui::CursorIcon::Grab
+                                } else {
+                                    egui::CursorIcon::Crosshair
                                 });
                             }
                             if resp.drag_started() {
@@ -11201,21 +11464,89 @@ impl PainterGuiApp {
                                         self.status_notice =
                                             Some(block_reason_message(s, reason).to_owned());
                                     }
+                                } else if let Some(h) = hit_handle {
+                                    self.gradient_tool.drag_handle = h;
                                 } else {
                                     let pt = [doc_pt.x, doc_pt.y];
-                                    self.gradient_tool.drag_start = Some(pt);
-                                    self.gradient_tool.drag_end = Some(pt);
+                                    let reuse_existing =
+                                        self.gradient_tool.live_draft.as_ref().is_some_and(|d| {
+                                            d.doc_id == doc.id
+                                                && d.layer_id == lid
+                                                && d.quick_mask == state.quick_mask
+                                        });
+                                    if reuse_existing {
+                                        if let Some(d) = self.gradient_tool.live_draft.as_mut() {
+                                            d.start = pt;
+                                            d.end = pt;
+                                        }
+                                        self.gradient_tool.drag_handle = GradientHandleDrag::End;
+                                        self.update_gradient_live_preview(state);
+                                    } else {
+                                        if self.gradient_tool.live_draft.is_some() {
+                                            self.cancel_gradient_live_draft();
+                                        }
+                                        let (before_buf, before_sel_present) = if state.quick_mask {
+                                            if let Some(sel) = self.selections_by_doc.get(&doc.id) {
+                                                (sel.raw_mask().to_vec(), true)
+                                            } else {
+                                                (
+                                                    vec![
+                                                        0u8;
+                                                        (doc.width as usize)
+                                                            * (doc.height as usize)
+                                                    ],
+                                                    false,
+                                                )
+                                            }
+                                        } else {
+                                            let byte_len =
+                                                (doc.width as usize) * (doc.height as usize) * 4;
+                                            let buf = self
+                                                .layer_pixels
+                                                .entry(lid)
+                                                .or_insert_with(|| {
+                                                    (doc.width, doc.height, vec![0u8; byte_len])
+                                                })
+                                                .2
+                                                .clone();
+                                            (buf, false)
+                                        };
+                                        self.gradient_tool.live_draft = Some(GradientLiveDraft {
+                                            doc_id: doc.id,
+                                            layer_id: lid,
+                                            quick_mask: state.quick_mask,
+                                            start: pt,
+                                            end: pt,
+                                            before_buf,
+                                            before_sel_present,
+                                        });
+                                        self.gradient_tool.drag_handle = GradientHandleDrag::End;
+                                    }
                                 }
                             } else if resp.dragged()
-                                && let Some(start) = self.gradient_tool.drag_start
+                                && self.gradient_tool.drag_handle != GradientHandleDrag::None
                             {
-                                let raw_end = [doc_pt.x, doc_pt.y];
-                                let end = if shift_down {
-                                    snap_angle_15_deg(start, raw_end)
-                                } else {
-                                    raw_end
-                                };
-                                self.gradient_tool.drag_end = Some(end);
+                                let raw_pt = [doc_pt.x, doc_pt.y];
+                                if let Some(d) = self.gradient_tool.live_draft.as_mut() {
+                                    match self.gradient_tool.drag_handle {
+                                        GradientHandleDrag::Start => {
+                                            d.start = if shift_down {
+                                                snap_angle_15_deg(d.end, raw_pt)
+                                            } else {
+                                                raw_pt
+                                            };
+                                        }
+                                        GradientHandleDrag::End => {
+                                            d.end = if shift_down {
+                                                snap_angle_15_deg(d.start, raw_pt)
+                                            } else {
+                                                raw_pt
+                                            };
+                                        }
+                                        GradientHandleDrag::None => {}
+                                    }
+                                }
+                                self.update_gradient_live_preview(state);
                             }
                         }
                         ToolId::Shape => {
@@ -11853,59 +12184,7 @@ impl PainterGuiApp {
             if self.select_shape_tool.drag_mode != SelectShapeDragMode::None {
                 self.finish_select_shape_drag(state, s);
             }
-            if let (Some(start), Some(end)) = (
-                self.gradient_tool.drag_start.take(),
-                self.gradient_tool.drag_end.take(),
-            ) && (end[0] - start[0]).hypot(end[1] - start[1]) >= 0.5
-            {
-                let params = self.gradient_tool.to_gradient_params(start, end, 1.0);
-                if state.quick_mask {
-                    let before = self
-                        .selections_by_doc
-                        .get(&doc.id)
-                        .map(|m| m.raw_mask().to_vec());
-                    let sel = self
-                        .selections_by_doc
-                        .entry(doc.id)
-                        .or_insert_with(|| SelectionMask::new_empty(doc.width, doc.height));
-                    render_gradient_mask(sel, &params);
-                    let after = Some(sel.raw_mask().to_vec());
-                    self.invalidate_quick_mask_texture(doc.id);
-                    self.push_selection_undo(
-                        doc.id,
-                        "Gradient Quick Mask",
-                        doc.width,
-                        doc.height,
-                        before,
-                        after,
-                    );
-                } else if can_paint_active {
-                    let lid = doc.active_layer_id;
-                    let alpha_locked = active_layer_opt.is_some_and(|l| l.alpha_locked);
-                    let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
-                    let buf = &mut self
-                        .layer_pixels
-                        .entry(lid)
-                        .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
-                        .2;
-                    let sel_ref = self.selections_by_doc.get(&doc.id);
-                    if let Some(undo) = render_gradient_rgba(
-                        doc.id,
-                        lid,
-                        buf,
-                        doc.width,
-                        doc.height,
-                        sel_ref,
-                        alpha_locked,
-                        &params,
-                    ) {
-                        let dirty = undo.rect;
-                        self.update_layer_texture_partial(lid, dirty);
-                        self.push_pixel_undo("Gradient", undo);
-                        self.dispatch(AppCommand::MarkDirty { id: doc.id });
-                    }
-                }
-            }
+            self.gradient_tool.drag_handle = GradientHandleDrag::None;
             if self.shape_tool.drag_start.is_some() {
                 let id = self.alloc_vector_item_id();
                 let item_opt = self
@@ -12638,11 +12917,11 @@ impl PainterGuiApp {
             }
         }
 
-        // Gradient Tool drag vector line preview
-        if let (Some(start), Some(end)) =
-            (self.gradient_tool.drag_start, self.gradient_tool.drag_end)
+        // Gradient Tool interactive vector line & handles preview
+        if let Some(draft) = self.gradient_tool.live_draft.as_ref()
+            && draft.doc_id == doc.id
         {
-            paint_gradient_drag_preview(&painter, &tf, start, end);
+            paint_gradient_drag_preview(&painter, &tf, draft.start, draft.end);
         }
 
         // Shape Tool live vector preview polyline
@@ -13099,6 +13378,11 @@ impl PainterGuiApp {
                             dlg.custom_rgb = rgb;
                         }
                     }
+                    SizeDialogColorTarget::GradientStop => {
+                        if let Some(dlg) = self.active_gradient_editor.as_mut() {
+                            dlg.set_selected_stop_color(rgb);
+                        }
+                    }
                 }
             } else if pick.for_background {
                 self.dispatch(AppCommand::SetBackgroundColor { rgb });
@@ -13119,13 +13403,13 @@ impl PainterGuiApp {
             self.custom_color_target = None;
             return;
         }
-        let title = if self.custom_color_target.is_some() {
-            s.size_background
-        } else {
-            match self.color_picker_target {
+        let title = match self.custom_color_target {
+            Some(SizeDialogColorTarget::GradientStop) => "Gradient Stop Color",
+            Some(_) => s.size_background,
+            None => match self.color_picker_target {
                 ColorPickTarget::Foreground => s.picker_fg_title,
                 ColorPickTarget::Background => s.picker_bg_title,
-            }
+            },
         };
         let mut open = self.color_picker_open;
         let out = show_color_picker_dialog(
@@ -13152,6 +13436,11 @@ impl PainterGuiApp {
                 SizeDialogColorTarget::ImageSize => {
                     if let Some(dlg) = this.active_image_size_dialog.as_mut() {
                         dlg.custom_rgb = rgb;
+                    }
+                }
+                SizeDialogColorTarget::GradientStop => {
+                    if let Some(dlg) = this.active_gradient_editor.as_mut() {
+                        dlg.set_selected_stop_color(rgb);
                     }
                 }
             };
@@ -13190,119 +13479,91 @@ impl PainterGuiApp {
         if !self.shortcuts_open {
             return;
         }
-        let p = sharp_palette(ctx);
-        let spec = SharpDialogSpec {
-            id: "painter_shortcuts_dialog",
-            title: s.menu_shortcuts,
-            ok_label: s.dialog_ok,
-            cancel_label: s.dialog_cancel,
-            reset_label: None,
-            live_preview_label: None,
-            dim_backdrop: true,
-        };
-        let outcome =
-            sharp_modal_dialog(ctx, &mut self.shortcuts_dialog_state, &spec, None, |ui| {
-                let groups: &[(&str, &[(&str, &str)])] = &[
+        let groups: &[(&str, &[(&str, &str)])] = &[
+            (
+                s.menu_file,
+                &[
+                    ("Ctrl+N", s.new_document),
+                    ("Ctrl+Alt+N", s.menu_new_from_clipboard),
+                    ("Ctrl+O", s.open_file),
+                    ("Ctrl+S / Ctrl+Shift+S", s.save),
+                    ("Ctrl+Shift+E", s.export),
+                    ("Ctrl+W / Ctrl+Alt+W", s.close_tab),
+                    ("Ctrl+Q", s.quit),
+                ],
+            ),
+            (
+                s.menu_edit,
+                &[
+                    ("Ctrl+Z / Ctrl+Y", s.undo),
+                    ("Ctrl+X / Ctrl+C / Ctrl+V", s.menu_paste),
+                    ("Ctrl+Shift+C", s.menu_copy_merged),
+                    ("Ctrl+Shift+V", s.menu_paste_into_selection),
+                    ("Alt+Bksp / Ctrl+Bksp", s.menu_fill_fg),
+                    ("Ctrl+T", s.menu_free_transform),
                     (
-                        s.menu_file,
-                        &[
-                            ("Ctrl+N", s.new_document),
-                            ("Ctrl+Alt+N", s.menu_new_from_clipboard),
-                            ("Ctrl+O", s.open_file),
-                            ("Ctrl+S / Ctrl+Shift+S", s.save),
-                            ("Ctrl+Shift+E", s.export),
-                            ("Ctrl+W / Ctrl+Alt+W", s.close_tab),
-                            ("Ctrl+Q", s.quit),
-                        ],
+                        "1-5 / Alt+H,V,R / Enter / Esc",
+                        "Transform Mode / Flip / Commit",
                     ),
-                    (
-                        s.menu_edit,
-                        &[
-                            ("Ctrl+Z / Ctrl+Y", s.undo),
-                            ("Ctrl+X / Ctrl+C / Ctrl+V", s.menu_paste),
-                            ("Ctrl+Shift+C", s.menu_copy_merged),
-                            ("Ctrl+Shift+V", s.menu_paste_into_selection),
-                            ("Alt+Bksp / Ctrl+Bksp", s.menu_fill_fg),
-                            ("Ctrl+T", s.menu_free_transform),
-                            (
-                                "1-5 / Alt+H,V,R / Enter / Esc",
-                                "Transform Mode / Flip / Commit",
-                            ),
-                            ("Del", s.menu_clear),
-                            ("Ctrl+K", s.preferences),
-                        ],
-                    ),
-                    (
-                        s.menu_layer,
-                        &[
-                            ("Ctrl+Shift+N", s.new_layer),
-                            ("Ctrl+J / Ctrl+G", s.menu_duplicate_layer),
-                            ("Ctrl+E / Ctrl+Alt+E", s.menu_merge_down),
-                            ("Alt+[ / Alt+]", "Select Layer Below / Above"),
-                            ("/", s.menu_toggle_alpha_lock),
-                            ("F2", s.menu_rename_layer),
-                        ],
-                    ),
-                    (
-                        s.menu_select,
-                        &[
-                            ("Ctrl+A / Ctrl+D", s.sel_select_all),
-                            ("Ctrl+Shift+D / Ctrl+Shift+I", s.menu_reselect),
-                            ("Ctrl+Alt+J", s.menu_sel_to_new_layer),
-                            ("Shift+F6", s.menu_sel_feather),
-                            ("Ctrl+H / Q", s.menu_sel_show_edges),
-                            ("Arrows / Shift+Arrows", "Nudge 1px / 10px"),
-                        ],
-                    ),
-                    (
-                        s.menu_filter,
-                        &[
-                            ("Ctrl+U / Ctrl+L / Ctrl+M", s.menu_hsl),
-                            ("Ctrl+I / Ctrl+Shift+U", s.menu_invert),
-                            ("Ctrl+Shift+X", s.menu_liquify),
-                        ],
-                    ),
-                    (
-                        s.menu_view,
-                        &[
-                            ("+ / - / Ctrl+0 / Ctrl+1", s.zoom_in),
-                            ("1 / 2 / 3 / Ctrl+Alt+0", s.fit_canvas),
-                            ("4 / 5 / 6 / M", s.menu_mirror_view),
-                            ("Ctrl+R / Ctrl+' / Ctrl+;", s.show_rulers),
-                            ("Ctrl+Shift+H", s.show_extras),
-                            ("Space+Drag / Tab / F11", s.menu_canvas_only),
-                        ],
-                    ),
-                    (
-                        "Tools",
-                        &[
-                            ("V / Shift+M / L / W / C", s.tool_move),
-                            ("I / B / E / G / Shift+G", s.tool_brush),
-                            ("S / Shift+R / O", s.tool_clone),
-                            ("A / P / T / U", s.tool_select_shape),
-                            ("H / R / Z", s.tool_hand),
-                            ("[ / ] / Shift+[ / Shift+]", "Brush Size / Hardness"),
-                            ("X / D", "Swap / Reset FG & BG Colors"),
-                        ],
-                    ),
-                ];
-                for (title, rows) in groups {
-                    ui.label(egui::RichText::new(*title).strong().color(p.accent_hover));
-                    ui.add_space(2.0);
-                    for (key, desc) in *rows {
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui(Vec2::new(172.0, 18.0), |ui| {
-                                ui.label(
-                                    egui::RichText::new(*key).monospace().color(p.text_primary),
-                                );
-                            });
-                            ui.label(egui::RichText::new(*desc).color(p.text_secondary));
-                        });
-                    }
-                    ui.add_space(8.0);
-                }
-            });
-        if outcome.ok || outcome.cancel {
+                    ("Del", s.menu_clear),
+                    ("Ctrl+K", s.preferences),
+                ],
+            ),
+            (
+                s.menu_layer,
+                &[
+                    ("Ctrl+Shift+N", s.new_layer),
+                    ("Ctrl+J / Ctrl+G", s.menu_duplicate_layer),
+                    ("Ctrl+E / Ctrl+Alt+E", s.menu_merge_down),
+                    ("Alt+[ / Alt+]", "Select Layer Below / Above"),
+                    ("/", s.menu_toggle_alpha_lock),
+                    ("F2", s.menu_rename_layer),
+                ],
+            ),
+            (
+                s.menu_select,
+                &[
+                    ("Ctrl+A / Ctrl+D", s.sel_select_all),
+                    ("Ctrl+Shift+D / Ctrl+Shift+I", s.menu_reselect),
+                    ("Ctrl+Alt+J", s.menu_sel_to_new_layer),
+                    ("Shift+F6", s.menu_sel_feather),
+                    ("Ctrl+H / Q", s.menu_sel_show_edges),
+                    ("Arrows / Shift+Arrows", "Nudge 1px / 10px"),
+                ],
+            ),
+            (
+                s.menu_filter,
+                &[
+                    ("Ctrl+U / Ctrl+L / Ctrl+M", s.menu_hsl),
+                    ("Ctrl+I / Ctrl+Shift+U", s.menu_invert),
+                    ("Ctrl+Shift+X", s.menu_liquify),
+                ],
+            ),
+            (
+                s.menu_view,
+                &[
+                    ("+ / - / Ctrl+0 / Ctrl+1", s.zoom_in),
+                    ("1 / 2 / 3 / Ctrl+Alt+0", s.fit_canvas),
+                    ("4 / 5 / 6 / M", s.menu_mirror_view),
+                    ("Ctrl+R / Ctrl+' / Ctrl+;", s.show_rulers),
+                    ("Ctrl+Shift+H", s.show_extras),
+                    ("Space+Drag / Tab / F11", s.menu_canvas_only),
+                ],
+            ),
+            (
+                "Tools",
+                &[
+                    ("V / Shift+M / L / W / C", s.tool_move),
+                    ("I / B / E / G / Shift+G", s.tool_brush),
+                    ("S / Shift+R / O", s.tool_clone),
+                    ("A / P / T / U", s.tool_select_shape),
+                    ("H / R / Z", s.tool_hand),
+                    ("[ / ] / Shift+[ / Shift+]", "Brush Size / Hardness"),
+                    ("X / D", "Swap / Reset FG & BG Colors"),
+                ],
+            ),
+        ];
+        if show_shortcuts_dialog(ctx, &mut self.shortcuts_dialog_state, groups, s) {
             self.shortcuts_open = false;
         }
     }
@@ -13311,76 +13572,18 @@ impl PainterGuiApp {
         if !self.crash_log_open {
             return;
         }
-        let p = sharp_palette(ctx);
         let log_path = crash::crash_log_path();
         let tail = crash::read_crash_log_tail(32 * 1024);
-        let spec = SharpDialogSpec {
-            id: "painter_crash_log_dialog",
-            title: "Crash Log",
-            ok_label: s.dialog_ok,
-            cancel_label: s.dialog_cancel,
-            reset_label: None,
-            live_preview_label: None,
-            dim_backdrop: true,
-        };
-        let mut clear_requested = false;
-        let out = sharp_modal_dialog(ctx, &mut self.crash_log_dialog_state, &spec, None, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("File: {}", log_path.display()))
-                        .small()
-                        .color(p.text_secondary),
-                );
-            });
-            ui.add_space(6.0);
-            let mut text_view = if tail.is_empty() {
-                "No crash entries recorded.".to_owned()
-            } else {
-                tail.clone()
-            };
-            egui::ScrollArea::vertical()
-                .id_salt("crash_log_scroll")
-                .max_height(310.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut text_view)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .interactive(false),
-                    );
-                });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if sharp_button(
-                    ui,
-                    s.menu_copy,
-                    None,
-                    ButtonVariant::Secondary,
-                    Vec2::new(90.0, 24.0),
-                )
-                .clicked()
-                {
-                    ctx.copy_text(tail.clone());
-                }
-                ui.add_space(6.0);
-                if sharp_button(
-                    ui,
-                    s.menu_clear,
-                    None,
-                    ButtonVariant::Secondary,
-                    Vec2::new(90.0, 24.0),
-                )
-                .clicked()
-                {
-                    clear_requested = true;
-                }
-            });
-        });
-        if clear_requested {
+        let path_str = format!("File: {}", log_path.display());
+        let out = show_crash_log_dialog(ctx, &mut self.crash_log_dialog_state, &path_str, &tail, s);
+        if out.copy {
+            ctx.copy_text(tail);
+        }
+        if out.clear {
             crash::clear_crash_log();
             self.last_recovered_panic = None;
         }
-        if out.ok || out.cancel {
+        if out.closed {
             self.crash_log_open = false;
         }
     }
@@ -13407,8 +13610,8 @@ impl PainterGuiApp {
         self.move_drag = None;
         self.move_tool.clear_transient();
         self.crop_tool.drag_handle = CropHandle::None;
-        self.gradient_tool.drag_start = None;
-        self.gradient_tool.drag_end = None;
+        self.gradient_tool.drag_handle = GradientHandleDrag::None;
+        self.gradient_tool.live_draft = None;
         self.shape_tool.drag_start = None;
         self.shape_tool.drag_end = None;
         self.pen_tool.dragging_new_node = false;
@@ -13623,7 +13826,9 @@ impl PainterGuiApp {
             || self.active_liquify_dialog.is_some()
             || self.active_canvas_size_dialog.is_some()
             || self.active_image_size_dialog.is_some()
-            || self.active_selection_modify_dialog.is_some();
+            || self.active_selection_modify_dialog.is_some()
+            || self.active_gradient_editor.is_some()
+            || self.active_gradient_manager.is_some();
         if !any_modal && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_down(Key::Space)) {
             if let Some(fid) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(fid));
@@ -13658,6 +13863,100 @@ impl PainterGuiApp {
         self.render_canvas_size_dialog(&ctx, &state, &strings);
         self.render_image_size_dialog(&ctx, &state, &strings);
         self.render_selection_modify_dialog(&ctx, &state, &strings);
+        if let Some(mut dlg) = self.active_gradient_editor.take() {
+            let out = show_gradient_editor_dialog(
+                &ctx,
+                &mut dlg,
+                &mut self.gradient_tool.custom_presets,
+                state.fg_color,
+                state.bg_color,
+                &strings,
+            );
+            if let Some(rgb) = out.open_color_picker {
+                self.open_size_dialog_color_picker(SizeDialogColorTarget::GradientStop, rgb);
+            }
+            if out.presets_changed {
+                save_gradient_presets(
+                    &self.host.paths.config_dir,
+                    &self.gradient_tool.custom_presets,
+                );
+            }
+            if out.applied {
+                self.gradient_tool.stops = dlg.stops;
+                self.gradient_tool.selected_stop = dlg
+                    .selected_stop
+                    .min(self.gradient_tool.stops.len().saturating_sub(1));
+                self.gradient_tool.reverse = dlg.reverse;
+                self.gradient_tool.active_preset = if dlg.dirty_stops {
+                    GradientPresetRef::Detached
+                } else {
+                    dlg.source_preset
+                };
+                if self.gradient_tool.live_draft.is_some() {
+                    self.update_gradient_live_preview(&state);
+                }
+            } else if !out.cancelled {
+                self.active_gradient_editor = Some(dlg);
+            }
+        }
+        if let Some(mut mgr) = self.active_gradient_manager.take() {
+            let builtins = builtin_gradient_entries(state.fg_color, state.bg_color, &strings);
+            let out = show_gradient_manager_dialog(
+                &ctx,
+                &mut mgr,
+                &builtins,
+                &mut self.gradient_tool.custom_presets,
+                &self.gradient_tool.stops,
+                &strings,
+            );
+            if out.presets_changed {
+                if let GradientPresetRef::Custom(idx) = self.gradient_tool.active_preset
+                    && idx >= self.gradient_tool.custom_presets.len()
+                {
+                    self.gradient_tool.active_preset = GradientPresetRef::Detached;
+                }
+                save_gradient_presets(
+                    &self.host.paths.config_dir,
+                    &self.gradient_tool.custom_presets,
+                );
+            }
+            if let Some(picked) = out.use_preset {
+                match picked {
+                    GradientPresetRef::BuiltIn(idx) => {
+                        self.gradient_tool.apply_builtin_preset(
+                            idx,
+                            state.fg_color,
+                            state.bg_color,
+                            &strings,
+                        );
+                    }
+                    GradientPresetRef::Custom(idx) => {
+                        self.gradient_tool.apply_custom_preset(idx);
+                    }
+                    GradientPresetRef::Detached => {}
+                }
+                if self.gradient_tool.live_draft.is_some() {
+                    self.update_gradient_live_preview(&state);
+                }
+            }
+            if let Some(custom_idx) = out.edit_custom {
+                let def_name = self
+                    .gradient_tool
+                    .custom_presets
+                    .get(custom_idx)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                self.active_gradient_editor = Some(GradientEditorDialogState::open(
+                    self.gradient_tool.stops.clone(),
+                    self.gradient_tool.selected_stop,
+                    GradientPresetRef::Custom(custom_idx),
+                    self.gradient_tool.reverse,
+                    def_name,
+                ));
+            } else if !out.closed {
+                self.active_gradient_manager = Some(mgr);
+            }
+        }
         self.render_new_document_dialog(&ctx, &strings);
         self.render_color_picker_dialog(&ctx, &strings);
         self.render_preferences_dialog(&ctx, &strings);
@@ -13819,70 +14118,18 @@ impl PainterGuiApp {
             .filter(|&&id| state.documents.iter().any(|d| d.id == id && d.dirty))
             .count();
 
-        let p = sharp_palette(ctx);
-        let spec = SharpDialogSpec {
-            id: "unsaved_close_modal",
-            title: s.unsaved_title,
-            ok_label: s.unsaved_save,
-            cancel_label: s.unsaved_cancel,
-            reset_label: None,
-            live_preview_label: None,
-            dim_backdrop: true,
-        };
-
-        let mut action_discard = false;
-        let mut action_discard_all = false;
-
-        let out = sharp_modal_dialog_with_left_footer(
+        let out = show_unsaved_close_dialog(
             ctx,
             &mut self.unsaved_dialog_state,
-            &spec,
-            |ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} \"{}\" {}",
-                        s.unsaved_prompt_prefix, doc.title, s.unsaved_prompt_suffix
-                    ))
-                    .color(p.text_primary),
-                );
-                if dirty_remaining > 1 {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format!("(+{} more)", dirty_remaining - 1))
-                            .small()
-                            .color(p.text_secondary),
-                    );
-                }
-            },
-            |ui| {
-                if sharp_button(
-                    ui,
-                    s.unsaved_discard,
-                    None,
-                    ButtonVariant::Danger,
-                    Vec2::new(88.0, 26.0),
-                )
-                .clicked()
-                {
-                    action_discard = true;
-                }
-                if dirty_remaining >= 2
-                    && sharp_button(
-                        ui,
-                        s.unsaved_discard_all,
-                        None,
-                        ButtonVariant::Danger,
-                        Vec2::new(96.0, 26.0),
-                    )
-                    .clicked()
-                {
-                    action_discard_all = true;
-                }
-            },
+            &doc.title,
+            dirty_remaining,
+            s,
         );
 
         let action_cancel = out.cancel;
-        let action_save = out.ok;
+        let action_save = out.save;
+        let action_discard = out.discard;
+        let action_discard_all = out.discard_all;
 
         if action_cancel {
             self.pending_close_queue.clear();
@@ -13920,27 +14167,12 @@ impl PainterGuiApp {
         if !self.about_open {
             return;
         }
-        let spec = SharpDialogSpec {
-            id: "about_dialog",
-            title: s.about,
-            ok_label: s.dialog_ok,
-            cancel_label: s.dialog_cancel,
-            reset_label: None,
-            live_preview_label: None,
-            dim_backdrop: true,
-        };
-        let out = sharp_modal_dialog(ctx, &mut self.about_dialog_state, &spec, None, |ui| {
-            ui.label(egui::RichText::new("Photon Painter").size(18.0));
-            ui.add_space(4.0);
-            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-            ui.add_space(6.0);
-            ui.label(s.home_tagline);
-            ui.add_space(6.0);
-            ui.label(
-                "Built on Photon Framework (Rust / egui / OpenGL glow) with Rhai Code Mode MCP.",
-            );
-        });
-        if out.ok || out.cancel {
+        if show_about_dialog(
+            ctx,
+            &mut self.about_dialog_state,
+            env!("CARGO_PKG_VERSION"),
+            s,
+        ) {
             self.about_open = false;
         }
     }
@@ -14049,6 +14281,22 @@ fn save_new_doc_persistence(config_dir: &std::path::Path, data: &NewDocumentPers
     let _ = std::fs::create_dir_all(config_dir);
     let path = config_dir.join("new_document.json");
     if let Ok(json) = serde_json::to_string_pretty(data) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn load_gradient_presets(config_dir: &std::path::Path) -> Vec<UserGradientPreset> {
+    let path = config_dir.join("gradient_presets.json");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_gradient_presets(config_dir: &std::path::Path, presets: &[UserGradientPreset]) {
+    let _ = std::fs::create_dir_all(config_dir);
+    let path = config_dir.join("gradient_presets.json");
+    if let Ok(json) = serde_json::to_string_pretty(presets) {
         let _ = std::fs::write(path, json);
     }
 }

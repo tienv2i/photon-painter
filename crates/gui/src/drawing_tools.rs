@@ -12,9 +12,10 @@ use painter_protocol::{
     BlendMode, GradientKind, GradientParams, GradientRepeat, GradientStop, ShapeKind, ToolId,
 };
 use painter_ui_components::{
-    ButtonVariant, CanvasViewTransform, PainterIcon, Strings, UiGradientStop, gradient_ramp_editor,
-    paint_vector_nodes_overlay, sharp_button, sharp_checkbox, sharp_dropdown_tipped, sharp_palette,
-    sharp_scrubber, toolbar_divider,
+    ButtonVariant, CanvasViewTransform, GradientPresetEntry, GradientPresetRef, PainterIcon,
+    Strings, UiGradientStop, UserGradientPreset, gradient_preset_dropdown,
+    paint_vector_nodes_overlay, sharp_button, sharp_checkbox, sharp_dropdown_tipped,
+    sharp_icon_button, sharp_palette, sharp_scrubber, toolbar_divider,
 };
 
 /// Tools that support Krita `Shift + Left-Drag` quick brush size resize.
@@ -139,49 +140,76 @@ impl Default for FillToolState {
     }
 }
 
-/// Gradient tool state.
-pub struct GradientToolState {
-    pub kind: GradientKind,
-    pub repeat: GradientRepeat,
-    pub reverse: bool,
-    pub dither: bool,
-    pub stops: Vec<UiGradientStop>,
-    pub selected_stop: usize,
-    pub preset_idx: usize,
-    pub drag_start: Option<[f32; 2]>,
-    pub drag_end: Option<[f32; 2]>,
+/// Which endpoint handle of an active [`GradientLiveDraft`] is being dragged on canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradientHandleDrag {
+    None,
+    Start,
+    End,
 }
 
-impl GradientToolState {
-    pub fn new(fg: [u8; 3], bg: [u8; 3]) -> Self {
-        Self {
-            kind: GradientKind::Linear,
-            repeat: GradientRepeat::None,
-            reverse: false,
-            dither: true,
-            stops: vec![
-                UiGradientStop {
-                    pos: 0.0,
-                    color: fg,
-                    alpha: 1.0,
-                },
-                UiGradientStop {
-                    pos: 1.0,
-                    color: bg,
-                    alpha: 1.0,
-                },
-            ],
-            selected_stop: 0,
-            preset_idx: 0,
-            drag_start: None,
-            drag_end: None,
-        }
-    }
+/// Active interactive gradient live-preview session on canvas (before `Apply` / `Cancel`).
+pub struct GradientLiveDraft {
+    pub doc_id: u64,
+    pub layer_id: u64,
+    pub quick_mask: bool,
+    pub start: [f32; 2],
+    pub end: [f32; 2],
+    /// Snapshot of original layer RGBA (or Quick Mask Gray8) before live previewing.
+    pub before_buf: Vec<u8>,
+    /// Whether `selections_by_doc` had a mask before Quick Mask previewing.
+    pub before_sel_present: bool,
+}
 
-    pub fn apply_preset(&mut self, preset_idx: usize, fg: [u8; 3], bg: [u8; 3]) {
-        self.preset_idx = preset_idx;
-        self.stops = match preset_idx {
-            0 => vec![
+/// Result returned by [`render_gradient_options`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GradientToolbarOutcome {
+    pub params_changed: bool,
+    pub open_editor: bool,
+    pub open_manager: bool,
+    pub apply: bool,
+    pub cancel: bool,
+}
+
+pub fn builtin_gradient_preset_name(idx: usize, s: &Strings) -> &'static str {
+    match idx {
+        0 => s.grad_preset_fg_bg,
+        1 => s.grad_preset_fg_trans,
+        2 => s.grad_preset_bw,
+        3 => s.grad_preset_rainbow,
+        4 => "Sunset",
+        5 => "Ocean",
+        6 => "Forest",
+        _ => "Chrome",
+    }
+}
+
+/// Build the full list of read-only built-in presets for Tier 2 dropdown/manager widgets.
+pub fn builtin_gradient_entries(fg: [u8; 3], bg: [u8; 3], s: &Strings) -> Vec<GradientPresetEntry> {
+    (0..BUILTIN_GRADIENT_PRESET_COUNT)
+        .map(|i| {
+            let (name, stops) = builtin_gradient_preset(i, fg, bg, s);
+            GradientPresetEntry {
+                name: name.to_owned(),
+                stops,
+            }
+        })
+        .collect()
+}
+
+pub const BUILTIN_GRADIENT_PRESET_COUNT: usize = 8;
+
+/// Built-in preset `(name, stops)` for index `0..BUILTIN_GRADIENT_PRESET_COUNT`.
+pub fn builtin_gradient_preset(
+    idx: usize,
+    fg: [u8; 3],
+    bg: [u8; 3],
+    s: &Strings,
+) -> (&str, Vec<UiGradientStop>) {
+    match idx {
+        0 => (
+            s.grad_preset_fg_bg,
+            vec![
                 UiGradientStop {
                     pos: 0.0,
                     color: fg,
@@ -193,7 +221,10 @@ impl GradientToolState {
                     alpha: 1.0,
                 },
             ],
-            1 => vec![
+        ),
+        1 => (
+            s.grad_preset_fg_trans,
+            vec![
                 UiGradientStop {
                     pos: 0.0,
                     color: fg,
@@ -205,7 +236,10 @@ impl GradientToolState {
                     alpha: 0.0,
                 },
             ],
-            2 => vec![
+        ),
+        2 => (
+            s.grad_preset_bw,
+            vec![
                 UiGradientStop {
                     pos: 0.0,
                     color: [0, 0, 0],
@@ -217,7 +251,10 @@ impl GradientToolState {
                     alpha: 1.0,
                 },
             ],
-            _ => vec![
+        ),
+        3 => (
+            s.grad_preset_rainbow,
+            vec![
                 UiGradientStop {
                     pos: 0.0,
                     color: [255, 0, 0],
@@ -249,16 +286,208 @@ impl GradientToolState {
                     alpha: 1.0,
                 },
             ],
-        };
+        ),
+        4 => (
+            "Sunset",
+            vec![
+                UiGradientStop {
+                    pos: 0.0,
+                    color: [30, 27, 75],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 0.35,
+                    color: [190, 24, 93],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 0.72,
+                    color: [249, 115, 22],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 1.0,
+                    color: [253, 224, 71],
+                    alpha: 1.0,
+                },
+            ],
+        ),
+        5 => (
+            "Ocean",
+            vec![
+                UiGradientStop {
+                    pos: 0.0,
+                    color: [12, 74, 110],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 0.4,
+                    color: [2, 132, 199],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 0.78,
+                    color: [45, 212, 191],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 1.0,
+                    color: [224, 242, 254],
+                    alpha: 1.0,
+                },
+            ],
+        ),
+        6 => (
+            "Forest",
+            vec![
+                UiGradientStop {
+                    pos: 0.0,
+                    color: [5, 46, 22],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 0.45,
+                    color: [21, 128, 61],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 0.82,
+                    color: [132, 204, 22],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 1.0,
+                    color: [254, 249, 195],
+                    alpha: 1.0,
+                },
+            ],
+        ),
+        _ => (
+            "Chrome",
+            vec![
+                UiGradientStop {
+                    pos: 0.0,
+                    color: [17, 24, 39],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 0.35,
+                    color: [249, 250, 251],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 0.58,
+                    color: [75, 85, 99],
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 1.0,
+                    color: [229, 231, 235],
+                    alpha: 1.0,
+                },
+            ],
+        ),
+    }
+}
+
+/// Gradient tool state.
+pub struct GradientToolState {
+    pub kind: GradientKind,
+    pub repeat: GradientRepeat,
+    pub blend_mode: BlendMode,
+    pub opacity_pct: f32,
+    pub reverse: bool,
+    pub dither: bool,
+    pub stops: Vec<UiGradientStop>,
+    pub selected_stop: usize,
+    pub active_preset: GradientPresetRef,
+    pub custom_presets: Vec<UserGradientPreset>,
+    pub drag_handle: GradientHandleDrag,
+    pub live_draft: Option<GradientLiveDraft>,
+}
+
+impl GradientToolState {
+    pub fn new(fg: [u8; 3], bg: [u8; 3], custom_presets: Vec<UserGradientPreset>) -> Self {
+        Self {
+            kind: GradientKind::Linear,
+            repeat: GradientRepeat::None,
+            blend_mode: BlendMode::Normal,
+            opacity_pct: 100.0,
+            reverse: false,
+            dither: true,
+            stops: vec![
+                UiGradientStop {
+                    pos: 0.0,
+                    color: fg,
+                    alpha: 1.0,
+                },
+                UiGradientStop {
+                    pos: 1.0,
+                    color: bg,
+                    alpha: 1.0,
+                },
+            ],
+            selected_stop: 0,
+            active_preset: GradientPresetRef::BuiltIn(0),
+            custom_presets,
+            drag_handle: GradientHandleDrag::None,
+            live_draft: None,
+        }
+    }
+
+    pub fn active_preset_label(&self, s: &Strings) -> String {
+        match self.active_preset {
+            GradientPresetRef::BuiltIn(idx) => builtin_gradient_preset_name(idx, s).to_owned(),
+            GradientPresetRef::Custom(idx) => self
+                .custom_presets
+                .get(idx)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Custom".to_owned()),
+            GradientPresetRef::Detached => "Custom (Unsaved)".to_owned(),
+        }
+    }
+
+    /// Keep dynamic `FG -> BG` and `FG -> Transparent` presets automatically synchronized
+    /// when the user changes Foreground / Background colors.
+    pub fn sync_dynamic_colors(&mut self, fg: [u8; 3], bg: [u8; 3]) -> bool {
+        match self.active_preset {
+            GradientPresetRef::BuiltIn(0)
+                if self.stops.len() == 2
+                    && (self.stops[0].color != fg || self.stops[1].color != bg) =>
+            {
+                self.stops[0].color = fg;
+                self.stops[1].color = bg;
+                return true;
+            }
+            GradientPresetRef::BuiltIn(1)
+                if self.stops.len() == 2
+                    && (self.stops[0].color != fg || self.stops[1].color != fg) =>
+            {
+                self.stops[0].color = fg;
+                self.stops[1].color = fg;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub fn apply_builtin_preset(&mut self, idx: usize, fg: [u8; 3], bg: [u8; 3], s: &Strings) {
+        let (_, stops) = builtin_gradient_preset(idx, fg, bg, s);
+        self.active_preset = GradientPresetRef::BuiltIn(idx);
+        self.stops = stops;
         self.selected_stop = 0;
     }
 
-    pub fn to_gradient_params(
-        &self,
-        start: [f32; 2],
-        end: [f32; 2],
-        opacity: f32,
-    ) -> GradientParams {
+    pub fn apply_custom_preset(&mut self, idx: usize) {
+        if let Some(p) = self.custom_presets.get(idx) {
+            self.active_preset = GradientPresetRef::Custom(idx);
+            self.stops = p.stops.clone();
+            self.selected_stop = 0;
+        }
+    }
+
+    pub fn to_gradient_params(&self, start: [f32; 2], end: [f32; 2]) -> GradientParams {
         let stops = self
             .stops
             .iter()
@@ -274,8 +503,8 @@ impl GradientToolState {
             stops,
             kind: self.kind,
             repeat: self.repeat,
-            blend_mode: BlendMode::Normal,
-            opacity,
+            blend_mode: self.blend_mode,
+            opacity: (self.opacity_pct / 100.0).clamp(0.0, 1.0),
             reverse: self.reverse,
             dither: self.dither,
         }
@@ -897,97 +1126,166 @@ pub fn render_gradient_options(
     tool: &mut GradientToolState,
     fg_color: [u8; 3],
     bg_color: [u8; 3],
+    editor_open: bool,
+    manager_open: bool,
     s: &Strings,
-) {
+) -> GradientToolbarOutcome {
+    let mut out = GradientToolbarOutcome::default();
+    if tool.sync_dynamic_colors(fg_color, bg_color) {
+        out.params_changed = true;
+    }
+
+    // 1. Read-only Tier 2 Gradient Preset Dropdown + dedicated Edit / Manage dialog buttons
+    let builtins = builtin_gradient_entries(fg_color, bg_color, s);
+    let label = tool.active_preset_label(s);
+    if let Some(picked) = gradient_preset_dropdown(
+        ui,
+        &tool.stops,
+        &label,
+        tool.active_preset,
+        tool.reverse,
+        &builtins,
+        &tool.custom_presets,
+    ) {
+        match picked {
+            GradientPresetRef::BuiltIn(idx) => {
+                tool.apply_builtin_preset(idx, fg_color, bg_color, s);
+                out.params_changed = true;
+            }
+            GradientPresetRef::Custom(idx) => {
+                tool.apply_custom_preset(idx);
+                out.params_changed = true;
+            }
+            GradientPresetRef::Detached => {}
+        }
+    }
+
+    if sharp_icon_button(
+        ui,
+        PainterIcon::Sliders,
+        Vec2::new(24.0, 22.0),
+        editor_open,
+        "Edit Gradient...",
+    )
+    .clicked()
+    {
+        out.open_editor = true;
+    }
+    if sharp_icon_button(
+        ui,
+        PainterIcon::Settings,
+        Vec2::new(24.0, 22.0),
+        manager_open,
+        "Manage Gradient Presets...",
+    )
+    .clicked()
+    {
+        out.open_manager = true;
+    }
+
+    toolbar_divider(ui);
+
+    // 2. Geometry Type, Repeat, Blend Mode, Opacity
     let kind_opts: Vec<(GradientKind, &str)> =
         GradientKind::ALL.iter().map(|&k| (k, k.label())).collect();
-    sharp_dropdown_tipped(
+    if sharp_dropdown_tipped(
         ui,
         "grad_kind_dd",
         &mut tool.kind,
         &kind_opts,
-        86.0,
+        82.0,
         "Gradient geometry type",
-    );
+    ) {
+        out.params_changed = true;
+    }
     ui.add_space(4.0);
 
     let repeat_opts: Vec<(GradientRepeat, &str)> = GradientRepeat::ALL
         .iter()
         .map(|&r| (r, r.label()))
         .collect();
-    sharp_dropdown_tipped(
+    if sharp_dropdown_tipped(
         ui,
         "grad_repeat_dd",
         &mut tool.repeat,
         &repeat_opts,
-        86.0,
+        82.0,
         "Gradient repeat mode",
-    );
+    ) {
+        out.params_changed = true;
+    }
     ui.add_space(4.0);
 
-    let preset_opts = [
-        (0usize, s.grad_preset_fg_bg),
-        (1usize, s.grad_preset_fg_trans),
-        (2usize, s.grad_preset_bw),
-        (3usize, s.grad_preset_rainbow),
-    ];
-    let mut next_preset = tool.preset_idx;
+    let blend_opts: Vec<(BlendMode, &str)> =
+        BlendMode::ALL.iter().map(|&b| (b, b.label())).collect();
     if sharp_dropdown_tipped(
         ui,
-        "grad_preset_dd",
-        &mut next_preset,
-        &preset_opts,
-        108.0,
-        "Load a gradient color preset",
+        "grad_blend_dd",
+        &mut tool.blend_mode,
+        &blend_opts,
+        86.0,
+        "Gradient blend mode",
     ) {
-        tool.apply_preset(next_preset, fg_color, bg_color);
+        out.params_changed = true;
+    }
+    ui.add_space(4.0);
+
+    if sharp_scrubber(
+        ui,
+        s.opt_opacity,
+        &mut tool.opacity_pct,
+        1.0..=100.0,
+        "%",
+        90.0,
+    ) {
+        out.params_changed = true;
     }
 
     toolbar_divider(ui);
-    sharp_checkbox(ui, &mut tool.reverse, s.grad_reverse)
-        .on_hover_text("Reverse gradient color direction");
+    if sharp_checkbox(ui, &mut tool.reverse, s.grad_reverse)
+        .on_hover_text("Reverse gradient color direction")
+        .changed()
+    {
+        out.params_changed = true;
+    }
     ui.add_space(4.0);
-    sharp_checkbox(ui, &mut tool.dither, s.grad_dither)
-        .on_hover_text("Reduce color banding with subtle dithering");
+    if sharp_checkbox(ui, &mut tool.dither, s.grad_dither)
+        .on_hover_text("Reduce color banding with subtle dithering")
+        .changed()
+    {
+        out.params_changed = true;
+    }
 
-    toolbar_divider(ui);
-    let _ = ui
-        .allocate_ui(Vec2::new(136.0, 22.0), |ui| {
-            gradient_ramp_editor(
-                ui,
-                "grad_toolbar_ramp",
-                &mut tool.stops,
-                &mut tool.selected_stop,
-            )
-        })
-        .response
-        .on_hover_text(s.grad_add_hint);
-
-    if let Some(stop) = tool.stops.get_mut(tool.selected_stop) {
-        let mut alpha_pct = (stop.alpha * 100.0).round();
-        if sharp_scrubber(
+    // 3. Apply / Cancel when an interactive live gradient preview is active
+    if tool.live_draft.is_some() {
+        toolbar_divider(ui);
+        if sharp_button(
             ui,
-            s.grad_stop_alpha,
-            &mut alpha_pct,
-            0.0..=100.0,
-            "%",
-            84.0,
-        ) {
-            stop.alpha = (alpha_pct / 100.0).clamp(0.0, 1.0);
+            s.apply_action,
+            Some(PainterIcon::Check),
+            ButtonVariant::Primary,
+            Vec2::new(68.0, 22.0),
+        )
+        .on_hover_text("Apply Gradient (Enter)")
+        .clicked()
+        {
+            out.apply = true;
         }
         if sharp_button(
             ui,
-            s.fill_fg,
-            None,
-            ButtonVariant::Secondary,
-            Vec2::new(36.0, 22.0),
+            s.dialog_cancel,
+            Some(PainterIcon::CancelCircle),
+            ButtonVariant::Danger,
+            Vec2::new(68.0, 22.0),
         )
-        .on_hover_text("Assign Foreground color to selected gradient stop")
+        .on_hover_text("Cancel Gradient (Esc)")
         .clicked()
         {
-            stop.color = fg_color;
+            out.cancel = true;
         }
     }
+
+    out
 }
 
 /// Options bar for `ToolId::Shape`.

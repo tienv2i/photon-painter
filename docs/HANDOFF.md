@@ -53,6 +53,12 @@
 - [x] **Free Transform (`Ctrl+T`)** upgrade (`transform.rs`, `size_dialogs.rs`): `Free` (Scale/Rotate), `Skew`, `Distort`, `Perspective` (`QuadInverseHomography`), and **4×4 Bicubic Bézier Warp** (6 presets + `Bend %` + 16 control points), 8 `ResampleFilter` interpolation algorithms in dropdown, passive corner/knob rotate hit-test, opposite-corner/edge anchoring, default aspect lock + `Shift` toggle, `Alt` center-scale, double-click commit, and toolbar `Apply`/`Cancel`.
 - [x] Unified `22px` tool options bars across all tools, click-to-type inline editing on `sharp_scrubber`, `sharp_dropdown_tipped`, `ButtonVariant::Danger` solid red styling, descriptive hover tooltips on all toolbar controls, and expanded keyboard shortcuts (Transform `1`–`5` / `Alt+H,V,R`, Layers `Alt+[/]` / `/` / `Ctrl+Alt+E`, View `Ctrl+R` / `Ctrl+'` / `Ctrl+;` / `Ctrl+Shift+H` / `Ctrl+Alt+0`, File `Ctrl+Alt+W`, Brush Hardness `Shift+[/]`) synced with menubar and `F1` dialog.
 
+### Upgrade Wave 6 — UI Design System, Tier 2 Gradient Studio & Full UI Standardization
+- [x] Established canonical UI standards in `docs/UI_GUIDELINES.md` and `AGENTS.md` (Visual Tokens, Tier 2 vs Tier 3 boundaries, Box Model padding/margin/border & width budgeting, explicit `Layout::top_down` / `left_to_right` invariants, Icon-first & Zero Prose Clutter, Read-only Built-in protection).
+- [x] Added Tier 2 layout & input primitives (`sharp_text_input`, `sharp_section_frame`, `sharp_popup_frame`) in `crates/ui-components/src/chrome.rs` and standardized all `TextEdit` inputs and `Popup::menu` frames across Tier 2 and Tier 3.
+- [x] Upgraded Gradient Tool to a 3-surface Tier 2 UX (`crates/ui-components/src/gradient_ui.rs`): read-only `gradient_preset_dropdown` (8 built-in presets with dynamic `FG->BG` / `FG->Transparent` auto-sync + JSON-persisted `gradient_presets.json` custom presets), Studio 2-Column `show_gradient_editor_dialog` (native `color_cube_picker` + full `ColorPickerDialog` / OS Screen Color Picker + read-only built-in `Update` lock), Master–Detail `show_gradient_manager_dialog`, `Blend Mode` & `Opacity %`, and interactive live preview with on-canvas Start/End handle dragging + `Apply (Enter)` / `Cancel (Esc)`.
+- [x] Extracted `Shortcuts`, `Crash Log`, `Unsaved Close`, and `About` modal dialogs from Tier 3 into Tier 2 (`crates/ui-components/src/studio_dialogs.rs`).
+
 ---
 
 ## Verification Summary

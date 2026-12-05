@@ -26,6 +26,7 @@ pub mod new_document;
 pub mod panel;
 pub mod sidebar;
 pub mod size_ui;
+pub mod studio_dialogs;
 pub mod theme;
 
 pub use brush_ui::{
@@ -48,8 +49,9 @@ pub use chrome::{
     color_cube_picker, document_tab_bar, fg_bg_swatch_pair, hsv_to_rgb, krita_layer_row, layer_row,
     layer_row_tinted, menubar_strip, rgb_to_hsv, sharp_dropdown, sharp_dropdown_tipped,
     sharp_inline_slider_row, sharp_menu, sharp_menu_item, sharp_menu_selectable_item,
-    sharp_menu_selectable_item_shortcut, sharp_menu_separator, sharp_scrubber,
-    sharp_value_toggle_button, status_bar_strip, toolbar_divider, toolbar_strip,
+    sharp_menu_selectable_item_shortcut, sharp_menu_separator, sharp_popup_frame, sharp_scrubber,
+    sharp_section_frame, sharp_text_input, sharp_value_toggle_button, status_bar_strip,
+    toolbar_divider, toolbar_strip,
 };
 pub use color_picker::{
     ColorPickerDialogState, ColorPickerOutcome, ColorPickerPalette, ColorPickerTab,
@@ -65,8 +67,11 @@ pub use filter_ui::{
 };
 pub use fonts::{EmbeddedFont, EmbeddedFontManager, single_embedded_font_definitions};
 pub use gradient_ui::{
-    UiGradientStop, gradient_ramp_editor, paint_brush_size_hud, paint_eyedropper_ring,
-    paint_vector_nodes_overlay,
+    GradientEditorDialogState, GradientEditorOutcome, GradientManagerDialogState,
+    GradientManagerOutcome, GradientPresetEntry, GradientPresetRef, UiGradientStop,
+    UserGradientPreset, gradient_preset_dropdown, gradient_ramp_editor, gradient_swatch_button,
+    paint_brush_size_hud, paint_eyedropper_ring, paint_gradient_swatch, paint_vector_nodes_overlay,
+    show_gradient_editor_dialog, show_gradient_manager_dialog, sort_gradient_stops,
 };
 pub use i18n::{Strings, UiLocale};
 pub use icons::{PainterIcon, enable_svg_icons, paint_svg_icon, rasterize_svg_rgba};
@@ -89,5 +94,9 @@ pub use size_ui::{
     SizeBinding, SizeField, SizePresetItem, SizeUnit, UiAnchor3x3, UiBgChoice, anchor_3x3_grid,
     color_preset_dropdown, fit_ratio_to_grid, format_ratio, paint_crop_overlay,
     paint_transform_overlay, parse_ratio_text, width_height_ratio_ui,
+};
+pub use studio_dialogs::{
+    CrashLogOutcome, UnsavedCloseOutcome, show_about_dialog, show_crash_log_dialog,
+    show_shortcuts_dialog, show_unsaved_close_dialog,
 };
 pub use theme::{SharpThemeController, sharp_palette};

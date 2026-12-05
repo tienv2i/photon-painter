@@ -8,7 +8,7 @@ use painter_core::engine::{
 };
 use painter_ui_components::{
     CanvasViewTransform, PainterIcon, Strings, sharp_checkbox, sharp_dropdown_tipped,
-    sharp_icon_button, sharp_menu_item, sharp_palette, toolbar_divider,
+    sharp_icon_button, sharp_menu_item, sharp_palette, sharp_popup_frame, toolbar_divider,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -265,41 +265,36 @@ pub fn render_move_toolbar(
     );
     egui::Popup::menu(&more_resp)
         .id(ui.make_persistent_id("move_align_more_popup"))
+        .frame(sharp_popup_frame(ui.ctx()))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .show(ui, |ui| {
-                    ui.set_min_width(204.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.add_enabled_ui(can_dist, |ui| {
-                        if sharp_menu_item(ui, "Distribute Horizontal Spacing", None) {
-                            action = MoveToolbarAction::Distribute(DistributeMode::SpacingH);
-                            ui.close();
-                        }
-                        if sharp_menu_item(ui, "Distribute Vertical Spacing", None) {
-                            action = MoveToolbarAction::Distribute(DistributeMode::SpacingV);
-                            ui.close();
-                        }
-                    });
-                    ui.add_space(2.0);
-                    ui.separator();
-                    ui.add_space(2.0);
-                    let mut align_sel = !state.align_to_canvas;
-                    if sharp_checkbox(ui, &mut align_sel, "Align to Selection / Auto").changed()
-                        && align_sel
-                    {
-                        state.align_to_canvas = false;
-                        ui.close();
-                    }
-                    let mut align_canvas = state.align_to_canvas;
-                    if sharp_checkbox(ui, &mut align_canvas, "Align to Canvas").changed()
-                        && align_canvas
-                    {
-                        state.align_to_canvas = true;
-                        ui.close();
-                    }
-                });
+            ui.set_min_width(204.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add_enabled_ui(can_dist, |ui| {
+                if sharp_menu_item(ui, "Distribute Horizontal Spacing", None) {
+                    action = MoveToolbarAction::Distribute(DistributeMode::SpacingH);
+                    ui.close();
+                }
+                if sharp_menu_item(ui, "Distribute Vertical Spacing", None) {
+                    action = MoveToolbarAction::Distribute(DistributeMode::SpacingV);
+                    ui.close();
+                }
+            });
+            ui.add_space(2.0);
+            ui.separator();
+            ui.add_space(2.0);
+            let mut align_sel = !state.align_to_canvas;
+            if sharp_checkbox(ui, &mut align_sel, "Align to Selection / Auto").changed()
+                && align_sel
+            {
+                state.align_to_canvas = false;
+                ui.close();
+            }
+            let mut align_canvas = state.align_to_canvas;
+            if sharp_checkbox(ui, &mut align_canvas, "Align to Canvas").changed() && align_canvas {
+                state.align_to_canvas = true;
+                ui.close();
+            }
         });
 
     toolbar_divider(ui);

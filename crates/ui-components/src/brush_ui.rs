@@ -2,11 +2,11 @@
 //! (0% `fw-*`, 0% `painter-core` dependencies).
 
 use egui::{
-    Color32, CornerRadius, Frame, Margin, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
-    Ui, Vec2,
+    Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use crate::canvas_view::CanvasViewTransform;
+use crate::chrome::{sharp_popup_frame, sharp_text_input};
 use crate::icons::{PainterIcon, paint_svg_icon};
 use crate::theme::sharp_palette;
 
@@ -152,103 +152,94 @@ pub fn brush_preset_picker<'a>(
 
     egui::Popup::menu(&resp)
         .id(popup_id)
+        .frame(sharp_popup_frame(ui.ctx()))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(256.0);
-            ui.set_max_width(256.0);
-            Frame::NONE
-                .inner_margin(Margin::symmetric(8, 8))
+            ui.set_width(244.0);
+            ui.set_max_width(244.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            sharp_text_input(ui, filter_text, filter_hint, Vec2::new(244.0, 22.0));
+            let q = filter_text.trim().to_ascii_lowercase();
+            egui::ScrollArea::vertical()
+                .id_salt("brush_preset_list_scroll")
+                .max_height(260.0)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.add_sized(
-                        Vec2::new(240.0, 22.0),
-                        egui::TextEdit::singleline(filter_text).hint_text(filter_hint),
-                    );
-                    let q = filter_text.trim().to_ascii_lowercase();
-                    egui::ScrollArea::vertical()
-                        .id_salt("brush_preset_list_scroll")
-                        .max_height(260.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            for preset in presets {
-                                if !q.is_empty() && !preset.name.to_ascii_lowercase().contains(&q) {
-                                    continue;
-                                }
-                                let row_h = 28.0;
-                                let (rr, rresp) =
-                                    ui.allocate_exact_size(Vec2::new(240.0, row_h), Sense::click());
-                                let selected = preset.id == active_id;
-                                let rbg = if selected {
-                                    p.bg_selected
-                                } else if rresp.hovered() {
-                                    p.bg_hover
-                                } else {
-                                    p.bg_surface
-                                };
-                                ui.painter().rect_filled(rr, CornerRadius::ZERO, rbg);
-                                ui.painter().rect_stroke(
-                                    rr,
-                                    CornerRadius::ZERO,
-                                    Stroke::new(1.0, if selected { p.accent } else { p.border }),
-                                    StrokeKind::Inside,
-                                );
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for preset in presets {
+                        if !q.is_empty() && !preset.name.to_ascii_lowercase().contains(&q) {
+                            continue;
+                        }
+                        let row_h = 28.0;
+                        let (rr, rresp) =
+                            ui.allocate_exact_size(Vec2::new(240.0, row_h), Sense::click());
+                        let selected = preset.id == active_id;
+                        let rbg = if selected {
+                            p.bg_selected
+                        } else if rresp.hovered() {
+                            p.bg_hover
+                        } else {
+                            p.bg_surface
+                        };
+                        ui.painter().rect_filled(rr, CornerRadius::ZERO, rbg);
+                        ui.painter().rect_stroke(
+                            rr,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.0, if selected { p.accent } else { p.border }),
+                            StrokeKind::Inside,
+                        );
 
-                                let th = Rect::from_center_size(
-                                    Pos2::new(rr.left() + 14.0, rr.center().y),
-                                    Vec2::splat(20.0),
-                                );
-                                ui.painter()
-                                    .rect_filled(th, CornerRadius::ZERO, p.bg_elevated);
-                                paint_brush_tip_preview(
-                                    ui.painter(),
-                                    th,
-                                    preset.is_square,
-                                    preset.hardness,
-                                    preset.roundness,
-                                    preset.angle_deg,
-                                    if preset.is_eraser {
-                                        p.accent_hover
-                                    } else {
-                                        p.text_primary
-                                    },
-                                );
+                        let th = Rect::from_center_size(
+                            Pos2::new(rr.left() + 14.0, rr.center().y),
+                            Vec2::splat(20.0),
+                        );
+                        ui.painter()
+                            .rect_filled(th, CornerRadius::ZERO, p.bg_elevated);
+                        paint_brush_tip_preview(
+                            ui.painter(),
+                            th,
+                            preset.is_square,
+                            preset.hardness,
+                            preset.roundness,
+                            preset.angle_deg,
+                            if preset.is_eraser {
+                                p.accent_hover
+                            } else {
+                                p.text_primary
+                            },
+                        );
 
-                                let name_g = ui.painter().layout_no_wrap(
-                                    preset.name.to_owned(),
-                                    egui::TextStyle::Body.resolve(ui.style()),
-                                    p.text_primary,
-                                );
-                                ui.painter().galley(
-                                    Pos2::new(
-                                        th.right() + 8.0,
-                                        rr.center().y - name_g.size().y * 0.5,
-                                    ),
-                                    name_g,
-                                    p.text_primary,
-                                );
+                        let name_g = ui.painter().layout_no_wrap(
+                            preset.name.to_owned(),
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            p.text_primary,
+                        );
+                        ui.painter().galley(
+                            Pos2::new(th.right() + 8.0, rr.center().y - name_g.size().y * 0.5),
+                            name_g,
+                            p.text_primary,
+                        );
 
-                                let meta = format!("{}px · {}%", preset.size, preset.hardness);
-                                let meta_g = ui.painter().layout_no_wrap(
-                                    meta,
-                                    egui::TextStyle::Small.resolve(ui.style()),
-                                    p.text_muted,
-                                );
-                                ui.painter().galley(
-                                    Pos2::new(
-                                        rr.right() - 8.0 - meta_g.size().x,
-                                        rr.center().y - meta_g.size().y * 0.5,
-                                    ),
-                                    meta_g,
-                                    p.text_muted,
-                                );
+                        let meta = format!("{}px · {}%", preset.size, preset.hardness);
+                        let meta_g = ui.painter().layout_no_wrap(
+                            meta,
+                            egui::TextStyle::Small.resolve(ui.style()),
+                            p.text_muted,
+                        );
+                        ui.painter().galley(
+                            Pos2::new(
+                                rr.right() - 8.0 - meta_g.size().x,
+                                rr.center().y - meta_g.size().y * 0.5,
+                            ),
+                            meta_g,
+                            p.text_muted,
+                        );
 
-                                if rresp.clicked() {
-                                    picked = Some(preset.id);
-                                    ui.close();
-                                }
-                            }
-                        });
+                        if rresp.clicked() {
+                            picked = Some(preset.id);
+                            ui.close();
+                        }
+                    }
                 });
         });
 

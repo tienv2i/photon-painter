@@ -21,6 +21,7 @@ use painter_ui_components::{
 pub enum SizeDialogColorTarget {
     CanvasSize,
     ImageSize,
+    GradientStop,
 }
 
 fn bg_labels(s: &Strings) -> [&str; 5] {
