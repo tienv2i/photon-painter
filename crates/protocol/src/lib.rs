@@ -1,0 +1,1224 @@
+use fw_protocol::ProtocolCommand;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub const APP_SLUG: &str = "photon-painter";
+pub const APP_ID_BASE: &str = "io.github.tienv2i.Photon.Painter";
+pub const APP_DISPLAY_NAME: &str = "Photon Painter";
+pub const APP_ENV_PREFIX: &str = "PHOTON_PAINTER";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Locale {
+    #[default]
+    En,
+    Vi,
+}
+
+impl Locale {
+    pub const ALL: [Self; 2] = [Self::En, Self::Vi];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Vi => "vi",
+        }
+    }
+
+    pub const fn native_label(self) -> &'static str {
+        match self {
+            Self::En => "English",
+            Self::Vi => "Tiếng Việt",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePref {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl ThemePref {
+    pub const ALL: [Self; 3] = [Self::System, Self::Dark, Self::Light];
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FontPreset {
+    #[default]
+    NotoSans,
+    Roboto,
+    RobotoCondensed,
+    NotoSerif,
+    NotoSerifDisplay,
+    LiberationSerif,
+    NotoSansMono,
+}
+
+impl FontPreset {
+    pub const ALL: [Self; 7] = [
+        Self::NotoSans,
+        Self::Roboto,
+        Self::RobotoCondensed,
+        Self::NotoSerif,
+        Self::NotoSerifDisplay,
+        Self::LiberationSerif,
+        Self::NotoSansMono,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotoSans => "Noto Sans",
+            Self::Roboto => "Roboto",
+            Self::RobotoCondensed => "Roboto Condensed",
+            Self::NotoSerif => "Noto Serif",
+            Self::NotoSerifDisplay => "Noto Serif Display",
+            Self::LiberationSerif => "Liberation Serif",
+            Self::NotoSansMono => "Noto Sans Mono",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AntiAliasingPref {
+    Off,
+    #[default]
+    Smooth,
+    HighQuality,
+}
+
+impl AntiAliasingPref {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Smooth, Self::HighQuality];
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolId {
+    Move,
+    MarqueeRect,
+    Lasso,
+    MagicWand,
+    Crop,
+    Eyedropper,
+    #[default]
+    Brush,
+    Eraser,
+    Fill,
+    Gradient,
+    Clone,
+    Blur,
+    Dodge,
+    Pen,
+    Text,
+    Shape,
+    Hand,
+    RotateView,
+    Zoom,
+}
+
+impl ToolId {
+    pub const ALL: [Self; 19] = [
+        Self::Move,
+        Self::MarqueeRect,
+        Self::Lasso,
+        Self::MagicWand,
+        Self::Crop,
+        Self::Eyedropper,
+        Self::Brush,
+        Self::Eraser,
+        Self::Fill,
+        Self::Gradient,
+        Self::Clone,
+        Self::Blur,
+        Self::Dodge,
+        Self::Pen,
+        Self::Text,
+        Self::Shape,
+        Self::Hand,
+        Self::RotateView,
+        Self::Zoom,
+    ];
+
+    pub const fn shortcut(self) -> &'static str {
+        match self {
+            Self::Move => "V",
+            Self::MarqueeRect => "M",
+            Self::Lasso => "L",
+            Self::MagicWand => "W",
+            Self::Crop => "C",
+            Self::Eyedropper => "I",
+            Self::Brush => "B",
+            Self::Eraser => "E",
+            Self::Fill => "G",
+            Self::Gradient => "Shift+G",
+            Self::Clone => "S",
+            Self::Blur => "Shift+R",
+            Self::Dodge => "O",
+            Self::Pen => "P",
+            Self::Text => "T",
+            Self::Shape => "U",
+            Self::Hand => "H",
+            Self::RotateView => "R",
+            Self::Zoom => "Z",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    SoftLight,
+    Difference,
+}
+
+impl BlendMode {
+    pub const ALL: [Self; 8] = [
+        Self::Normal,
+        Self::Multiply,
+        Self::Screen,
+        Self::Overlay,
+        Self::Darken,
+        Self::Lighten,
+        Self::SoftLight,
+        Self::Difference,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Multiply => "Multiply",
+            Self::Screen => "Screen",
+            Self::Overlay => "Overlay",
+            Self::Darken => "Darken",
+            Self::Lighten => "Lighten",
+            Self::SoftLight => "Soft Light",
+            Self::Difference => "Difference",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorModel {
+    #[default]
+    Rgba,
+    GrayscaleA,
+    CmykProof,
+}
+
+impl ColorModel {
+    pub const ALL: [Self; 3] = [Self::Rgba, Self::GrayscaleA, Self::CmykProof];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rgba => "RGB/Alpha",
+            Self::GrayscaleA => "Grayscale/Alpha",
+            Self::CmykProof => "CMYK Proof",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Rgba => "RGB",
+            Self::GrayscaleA => "Gray",
+            Self::CmykProof => "CMYK",
+        }
+    }
+
+    pub const fn channels(self) -> u64 {
+        match self {
+            Self::Rgba => 4,
+            Self::GrayscaleA => 2,
+            Self::CmykProof => 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BitDepth {
+    #[default]
+    UInt8,
+    UInt16,
+    Float16,
+    Float32,
+}
+
+impl BitDepth {
+    pub const ALL: [Self; 4] = [Self::UInt8, Self::UInt16, Self::Float16, Self::Float32];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::UInt8 => "8-bit integer",
+            Self::UInt16 => "16-bit integer",
+            Self::Float16 => "16-bit float (HDR)",
+            Self::Float32 => "32-bit float (HDR)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::UInt8 => "8",
+            Self::UInt16 => "16",
+            Self::Float16 => "16F",
+            Self::Float32 => "32F",
+        }
+    }
+
+    pub const fn bytes_per_channel(self) -> u64 {
+        match self {
+            Self::UInt8 => 1,
+            Self::UInt16 | Self::Float16 => 2,
+            Self::Float32 => 4,
+        }
+    }
+
+    pub const fn is_float(self) -> bool {
+        matches!(self, Self::Float16 | Self::Float32)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorProfile {
+    #[default]
+    Srgb,
+    SrgbLinear,
+    DisplayP3,
+    Rec2020,
+}
+
+impl ColorProfile {
+    pub const ALL: [Self; 4] = [Self::Srgb, Self::SrgbLinear, Self::DisplayP3, Self::Rec2020];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Srgb => "sRGB (Default)",
+            Self::SrgbLinear => "sRGB Linear",
+            Self::DisplayP3 => "Display P3",
+            Self::Rec2020 => "Rec.2020",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundMode {
+    /// Krita-style locked Background layer below an optional empty Paint Layer.
+    #[default]
+    AsFirstLayer,
+    /// Krita-style canvas projection background color (first layer is a transparent Paint Layer).
+    AsCanvasColor,
+}
+
+impl BackgroundMode {
+    pub const ALL: [Self; 2] = [Self::AsFirstLayer, Self::AsCanvasColor];
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasurementUnit {
+    #[default]
+    Pixels,
+    Millimeters,
+    Centimeters,
+    Inches,
+}
+
+impl MeasurementUnit {
+    pub const ALL: [Self; 4] = [
+        Self::Pixels,
+        Self::Millimeters,
+        Self::Centimeters,
+        Self::Inches,
+    ];
+
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Pixels => "px",
+            Self::Millimeters => "mm",
+            Self::Centimeters => "cm",
+            Self::Inches => "in",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pixels => "Pixels (px)",
+            Self::Millimeters => "Millimeters (mm)",
+            Self::Centimeters => "Centimeters (cm)",
+            Self::Inches => "Inches (in)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerNodeKind {
+    // 7 Krita Layer types (KisLayer)
+    #[default]
+    Paint,
+    Vector,
+    Group,
+    Fill,
+    Clone,
+    Filter,
+    File,
+    // 4 Krita Mask types (KisMask child nodes)
+    TransparencyMask,
+    FilterMask,
+    TransformMask,
+    SelectionMask,
+}
+
+impl LayerNodeKind {
+    pub const fn is_mask(self) -> bool {
+        matches!(
+            self,
+            Self::TransparencyMask | Self::FilterMask | Self::TransformMask | Self::SelectionMask
+        )
+    }
+
+    pub const fn is_group(self) -> bool {
+        matches!(self, Self::Group)
+    }
+
+    pub const fn is_raster_paintable(self) -> bool {
+        matches!(
+            self,
+            Self::Paint | Self::TransparencyMask | Self::SelectionMask
+        )
+    }
+
+    pub const fn default_name_prefix(self) -> &'static str {
+        match self {
+            Self::Paint => "Paint Layer",
+            Self::Vector => "Vector Layer",
+            Self::Group => "Group",
+            Self::Fill => "Fill Layer",
+            Self::Clone => "Clone Layer",
+            Self::Filter => "Filter Layer",
+            Self::File => "File Layer",
+            Self::TransparencyMask => "Transparency Mask",
+            Self::FilterMask => "Filter Mask",
+            Self::TransformMask => "Transform Mask",
+            Self::SelectionMask => "Selection Mask",
+        }
+    }
+}
+
+/// Krita 8-color layer label tags (plus None).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerColorLabel {
+    #[default]
+    None,
+    Blue,
+    Green,
+    Yellow,
+    Orange,
+    Brown,
+    Red,
+    Purple,
+    Gray,
+}
+
+impl LayerColorLabel {
+    pub const ALL: [Self; 9] = [
+        Self::None,
+        Self::Blue,
+        Self::Green,
+        Self::Yellow,
+        Self::Orange,
+        Self::Brown,
+        Self::Red,
+        Self::Purple,
+        Self::Gray,
+    ];
+
+    pub const fn rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::None => None,
+            Self::Blue => Some([91, 155, 213]),
+            Self::Green => Some([112, 173, 71]),
+            Self::Yellow => Some([235, 200, 68]),
+            Self::Orange => Some([237, 125, 49]),
+            Self::Brown => Some([165, 110, 72]),
+            Self::Red => Some([224, 82, 82]),
+            Self::Purple => Some([166, 108, 214]),
+            Self::Gray => Some([140, 145, 152]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LayerItem {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub kind: LayerNodeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<u64>,
+    #[serde(default = "default_true")]
+    pub expanded: bool,
+    #[serde(default)]
+    pub pass_through: bool,
+    pub visible: bool,
+    pub locked: bool,
+    #[serde(default)]
+    pub alpha_locked: bool,
+    #[serde(default)]
+    pub inherit_alpha: bool,
+    #[serde(default)]
+    pub color_label: LayerColorLabel,
+    pub opacity_pct: u8,
+    pub fill_pct: u8,
+    pub blend_mode: BlendMode,
+    pub has_mask: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_source_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_rgba: Option<[u8; 4]>,
+}
+
+impl LayerItem {
+    pub fn new_of_kind(
+        id: u64,
+        kind: LayerNodeKind,
+        name: impl Into<String>,
+        parent_id: Option<u64>,
+    ) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            kind,
+            parent_id,
+            expanded: true,
+            pass_through: false,
+            visible: true,
+            locked: false,
+            alpha_locked: false,
+            inherit_alpha: false,
+            color_label: LayerColorLabel::None,
+            opacity_pct: 100,
+            fill_pct: 100,
+            blend_mode: BlendMode::Normal,
+            has_mask: false,
+            clone_source_id: None,
+            fill_rgba: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentTab {
+    pub id: u64,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_path: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+    #[serde(default)]
+    pub unit: MeasurementUnit,
+    #[serde(default)]
+    pub color_model: ColorModel,
+    #[serde(default)]
+    pub bit_depth: BitDepth,
+    #[serde(default)]
+    pub color_profile: ColorProfile,
+    #[serde(default)]
+    pub background_mode: BackgroundMode,
+    #[serde(default = "default_bg_rgba")]
+    pub background_rgba: [u8; 4],
+    pub zoom_pct: u32,
+    pub dirty: bool,
+    pub layers: Vec<LayerItem>,
+    pub active_layer_id: u64,
+}
+
+const fn default_bg_rgba() -> [u8; 4] {
+    [255, 255, 255, 255]
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl DocumentTab {
+    /// Short Krita-style color space tag (e.g. `RGB/8`, `RGB/16F`, `Gray/16`).
+    pub fn color_space_tag(&self) -> String {
+        format!(
+            "{}/{}",
+            self.color_model.short_label(),
+            self.bit_depth.short_label()
+        )
+    }
+
+    /// Estimated uncompressed RAM per full paint layer in bytes.
+    pub fn estimated_layer_bytes(&self) -> u64 {
+        (self.width as u64)
+            * (self.height as u64)
+            * self.color_model.channels()
+            * self.bit_depth.bytes_per_channel()
+    }
+}
+
+/// Sanitize a document title using cross-platform (Windows-strict) filename rules while
+/// preserving Unicode/Vietnamese characters.
+pub fn sanitized_document_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    cleaned.trim().trim_end_matches(['.', ' ']).to_owned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PreferencesState {
+    pub theme: ThemePref,
+    pub locale: Locale,
+    pub font: FontPreset,
+    /// `None` = follow system UI scale; `Some(75..=200)` = explicit percentage.
+    pub ui_scale_pct: Option<u16>,
+    /// User font scale percentage (`80..=150`).
+    pub font_scale_pct: u16,
+    pub anti_aliasing: AntiAliasingPref,
+    pub tool_rail_two_columns: bool,
+    pub show_panel_titles: bool,
+    pub live_preview_default: bool,
+}
+
+impl Default for PreferencesState {
+    fn default() -> Self {
+        Self {
+            theme: ThemePref::System,
+            locale: Locale::En,
+            font: FontPreset::NotoSans,
+            ui_scale_pct: None,
+            font_scale_pct: 100,
+            anti_aliasing: AntiAliasingPref::Smooth,
+            tool_rail_two_columns: false,
+            show_panel_titles: true,
+            live_preview_default: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushTipShape {
+    #[default]
+    Round,
+    Square,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushSmoothingMode {
+    Off,
+    #[default]
+    Basic,
+    Stabilizer,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResampleFilter {
+    Nearest,
+    Bilinear,
+    #[default]
+    Bicubic,
+    Gaussian,
+    Lanczos,
+}
+
+impl ResampleFilter {
+    pub const ALL: [Self; 5] = [
+        Self::Nearest,
+        Self::Bilinear,
+        Self::Bicubic,
+        Self::Gaussian,
+        Self::Lanczos,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Nearest => "Nearest Neighbor",
+            Self::Bilinear => "Bilinear",
+            Self::Bicubic => "Bicubic",
+            Self::Gaussian => "Gaussian",
+            Self::Lanczos => "Lanczos3",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionOp {
+    #[default]
+    Replace,
+    Add,
+    Subtract,
+    Intersect,
+}
+
+/// Gradient geometry shape (matching `photon-image-editor`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientKind {
+    #[default]
+    Linear,
+    Bilinear,
+    Radial,
+    Square,
+    Conical,
+    Spiral,
+}
+
+impl GradientKind {
+    pub const ALL: [Self; 6] = [
+        Self::Linear,
+        Self::Bilinear,
+        Self::Radial,
+        Self::Square,
+        Self::Conical,
+        Self::Spiral,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Bilinear => "Bilinear",
+            Self::Radial => "Radial",
+            Self::Square => "Square",
+            Self::Conical => "Conical",
+            Self::Spiral => "Spiral",
+        }
+    }
+}
+
+/// Gradient repeat policy outside `[0.0, 1.0]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientRepeat {
+    #[default]
+    None,
+    Forwards,
+    Alternating,
+}
+
+impl GradientRepeat {
+    pub const ALL: [Self; 3] = [Self::None, Self::Forwards, Self::Alternating];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Forwards => "Forwards",
+            Self::Alternating => "Alternating",
+        }
+    }
+}
+
+/// Single color/alpha stop along a gradient ramp (`pos` in `[0.0, 1.0]`, `alpha` in `[0.0, 1.0]`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GradientStop {
+    pub pos: f64,
+    pub color: [u8; 3],
+    #[serde(default = "default_one_f64")]
+    pub alpha: f64,
+}
+
+/// Deterministic parameters for gradient rendering.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GradientParams {
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    pub stops: Vec<GradientStop>,
+    #[serde(default)]
+    pub kind: GradientKind,
+    #[serde(default)]
+    pub repeat: GradientRepeat,
+    #[serde(default)]
+    pub blend_mode: BlendMode,
+    #[serde(default = "default_one_f32")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub reverse: bool,
+    #[serde(default = "default_true")]
+    pub dither: bool,
+}
+
+/// Vector shape primitive kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    Line,
+    #[default]
+    Rectangle,
+    RoundedRect,
+    Ellipse,
+    Polygon,
+    Star,
+}
+
+impl ShapeKind {
+    pub const ALL: [Self; 6] = [
+        Self::Line,
+        Self::Rectangle,
+        Self::RoundedRect,
+        Self::Ellipse,
+        Self::Polygon,
+        Self::Star,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Line => "Line",
+            Self::Rectangle => "Rectangle",
+            Self::RoundedRect => "Rounded Rect",
+            Self::Ellipse => "Ellipse",
+            Self::Polygon => "Polygon",
+            Self::Star => "Star",
+        }
+    }
+}
+
+const fn default_one_f64() -> f64 {
+    1.0
+}
+
+const fn default_one_f32() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AppState {
+    pub revision: u64,
+    pub documents: Vec<DocumentTab>,
+    /// `None` displays the Home Screen tab; `Some(id)` displays that document.
+    pub active_doc_id: Option<u64>,
+    pub active_tool: ToolId,
+    #[serde(default = "default_brush_preset_id")]
+    pub brush_preset_id: String,
+    pub brush_size: u16,
+    pub brush_hardness: u8,
+    pub brush_opacity: u8,
+    pub brush_flow: u8,
+    #[serde(default)]
+    pub brush_tip_shape: BrushTipShape,
+    #[serde(default = "default_brush_spacing")]
+    pub brush_spacing_pct: u8,
+    #[serde(default = "default_brush_roundness")]
+    pub brush_roundness_pct: u8,
+    #[serde(default)]
+    pub brush_angle_deg: i16,
+    #[serde(default)]
+    pub brush_smoothing_mode: BrushSmoothingMode,
+    #[serde(default = "default_brush_smoothing")]
+    pub brush_smoothing_pct: u8,
+    #[serde(default)]
+    pub eraser_mode: bool,
+    #[serde(default)]
+    pub selection_op: SelectionOp,
+    #[serde(default = "default_wand_tolerance")]
+    pub wand_tolerance: u8,
+    pub fg_color: [u8; 3],
+    pub bg_color: [u8; 3],
+    pub quick_mask: bool,
+    pub show_rulers: bool,
+    pub show_grid: bool,
+    pub show_guides: bool,
+    #[serde(default = "default_true")]
+    pub show_pixel_grid: bool,
+    #[serde(default = "default_true")]
+    pub show_extras: bool,
+    #[serde(default)]
+    pub zoom_tool_zooms_out: bool,
+    #[serde(default = "default_true")]
+    pub zoom_scrubby: bool,
+    pub right_sidebar_width: u16,
+    pub preferences: PreferencesState,
+    pub history_entries: Vec<String>,
+}
+
+fn default_brush_preset_id() -> String {
+    "hard_round".to_owned()
+}
+const fn default_brush_spacing() -> u8 {
+    12
+}
+const fn default_brush_roundness() -> u8 {
+    100
+}
+const fn default_brush_smoothing() -> u8 {
+    20
+}
+const fn default_wand_tolerance() -> u8 {
+    32
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        let default_doc = DocumentTab {
+            id: 1,
+            title: "Untitled-1".to_owned(),
+            file_path: None,
+            import_path: None,
+            width: 1920,
+            height: 1080,
+            dpi: 72,
+            unit: MeasurementUnit::Pixels,
+            color_model: ColorModel::Rgba,
+            bit_depth: BitDepth::UInt8,
+            color_profile: ColorProfile::Srgb,
+            background_mode: BackgroundMode::AsCanvasColor,
+            background_rgba: [255, 255, 255, 255],
+            zoom_pct: 100,
+            dirty: false,
+            layers: vec![LayerItem::new_of_kind(
+                2,
+                LayerNodeKind::Paint,
+                "Paint Layer 1",
+                None,
+            )],
+            active_layer_id: 2,
+        };
+        Self {
+            revision: 0,
+            documents: vec![default_doc],
+            active_doc_id: Some(1),
+            active_tool: ToolId::Brush,
+            brush_preset_id: default_brush_preset_id(),
+            brush_size: 24,
+            brush_hardness: 85,
+            brush_opacity: 100,
+            brush_flow: 100,
+            brush_tip_shape: BrushTipShape::Round,
+            brush_spacing_pct: 12,
+            brush_roundness_pct: 100,
+            brush_angle_deg: 0,
+            brush_smoothing_mode: BrushSmoothingMode::Basic,
+            brush_smoothing_pct: 20,
+            eraser_mode: false,
+            selection_op: SelectionOp::Replace,
+            wand_tolerance: 32,
+            fg_color: [0x22, 0x24, 0x2a],
+            bg_color: [0xff, 0xff, 0xff],
+            quick_mask: false,
+            show_rulers: true,
+            show_grid: false,
+            show_guides: true,
+            show_pixel_grid: true,
+            show_extras: true,
+            zoom_tool_zooms_out: false,
+            zoom_scrubby: true,
+            right_sidebar_width: 280,
+            preferences: PreferencesState::default(),
+            history_entries: vec!["New Document (1920×1080)".to_owned()],
+        }
+    }
+}
+
+impl AppState {
+    pub fn active_document(&self) -> Option<&DocumentTab> {
+        let id = self.active_doc_id?;
+        self.documents.iter().find(|d| d.id == id)
+    }
+
+    pub fn active_document_mut(&mut self) -> Option<&mut DocumentTab> {
+        let id = self.active_doc_id?;
+        self.documents.iter_mut().find(|d| d.id == id)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum AppCommand {
+    NewDocument {
+        title: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+        dpi: Option<u32>,
+        #[serde(default)]
+        unit: Option<MeasurementUnit>,
+        #[serde(default)]
+        color_model: Option<ColorModel>,
+        #[serde(default)]
+        bit_depth: Option<BitDepth>,
+        #[serde(default)]
+        color_profile: Option<ColorProfile>,
+        #[serde(default)]
+        background_mode: Option<BackgroundMode>,
+        #[serde(default)]
+        background_rgba: Option<[u8; 4]>,
+        #[serde(default)]
+        add_empty_layer: Option<bool>,
+    },
+    OpenDocument {
+        title: String,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        file_path: Option<String>,
+        import_path: Option<String>,
+        #[serde(default)]
+        background_rgba: Option<[u8; 4]>,
+        layers: Vec<LayerItem>,
+    },
+    SetDocumentBackground {
+        rgba: [u8; 4],
+    },
+    ResizeDocument {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        background_rgba: Option<[u8; 4]>,
+    },
+    CloneBackgroundToLayer,
+    MarkSaved {
+        id: u64,
+        file_path: Option<String>,
+        title: Option<String>,
+    },
+    MarkDirty {
+        id: u64,
+    },
+    CloseDocument {
+        id: u64,
+    },
+    SelectDocument {
+        id: Option<u64>,
+    },
+    SelectTool {
+        tool: ToolId,
+    },
+    SetBrushOptions {
+        size: Option<u16>,
+        hardness: Option<u8>,
+        opacity: Option<u8>,
+        flow: Option<u8>,
+    },
+    SetBrushTipOptions {
+        tip_shape: Option<BrushTipShape>,
+        spacing_pct: Option<u8>,
+        roundness_pct: Option<u8>,
+        angle_deg: Option<i16>,
+        smoothing_mode: Option<BrushSmoothingMode>,
+        smoothing_pct: Option<u8>,
+    },
+    ApplyBrushPreset {
+        preset_id: String,
+        tip_shape: BrushTipShape,
+        size: u16,
+        hardness: u8,
+        opacity: u8,
+        flow: u8,
+        spacing_pct: u8,
+        roundness_pct: u8,
+        angle_deg: i16,
+        smoothing_mode: BrushSmoothingMode,
+        smoothing_pct: u8,
+        eraser_mode: bool,
+    },
+    ToggleEraserMode,
+    SetSelectionOptions {
+        op: Option<SelectionOp>,
+        wand_tolerance: Option<u8>,
+    },
+    SetForegroundColor {
+        rgb: [u8; 3],
+    },
+    SetBackgroundColor {
+        rgb: [u8; 3],
+    },
+    SwapColors,
+    ResetColors,
+    AddLayer {
+        name: Option<String>,
+    },
+    AddLayerOfKind {
+        kind: LayerNodeKind,
+        name: Option<String>,
+        #[serde(default)]
+        parent_id: Option<u64>,
+    },
+    DuplicateLayer {
+        id: u64,
+    },
+    MergeLayerDown {
+        id: u64,
+    },
+    GroupSelectedLayer {
+        id: u64,
+        #[serde(default)]
+        clipping: bool,
+    },
+    MoveLayerOrder {
+        id: u64,
+        up: bool,
+    },
+    RenameLayer {
+        id: u64,
+        name: String,
+    },
+    RemoveLayer {
+        id: u64,
+    },
+    SelectLayer {
+        id: u64,
+    },
+    ToggleLayerVisibility {
+        id: u64,
+    },
+    ToggleLayerLock {
+        id: u64,
+    },
+    ToggleLayerAlphaLock {
+        id: u64,
+    },
+    ToggleLayerInheritAlpha {
+        id: u64,
+    },
+    ToggleGroupExpanded {
+        id: u64,
+    },
+    ToggleGroupPassThrough {
+        id: u64,
+    },
+    SetLayerColorLabel {
+        id: u64,
+        label: LayerColorLabel,
+    },
+    SetLayerOpacity {
+        id: u64,
+        opacity_pct: u8,
+    },
+    SetLayerFill {
+        id: u64,
+        fill_pct: u8,
+    },
+    SetLayerBlendMode {
+        id: u64,
+        blend_mode: BlendMode,
+    },
+    SetZoom {
+        zoom_pct: u32,
+    },
+    ToggleQuickMask,
+    ToggleRulers,
+    ToggleGrid,
+    ToggleGuides,
+    TogglePixelGrid,
+    ToggleExtras,
+    SetZoomToolOptions {
+        zooms_out: Option<bool>,
+        scrubby: Option<bool>,
+    },
+    SetRightSidebarWidth {
+        width: u16,
+    },
+    UpdatePreferences {
+        preferences: PreferencesState,
+    },
+    ResetPreferences,
+}
+
+impl ProtocolCommand for AppCommand {
+    fn command_name(&self) -> &str {
+        match self {
+            Self::NewDocument { .. } => "new_document",
+            Self::OpenDocument { .. } => "open_document",
+            Self::SetDocumentBackground { .. } => "set_document_background",
+            Self::ResizeDocument { .. } => "resize_document",
+            Self::CloneBackgroundToLayer => "clone_background_to_layer",
+            Self::MarkSaved { .. } => "mark_saved",
+            Self::MarkDirty { .. } => "mark_dirty",
+            Self::CloseDocument { .. } => "close_document",
+            Self::SelectDocument { .. } => "select_document",
+            Self::SelectTool { .. } => "select_tool",
+            Self::SetBrushOptions { .. } => "set_brush_options",
+            Self::SetBrushTipOptions { .. } => "set_brush_tip_options",
+            Self::ApplyBrushPreset { .. } => "apply_brush_preset",
+            Self::ToggleEraserMode => "toggle_eraser_mode",
+            Self::SetSelectionOptions { .. } => "set_selection_options",
+            Self::SetForegroundColor { .. } => "set_foreground_color",
+            Self::SetBackgroundColor { .. } => "set_background_color",
+            Self::SwapColors => "swap_colors",
+            Self::ResetColors => "reset_colors",
+            Self::AddLayer { .. } => "add_layer",
+            Self::AddLayerOfKind { .. } => "add_layer_of_kind",
+            Self::DuplicateLayer { .. } => "duplicate_layer",
+            Self::MergeLayerDown { .. } => "merge_layer_down",
+            Self::GroupSelectedLayer { .. } => "group_selected_layer",
+            Self::MoveLayerOrder { .. } => "move_layer_order",
+            Self::RenameLayer { .. } => "rename_layer",
+            Self::RemoveLayer { .. } => "remove_layer",
+            Self::SelectLayer { .. } => "select_layer",
+            Self::ToggleLayerVisibility { .. } => "toggle_layer_visibility",
+            Self::ToggleLayerLock { .. } => "toggle_layer_lock",
+            Self::ToggleLayerAlphaLock { .. } => "toggle_layer_alpha_lock",
+            Self::ToggleLayerInheritAlpha { .. } => "toggle_layer_inherit_alpha",
+            Self::ToggleGroupExpanded { .. } => "toggle_group_expanded",
+            Self::ToggleGroupPassThrough { .. } => "toggle_group_pass_through",
+            Self::SetLayerColorLabel { .. } => "set_layer_color_label",
+            Self::SetLayerOpacity { .. } => "set_layer_opacity",
+            Self::SetLayerFill { .. } => "set_layer_fill",
+            Self::SetLayerBlendMode { .. } => "set_layer_blend_mode",
+            Self::SetZoom { .. } => "set_zoom",
+            Self::ToggleQuickMask => "toggle_quick_mask",
+            Self::ToggleRulers => "toggle_rulers",
+            Self::ToggleGrid => "toggle_grid",
+            Self::ToggleGuides => "toggle_guides",
+            Self::TogglePixelGrid => "toggle_pixel_grid",
+            Self::ToggleExtras => "toggle_extras",
+            Self::SetZoomToolOptions { .. } => "set_zoom_tool_options",
+            Self::SetRightSidebarWidth { .. } => "set_right_sidebar_width",
+            Self::UpdatePreferences { .. } => "update_preferences",
+            Self::ResetPreferences => "reset_preferences",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "query", rename_all = "snake_case")]
+pub enum AppQuery {
+    State,
+    Preferences,
+    ActiveDocument,
+    Schema,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum AppEvent {
+    Updated { revision: u64 },
+}
+
+pub fn protocol_schema_json() -> serde_json::Value {
+    let cmd_schema = schemars::schema_for!(AppCommand);
+    let query_schema = schemars::schema_for!(AppQuery);
+    let state_schema = schemars::schema_for!(AppState);
+    serde_json::json!({
+        "app": APP_SLUG,
+        "commands": cmd_schema,
+        "queries": query_schema,
+        "state": state_schema,
+    })
+}

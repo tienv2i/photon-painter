@@ -1,0 +1,67 @@
+//! Transactional Undo / Redo History for Pixel Patches and Selection Masks.
+//!
+//! Zero GUI dependencies: groups multi-layer filter commits, brush strokes, and selection edits
+//! into atomic `HistoryTransaction` records capped at `MAX_HISTORY_TRANSACTIONS`.
+
+use crate::engine::surface::PixelPatchUndo;
+
+/// Maximum number of transactions retained in the undo stack.
+pub const MAX_HISTORY_TRANSACTIONS: usize = 64;
+
+/// A single reversible change within a `HistoryTransaction`.
+#[derive(Debug, Clone)]
+pub enum UndoDelta {
+    PixelPatch(PixelPatchUndo),
+    SelectionPatch {
+        doc_id: u64,
+        before: Option<Vec<u8>>,
+        after: Option<Vec<u8>>,
+        width: u32,
+        height: u32,
+    },
+    DocumentGeometry {
+        doc_id: u64,
+        before_width: u32,
+        before_height: u32,
+        before_bg_rgba: [u8; 4],
+        after_width: u32,
+        after_height: u32,
+        after_bg_rgba: [u8; 4],
+        /// `(layer_id, before_rgba, after_rgba)` for every affected Paint layer.
+        layers: Vec<(u64, Vec<u8>, Vec<u8>)>,
+        selection_before: Option<Vec<u8>>,
+        selection_after: Option<Vec<u8>>,
+    },
+}
+
+/// Atomic group of `UndoDelta` entries committed as a single user action.
+#[derive(Debug, Clone)]
+pub struct HistoryTransaction {
+    pub doc_id: u64,
+    pub label: String,
+    pub deltas: Vec<UndoDelta>,
+}
+
+impl HistoryTransaction {
+    pub fn is_empty(&self) -> bool {
+        self.deltas.is_empty()
+    }
+}
+
+/// Push a non-empty `HistoryTransaction` onto `undo_stack`, clearing `redo_stack`
+/// and capping `undo_stack` at `MAX_HISTORY_TRANSACTIONS`.
+pub fn push_history_transaction(
+    undo_stack: &mut Vec<HistoryTransaction>,
+    redo_stack: &mut Vec<HistoryTransaction>,
+    tx: HistoryTransaction,
+) {
+    if tx.is_empty() {
+        return;
+    }
+    redo_stack.clear();
+    undo_stack.push(tx);
+    if undo_stack.len() > MAX_HISTORY_TRANSACTIONS {
+        let excess = undo_stack.len() - MAX_HISTORY_TRANSACTIONS;
+        undo_stack.drain(..excess);
+    }
+}

@@ -1,0 +1,1760 @@
+//! High-level studio chrome components: Menubar, Options Toolbar, Document Tab Bar,
+//! Status Bar, Scrubber Input, Color Cube, FG/BG Swatch Pair, and Layer Row.
+
+use egui::{
+    Color32, ColorImage, Context, CornerRadius, Frame, Id, Margin, Panel, Pos2, Rect, Sense,
+    Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+};
+
+use crate::button::sharp_icon_button;
+use crate::icons::{PainterIcon, paint_svg_icon};
+use crate::theme::sharp_palette;
+
+/// Apply flat Seamless IDE menu styling (zero idle fill, zero idle border, proper padding).
+fn apply_seamless_menu_style(ui: &mut Ui) {
+    let p = sharp_palette(ui.ctx());
+    let style = ui.style_mut();
+    style.visuals.button_frame = true;
+    style.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+    style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+    style.visuals.widgets.hovered.bg_fill = p.bg_hover;
+    style.visuals.widgets.hovered.weak_bg_fill = p.bg_hover;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+    style.visuals.widgets.active.bg_fill = p.bg_selected;
+    style.visuals.widgets.active.weak_bg_fill = p.bg_selected;
+    style.visuals.widgets.active.bg_stroke = Stroke::NONE;
+    style.visuals.widgets.open.bg_fill = p.bg_selected;
+    style.visuals.widgets.open.weak_bg_fill = p.bg_selected;
+    style.visuals.widgets.open.bg_stroke = Stroke::NONE;
+}
+
+/// Top Seamless IDE menubar strip with `1px` edge-to-edge bottom border.
+pub fn menubar_strip(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let p = sharp_palette(ui.ctx());
+    Panel::top("painter_menubar")
+        .exact_size(28.0)
+        .show_separator_line(false)
+        .frame(Frame::NONE.fill(p.bg_surface).inner_margin(Margin::ZERO))
+        .show(ui, |ui| {
+            apply_seamless_menu_style(ui);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
+            ui.horizontal_centered(|ui| {
+                add_contents(ui);
+            });
+            let r = ui.max_rect();
+            ui.painter().line_segment(
+                [
+                    Pos2::new(r.left(), r.bottom() - 0.5),
+                    Pos2::new(r.right(), r.bottom() - 0.5),
+                ],
+                Stroke::new(1.0, p.border),
+            );
+        });
+}
+
+const MENU_POPUP_WIDTH: f32 = 224.0;
+
+/// Seamless IDE dropdown menu container with compact width, `4px` vertical padding, and flat rows.
+pub fn sharp_menu(ui: &mut Ui, label: &str, add_items: impl FnOnce(&mut Ui)) {
+    ui.menu_button(label, |ui| {
+        apply_seamless_menu_style(ui);
+        ui.set_width(MENU_POPUP_WIDTH);
+        ui.set_max_width(MENU_POPUP_WIDTH);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
+        ui.add_space(4.0);
+        add_items(ui);
+        ui.add_space(4.0);
+    });
+}
+
+/// Full-width flat Seamless IDE menu row with optional right-aligned muted shortcut text.
+pub fn sharp_menu_item(ui: &mut Ui, label: &str, shortcut: Option<&str>) -> bool {
+    let p = sharp_palette(ui.ctx());
+    let w = MENU_POPUP_WIDTH;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, p.bg_hover);
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let label_galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font, p.text_primary);
+        ui.painter().galley(
+            Pos2::new(
+                rect.left() + 12.0,
+                rect.center().y - label_galley.size().y * 0.5,
+            ),
+            label_galley,
+            p.text_primary,
+        );
+        if let Some(sc) = shortcut {
+            let sc_galley = ui.painter().layout_no_wrap(
+                sc.to_owned(),
+                egui::TextStyle::Small.resolve(ui.style()),
+                p.text_muted,
+            );
+            ui.painter().galley(
+                Pos2::new(
+                    rect.right() - 12.0 - sc_galley.size().x,
+                    rect.center().y - sc_galley.size().y * 0.5,
+                ),
+                sc_galley,
+                p.text_muted,
+            );
+        }
+    }
+    resp.clicked()
+}
+
+/// Full-width flat Seamless IDE selectable/toggle menu row with trailing SVG `Check` icon when active.
+pub fn sharp_menu_selectable_item(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let p = sharp_palette(ui.ctx());
+    let w = MENU_POPUP_WIDTH;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, p.bg_hover);
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let label_galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font, p.text_primary);
+        ui.painter().galley(
+            Pos2::new(
+                rect.left() + 12.0,
+                rect.center().y - label_galley.size().y * 0.5,
+            ),
+            label_galley,
+            p.text_primary,
+        );
+        if selected {
+            let ic_rect = Rect::from_center_size(
+                Pos2::new(rect.right() - 16.0, rect.center().y),
+                Vec2::splat(13.0),
+            );
+            paint_svg_icon(ui.painter(), ic_rect, PainterIcon::Check, p.accent_hover);
+        }
+    }
+    resp.clicked()
+}
+
+/// Crisp `1px` menu separator with subtle vertical padding.
+pub fn sharp_menu_separator(ui: &mut Ui) {
+    let p = sharp_palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(MENU_POPUP_WIDTH, 9.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left() + 8.0, rect.center().y),
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+        ],
+        Stroke::new(1.0, p.border),
+    );
+}
+
+/// Sharp (`CornerRadius::ZERO`) dropdown selector with full-width trigger & SVG chevron.
+pub fn sharp_dropdown<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    current: &mut T,
+    options: &[(T, &str)],
+    width: f32,
+) -> bool {
+    let mut changed = false;
+    let selected_label = options
+        .iter()
+        .find(|(v, _)| *v == *current)
+        .map(|(_, l)| *l)
+        .unwrap_or("");
+    egui::ComboBox::from_id_salt(id_salt)
+        .width(width)
+        .selected_text(selected_label)
+        .show_ui(ui, |ui| {
+            apply_seamless_menu_style(ui);
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.add_space(2.0);
+            for &(val, lbl) in options {
+                let is_sel = *current == val;
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+                let p = sharp_palette(ui.ctx());
+                if resp.hovered() {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::ZERO, p.bg_hover);
+                } else if is_sel {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::ZERO, p.bg_selected);
+                }
+                let galley = ui.painter().layout_no_wrap(
+                    lbl.to_owned(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    p.text_primary,
+                );
+                ui.painter().galley(
+                    Pos2::new(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    p.text_primary,
+                );
+                if is_sel {
+                    let ic_rect = Rect::from_center_size(
+                        Pos2::new(rect.right() - 14.0, rect.center().y),
+                        Vec2::splat(12.0),
+                    );
+                    paint_svg_icon(ui.painter(), ic_rect, PainterIcon::Check, p.accent_hover);
+                }
+                if resp.clicked() {
+                    if *current != val {
+                        *current = val;
+                        changed = true;
+                    }
+                    ui.close();
+                }
+            }
+            ui.add_space(2.0);
+        });
+    changed
+}
+
+/// Contextual options toolbar strip directly beneath the menubar (unified `bg_surface`).
+pub fn toolbar_strip(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let p = sharp_palette(ui.ctx());
+    Panel::top("painter_toolbar")
+        .exact_size(32.0)
+        .show_separator_line(false)
+        .frame(
+            Frame::NONE
+                .fill(p.bg_surface)
+                .inner_margin(Margin::symmetric(8, 0)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                add_contents(ui);
+            });
+            let r = ui.max_rect();
+            ui.painter().line_segment(
+                [
+                    Pos2::new(r.left() - 8.0, r.bottom() - 0.5),
+                    Pos2::new(r.right() + 8.0, r.bottom() - 0.5),
+                ],
+                Stroke::new(1.0, p.border),
+            );
+        });
+}
+
+/// Bottom status bar strip with `1px` edge-to-edge top border (unified `bg_surface`).
+pub fn status_bar_strip(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let p = sharp_palette(ui.ctx());
+    Panel::bottom("painter_statusbar")
+        .exact_size(24.0)
+        .show_separator_line(false)
+        .frame(
+            Frame::NONE
+                .fill(p.bg_surface)
+                .inner_margin(Margin::symmetric(8, 0)),
+        )
+        .show(ui, |ui| {
+            let r = ui.max_rect();
+            ui.painter().line_segment(
+                [
+                    Pos2::new(r.left() - 8.0, r.top() + 0.5),
+                    Pos2::new(r.right() + 8.0, r.top() + 0.5),
+                ],
+                Stroke::new(1.0, p.border),
+            );
+            ui.horizontal_centered(|ui| {
+                add_contents(ui);
+            });
+        });
+}
+
+/// Vertical `1px` toolbar divider.
+pub fn toolbar_divider(ui: &mut Ui) {
+    let p = sharp_palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(7.0, 18.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.center().x, rect.top()),
+            Pos2::new(rect.center().x, rect.bottom()),
+        ],
+        Stroke::new(1.0, p.border_strong),
+    );
+}
+
+#[derive(Debug, Clone)]
+pub struct DocTabItem<'a> {
+    pub id: u64,
+    pub title: &'a str,
+    pub zoom_pct: u32,
+    pub dirty: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TabBarOutcome {
+    pub select_home: bool,
+    pub select_doc: Option<u64>,
+    pub close_doc: Option<u64>,
+    pub new_doc: bool,
+}
+
+/// Sharp document tab bar above the central canvas (Home tab + Document tabs + `+` button).
+pub fn document_tab_bar(
+    ui: &mut Ui,
+    home_label: &str,
+    tabs: &[DocTabItem<'_>],
+    active_doc_id: Option<u64>,
+    new_doc_tooltip: &str,
+    close_tooltip: &str,
+) -> TabBarOutcome {
+    let p = sharp_palette(ui.ctx());
+    let mut out = TabBarOutcome::default();
+    let bar_h = 28.0;
+    let (bar_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), bar_h), Sense::hover());
+    ui.painter()
+        .rect_filled(bar_rect, CornerRadius::ZERO, p.bg_app);
+
+    let mut x = bar_rect.left();
+    let font_id = egui::TextStyle::Small.resolve(ui.style());
+
+    // Home Tab
+    let home_active = active_doc_id.is_none();
+    let home_w = 34.0;
+    let home_rect = Rect::from_min_size(Pos2::new(x, bar_rect.top()), Vec2::new(home_w, bar_h));
+    let home_resp = ui
+        .interact(home_rect, ui.scope_id().with("tab_home"), Sense::click())
+        .on_hover_text(home_label);
+    if home_resp.clicked() {
+        out.select_home = true;
+    }
+    let home_bg = if home_active {
+        p.bg_surface
+    } else if home_resp.hovered() {
+        p.bg_hover
+    } else {
+        p.bg_app
+    };
+    ui.painter()
+        .rect_filled(home_rect, CornerRadius::ZERO, home_bg);
+    if home_active {
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                home_rect.left_top(),
+                Pos2::new(home_rect.right(), home_rect.top() + 2.0),
+            ),
+            CornerRadius::ZERO,
+            p.accent,
+        );
+    }
+    paint_svg_icon(
+        ui.painter(),
+        Rect::from_center_size(home_rect.center(), Vec2::splat(14.0)),
+        PainterIcon::Home,
+        if home_active {
+            p.text_primary
+        } else {
+            p.text_muted
+        },
+    );
+    ui.painter().line_segment(
+        [home_rect.right_top(), home_rect.right_bottom()],
+        Stroke::new(1.0, p.border),
+    );
+    x = home_rect.right();
+
+    // Document Tabs
+    for tab in tabs {
+        let is_active = active_doc_id == Some(tab.id);
+        let suffix = if tab.dirty { " *" } else { "" };
+        let label = format!("{}{} ({}%)", tab.title, suffix, tab.zoom_pct);
+        let galley = ui.painter().layout_no_wrap(
+            label,
+            font_id.clone(),
+            if is_active {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+        );
+        let tab_w = (galley.size().x + 36.0).clamp(110.0, 220.0);
+        let tab_rect = Rect::from_min_size(Pos2::new(x, bar_rect.top()), Vec2::new(tab_w, bar_h));
+        let close_rect = Rect::from_center_size(
+            Pos2::new(tab_rect.right() - 13.0, tab_rect.center().y),
+            Vec2::splat(16.0),
+        );
+        let close_resp = ui
+            .interact(
+                close_rect,
+                ui.scope_id().with(("tab_close", tab.id)),
+                Sense::click(),
+            )
+            .on_hover_text(close_tooltip);
+        let tab_click_rect = Rect::from_min_max(
+            tab_rect.left_top(),
+            Pos2::new(close_rect.left() - 2.0, tab_rect.bottom()),
+        );
+        let tab_resp = ui.interact(
+            tab_click_rect,
+            ui.scope_id().with(("tab_sel", tab.id)),
+            Sense::click(),
+        );
+
+        if close_resp.clicked() {
+            out.close_doc = Some(tab.id);
+        } else if tab_resp.clicked() {
+            out.select_doc = Some(tab.id);
+        }
+
+        let bg = if is_active {
+            p.bg_surface
+        } else if tab_resp.hovered() || close_resp.hovered() {
+            p.bg_hover
+        } else {
+            p.bg_app
+        };
+        ui.painter().rect_filled(tab_rect, CornerRadius::ZERO, bg);
+        if is_active {
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    tab_rect.left_top(),
+                    Pos2::new(tab_rect.right(), tab_rect.top() + 2.0),
+                ),
+                CornerRadius::ZERO,
+                p.accent,
+            );
+        }
+        ui.painter().galley(
+            Pos2::new(
+                tab_rect.left() + 8.0,
+                tab_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            if is_active {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+        );
+        if close_resp.hovered() {
+            ui.painter()
+                .rect_filled(close_rect, CornerRadius::ZERO, p.bg_pressed);
+        }
+        paint_svg_icon(
+            ui.painter(),
+            close_rect.shrink(3.0),
+            PainterIcon::Close,
+            if close_resp.hovered() {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+        );
+        ui.painter().line_segment(
+            [tab_rect.right_top(), tab_rect.right_bottom()],
+            Stroke::new(1.0, p.border),
+        );
+        x = tab_rect.right();
+    }
+
+    // Add Document (+) button
+    let plus_rect = Rect::from_min_size(Pos2::new(x, bar_rect.top()), Vec2::new(28.0, bar_h));
+    let plus_resp = ui
+        .interact(plus_rect, ui.scope_id().with("tab_add"), Sense::click())
+        .on_hover_text(new_doc_tooltip);
+    if plus_resp.clicked() {
+        out.new_doc = true;
+    }
+    if plus_resp.hovered() {
+        ui.painter()
+            .rect_filled(plus_rect, CornerRadius::ZERO, p.bg_hover);
+    }
+    paint_svg_icon(
+        ui.painter(),
+        Rect::from_center_size(plus_rect.center(), Vec2::splat(13.0)),
+        PainterIcon::Plus,
+        p.text_secondary,
+    );
+
+    ui.painter().line_segment(
+        [bar_rect.left_bottom(), bar_rect.right_bottom()],
+        Stroke::new(1.0, p.border),
+    );
+    out
+}
+
+/// Compact sharp numeric scrubber (`Label: 80%`) draggable horizontally like Patchy.
+pub fn sharp_scrubber(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+    width: f32,
+) -> bool {
+    let p = sharp_palette(ui.ctx());
+    let mut changed = false;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click_and_drag());
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let min = *range.start();
+    let max = *range.end();
+    if resp.dragged() {
+        let span = (max - min).max(1.0);
+        let step = (resp.drag_delta().x / width.max(40.0)) * span;
+        let next = (*value + step).clamp(min, max);
+        if (next - *value).abs() > 1e-4 {
+            *value = next;
+            changed = true;
+        }
+    }
+    let frac = ((*value - min) / (max - min).max(1e-4)).clamp(0.0, 1.0);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, p.bg_surface);
+    let fill_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height()));
+    painter.rect_filled(fill_rect, CornerRadius::ZERO, p.bg_selected);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(
+            1.0,
+            if resp.hovered() || resp.dragged() {
+                p.accent
+            } else {
+                p.border_strong
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let text = if label.is_empty() {
+        format!("{:.0}{suffix}", *value)
+    } else {
+        format!("{label}: {:.0}{suffix}", *value)
+    };
+    let galley = painter.layout_no_wrap(
+        text,
+        egui::TextStyle::Small.resolve(ui.style()),
+        p.text_primary,
+    );
+    painter.galley(
+        Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        p.text_primary,
+    );
+    changed
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPickTarget {
+    Foreground,
+    Background,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColorPickResult {
+    pub target: ColorPickTarget,
+    pub rgb: [u8; 3],
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ColorWellOutcome {
+    pub clicked_fg: bool,
+    pub clicked_bg: bool,
+    pub swapped: bool,
+    pub reset: bool,
+}
+
+/// Patchy-style Color Well (`42×44px` standard, or `32×34px` compact for 1-column Tool Rail):
+/// - Top-left FG swatch (click opens Foreground Color Picker)
+/// - Bottom-right BG swatch (click opens Background Color Picker)
+/// - Upper-right Swap glyph (`X`), lower-left Reset Default glyph (`D`)
+#[allow(clippy::too_many_arguments)]
+pub fn fg_bg_swatch_pair(
+    ui: &mut Ui,
+    id_salt: &str,
+    fg: [u8; 3],
+    bg: [u8; 3],
+    compact: bool,
+    fg_tooltip: &str,
+    bg_tooltip: &str,
+    swap_tooltip: &str,
+    reset_tooltip: &str,
+) -> ColorWellOutcome {
+    let p = sharp_palette(ui.ctx());
+    let mut out = ColorWellOutcome::default();
+
+    let (total_w, total_h, swatch_sz, bg_off_x, bg_off_y, glyph_sz) = if compact {
+        (32.0, 34.0, 18.0, 12.0, 13.0, 10.0)
+    } else {
+        (42.0, 44.0, 24.0, 16.0, 17.0, 13.0)
+    };
+
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), Sense::hover());
+    let fg_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 1.0, rect.top() + 1.0),
+        Vec2::splat(swatch_sz),
+    );
+    let bg_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + bg_off_x, rect.top() + bg_off_y),
+        Vec2::splat(swatch_sz),
+    );
+    let swap_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - glyph_sz - 1.0, rect.top() + 1.0),
+        Vec2::splat(glyph_sz),
+    );
+    let reset_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 1.0, rect.bottom() - glyph_sz - 1.0),
+        Vec2::splat(glyph_sz),
+    );
+
+    // Interact in front-to-back priority order: FG > Swap/Reset > BG
+    let fg_r = ui
+        .interact(
+            fg_rect,
+            ui.scope_id().with((id_salt, "swatch_fg")),
+            Sense::click(),
+        )
+        .on_hover_text(fg_tooltip);
+    let bg_r = ui
+        .interact(
+            bg_rect,
+            ui.scope_id().with((id_salt, "swatch_bg")),
+            Sense::click(),
+        )
+        .on_hover_text(bg_tooltip);
+    let swap_r = ui
+        .interact(
+            swap_rect,
+            ui.scope_id().with((id_salt, "swatch_swap")),
+            Sense::click(),
+        )
+        .on_hover_text(swap_tooltip);
+    let reset_r = ui
+        .interact(
+            reset_rect,
+            ui.scope_id().with((id_salt, "swatch_reset")),
+            Sense::click(),
+        )
+        .on_hover_text(reset_tooltip);
+
+    if fg_r.clicked() {
+        out.clicked_fg = true;
+    } else if swap_r.clicked() {
+        out.swapped = true;
+    } else if reset_r.clicked() {
+        out.reset = true;
+    } else if bg_r.clicked() {
+        out.clicked_bg = true;
+    }
+
+    let bg_hovered = bg_r.hovered() && !fg_r.hovered();
+    let painter = ui.painter();
+
+    // Paint BG swatch (double contrast border so white & black both stay crisp)
+    painter.rect_filled(
+        bg_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgb(bg[0], bg[1], bg[2]),
+    );
+    painter.rect_stroke(
+        bg_rect.shrink(1.0),
+        CornerRadius::ZERO,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 160)),
+        StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        bg_rect,
+        CornerRadius::ZERO,
+        Stroke::new(
+            1.0,
+            if bg_hovered {
+                p.accent
+            } else {
+                Color32::from_rgb(20, 20, 24)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+
+    // Paint FG swatch on top (double contrast border)
+    painter.rect_filled(
+        fg_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgb(fg[0], fg[1], fg[2]),
+    );
+    painter.rect_stroke(
+        fg_rect.shrink(1.0),
+        CornerRadius::ZERO,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 185)),
+        StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        fg_rect,
+        CornerRadius::ZERO,
+        Stroke::new(
+            1.0,
+            if fg_r.hovered() {
+                p.accent
+            } else {
+                Color32::from_rgb(20, 20, 24)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+
+    // Swap & Reset SVG glyphs
+    paint_svg_icon(
+        painter,
+        swap_rect,
+        PainterIcon::SwapColors,
+        if swap_r.hovered() {
+            p.text_primary
+        } else {
+            p.text_muted
+        },
+    );
+    paint_svg_icon(
+        painter,
+        reset_rect,
+        PainterIcon::ResetColors,
+        if reset_r.hovered() {
+            p.text_primary
+        } else {
+            p.text_muted
+        },
+    );
+
+    out
+}
+
+/// Compact Patchy-style HSV Hue Cube + Hue Strip widget:
+/// - Left-click / drag sets **Foreground**
+/// - Right-click / drag OR `Alt` + left-click/drag sets **Background**
+pub fn color_cube_picker(ui: &mut Ui, rgb: [u8; 3], field_height: f32) -> Option<ColorPickResult> {
+    let p = sharp_palette(ui.ctx());
+    let (mut h, mut s, mut v) = rgb_to_hsv(rgb);
+    let mut pick_target: Option<ColorPickTarget> = None;
+
+    let avail_w = ui.available_width().floor().max(80.0);
+    let strip_w = 16.0;
+    let gap = 5.0;
+    let field_w = (avail_w - strip_w - gap).max(56.0);
+    let field_h = field_height.clamp(56.0, 160.0);
+
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(avail_w, field_h), Sense::hover());
+    let field_rect = Rect::from_min_size(outer.min, Vec2::new(field_w, field_h));
+    let strip_rect = Rect::from_min_size(
+        Pos2::new(field_rect.right() + gap, outer.top()),
+        Vec2::new(strip_w, field_h),
+    );
+
+    let hue_deg = (h * 360.0).round() as u16 % 360;
+    let sv_tex = get_or_build_sv_texture(ui.ctx(), hue_deg);
+    let hue_tex = get_or_build_hue_texture(ui.ctx());
+
+    ui.painter().image(
+        sv_tex.id(),
+        field_rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    ui.painter().rect_stroke(
+        field_rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, p.border_strong),
+        StrokeKind::Inside,
+    );
+
+    let alt_down = ui.ctx().input(|i| i.modifiers.alt);
+    let secondary_down = ui.ctx().input(|i| i.pointer.secondary_down());
+
+    let field_resp = ui.interact(
+        field_rect,
+        ui.scope_id().with("color_sv_field"),
+        Sense::click_and_drag(),
+    );
+    let field_active = field_resp.clicked()
+        || field_resp.secondary_clicked()
+        || field_resp.dragged()
+        || field_resp.dragged_by(egui::PointerButton::Secondary);
+    if field_active && let Some(pos) = field_resp.interact_pointer_pos() {
+        s = ((pos.x - field_rect.left()) / field_rect.width()).clamp(0.0, 1.0);
+        v = (1.0 - (pos.y - field_rect.top()) / field_rect.height()).clamp(0.0, 1.0);
+        let is_bg = field_resp.secondary_clicked()
+            || field_resp.dragged_by(egui::PointerButton::Secondary)
+            || secondary_down
+            || alt_down;
+        pick_target = Some(if is_bg {
+            ColorPickTarget::Background
+        } else {
+            ColorPickTarget::Foreground
+        });
+    }
+    let marker_pos = Pos2::new(
+        field_rect.left() + s * field_rect.width(),
+        field_rect.top() + (1.0 - v) * field_rect.height(),
+    );
+    let marker_rect = Rect::from_center_size(marker_pos, Vec2::splat(7.0));
+    ui.painter().rect_stroke(
+        marker_rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.5, Color32::WHITE),
+        StrokeKind::Middle,
+    );
+    ui.painter().rect_stroke(
+        marker_rect.expand(1.0),
+        CornerRadius::ZERO,
+        Stroke::new(1.0, Color32::BLACK),
+        StrokeKind::Middle,
+    );
+
+    // Hue strip
+    ui.painter().image(
+        hue_tex.id(),
+        strip_rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    ui.painter().rect_stroke(
+        strip_rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, p.border_strong),
+        StrokeKind::Inside,
+    );
+    let strip_resp = ui.interact(
+        strip_rect,
+        ui.scope_id().with("color_hue_strip"),
+        Sense::click_and_drag(),
+    );
+    let strip_active = strip_resp.clicked()
+        || strip_resp.secondary_clicked()
+        || strip_resp.dragged()
+        || strip_resp.dragged_by(egui::PointerButton::Secondary);
+    if strip_active && let Some(pos) = strip_resp.interact_pointer_pos() {
+        h = ((pos.y - strip_rect.top()) / strip_rect.height()).clamp(0.0, 0.999);
+        let is_bg = strip_resp.secondary_clicked()
+            || strip_resp.dragged_by(egui::PointerButton::Secondary)
+            || secondary_down
+            || alt_down;
+        pick_target = Some(if is_bg {
+            ColorPickTarget::Background
+        } else {
+            ColorPickTarget::Foreground
+        });
+    }
+    let hy = strip_rect.top() + h * strip_rect.height();
+    ui.painter().line_segment(
+        [
+            Pos2::new(strip_rect.left(), hy),
+            Pos2::new(strip_rect.right(), hy),
+        ],
+        Stroke::new(3.0, Color32::BLACK),
+    );
+    ui.painter().line_segment(
+        [
+            Pos2::new(strip_rect.left(), hy),
+            Pos2::new(strip_rect.right(), hy),
+        ],
+        Stroke::new(1.2, Color32::WHITE),
+    );
+
+    pick_target.map(|target| ColorPickResult {
+        target,
+        rgb: hsv_to_rgb(h, s, v),
+    })
+}
+
+/// Patchy-style gradient color channel slider (`R`, `G`, `B`, `H`, `S`, `B`, `C`, `M`, `Y`, `K`)
+/// with live gradient track and two-tone marker.
+pub fn color_channel_slider(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f32,
+    max_val: f32,
+    suffix: &str,
+    start_color: Color32,
+    end_color: Color32,
+) -> bool {
+    let p = sharp_palette(ui.ctx());
+    let mut changed = false;
+    let total_w = ui.available_width().floor();
+    let label_w = 14.0;
+    let readout_w = 34.0;
+    let track_w = (total_w - label_w - readout_w - 8.0).max(40.0);
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let (lr, _) = ui.allocate_exact_size(Vec2::new(label_w, 16.0), Sense::hover());
+        ui.painter().text(
+            lr.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::TextStyle::Small.resolve(ui.style()),
+            p.text_secondary,
+        );
+
+        let (tr, resp) = ui.allocate_exact_size(Vec2::new(track_w, 14.0), Sense::click_and_drag());
+        if (resp.clicked() || resp.dragged())
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let frac = ((pos.x - tr.left()) / tr.width().max(1.0)).clamp(0.0, 1.0);
+            let next = (frac * max_val).round();
+            if (next - *value).abs() > 0.5 {
+                *value = next;
+                changed = true;
+            }
+        }
+
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(tr.left_top(), start_color);
+        mesh.colored_vertex(tr.right_top(), end_color);
+        mesh.colored_vertex(tr.right_bottom(), end_color);
+        mesh.colored_vertex(tr.left_bottom(), start_color);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(mesh));
+        ui.painter().rect_stroke(
+            tr,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, p.border_strong),
+            StrokeKind::Inside,
+        );
+
+        let mx = tr.left() + (*value / max_val.max(1.0)).clamp(0.0, 1.0) * tr.width();
+        ui.painter().line_segment(
+            [Pos2::new(mx, tr.top()), Pos2::new(mx, tr.bottom())],
+            Stroke::new(3.0, Color32::BLACK),
+        );
+        ui.painter().line_segment(
+            [Pos2::new(mx, tr.top()), Pos2::new(mx, tr.bottom())],
+            Stroke::new(1.0, Color32::WHITE),
+        );
+
+        let (rr, _) = ui.allocate_exact_size(Vec2::new(readout_w, 16.0), Sense::hover());
+        ui.painter().text(
+            Pos2::new(rr.right(), rr.center().y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.0}{suffix}", *value),
+            egui::TextStyle::Small.resolve(ui.style()),
+            p.text_primary,
+        );
+    });
+
+    changed
+}
+
+fn get_or_build_sv_texture(ctx: &Context, hue_deg: u16) -> TextureHandle {
+    let key = Id::unique(("painter_sv_tex", hue_deg));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return tex;
+    }
+    let w = 64usize;
+    let h = 64usize;
+    let mut pixels = Vec::with_capacity(w * h);
+    let hue = hue_deg as f32 / 360.0;
+    for y in 0..h {
+        let v = 1.0 - y as f32 / (h - 1) as f32;
+        for x in 0..w {
+            let s = x as f32 / (w - 1) as f32;
+            let [r, g, b] = hsv_to_rgb(hue, s, v);
+            pixels.push(Color32::from_rgb(r, g, b));
+        }
+    }
+    let img = ColorImage {
+        size: [w, h],
+        source_size: Vec2::new(w as f32, h as f32),
+        pixels,
+    };
+    let tex = ctx.load_texture(format!("painter-sv-{hue_deg}"), img, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    tex
+}
+
+fn get_or_build_hue_texture(ctx: &Context) -> TextureHandle {
+    let key = Id::unique("painter_hue_strip_tex");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return tex;
+    }
+    let h = 128usize;
+    let mut pixels = Vec::with_capacity(h);
+    for y in 0..h {
+        let hue = y as f32 / (h - 1) as f32;
+        let [r, g, b] = hsv_to_rgb(hue, 1.0, 1.0);
+        pixels.push(Color32::from_rgb(r, g, b));
+    }
+    let img = ColorImage {
+        size: [1, h],
+        source_size: Vec2::new(1.0, h as f32),
+        pixels,
+    };
+    let tex = ctx.load_texture("painter-hue-strip", img, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    tex
+}
+
+pub fn rgb_to_hsv(rgb: [u8; 3]) -> (f32, f32, f32) {
+    let r = rgb[0] as f32 / 255.0;
+    let g = rgb[1] as f32 / 255.0;
+    let b = rgb[2] as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d < 1e-6 {
+        0.0
+    } else if (max - r).abs() < 1e-6 {
+        ((g - b) / d).rem_euclid(6.0) / 6.0
+    } else if (max - g).abs() < 1e-6 {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    let s = if max < 1e-6 { 0.0 } else { d / max };
+    (h, s, max)
+}
+
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
+    let h6 = (h.rem_euclid(1.0)) * 6.0;
+    let c = v * s;
+    let x = c * (1.0 - (h6 % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h6 as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [
+        ((r + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LayerRowOutcome {
+    pub selected: bool,
+    pub toggle_visible: bool,
+    pub toggle_lock: bool,
+}
+
+/// Sharp layer/channel/path row with SVG visibility/lock icons and customizable thumbnail fill.
+#[allow(clippy::too_many_arguments)]
+pub fn layer_row_tinted(
+    ui: &mut Ui,
+    id_salt: &str,
+    id: u64,
+    name: &str,
+    thumb_fill: Option<Color32>,
+    visible: bool,
+    locked: bool,
+    selected: bool,
+) -> LayerRowOutcome {
+    let p = sharp_palette(ui.ctx());
+    let mut out = LayerRowOutcome::default();
+    let row_h = 30.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+
+    let eye_rect = Rect::from_min_size(rect.min, Vec2::new(24.0, row_h));
+    let lock_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 24.0, rect.top()),
+        Vec2::new(24.0, row_h),
+    );
+    let body_rect = Rect::from_min_max(
+        Pos2::new(eye_rect.right(), rect.top()),
+        Pos2::new(lock_rect.left(), rect.bottom()),
+    );
+
+    let body_resp = ui.interact(
+        body_rect,
+        ui.scope_id().with((id_salt, "sel", id)),
+        Sense::click(),
+    );
+    if body_resp.clicked() {
+        out.selected = true;
+    }
+
+    let bg = if selected {
+        p.bg_selected
+    } else if body_resp.hovered() {
+        p.bg_hover
+    } else {
+        p.bg_surface
+    };
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, p.border),
+    );
+
+    let mut eye_ui = ui.new_child(egui::UiBuilder::new().max_rect(eye_rect));
+    if sharp_icon_button(
+        &mut eye_ui,
+        if visible {
+            PainterIcon::Eye
+        } else {
+            PainterIcon::EyeOff
+        },
+        Vec2::new(24.0, row_h),
+        false,
+        "",
+    )
+    .clicked()
+    {
+        out.toggle_visible = true;
+    }
+
+    // Thumbnail square
+    let thumb = Rect::from_center_size(
+        Pos2::new(body_rect.left() + 14.0, body_rect.center().y),
+        Vec2::splat(20.0),
+    );
+    ui.painter().rect_filled(
+        thumb,
+        CornerRadius::ZERO,
+        thumb_fill.unwrap_or(p.bg_elevated),
+    );
+    ui.painter().rect_stroke(
+        thumb,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, p.border_strong),
+        StrokeKind::Inside,
+    );
+
+    let text_clip = Rect::from_min_max(
+        Pos2::new(thumb.right() + 8.0, rect.top()),
+        Pos2::new(lock_rect.left() - 4.0, rect.bottom()),
+    );
+    let text_painter = ui.painter().with_clip_rect(text_clip);
+    let text_color = if visible {
+        p.text_primary
+    } else {
+        p.text_muted
+    };
+    let galley = text_painter.layout_no_wrap(
+        name.to_owned(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        text_color,
+    );
+    text_painter.galley(
+        Pos2::new(text_clip.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_color,
+    );
+
+    let mut lock_ui = ui.new_child(egui::UiBuilder::new().max_rect(lock_rect));
+    if sharp_icon_button(
+        &mut lock_ui,
+        if locked {
+            PainterIcon::Lock
+        } else {
+            PainterIcon::Unlock
+        },
+        Vec2::new(24.0, row_h),
+        false,
+        "",
+    )
+    .clicked()
+    {
+        out.toggle_lock = true;
+    }
+
+    out
+}
+
+/// Sharp layer row with SVG visibility/lock icons and checkerboard thumbnail.
+pub fn layer_row(
+    ui: &mut Ui,
+    id: u64,
+    name: &str,
+    visible: bool,
+    locked: bool,
+    selected: bool,
+) -> LayerRowOutcome {
+    layer_row_tinted(ui, "layer", id, name, None, visible, locked, selected)
+}
+
+pub struct KritaLayerRowSpec<'a> {
+    pub id: u64,
+    pub name: &'a str,
+    pub kind_icon: PainterIcon,
+    pub depth: usize,
+    pub is_group: bool,
+    pub expanded: bool,
+    pub visible: bool,
+    pub locked: bool,
+    pub alpha_locked: bool,
+    pub inherit_alpha: bool,
+    pub selected: bool,
+    pub color_label: Option<[u8; 3]>,
+    pub thumb_fill: Option<Color32>,
+    pub alpha_lock_tip: &'a str,
+    pub inherit_alpha_tip: &'a str,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct KritaLayerRowOutcome {
+    pub selected: bool,
+    pub double_clicked: bool,
+    pub toggle_expand: bool,
+    pub toggle_visible: bool,
+    pub toggle_alpha_lock: bool,
+    pub toggle_inherit_alpha: bool,
+    pub toggle_lock: bool,
+}
+
+/// Krita-grade Layer tree row with:
+/// - Left 3px Color Label bar + depth indentation + Group expand chevron
+/// - Eye visibility toggle + 20×20 thumbnail with node-kind SVG badge
+/// - Clipped name (or inline rename `TextEdit` when `renaming_buf` is `Some`)
+/// - Right Krita icon cluster: Alpha Lock, Inherit Alpha, and Lock
+///
+/// Returns `(outcome, row_response, commit_rename)` so the caller can attach a right-click context menu.
+pub fn krita_layer_row(
+    ui: &mut Ui,
+    spec: &KritaLayerRowSpec<'_>,
+    mut renaming_buf: Option<&mut String>,
+) -> (KritaLayerRowOutcome, egui::Response, bool) {
+    let p = sharp_palette(ui.ctx());
+    let mut out = KritaLayerRowOutcome::default();
+    let mut commit_rename = false;
+    let row_h = 30.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+
+    // Left geometry: Color Label (3px) -> Eye (22px) -> Indent (depth*12px) -> Optional Chevron (14px) -> Thumb (20px)
+    let indent = (spec.depth.min(4) as f32) * 12.0;
+    let eye_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 3.0, rect.top()),
+        Vec2::new(22.0, row_h),
+    );
+    let chev_w = if spec.is_group { 14.0 } else { 0.0 };
+    let chev_rect = Rect::from_min_size(
+        Pos2::new(eye_rect.right() + indent, rect.top()),
+        Vec2::new(chev_w, row_h),
+    );
+
+    // Right geometry: Lock (20px) | InheritAlpha (20px) | AlphaLock (20px)
+    let icon_w = 20.0;
+    let lock_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - icon_w, rect.top()),
+        Vec2::new(icon_w, row_h),
+    );
+    let inherit_rect = Rect::from_min_size(
+        Pos2::new(lock_rect.left() - icon_w, rect.top()),
+        Vec2::new(icon_w, row_h),
+    );
+    let alpha_rect = Rect::from_min_size(
+        Pos2::new(inherit_rect.left() - icon_w, rect.top()),
+        Vec2::new(icon_w, row_h),
+    );
+
+    let body_rect = Rect::from_min_max(
+        Pos2::new(chev_rect.right(), rect.top()),
+        Pos2::new(alpha_rect.left(), rect.bottom()),
+    );
+    let body_resp = ui.interact(
+        body_rect,
+        ui.scope_id().with(("krita_layer_sel", spec.id)),
+        Sense::click(),
+    );
+    if body_resp.double_clicked() {
+        out.double_clicked = true;
+        out.selected = true;
+    } else if body_resp.clicked() {
+        out.selected = true;
+    }
+
+    let bg = if spec.selected {
+        p.bg_selected
+    } else if body_resp.hovered() {
+        p.bg_hover
+    } else {
+        p.bg_surface
+    };
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, p.border),
+    );
+
+    // 3px Color Label strip on far left
+    if let Some([lr, lg, lb]) = spec.color_label {
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.min, Vec2::new(3.0, row_h)),
+            CornerRadius::ZERO,
+            Color32::from_rgb(lr, lg, lb),
+        );
+    }
+
+    // Eye toggle
+    let mut eye_ui = ui.new_child(egui::UiBuilder::new().max_rect(eye_rect));
+    if sharp_icon_button(
+        &mut eye_ui,
+        if spec.visible {
+            PainterIcon::Eye
+        } else {
+            PainterIcon::EyeOff
+        },
+        Vec2::new(22.0, row_h),
+        false,
+        "",
+    )
+    .clicked()
+    {
+        out.toggle_visible = true;
+    }
+
+    // Group expand/collapse chevron
+    if spec.is_group {
+        let chev_resp = ui.interact(
+            chev_rect,
+            ui.scope_id().with(("krita_grp_exp", spec.id)),
+            Sense::click(),
+        );
+        if chev_resp.clicked() {
+            out.toggle_expand = true;
+        }
+        paint_svg_icon(
+            ui.painter(),
+            Rect::from_center_size(chev_rect.center(), Vec2::splat(11.0)),
+            if spec.expanded {
+                PainterIcon::ChevronDown
+            } else {
+                PainterIcon::ChevronRight
+            },
+            if chev_resp.hovered() {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+        );
+    }
+
+    // Thumbnail square + node kind SVG icon
+    let thumb = Rect::from_center_size(
+        Pos2::new(body_rect.left() + 12.0, body_rect.center().y),
+        Vec2::splat(20.0),
+    );
+    ui.painter().rect_filled(
+        thumb,
+        CornerRadius::ZERO,
+        spec.thumb_fill.unwrap_or(p.bg_elevated),
+    );
+    ui.painter().rect_stroke(
+        thumb,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, p.border_strong),
+        StrokeKind::Inside,
+    );
+    paint_svg_icon(
+        ui.painter(),
+        thumb.shrink(4.0),
+        spec.kind_icon,
+        if spec.visible {
+            p.text_secondary
+        } else {
+            p.text_muted
+        },
+    );
+
+    // Name label or inline rename input
+    let text_clip = Rect::from_min_max(
+        Pos2::new(thumb.right() + 6.0, rect.top() + 3.0),
+        Pos2::new(
+            (alpha_rect.left() - 4.0).max(thumb.right() + 10.0),
+            rect.bottom() - 3.0,
+        ),
+    );
+    if let Some(buf) = renaming_buf.as_mut() {
+        let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_clip));
+        let ed = edit_ui.add_sized(text_clip.size(), egui::TextEdit::singleline(*buf));
+        ed.request_focus();
+        if edit_ui
+            .ctx()
+            .input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))
+            || (ed.lost_focus() && !body_resp.double_clicked())
+        {
+            commit_rename = true;
+        }
+    } else {
+        let text_painter = ui.painter().with_clip_rect(text_clip);
+        let text_color = if spec.visible {
+            p.text_primary
+        } else {
+            p.text_muted
+        };
+        let galley = text_painter.layout_no_wrap(
+            spec.name.to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            text_color,
+        );
+        text_painter.galley(
+            Pos2::new(text_clip.left(), rect.center().y - galley.size().y * 0.5),
+            galley,
+            text_color,
+        );
+    }
+
+    // Right Krita icon cluster: AlphaLock | InheritAlpha | Lock
+    let mut alpha_ui = ui.new_child(egui::UiBuilder::new().max_rect(alpha_rect));
+    if sharp_icon_button(
+        &mut alpha_ui,
+        PainterIcon::AlphaLock,
+        Vec2::new(icon_w, row_h),
+        spec.alpha_locked,
+        spec.alpha_lock_tip,
+    )
+    .clicked()
+    {
+        out.toggle_alpha_lock = true;
+    }
+
+    let mut inh_ui = ui.new_child(egui::UiBuilder::new().max_rect(inherit_rect));
+    if sharp_icon_button(
+        &mut inh_ui,
+        PainterIcon::InheritAlpha,
+        Vec2::new(icon_w, row_h),
+        spec.inherit_alpha,
+        spec.inherit_alpha_tip,
+    )
+    .clicked()
+    {
+        out.toggle_inherit_alpha = true;
+    }
+
+    let mut lock_ui = ui.new_child(egui::UiBuilder::new().max_rect(lock_rect));
+    if sharp_icon_button(
+        &mut lock_ui,
+        if spec.locked {
+            PainterIcon::Lock
+        } else {
+            PainterIcon::Unlock
+        },
+        Vec2::new(icon_w, row_h),
+        spec.locked,
+        "",
+    )
+    .clicked()
+    {
+        out.toggle_lock = true;
+    }
+
+    (out, body_resp, commit_rename)
+}
+
+/// Click-only sharp toggle button (`Opacity: 100%` / `Fill: 100%`) with a 2px bottom fill indicator.
+/// Returns `true` when clicked to toggle an inline slider row underneath.
+pub fn sharp_value_toggle_button(
+    ui: &mut Ui,
+    label: &str,
+    value: f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+    active: bool,
+    width: f32,
+) -> bool {
+    let p = sharp_palette(ui.ctx());
+    let min_v = *range.start();
+    let max_v = *range.end();
+    let span = (max_v - min_v).max(1.0);
+
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+    let bg = if active {
+        p.bg_selected
+    } else if resp.hovered() {
+        p.bg_hover
+    } else {
+        p.bg_elevated
+    };
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+    let frac = ((value - min_v) / span).clamp(0.0, 1.0);
+    let fill_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.bottom() - 2.0),
+        Pos2::new(rect.left() + rect.width() * frac, rect.bottom()),
+    );
+    ui.painter()
+        .rect_filled(fill_rect, CornerRadius::ZERO, p.accent);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(
+            1.0,
+            if active || resp.hovered() {
+                p.accent
+            } else {
+                p.border
+            },
+        ),
+        StrokeKind::Inside,
+    );
+
+    let text = format!("{label}: {:.0}{suffix}", value.round());
+    let galley = ui.painter().layout_no_wrap(
+        text,
+        egui::TextStyle::Small.resolve(ui.style()),
+        p.text_primary,
+    );
+    let clip = rect.shrink2(Vec2::new(4.0, 0.0));
+    ui.painter().with_clip_rect(clip).galley(
+        Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        p.text_primary,
+    );
+
+    resp.clicked()
+}
+
+/// Full-width sharp inline slider + direct numeric input row: `[========slider========] [100] %`.
+/// Returns `(changed, close_requested)` where `close_requested` is true on `Enter` / `Escape`.
+pub fn sharp_inline_slider_row(
+    ui: &mut Ui,
+    id_salt: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) -> (bool, bool) {
+    let p = sharp_palette(ui.ctx());
+    let min_v = *range.start();
+    let max_v = *range.end();
+    let span = (max_v - min_v).max(1.0);
+    let mut changed = false;
+    let mut close_requested = false;
+
+    let buf_id = ui.scope_id().with((id_salt, "inline_buf"));
+    let last_val_id = ui.scope_id().with((id_salt, "inline_last_val"));
+    let prev_tracked = ui.ctx().data(|d| d.get_temp::<i32>(last_val_id));
+    let rounded = value.round() as i32;
+    let mut buf = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(buf_id))
+        .unwrap_or_else(|| rounded.to_string());
+    if prev_tracked != Some(rounded) {
+        buf = rounded.to_string();
+    }
+
+    let row_w = ui.available_width().floor().max(120.0);
+    egui::Frame::NONE
+        .fill(p.bg_elevated)
+        .stroke(Stroke::new(1.0, p.border))
+        .inner_margin(Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            let inner_w = (row_w - 12.0).max(100.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+
+            let input_w = 42.0;
+            let suffix_w = if suffix.is_empty() { 0.0 } else { 14.0 };
+            let gaps = if suffix.is_empty() { 6.0 } else { 10.0 };
+            let track_w = (inner_w - input_w - suffix_w - gaps).max(48.0);
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+
+                // Sharp interactive slider track
+                let (tr, s_resp) =
+                    ui.allocate_exact_size(Vec2::new(track_w, 16.0), Sense::click_and_drag());
+                if (s_resp.clicked() || s_resp.dragged())
+                    && let Some(pos) = s_resp.interact_pointer_pos()
+                {
+                    let f = ((pos.x - tr.left()) / tr.width().max(1.0)).clamp(0.0, 1.0);
+                    let next = (min_v + f * span).round().clamp(min_v, max_v);
+                    if (next - *value).abs() > 0.5 {
+                        *value = next;
+                        buf = format!("{:.0}", next);
+                        changed = true;
+                    }
+                }
+
+                ui.painter().rect_filled(tr, CornerRadius::ZERO, p.bg_app);
+                let cur_frac = ((*value - min_v) / span).clamp(0.0, 1.0);
+                let active_r = Rect::from_min_max(
+                    tr.left_top(),
+                    Pos2::new(tr.left() + tr.width() * cur_frac, tr.bottom()),
+                );
+                ui.painter()
+                    .rect_filled(active_r, CornerRadius::ZERO, p.accent);
+                ui.painter().rect_stroke(
+                    tr,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, p.border_strong),
+                    StrokeKind::Inside,
+                );
+                let thumb_x = tr.left() + tr.width() * cur_frac;
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(thumb_x, tr.top()),
+                        Pos2::new(thumb_x, tr.bottom()),
+                    ],
+                    Stroke::new(3.0, Color32::BLACK),
+                );
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(thumb_x, tr.top()),
+                        Pos2::new(thumb_x, tr.bottom()),
+                    ],
+                    Stroke::new(1.0, Color32::WHITE),
+                );
+
+                // Direct numeric input box
+                let edit_resp = ui.add_sized(
+                    Vec2::new(input_w, 20.0),
+                    egui::TextEdit::singleline(&mut buf),
+                );
+                if edit_resp.changed() {
+                    let cleaned: String = buf
+                        .chars()
+                        .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+                        .collect();
+                    if let Ok(parsed) = cleaned.parse::<f32>() {
+                        let clamped = parsed.round().clamp(min_v, max_v);
+                        if (clamped - *value).abs() > 0.5 {
+                            *value = clamped;
+                            changed = true;
+                        }
+                    }
+                }
+                if edit_resp.lost_focus()
+                    && ui.ctx().input(|i| {
+                        i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
+                    })
+                {
+                    buf = format!("{:.0}", value.round());
+                    close_requested = true;
+                }
+
+                if !suffix.is_empty() {
+                    let (sr, _) = ui.allocate_exact_size(Vec2::new(suffix_w, 20.0), Sense::hover());
+                    ui.painter().text(
+                        sr.center(),
+                        egui::Align2::CENTER_CENTER,
+                        suffix,
+                        egui::TextStyle::Small.resolve(ui.style()),
+                        p.text_secondary,
+                    );
+                }
+            });
+        });
+
+    let final_rounded = value.round() as i32;
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(buf_id, buf);
+        d.insert_temp(last_val_id, final_rounded);
+    });
+
+    (changed, close_requested)
+}
+
+/// Locked bottom Background row pinned at the base of the Layers panel.
+/// Click to open the Background Color selector popup (Transparent / White / Black / Custom / Convert).
+pub fn background_layer_row(
+    ui: &mut Ui,
+    label: &str,
+    color_label: &str,
+    rgba: [u8; 4],
+) -> egui::Response {
+    let p = sharp_palette(ui.ctx());
+    let row_h = 30.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+
+    let bg = if resp.hovered() {
+        p.bg_hover
+    } else {
+        p.bg_elevated
+    };
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+    ui.painter().line_segment(
+        [rect.left_top(), rect.right_top()],
+        Stroke::new(1.0, p.border_strong),
+    );
+
+    // 20×20 Swatch thumbnail (checkerboard if transparent, solid if opaque)
+    let thumb = Rect::from_center_size(
+        Pos2::new(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(20.0),
+    );
+    if rgba[3] == 0 {
+        let cell = 5.0;
+        let light = Color32::from_gray(208);
+        let dark = Color32::from_gray(148);
+        for row in 0..4 {
+            for col in 0..4 {
+                let c = if (row + col) % 2 == 0 { light } else { dark };
+                let cr = Rect::from_min_size(
+                    Pos2::new(
+                        thumb.left() + col as f32 * cell,
+                        thumb.top() + row as f32 * cell,
+                    ),
+                    Vec2::splat(cell),
+                );
+                ui.painter().rect_filled(cr, CornerRadius::ZERO, c);
+            }
+        }
+    } else {
+        ui.painter().rect_filled(
+            thumb,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
+        );
+    }
+    ui.painter().rect_stroke(
+        thumb,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, p.border_strong),
+        StrokeKind::Inside,
+    );
+
+    // Right icons: Lock + ChevronDown
+    let chev_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 12.0, rect.center().y),
+        Vec2::splat(11.0),
+    );
+    let lock_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 28.0, rect.center().y),
+        Vec2::splat(12.0),
+    );
+    paint_svg_icon(ui.painter(), lock_rect, PainterIcon::Lock, p.text_muted);
+    paint_svg_icon(
+        ui.painter(),
+        chev_rect,
+        PainterIcon::ChevronDown,
+        if resp.hovered() {
+            p.text_primary
+        } else {
+            p.text_secondary
+        },
+    );
+
+    // Clipped text region between swatch and lock icon so text never collides with icons
+    let text_clip = Rect::from_min_max(
+        Pos2::new(thumb.right() + 8.0, rect.top()),
+        Pos2::new(lock_rect.left() - 6.0, rect.bottom()),
+    );
+    let text_painter = ui.painter().with_clip_rect(text_clip);
+    let title_galley = text_painter.layout_no_wrap(
+        label.to_owned(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        p.text_primary,
+    );
+    let tag_galley = text_painter.layout_no_wrap(
+        format!("· {color_label}"),
+        egui::TextStyle::Small.resolve(ui.style()),
+        p.text_muted,
+    );
+    let tx = text_clip.left();
+    let ty = rect.center().y - title_galley.size().y * 0.5;
+    let tag_x = tx + title_galley.size().x + 6.0;
+    text_painter.galley(Pos2::new(tx, ty), title_galley, p.text_primary);
+    text_painter.galley(
+        Pos2::new(tag_x, rect.center().y - tag_galley.size().y * 0.5),
+        tag_galley,
+        p.text_muted,
+    );
+
+    resp
+}

@@ -1,0 +1,21 @@
+[package]
+name = "painter-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "photon-painter-ctl"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+fw-cli = { workspace = true }
+fw-ipc = { workspace = true, features = ["client"] }
+fw-observe = { workspace = true }
+fw-protocol = { workspace = true }
+fw-storage = { workspace = true }
+painter-protocol = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }

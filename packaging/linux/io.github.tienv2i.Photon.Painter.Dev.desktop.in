@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Photon Painter (Dev)
+Comment=Side-by-side Dev channel for Photon Painter
+Exec=@EXEC@ %F
+Icon=io.github.tienv2i.Photon.Painter.Dev
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+StartupWMClass=io.github.tienv2i.Photon.Painter.Dev
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/tiff;

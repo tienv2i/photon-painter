@@ -1,0 +1,960 @@
+pub mod engine;
+
+use fw_protocol::{CommandResponse, Envelope, ProtocolError};
+use fw_runtime::AppCore;
+use painter_protocol::{
+    AppCommand, AppEvent, AppQuery, AppState, BackgroundMode, BitDepth, ColorModel, ColorProfile,
+    DocumentTab, LayerItem, LayerNodeKind, MeasurementUnit, PreferencesState, protocol_schema_json,
+    sanitized_document_name,
+};
+
+pub struct PainterCore {
+    state: AppState,
+    next_doc_id: u64,
+    next_layer_id: u64,
+}
+
+impl Default for PainterCore {
+    fn default() -> Self {
+        Self {
+            state: AppState::default(),
+            next_doc_id: 2,
+            next_layer_id: 3,
+        }
+    }
+}
+
+impl PainterCore {
+    fn push_history(&mut self, entry: impl Into<String>) {
+        self.state.history_entries.push(entry.into());
+        if self.state.history_entries.len() > 64 {
+            let overflow = self.state.history_entries.len() - 64;
+            self.state.history_entries.drain(0..overflow);
+        }
+    }
+
+    fn sanitize_preferences(mut prefs: PreferencesState) -> PreferencesState {
+        prefs.ui_scale_pct = prefs.ui_scale_pct.map(|v| v.clamp(75, 200));
+        prefs.font_scale_pct = prefs.font_scale_pct.clamp(80, 150);
+        prefs
+    }
+}
+
+impl AppCore for PainterCore {
+    type State = AppState;
+    type Command = AppCommand;
+    type Query = AppQuery;
+    type Event = AppEvent;
+    type Custom = ();
+
+    fn snapshot(&self) -> Self::State {
+        self.state.clone()
+    }
+
+    fn revision(&self) -> u64 {
+        self.state.revision
+    }
+
+    fn dispatch(&mut self, envelope: Envelope<Self::Command>) -> CommandResponse {
+        match envelope.command {
+            AppCommand::NewDocument {
+                title,
+                width,
+                height,
+                dpi,
+                unit,
+                color_model,
+                bit_depth,
+                color_profile,
+                background_mode,
+                background_rgba,
+                add_empty_layer,
+            } => {
+                let id = self.next_doc_id;
+                self.next_doc_id += 1;
+                let w = width.unwrap_or(1920).clamp(16, 30000);
+                let h = height.unwrap_or(1080).clamp(16, 30000);
+                let d = dpi.unwrap_or(72).clamp(36, 1200);
+                let raw_title = title.unwrap_or_default();
+                let sanitized = sanitized_document_name(&raw_title);
+                let title = if sanitized.is_empty() {
+                    format!("Untitled-{id}")
+                } else {
+                    sanitized
+                };
+                let bg_mode = background_mode.unwrap_or(BackgroundMode::AsCanvasColor);
+                let bg_rgba = background_rgba.unwrap_or([255, 255, 255, 255]);
+                let _add_paint = add_empty_layer.unwrap_or(true);
+                let model = color_model.unwrap_or(ColorModel::Rgba);
+                let depth = bit_depth.unwrap_or(BitDepth::UInt8);
+                let profile = color_profile.unwrap_or(if depth.is_float() {
+                    ColorProfile::SrgbLinear
+                } else {
+                    ColorProfile::Srgb
+                });
+
+                // Always start with an editable Paint Layer 1; the locked bottom Background
+                // is stored in `background_rgba` and serialized with `photon:role="canvas-background"`.
+                let paint_id = self.next_layer_id;
+                self.next_layer_id += 1;
+                let layers = vec![LayerItem::new_of_kind(
+                    paint_id,
+                    LayerNodeKind::Paint,
+                    "Paint Layer 1",
+                    None,
+                )];
+                let active_layer_id = paint_id;
+
+                let doc = DocumentTab {
+                    id,
+                    title: title.clone(),
+                    file_path: None,
+                    import_path: None,
+                    width: w,
+                    height: h,
+                    dpi: d,
+                    unit: unit.unwrap_or(MeasurementUnit::Pixels),
+                    color_model: model,
+                    bit_depth: depth,
+                    color_profile: profile,
+                    background_mode: bg_mode,
+                    background_rgba: bg_rgba,
+                    zoom_pct: 100,
+                    dirty: false,
+                    layers,
+                    active_layer_id,
+                };
+                self.state.documents.push(doc);
+                self.state.active_doc_id = Some(id);
+                self.push_history(format!(
+                    "New Document: {title} ({w}×{h} {}/{})",
+                    model.short_label(),
+                    depth.short_label()
+                ));
+            }
+            AppCommand::OpenDocument {
+                title,
+                width,
+                height,
+                dpi,
+                file_path,
+                import_path,
+                background_rgba,
+                layers,
+            } => {
+                let id = self.next_doc_id;
+                self.next_doc_id += 1;
+                let mut assigned_layers = Vec::with_capacity(layers.len().max(1));
+                for mut l in layers {
+                    let lid = self.next_layer_id;
+                    self.next_layer_id += 1;
+                    l.id = lid;
+                    assigned_layers.push(l);
+                }
+                if assigned_layers.is_empty() {
+                    let lid = self.next_layer_id;
+                    self.next_layer_id += 1;
+                    assigned_layers.push(LayerItem::new_of_kind(
+                        lid,
+                        LayerNodeKind::Paint,
+                        "Paint Layer 1",
+                        None,
+                    ));
+                }
+                let active_layer_id = assigned_layers.first().map(|l| l.id).unwrap_or(0);
+                let doc = DocumentTab {
+                    id,
+                    title: title.clone(),
+                    file_path,
+                    import_path,
+                    width: width.clamp(1, 30000),
+                    height: height.clamp(1, 30000),
+                    dpi: dpi.clamp(36, 1200),
+                    unit: MeasurementUnit::Pixels,
+                    color_model: ColorModel::Rgba,
+                    bit_depth: BitDepth::UInt8,
+                    color_profile: ColorProfile::Srgb,
+                    background_mode: BackgroundMode::AsCanvasColor,
+                    background_rgba: background_rgba.unwrap_or([0, 0, 0, 0]),
+                    zoom_pct: 100,
+                    dirty: false,
+                    layers: assigned_layers,
+                    active_layer_id,
+                };
+                self.state.documents.push(doc);
+                self.state.active_doc_id = Some(id);
+                self.push_history(format!("Open: {title} ({width}×{height})"));
+            }
+            AppCommand::SetDocumentBackground { rgba } => {
+                if let Some(doc) = self.state.active_document_mut() {
+                    doc.background_rgba = rgba;
+                    doc.dirty = true;
+                    let label = if rgba[3] == 0 {
+                        "Transparent".to_owned()
+                    } else {
+                        format!("#{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2])
+                    };
+                    self.push_history(format!("Background: {label}"));
+                }
+            }
+            AppCommand::ResizeDocument {
+                width,
+                height,
+                background_rgba,
+            } => {
+                let w = width.clamp(16, 16_384);
+                let h = height.clamp(16, 16_384);
+                if let Some(doc) = self.state.active_document_mut() {
+                    doc.width = w;
+                    doc.height = h;
+                    if let Some(bg) = background_rgba {
+                        doc.background_rgba = bg;
+                    }
+                    doc.dirty = true;
+                    self.push_history(format!("Resize Document ({w}×{h})"));
+                }
+            }
+            AppCommand::CloneBackgroundToLayer => {
+                let next_lid = self.next_layer_id;
+                let mut created_name: Option<String> = None;
+                if let Some(doc) = self.state.active_document_mut() {
+                    let name = unique_layer_name(&doc.layers, "Background Layer");
+                    doc.layers.push(LayerItem::new_of_kind(
+                        next_lid,
+                        LayerNodeKind::Paint,
+                        name.clone(),
+                        None,
+                    ));
+                    doc.active_layer_id = next_lid;
+                    doc.dirty = true;
+                    created_name = Some(name);
+                }
+                if let Some(name) = created_name {
+                    self.next_layer_id += 1;
+                    self.push_history(format!("Clone Background -> {name}"));
+                }
+            }
+            AppCommand::MarkSaved {
+                id,
+                file_path,
+                title,
+            } => {
+                if let Some(doc) = self.state.documents.iter_mut().find(|d| d.id == id) {
+                    if let Some(p) = file_path {
+                        doc.file_path = Some(p);
+                    }
+                    if let Some(t) = title {
+                        doc.title = t;
+                    }
+                    doc.dirty = false;
+                }
+            }
+            AppCommand::MarkDirty { id } => {
+                if let Some(doc) = self.state.documents.iter_mut().find(|d| d.id == id) {
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::CloseDocument { id } => {
+                if let Some(idx) = self.state.documents.iter().position(|d| d.id == id) {
+                    self.state.documents.remove(idx);
+                    if self.state.active_doc_id == Some(id) {
+                        self.state.active_doc_id = self
+                            .state
+                            .documents
+                            .get(idx.saturating_sub(1))
+                            .or_else(|| self.state.documents.first())
+                            .map(|d| d.id);
+                    }
+                }
+            }
+            AppCommand::SelectDocument { id } => {
+                if let Some(target_id) = id {
+                    if self.state.documents.iter().any(|d| d.id == target_id) {
+                        self.state.active_doc_id = Some(target_id);
+                    }
+                } else {
+                    self.state.active_doc_id = None;
+                }
+            }
+            AppCommand::SelectTool { tool } => {
+                self.state.active_tool = tool;
+            }
+            AppCommand::SetBrushOptions {
+                size,
+                hardness,
+                opacity,
+                flow,
+            } => {
+                if let Some(s) = size {
+                    self.state.brush_size = s.clamp(1, 500);
+                }
+                if let Some(h) = hardness {
+                    self.state.brush_hardness = h.min(100);
+                }
+                if let Some(o) = opacity {
+                    self.state.brush_opacity = o.min(100);
+                }
+                if let Some(f) = flow {
+                    self.state.brush_flow = f.min(100);
+                }
+            }
+            AppCommand::SetBrushTipOptions {
+                tip_shape,
+                spacing_pct,
+                roundness_pct,
+                angle_deg,
+                smoothing_mode,
+                smoothing_pct,
+            } => {
+                if let Some(sh) = tip_shape {
+                    self.state.brush_tip_shape = sh;
+                }
+                if let Some(sp) = spacing_pct {
+                    self.state.brush_spacing_pct = sp.clamp(1, 200);
+                }
+                if let Some(rn) = roundness_pct {
+                    self.state.brush_roundness_pct = rn.clamp(10, 100);
+                }
+                if let Some(ang) = angle_deg {
+                    self.state.brush_angle_deg = ang.clamp(-180, 180);
+                }
+                if let Some(sm) = smoothing_mode {
+                    self.state.brush_smoothing_mode = sm;
+                }
+                if let Some(spct) = smoothing_pct {
+                    self.state.brush_smoothing_pct = spct.min(100);
+                }
+            }
+            AppCommand::ApplyBrushPreset {
+                preset_id,
+                tip_shape,
+                size,
+                hardness,
+                opacity,
+                flow,
+                spacing_pct,
+                roundness_pct,
+                angle_deg,
+                smoothing_mode,
+                smoothing_pct,
+                eraser_mode,
+            } => {
+                self.state.brush_preset_id = preset_id;
+                self.state.brush_tip_shape = tip_shape;
+                self.state.brush_size = size.clamp(1, 500);
+                self.state.brush_hardness = hardness.min(100);
+                self.state.brush_opacity = opacity.min(100);
+                self.state.brush_flow = flow.min(100);
+                self.state.brush_spacing_pct = spacing_pct.clamp(1, 200);
+                self.state.brush_roundness_pct = roundness_pct.clamp(10, 100);
+                self.state.brush_angle_deg = angle_deg.clamp(-180, 180);
+                self.state.brush_smoothing_mode = smoothing_mode;
+                self.state.brush_smoothing_pct = smoothing_pct.min(100);
+                self.state.eraser_mode = eraser_mode;
+            }
+            AppCommand::ToggleEraserMode => {
+                self.state.eraser_mode = !self.state.eraser_mode;
+            }
+            AppCommand::SetSelectionOptions { op, wand_tolerance } => {
+                if let Some(o) = op {
+                    self.state.selection_op = o;
+                }
+                if let Some(tol) = wand_tolerance {
+                    self.state.wand_tolerance = tol;
+                }
+            }
+            AppCommand::SetForegroundColor { rgb } => {
+                self.state.fg_color = rgb;
+            }
+            AppCommand::SetBackgroundColor { rgb } => {
+                self.state.bg_color = rgb;
+            }
+            AppCommand::SwapColors => {
+                std::mem::swap(&mut self.state.fg_color, &mut self.state.bg_color);
+            }
+            AppCommand::ResetColors => {
+                self.state.fg_color = [0x00, 0x00, 0x00];
+                self.state.bg_color = [0xff, 0xff, 0xff];
+            }
+            AppCommand::AddLayer { name } => {
+                let layer_id = self.next_layer_id;
+                self.next_layer_id += 1;
+                if let Some(doc) = self.state.active_document_mut() {
+                    let layer_name =
+                        name.unwrap_or_else(|| unique_layer_name(&doc.layers, "Paint Layer"));
+                    let parent_id = doc
+                        .layers
+                        .iter()
+                        .find(|l| l.id == doc.active_layer_id)
+                        .and_then(|l| {
+                            if l.kind.is_group() {
+                                Some(l.id)
+                            } else {
+                                l.parent_id
+                            }
+                        });
+                    let insert_pos = doc
+                        .layers
+                        .iter()
+                        .position(|l| l.id == doc.active_layer_id)
+                        .map(|p| {
+                            if doc.layers[p].kind.is_group() {
+                                p + 1
+                            } else {
+                                p
+                            }
+                        })
+                        .unwrap_or(0);
+                    doc.layers.insert(
+                        insert_pos,
+                        LayerItem::new_of_kind(
+                            layer_id,
+                            LayerNodeKind::Paint,
+                            layer_name.clone(),
+                            parent_id,
+                        ),
+                    );
+                    doc.active_layer_id = layer_id;
+                    doc.dirty = true;
+                    self.push_history(format!("Add Layer: {layer_name}"));
+                }
+            }
+            AppCommand::AddLayerOfKind {
+                kind,
+                name,
+                parent_id,
+            } => {
+                let layer_id = self.next_layer_id;
+                self.next_layer_id += 1;
+                let fg = self.state.fg_color;
+                if let Some(doc) = self.state.active_document_mut() {
+                    let layer_name = name.unwrap_or_else(|| {
+                        unique_layer_name(&doc.layers, kind.default_name_prefix())
+                    });
+                    let active_id = doc.active_layer_id;
+                    let resolved_parent = if kind.is_mask() {
+                        parent_id.or(Some(active_id))
+                    } else {
+                        parent_id.or_else(|| {
+                            doc.layers.iter().find(|l| l.id == active_id).and_then(|l| {
+                                if l.kind.is_group() {
+                                    Some(l.id)
+                                } else {
+                                    l.parent_id
+                                }
+                            })
+                        })
+                    };
+                    if kind.is_mask()
+                        && let Some(pid) = resolved_parent
+                        && let Some(parent) = doc.layers.iter_mut().find(|l| l.id == pid)
+                    {
+                        parent.has_mask = true;
+                    }
+                    let mut item =
+                        LayerItem::new_of_kind(layer_id, kind, layer_name.clone(), resolved_parent);
+                    if kind == LayerNodeKind::Clone {
+                        item.clone_source_id = Some(active_id);
+                    } else if kind == LayerNodeKind::Fill {
+                        item.fill_rgba = Some([fg[0], fg[1], fg[2], 255]);
+                    }
+                    let insert_pos = doc
+                        .layers
+                        .iter()
+                        .position(|l| l.id == active_id)
+                        .map(|p| {
+                            if kind.is_mask() || doc.layers[p].kind.is_group() {
+                                p + 1
+                            } else {
+                                p
+                            }
+                        })
+                        .unwrap_or(0);
+                    doc.layers.insert(insert_pos, item);
+                    doc.active_layer_id = layer_id;
+                    doc.dirty = true;
+                    self.push_history(format!("Add {kind:?}: {layer_name}"));
+                }
+            }
+            AppCommand::DuplicateLayer { id } => {
+                let new_id = self.next_layer_id;
+                let mut dup_name: Option<String> = None;
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(pos) = doc.layers.iter().position(|l| l.id == id)
+                {
+                    let mut cloned = doc.layers[pos].clone();
+                    cloned.id = new_id;
+                    cloned.name = unique_layer_name(&doc.layers, &format!("{} Copy", cloned.name));
+                    dup_name = Some(cloned.name.clone());
+                    doc.layers.insert(pos, cloned);
+                    doc.active_layer_id = new_id;
+                    doc.dirty = true;
+                }
+                if let Some(name) = dup_name {
+                    self.next_layer_id += 1;
+                    self.push_history(format!("Duplicate Layer: {name}"));
+                }
+            }
+            AppCommand::MergeLayerDown { id } => {
+                let mut merged_name: Option<String> = None;
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(pos) = doc.layers.iter().position(|l| l.id == id)
+                {
+                    let parent = doc.layers[pos].parent_id;
+                    if let Some(below_pos) = ((pos + 1)..doc.layers.len()).find(|&idx| {
+                        doc.layers[idx].parent_id == parent && !doc.layers[idx].kind.is_mask()
+                    }) {
+                        let below_id = doc.layers[below_pos].id;
+                        let removed = doc.layers.remove(pos);
+                        doc.active_layer_id = below_id;
+                        doc.dirty = true;
+                        merged_name = Some(removed.name);
+                    }
+                }
+                if let Some(name) = merged_name {
+                    self.push_history(format!("Merge Down: {name}"));
+                }
+            }
+            AppCommand::GroupSelectedLayer { id, clipping } => {
+                let group_id = self.next_layer_id;
+                let clipped_id = self.next_layer_id + 1;
+                let mut did_group = false;
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(pos) = doc.layers.iter().position(|l| l.id == id)
+                {
+                    let orig_parent = doc.layers[pos].parent_id;
+                    let group_name = unique_layer_name(&doc.layers, "Group");
+                    let group_item = LayerItem::new_of_kind(
+                        group_id,
+                        LayerNodeKind::Group,
+                        group_name,
+                        orig_parent,
+                    );
+                    doc.layers[pos].parent_id = Some(group_id);
+                    doc.layers.insert(pos, group_item);
+                    if clipping {
+                        let clip_name = unique_layer_name(&doc.layers, "Clipped Layer");
+                        let mut clip_layer = LayerItem::new_of_kind(
+                            clipped_id,
+                            LayerNodeKind::Paint,
+                            clip_name,
+                            Some(group_id),
+                        );
+                        clip_layer.inherit_alpha = true;
+                        doc.layers.insert(pos + 1, clip_layer);
+                        doc.active_layer_id = clipped_id;
+                    } else {
+                        doc.active_layer_id = group_id;
+                    }
+                    doc.dirty = true;
+                    did_group = true;
+                }
+                if did_group {
+                    self.next_layer_id += if clipping { 2 } else { 1 };
+                    self.push_history(if clipping {
+                        "Quick Clipping Group"
+                    } else {
+                        "Quick Group"
+                    });
+                }
+            }
+            AppCommand::MoveLayerOrder { id, up } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(pos) = doc.layers.iter().position(|l| l.id == id)
+                {
+                    let parent = doc.layers[pos].parent_id;
+                    let swap_idx = if up {
+                        (0..pos).rev().find(|&i| doc.layers[i].parent_id == parent)
+                    } else {
+                        ((pos + 1)..doc.layers.len()).find(|&i| doc.layers[i].parent_id == parent)
+                    };
+                    if let Some(target) = swap_idx {
+                        doc.layers.swap(pos, target);
+                        doc.dirty = true;
+                    }
+                }
+            }
+            AppCommand::RenameLayer { id, name } => {
+                let trimmed = name.trim();
+                if !trimmed.is_empty()
+                    && let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.name = trimmed.to_owned();
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::RemoveLayer { id } => {
+                let mut removed_name: Option<String> = None;
+                if let Some(doc) = self.state.active_document_mut() {
+                    let mut to_remove = vec![id];
+                    let mut idx = 0;
+                    while idx < to_remove.len() {
+                        let pid = to_remove[idx];
+                        for l in &doc.layers {
+                            if l.parent_id == Some(pid) && !to_remove.contains(&l.id) {
+                                to_remove.push(l.id);
+                            }
+                        }
+                        idx += 1;
+                    }
+                    if doc.layers.len() > to_remove.len()
+                        && let Some(target) = doc.layers.iter().find(|l| l.id == id)
+                    {
+                        removed_name = Some(target.name.clone());
+                        doc.layers.retain(|l| !to_remove.contains(&l.id));
+                        if to_remove.contains(&doc.active_layer_id)
+                            && let Some(first) = doc.layers.first()
+                        {
+                            doc.active_layer_id = first.id;
+                        }
+                        doc.dirty = true;
+                    }
+                }
+                if let Some(name) = removed_name {
+                    self.push_history(format!("Delete Layer: {name}"));
+                }
+            }
+            AppCommand::SelectLayer { id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && doc.layers.iter().any(|l| l.id == id)
+                {
+                    doc.active_layer_id = id;
+                }
+            }
+            AppCommand::ToggleLayerVisibility { id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.visible = !layer.visible;
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::ToggleLayerLock { id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.locked = !layer.locked;
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::ToggleLayerAlphaLock { id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.alpha_locked = !layer.alpha_locked;
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::ToggleLayerInheritAlpha { id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.inherit_alpha = !layer.inherit_alpha;
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::ToggleGroupExpanded { id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.expanded = !layer.expanded;
+                }
+            }
+            AppCommand::ToggleGroupPassThrough { id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.pass_through = !layer.pass_through;
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::SetLayerColorLabel { id, label } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.color_label = label;
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::SetLayerOpacity { id, opacity_pct } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.opacity_pct = opacity_pct.min(100);
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::SetLayerFill { id, fill_pct } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.fill_pct = fill_pct.min(100);
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::SetLayerBlendMode { id, blend_mode } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.blend_mode = blend_mode;
+                    doc.dirty = true;
+                }
+            }
+            AppCommand::SetZoom { zoom_pct } => {
+                if let Some(doc) = self.state.active_document_mut() {
+                    doc.zoom_pct = zoom_pct.clamp(10, 3200);
+                }
+            }
+            AppCommand::ToggleQuickMask => {
+                self.state.quick_mask = !self.state.quick_mask;
+            }
+            AppCommand::ToggleRulers => {
+                self.state.show_rulers = !self.state.show_rulers;
+            }
+            AppCommand::ToggleGrid => {
+                self.state.show_grid = !self.state.show_grid;
+            }
+            AppCommand::ToggleGuides => {
+                self.state.show_guides = !self.state.show_guides;
+            }
+            AppCommand::TogglePixelGrid => {
+                self.state.show_pixel_grid = !self.state.show_pixel_grid;
+            }
+            AppCommand::ToggleExtras => {
+                self.state.show_extras = !self.state.show_extras;
+            }
+            AppCommand::SetZoomToolOptions { zooms_out, scrubby } => {
+                if let Some(z) = zooms_out {
+                    self.state.zoom_tool_zooms_out = z;
+                }
+                if let Some(s) = scrubby {
+                    self.state.zoom_scrubby = s;
+                }
+            }
+            AppCommand::SetRightSidebarWidth { width } => {
+                self.state.right_sidebar_width = width.clamp(220, 520);
+            }
+            AppCommand::UpdatePreferences { preferences } => {
+                self.state.preferences = Self::sanitize_preferences(preferences);
+            }
+            AppCommand::ResetPreferences => {
+                self.state.preferences = PreferencesState::default();
+            }
+        }
+        self.state.revision += 1;
+        CommandResponse::completed(envelope.id, self.state.revision)
+    }
+
+    fn query(&self, query: Self::Query) -> Result<serde_json::Value, ProtocolError> {
+        match query {
+            AppQuery::State => serde_json::to_value(&self.state)
+                .map_err(|e| ProtocolError::new("encode_error", e.to_string())),
+            AppQuery::Preferences => serde_json::to_value(&self.state.preferences)
+                .map_err(|e| ProtocolError::new("encode_error", e.to_string())),
+            AppQuery::ActiveDocument => serde_json::to_value(self.state.active_document())
+                .map_err(|e| ProtocolError::new("encode_error", e.to_string())),
+            AppQuery::Schema => Ok(protocol_schema_json()),
+        }
+    }
+}
+
+fn unique_layer_name(existing: &[LayerItem], base: &str) -> String {
+    if !existing.iter().any(|l| l.name.eq_ignore_ascii_case(base)) {
+        return base.to_owned();
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base} {n}");
+        if !existing
+            .iter()
+            .any(|l| l.name.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fw_protocol::ClientKind;
+    use painter_protocol::{Locale, ToolId};
+
+    #[test]
+    fn core_dispatches_document_layer_and_preferences() {
+        let mut core = PainterCore::default();
+        assert_eq!(core.snapshot().documents.len(), 1);
+
+        let r1 = core.dispatch(Envelope::new(
+            "req-1",
+            ClientKind::Cli,
+            AppCommand::NewDocument {
+                title: Some("Poster".to_owned()),
+                width: Some(1024),
+                height: Some(1024),
+                dpi: Some(300),
+                unit: None,
+                color_model: None,
+                bit_depth: Some(BitDepth::Float16),
+                color_profile: None,
+                background_mode: Some(BackgroundMode::AsCanvasColor),
+                background_rgba: None,
+                add_empty_layer: None,
+            },
+        ));
+        assert!(r1.ok);
+        assert_eq!(core.snapshot().documents.len(), 2);
+        let poster = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(poster.title, "Poster");
+        assert_eq!(poster.bit_depth, BitDepth::Float16);
+        assert_eq!(poster.color_profile, ColorProfile::SrgbLinear);
+        assert_eq!(poster.layers.len(), 1);
+
+        let r2 = core.dispatch(Envelope::new(
+            "req-2",
+            ClientKind::Cli,
+            AppCommand::SelectTool { tool: ToolId::Pen },
+        ));
+        assert!(r2.ok);
+        assert_eq!(core.snapshot().active_tool, ToolId::Pen);
+
+        let mut prefs = core.snapshot().preferences;
+        prefs.locale = Locale::Vi;
+        prefs.font_scale_pct = 120;
+        let r3 = core.dispatch(Envelope::new(
+            "req-3",
+            ClientKind::Gui,
+            AppCommand::UpdatePreferences { preferences: prefs },
+        ));
+        assert!(r3.ok);
+        assert_eq!(core.snapshot().preferences.locale, Locale::Vi);
+        assert_eq!(core.snapshot().preferences.font_scale_pct, 120);
+
+        // CloneBackgroundToLayer keeps background_rgba intact and auto-numbers duplicate names
+        let orig_bg = core.snapshot().active_document().unwrap().background_rgba;
+        for expected in [
+            "Background Layer",
+            "Background Layer 2",
+            "Background Layer 3",
+        ] {
+            let r = core.dispatch(Envelope::new(
+                "req-clone",
+                ClientKind::Gui,
+                AppCommand::CloneBackgroundToLayer,
+            ));
+            assert!(r.ok);
+            let snap = core.snapshot();
+            let doc = snap.active_document().unwrap();
+            assert_eq!(doc.background_rgba, orig_bg);
+            assert_eq!(doc.layers.last().unwrap().name, expected);
+        }
+    }
+
+    #[test]
+    fn krita_layer_tree_group_clipping_and_kinds() {
+        let mut core = PainterCore::default();
+        let base_id = core.snapshot().active_document().unwrap().active_layer_id;
+
+        // Add Vector Layer
+        core.dispatch(Envelope::new(
+            "v1",
+            ClientKind::Gui,
+            AppCommand::AddLayerOfKind {
+                kind: LayerNodeKind::Vector,
+                name: None,
+                parent_id: None,
+            },
+        ));
+        let snap = core.snapshot();
+        let vec_layer = snap.active_document().unwrap().layers[0].clone();
+        assert_eq!(vec_layer.kind, LayerNodeKind::Vector);
+
+        // Quick Clipping Group (Ctrl+Shift+G) on base layer
+        core.dispatch(Envelope::new(
+            "g1",
+            ClientKind::Gui,
+            AppCommand::GroupSelectedLayer {
+                id: base_id,
+                clipping: true,
+            },
+        ));
+        let snap = core.snapshot();
+        let doc = snap.active_document().unwrap();
+        let group = doc.layers.iter().find(|l| l.kind.is_group()).unwrap();
+        let clipped = doc.layers.iter().find(|l| l.inherit_alpha).unwrap();
+        assert_eq!(clipped.parent_id, Some(group.id));
+        assert_eq!(
+            doc.layers
+                .iter()
+                .find(|l| l.id == base_id)
+                .unwrap()
+                .parent_id,
+            Some(group.id)
+        );
+
+        // Toggle Alpha Lock + Rename + Transparency Mask
+        core.dispatch(Envelope::new(
+            "a1",
+            ClientKind::Gui,
+            AppCommand::ToggleLayerAlphaLock { id: clipped.id },
+        ));
+        core.dispatch(Envelope::new(
+            "r1",
+            ClientKind::Gui,
+            AppCommand::RenameLayer {
+                id: clipped.id,
+                name: "Shading".to_owned(),
+            },
+        ));
+        let snap = core.snapshot();
+        let updated = snap
+            .active_document()
+            .unwrap()
+            .layers
+            .iter()
+            .find(|l| l.id == clipped.id)
+            .unwrap();
+        assert!(updated.alpha_locked);
+        assert_eq!(updated.name, "Shading");
+    }
+
+    #[test]
+    fn resize_document_clamps_dimensions_updates_bg_and_bumps_revision() {
+        let mut core = PainterCore::default();
+        let rev0 = core.revision();
+
+        let res = core.dispatch(Envelope::new(
+            "rz-1",
+            ClientKind::Gui,
+            AppCommand::ResizeDocument {
+                width: 800,
+                height: 600,
+                background_rgba: Some([10, 20, 30, 255]),
+            },
+        ));
+        assert!(res.ok);
+        assert_eq!(core.revision(), rev0 + 1);
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.width, 800);
+        assert_eq!(doc.height, 600);
+        assert_eq!(doc.background_rgba, [10, 20, 30, 255]);
+        assert!(doc.dirty);
+
+        // Clamp bounds (16..=16_384) and preserve background_rgba when None
+        core.dispatch(Envelope::new(
+            "rz-2",
+            ClientKind::Cli,
+            AppCommand::ResizeDocument {
+                width: 4,
+                height: 99_999,
+                background_rgba: None,
+            },
+        ));
+        let doc2 = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc2.width, 16);
+        assert_eq!(doc2.height, 16_384);
+        assert_eq!(doc2.background_rgba, [10, 20, 30, 255]);
+    }
+}

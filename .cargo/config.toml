@@ -1,0 +1,13 @@
+# Local parallel development patch pointing to sibling ../photon-framework repository.
+# Comment out this section when building standalone against GitHub.
+[patch."https://github.com/tienv2i/photon-framework.git"]
+fw-protocol = { path = "../photon-framework/crates/framework/fw-protocol" }
+fw-storage = { path = "../photon-framework/crates/framework/fw-storage" }
+fw-runtime = { path = "../photon-framework/crates/framework/fw-runtime" }
+fw-observe = { path = "../photon-framework/crates/framework/fw-observe" }
+fw-ipc = { path = "../photon-framework/crates/framework/fw-ipc" }
+fw-cli = { path = "../photon-framework/crates/framework/fw-cli" }
+fw-shell = { path = "../photon-framework/crates/framework/fw-shell" }
+comp-egui-kit = { path = "../photon-framework/crates/components/comp-egui-kit" }
+comp-image = { path = "../photon-framework/crates/components/comp-image" }
+comp-open = { path = "../photon-framework/crates/components/comp-open" }

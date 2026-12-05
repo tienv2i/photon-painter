@@ -1,0 +1,50 @@
+# Photon Painter — Architecture
+
+Photon Painter enforces a strict **3-Tier Architecture** so the core painting/imaging engine stays deterministic, testable, and headless-ready while UI components remain completely decoupled from application state.
+
+```mermaid
+flowchart TD
+    T1["Tier 1: crates/protocol + crates/core (0% GUI / egui)"]
+    T2["Tier 2: crates/ui-components (0% painter-core / fw-*)"]
+    T3["Tier 3: crates/gui (eframe + glow OpenGL Shell)"]
+    T1 --> T3
+    T2 --> T3
+```
+
+---
+
+## 1. Tier 1 (`crates/protocol` & `crates/core/src/engine/`)
+
+| Module | Responsibility |
+|---|---|
+| `surface.rs` | `PixelRect`, `PixelPatchUndo`, minimal dirty-region RGBA patch extraction & restoration. |
+| `blend.rs` | Blend mode math (`blend_channel`, `composite_stroke_pixel`). |
+| `brush.rs` | `BrushStrokeSession` (Snapshot Compositor + `coverage_acc`), 8 built-in presets, stabilizer, `BrushMaskStrokeSession` for Quick Mask (`Q`). |
+| `selection.rs` | 8-bit `SelectionMask`, cached Marching Ants contours, `apply_rect`, `apply_ellipse`, `apply_polygon_ex` (4×4 AA), `apply_magic_wand_ex` (contiguous/global/AA), `apply_layer_alpha`, `feather`/`expand`/`contract`/`border`/`smooth`. |
+| `apply.rs` | Unified 2-axis target resolver (`ApplyTarget` + `clip_to_selection`) enforcing `Paint`, `Group` subtree, `Vector` non-destructive guard, `Locked`, `Hidden`, and `QuickMask` rules. |
+| `history.rs` | `HistoryTransaction` (capped at 64 transactions) unifying `UndoDelta::PixelPatch`, `UndoDelta::SelectionPatch`, and `UndoDelta::DocumentGeometry`. |
+| `adjust.rs` | `Histogram256`, 256-entry LUT helpers, `AutoContrast`, `AutoLevels`, `AutoColor`, `BrightnessContrast`, `Hsl`, `Levels`, `Curves` (Fritsch-Carlson monotone cubic Hermite spline), `Invert`, `Desaturate`. |
+| `filter.rs` | `PixelFilter` trait (RGBA8 + Gray8 mask), `GaussianBlurFilter` (3-pass separable box blur), `SharpenFilter` (Unsharp Mask), `FilterPreviewSession`. |
+| `transform.rs` | 5 premultiplied-alpha-safe separable resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Gaussian`, `Lanczos`), `Exact`/`Pad Fill` image resize, Anchor 3×3 canvas resize, `Crop`, lossless `Rotate 90°/180°` & `Flip H/V`, `FloatingTransformSession` (`Ctrl+T` & `Move V`). |
+| `fill.rs` | Scanline flood-fill (`Tolerance`, `Grow`, `Contiguous`, `Sample All Layers`, `SelectionMask`, `AlphaLock`) + `sample_color_average` (`1×1`/`3×3`/`5×5`). |
+| `gradient.rs` | 6 gradient geometries (`Linear`, `Bilinear`, `Radial`, `Square`, `Conical`, `Spiral`), 3 repeat modes (`None`, `Forwards`, `Alternating`), multi-stop RGBA ramps, deterministic 4×4 Bayer dither, Quick Mask gradient rendering. |
+| `vector.rs` | `BezierNode`, `VectorShapeItem` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`), de Casteljau midpoint split, 4×4 AA scanline fill + capsule SDF stroke rasterizer, and `render_vector_layer_rgba`. |
+
+---
+
+## 2. Layer & Selection Interaction Rules
+
+- **Global Selection belongs to Document**: Stored in `selections_by_doc: HashMap<u64, SelectionMask>` so switching layers preserves the active selection (e.g., Magic Wand on Lineart → paint/fill/filter on Color Layer).
+- **Paint vs Vector Layers**:
+  - Destructive raster tools (`Brush`, `Eraser`, `Fill`, `Gradient`, `Filter` on `ActiveLayer`, `Move`, `Free Transform`) are gated by `resolve_apply_targets` and blocked on `Vector`, `Locked`, `Hidden`, and `Group` (except `PixelFilter` which recurses into visible unlocked `Paint` children of a `Group`).
+  - `Shape (U)` and `Pen (P)` auto-route: on a `Vector` layer they store & edit non-destructive `VectorShapeItem` Bézier geometry; on a `Paint` layer they rasterize anti-aliased pixels clipped by `SelectionMask` and `AlphaLock`.
+  - Document-level geometry operations (`Image Size`, `Canvas Size`, `Crop`, `Image Rotation`) transform all `Paint` layers and `SelectionMask` atomically in one `UndoDelta::DocumentGeometry` transaction.
+
+---
+
+## 3. Tier 2 UI Rules (`crates/ui-components`)
+
+- **Zero corner radius (`CornerRadius::ZERO`)** across all panels, buttons, dialogs, and canvas widgets.
+- **100% SVG icons** (`resvg` DPI-aware rasterization) — zero Unicode/emoji UI glyphs.
+- **Single-active embedded font** (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, full Vietnamese support, 0 OS font scans).
+- **True-color Live Preview**: Filter, Adjustment, Image Size, and Canvas Size dialogs set `dim_backdrop: false` on `SharpDialogSpec` so canvas colors are never dimmed while editing.

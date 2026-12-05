@@ -1,0 +1,92 @@
+//! Tier 2: Unified Sharp Studio UI Component Kit for Photon Painter.
+//!
+//! Pure UI primitives (`0%` `fw-*`, `0%` app-core):
+//! - [`theme`]: Sharp (`CornerRadius::ZERO`) Studio Dark/Light/System theme
+//! - [`fonts`]: Single-active embedded font manager (Noto Sans / Serif / Mono, 0 OS font scan)
+//! - [`icons`]: 100% SVG icon registry with DPI-aware `resvg` rasterization & caching
+//! - [`i18n`]: English & Vietnamese typed string catalog
+//! - [`button`]: Unified sharp buttons, tool buttons, icon buttons & segmented controls
+//! - [`dialog`]: Centered-title, draggable, bottom-right resizable, `%`-anchored, height-first modal dialog
+//! - [`panel`]: Collapsible & tabbed seamless dock panels
+//! - [`sidebar`]: Left Tool Rail & resizable right Dock Sidebar
+//! - [`chrome`]: Menubar, Options Toolbar, Tab Bar, Status Bar, Scrubber, Color Cube, Swatches, Layer Row
+
+pub mod brush_ui;
+pub mod button;
+pub mod canvas_view;
+pub mod chrome;
+pub mod color_picker;
+pub mod dialog;
+pub mod filter_ui;
+pub mod fonts;
+pub mod gradient_ui;
+pub mod i18n;
+pub mod icons;
+pub mod new_document;
+pub mod panel;
+pub mod sidebar;
+pub mod size_ui;
+pub mod theme;
+
+pub use brush_ui::{
+    BrushPresetUiItem, brush_preset_picker, paint_brush_cursor_outline, paint_brush_tip_preview,
+    paint_selection_marching_ants,
+};
+pub use button::{
+    ButtonVariant, sharp_button, sharp_icon_button, sharp_segmented_control, sharp_tool_button,
+    sharp_tool_button_flyout,
+};
+pub use canvas_view::{
+    CanvasViewState, CanvasViewTransform, FIT_MARGIN_PX, PIXEL_GRID_MIN_ZOOM_PCT,
+    StatusZoomOutcome, ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, display_texture_filter,
+    format_zoom_pct, next_zoom_ladder_step, normalized_angle, paint_compass_hud, paint_doc_quad,
+    paint_dynamic_rulers, paint_pixel_grid, status_zoom_control,
+};
+pub use chrome::{
+    ColorPickResult, ColorPickTarget, ColorWellOutcome, DocTabItem, KritaLayerRowOutcome,
+    KritaLayerRowSpec, LayerRowOutcome, TabBarOutcome, background_layer_row, color_channel_slider,
+    color_cube_picker, document_tab_bar, fg_bg_swatch_pair, hsv_to_rgb, krita_layer_row, layer_row,
+    layer_row_tinted, menubar_strip, rgb_to_hsv, sharp_dropdown, sharp_inline_slider_row,
+    sharp_menu, sharp_menu_item, sharp_menu_selectable_item, sharp_menu_separator, sharp_scrubber,
+    sharp_value_toggle_button, status_bar_strip, toolbar_divider, toolbar_strip,
+};
+pub use color_picker::{
+    ColorPickerDialogState, ColorPickerOutcome, ColorPickerPalette, ColorPickerTab,
+    PATCHY_BASIC_COLORS, parse_picker_hex, show_color_picker_dialog,
+};
+pub use dialog::{
+    SharpDialogOutcome, SharpDialogSpec, SharpDialogState, setting_row, sharp_checkbox,
+    sharp_modal_dialog,
+};
+pub use filter_ui::{
+    ApplyTargetLabels, UiApplyTarget, UiChannelTarget, apply_target_bar, curves_editor_widget,
+    levels_histogram_widget,
+};
+pub use fonts::{EmbeddedFont, EmbeddedFontManager, single_embedded_font_definitions};
+pub use gradient_ui::{
+    UiGradientStop, gradient_ramp_editor, paint_brush_size_hud, paint_eyedropper_ring,
+    paint_vector_nodes_overlay,
+};
+pub use i18n::{Strings, UiLocale};
+pub use icons::{PainterIcon, enable_svg_icons, paint_svg_icon, rasterize_svg_rgba};
+pub use new_document::{
+    DocBgMode, DocBgPreset, DocBitDepth, DocColorModel, DocColorProfile, DocUnit,
+    NewDocumentDialogState, NewDocumentDraft, NewDocumentOutcome, NewDocumentPersistence,
+    PresetCategory, SavedDocumentPreset, format_bytes_human, format_size_label,
+    preset_matches_search, show_new_document_dialog,
+};
+pub use panel::{
+    PanelTabSpec, dock_panel, dock_panel_flex, dock_panel_with_header_action, horizontal_spring,
+    vertical_spring, vertical_spring_reserved,
+};
+pub use sidebar::{
+    dock_sidebar_right, dock_tool_rail_left, dock_tool_rail_left_with_toggle,
+    tool_rail_group_divider,
+};
+pub use size_ui::{
+    LORA_768_PRESETS, LORA_1024_PRESETS, PAPER_PRESETS, RATIO_PRESETS, STANDARD_SIZE_PRESETS,
+    SizeBinding, SizeField, SizePresetItem, SizeUnit, UiAnchor3x3, UiBgChoice, anchor_3x3_grid,
+    color_preset_dropdown, fit_ratio_to_grid, format_ratio, paint_crop_overlay,
+    paint_transform_overlay, parse_ratio_text, width_height_ratio_ui,
+};
+pub use theme::{SharpThemeController, sharp_palette};

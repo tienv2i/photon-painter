@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Photon Painter</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="nib" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e0f2fe"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bg)"/>
+  <!-- Minimalist diagonal studio brush handle -->
+  <path d="M90 28 L100 38 L62 76 L52 66 Z" fill="url(#nib)"/>
+  <!-- Crisp ferrule band -->
+  <path d="M51 67 L61 77 L56 82 L46 72 Z" fill="#93c5fd"/>
+  <!-- Clean teardrop brush tip -->
+  <path d="M45 73 C37 78 33 88 31 97 C41 96 51 91 55 83 Z" fill="#ffffff"/>
+  <!-- Subtle flowing stroke accent -->
+  <path d="M34 102 C54 102 74 96 94 84" fill="none" stroke="#bae6fd" stroke-width="6" stroke-linecap="round"/>
+</svg>
