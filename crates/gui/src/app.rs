@@ -252,7 +252,16 @@ impl PainterGuiApp {
         host: StartedHost,
         is_dev: bool,
     ) -> Self {
-        enable_svg_icons(&cc.egui_ctx);
+        Self::from_ctx(&cc.egui_ctx, rt, host, is_dev)
+    }
+
+    pub fn from_ctx(
+        egui_ctx: &Context,
+        rt: tokio::runtime::Handle,
+        host: StartedHost,
+        is_dev: bool,
+    ) -> Self {
+        enable_svg_icons(egui_ctx);
         let initial = host.core.latest_snapshot();
         let hex_input = format!(
             "{:02X}{:02X}{:02X}",
@@ -2721,7 +2730,9 @@ impl PainterGuiApp {
         {
             return;
         }
-        ctx.input(|i| {
+        let input = ctx.input(|i| i.clone());
+        let i = &input;
+        {
             // Active Free Transform modal shortcuts (Enter = Apply, Esc = Cancel)
             if self.free_transform.is_some() {
                 if i.key_pressed(Key::Enter) {
@@ -3200,7 +3211,7 @@ impl PainterGuiApp {
             } else if i.key_pressed(Key::Z) {
                 self.dispatch(AppCommand::SelectTool { tool: ToolId::Zoom });
             }
-        });
+        }
     }
 
     fn render_menubar(&mut self, ui: &mut Ui, state: &AppState, s: &Strings) {
@@ -8564,8 +8575,10 @@ impl eframe::App for PainterGuiApp {
         self.handle_shortcuts(&ctx, &state, &strings);
 
         // 4. Render 7-Zone Patchy-style Seamless Layout
+        let state = self.host.core.latest_snapshot();
         self.render_menubar(ui, &state, &strings);
         self.render_toolbar(ui, &state, &strings);
+        let state = self.host.core.latest_snapshot();
         self.render_status_bar(ui, &state, &strings, &desktop_label, effective_scale);
         self.render_tool_rail(ui, &state, &active_prefs, &strings);
         self.render_right_sidebar(ui, &state, &active_prefs, &strings);
@@ -8804,4 +8817,83 @@ fn compute_visible_layer_tree(layers: &[LayerItem]) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fw_observe::DebugRouter;
+    use painter_host::{default_identity, start_host};
+
+    #[test]
+    fn crop_apply_and_enter_do_not_panic() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp =
+            std::env::temp_dir().join(format!("photon_painter_crop_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (identity, paths) =
+            default_identity(Some("sandbox"), Some(tmp.clone()), Some("crop1")).unwrap();
+        let host =
+            start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+        let ctx = Context::default();
+        let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+
+        app.dispatch(AppCommand::SelectTool { tool: ToolId::Crop });
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        app.crop_tool.ensure_doc(doc.id);
+        app.crop_tool.rect = Some(PixelRect {
+            x0: 100,
+            y0: 100,
+            x1: 500,
+            y1: 400,
+        });
+
+        // 1. Test Apply path inside a full egui frame
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let s = Strings::for_locale(UiLocale::En);
+            let st = app.host.core.latest_snapshot();
+            let rect = app.crop_tool.rect.unwrap();
+            app.apply_document_crop(ui.ctx(), &st, rect, "Crop");
+            app.render_toolbar(ui, &st, &s);
+            app.render_central_area(ui, &st, &s);
+        });
+        out1.textures_delta.clear();
+
+        // 2. Test Enter shortcut path inside handle_shortcuts (ctx.input)
+        let state2 = app.host.core.latest_snapshot();
+        let doc2 = state2.active_document().unwrap();
+        assert_eq!((doc2.width, doc2.height), (400, 300));
+        app.crop_tool.ensure_doc(doc2.id);
+        app.crop_tool.rect = Some(PixelRect {
+            x0: 10,
+            y0: 10,
+            x1: 210,
+            y1: 160,
+        });
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out2 = ctx.run_ui(raw, |ui| {
+            let s = Strings::for_locale(UiLocale::En);
+            let st = app.host.core.latest_snapshot();
+            app.handle_shortcuts(ui.ctx(), &st, &s);
+            app.render_toolbar(ui, &st, &s);
+            app.render_central_area(ui, &st, &s);
+        });
+        out2.textures_delta.clear();
+
+        let state3 = app.host.core.latest_snapshot();
+        let doc3 = state3.active_document().unwrap();
+        assert_eq!((doc3.width, doc3.height), (200, 150));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

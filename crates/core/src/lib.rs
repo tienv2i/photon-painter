@@ -202,8 +202,8 @@ impl AppCore for PainterCore {
                 height,
                 background_rgba,
             } => {
-                let w = width.clamp(16, 16_384);
-                let h = height.clamp(16, 16_384);
+                let w = width.clamp(1, 16_384);
+                let h = height.clamp(1, 16_384);
                 if let Some(doc) = self.state.active_document_mut() {
                     doc.width = w;
                     doc.height = h;
@@ -942,18 +942,18 @@ mod tests {
         assert_eq!(doc.background_rgba, [10, 20, 30, 255]);
         assert!(doc.dirty);
 
-        // Clamp bounds (16..=16_384) and preserve background_rgba when None
+        // Clamp bounds (1..=16_384) and preserve background_rgba when None
         core.dispatch(Envelope::new(
             "rz-2",
             ClientKind::Cli,
             AppCommand::ResizeDocument {
-                width: 4,
+                width: 0,
                 height: 99_999,
                 background_rgba: None,
             },
         ));
         let doc2 = core.snapshot().active_document().unwrap().clone();
-        assert_eq!(doc2.width, 16);
+        assert_eq!(doc2.width, 1);
         assert_eq!(doc2.height, 16_384);
         assert_eq!(doc2.background_rgba, [10, 20, 30, 255]);
     }
