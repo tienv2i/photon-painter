@@ -8,6 +8,19 @@ use comp_egui_kit::{
 };
 use egui::{Context, CornerRadius, FontFamily, Margin, Stroke, Theme, Vec2};
 
+/// Standard Options Toolbar height in logical pixels.
+pub const TOOLBAR_HEIGHT: f32 = 22.0;
+/// Standard icon-only button size inside Options Toolbars.
+pub const ICON_BTN_SIZE: Vec2 = Vec2::new(24.0, 22.0);
+/// Standard gap between related controls inside an Options Toolbar.
+pub const TOOLBAR_GAP: f32 = 4.0;
+/// Standard horizontal padding inside section cards and dialog panels.
+pub const SECTION_PAD_X: i8 = 10;
+/// Standard vertical padding inside section cards and dialog panels.
+pub const SECTION_PAD_Y: i8 = 8;
+/// Subtle, consistent corner radius token for refined floating HUDs & compact selectors.
+pub const CONTROL_RADIUS: u8 = 2;
+
 /// Apply `CornerRadius::ZERO` and crisp seamless spacing to an `egui::Style`.
 fn enforce_sharp_style(style: &mut egui::Style, palette: PaletteTokens) {
     let zero = CornerRadius::ZERO;

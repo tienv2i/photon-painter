@@ -26,7 +26,7 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
 - **Clipboard, Channels & Atomic `HistoryTransaction` Undo/Redo**:
   - System + internal clipboard (`Cut`, `Copy`, `Copy Merged`, `Paste`, `Paste into Selection`, `New from Clipboard`), RGB/R/G/B channel solo views (`Ctrl+2`..`Ctrl+5`) & saved selections, and single-timeline undo/redo for `PixelPatch`, `VectorLayerPatch`, `SelectionPatch`, and `DocumentGeometry`.
 - **Recent Files** — **File → Open Recent** and Home share a per-profile list. Selecting an open file focuses its tab, and selecting a missing file removes its entry.
-- **Seamless Studio Chrome**: Unified `22px` options toolbars with click-to-type scrubbers and hover tooltips, collapsible 1-column / 2-column Tool Rail (`»`/`«` toggle + scroll + pinned FG/BG & Quick Mask + sub-tool flyouts), Krita canvas navigation (Pan, Zoom ladder, Free Rotate + Compass HUD, Mirror View, Rulers `Ctrl+R`, Grid `Ctrl+'`, Guides `Ctrl+;`), `F1` Keyboard Shortcuts reference, Color Picker + OS Screen Color Picker, OpenRaster (`.ora`) & PNG/JPEG/WebP I/O.
+- **Seamless Studio Chrome**: Unified `22px` options toolbars with click-to-type scrubbers and EN/VI hover tooltips, collapsible 1-column / 2-column Tool Rail (`»`/`«` toggle + scroll + pinned FG/BG & Quick Mask + sub-tool flyouts), centralized **Shortcut Registry** with selectable **Photoshop** (default) and **Krita** presets in Preferences + `F1` Keyboard Shortcuts reference, Krita canvas navigation (Pan, Zoom ladder, Free Rotate + Compass HUD, Mirror View, Rulers `Ctrl+R`, Grid `Ctrl+'`, Guides `Ctrl+;`), Color Picker + OS Screen Color Picker, OpenRaster (`.ora`) & PNG/JPEG/WebP I/O.
 
 ## Plugins
 

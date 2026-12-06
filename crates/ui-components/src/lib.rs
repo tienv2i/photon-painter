@@ -30,6 +30,7 @@ pub mod panel;
 pub mod pattern_fill_ui;
 pub mod plugin_canvas;
 pub mod plugin_ui;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod size_ui;
 pub mod stroke_selection_ui;
@@ -117,6 +118,10 @@ pub use plugin_canvas::{
     MaskTool, PREVIEW_MIN_INTERVAL, PluginCanvasOutcome, PluginCanvasState,
     show_plugin_canvas_dialog,
 };
+pub use shortcuts::{
+    ShortcutAction, ShortcutBinding, ShortcutContext, UiShortcutPreset, shortcut_label,
+    shortcut_table, shortcut_triggered,
+};
 pub use sidebar::{
     dock_sidebar_right, dock_tool_rail_left, dock_tool_rail_left_with_toggle,
     tool_rail_group_divider,
@@ -136,4 +141,7 @@ pub use studio_dialogs::{
     CrashLogOutcome, UnsavedCloseOutcome, show_about_dialog, show_crash_log_dialog,
     show_shortcuts_dialog, show_unsaved_close_dialog,
 };
-pub use theme::{SharpThemeController, sharp_palette};
+pub use theme::{
+    CONTROL_RADIUS, ICON_BTN_SIZE, SECTION_PAD_X, SECTION_PAD_Y, SharpThemeController, TOOLBAR_GAP,
+    TOOLBAR_HEIGHT, sharp_palette,
+};

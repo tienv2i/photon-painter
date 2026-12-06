@@ -786,6 +786,17 @@ pub fn sanitized_document_name(name: &str) -> String {
     cleaned.trim().trim_end_matches(['.', ' ']).to_owned()
 }
 
+/// Keyboard shortcut preset selectable in Preferences.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutPreset {
+    /// Photoshop-aligned default (`M` = Marquee, `Shift+M` = Mirror View, `Ctrl+[/]` = Layer Order, `Ctrl+Shift+E` = Merge Visible).
+    #[default]
+    Photoshop,
+    /// Krita-aligned preset (`M` = Mirror View, `Shift+M` = Marquee, `1..6` = Canvas Zoom/Rotate).
+    Krita,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PreferencesState {
     pub theme: ThemePref,
@@ -799,6 +810,8 @@ pub struct PreferencesState {
     pub tool_rail_two_columns: bool,
     pub show_panel_titles: bool,
     pub live_preview_default: bool,
+    #[serde(default)]
+    pub shortcut_preset: ShortcutPreset,
 }
 
 impl Default for PreferencesState {
@@ -813,6 +826,7 @@ impl Default for PreferencesState {
             tool_rail_two_columns: false,
             show_panel_titles: true,
             live_preview_default: true,
+            shortcut_preset: ShortcutPreset::Photoshop,
         }
     }
 }

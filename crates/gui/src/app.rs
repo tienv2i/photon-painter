@@ -55,7 +55,7 @@ use painter_protocol::{
     BrushSmoothingMode, BrushStyleConfig, BrushTipShape, ColorModel, ColorProfile, DocumentTab,
     FontPreset, GridConfig, GridStyle, GuideLine, GuideOrientation, LayerColorLabel, LayerItem,
     LayerNodeKind, Locale, MeasurementUnit, PreferencesState, ResampleFilter, SelectionOp,
-    ShapeKind, SnapConfig, ThemePref, ToolId,
+    ShapeKind, ShortcutPreset, SnapConfig, ThemePref, ToolId,
 };
 
 use crate::brush_bridge::{
@@ -123,11 +123,12 @@ use painter_ui_components::{
     ColorRangeLabels, DefinePatternDialogState, DocBgMode, DocBitDepth, DocColorModel,
     DocColorProfile, DocTabItem, DocUnit, EditFillDialogState, EmbeddedFont, EmbeddedFontManager,
     GradientEditorDialogState, GradientManagerDialogState, GradientPresetRef, GridSnapDialogState,
-    KritaLayerRowSpec, NewDocumentDialogState, NewDocumentDraft, NewDocumentPersistence,
-    NewGuideDialogState, PainterIcon, PanelTabSpec, SharpDialogSpec, SharpDialogState,
-    SharpThemeController, Strings, StrokeSelectionDialogState, TransformRotateHud, UiAnchor3x3,
-    UiEditFillContent, UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation, UiLocale,
-    UiPatternEntry, UiSmartGuideKind, UiSmartGuideSegment, UiSnapConfig, UiStrokeColorSource,
+    ICON_BTN_SIZE, KritaLayerRowSpec, NewDocumentDialogState, NewDocumentDraft,
+    NewDocumentPersistence, NewGuideDialogState, PainterIcon, PanelTabSpec, SharpDialogSpec,
+    SharpDialogState, SharpThemeController, ShortcutAction, ShortcutContext, Strings,
+    StrokeSelectionDialogState, TOOLBAR_GAP, TransformRotateHud, UiAnchor3x3, UiEditFillContent,
+    UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation, UiLocale, UiPatternEntry,
+    UiShortcutPreset, UiSmartGuideKind, UiSmartGuideSegment, UiSnapConfig, UiStrokeColorSource,
     UiStrokeDrawMode, UiStrokeFillMode, UiStrokePosition, UserBrushPreset, UserGradientPreset,
     ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_dropdown,
     color_channel_slider, color_cube_picker, compact_anchor_3x3, display_texture_filter,
@@ -143,13 +144,14 @@ use painter_ui_components::{
     sharp_inline_slider_row, sharp_menu, sharp_menu_item, sharp_menu_selectable_item,
     sharp_menu_selectable_item_shortcut, sharp_menu_separator, sharp_modal_dialog, sharp_palette,
     sharp_popup_frame, sharp_scrubber, sharp_segmented_control, sharp_text_input,
-    sharp_tool_button_flyout, sharp_value_toggle_button, show_about_dialog,
-    show_brush_manager_dialog, show_brush_style_dialog, show_color_picker_dialog,
-    show_color_range_dialog, show_crash_log_dialog, show_define_pattern_dialog,
-    show_edit_fill_dialog, show_gradient_editor_dialog, show_gradient_manager_dialog,
-    show_grid_snap_dialog, show_new_document_dialog, show_new_guide_dialog, show_shortcuts_dialog,
-    show_stroke_selection_dialog, show_unsaved_close_dialog, status_bar_strip, status_zoom_control,
-    tool_rail_group_divider, toolbar_divider, toolbar_strip, vertical_spring_reserved,
+    sharp_tool_button_flyout, sharp_value_toggle_button, shortcut_label, shortcut_triggered,
+    show_about_dialog, show_brush_manager_dialog, show_brush_style_dialog,
+    show_color_picker_dialog, show_color_range_dialog, show_crash_log_dialog,
+    show_define_pattern_dialog, show_edit_fill_dialog, show_gradient_editor_dialog,
+    show_gradient_manager_dialog, show_grid_snap_dialog, show_new_document_dialog,
+    show_new_guide_dialog, show_shortcuts_dialog, show_stroke_selection_dialog,
+    show_unsaved_close_dialog, status_bar_strip, status_zoom_control, tool_rail_group_divider,
+    toolbar_divider, toolbar_strip, vertical_spring_reserved,
 };
 
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -222,6 +224,54 @@ struct SelectShapeDragSession {
     live_pointer_screen: Option<Pos2>,
     additive: bool,
     marquee: Option<[f32; 4]>,
+}
+
+/// Exclusive modal interaction currently owning canvas input.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CanvasModalSession {
+    None,
+    FreeTransform,
+    SelectionTransform,
+    Crop,
+    PenDraft,
+    TextEdit,
+    ColorRange,
+    GuideDrag,
+    FloatingSelection,
+}
+
+/// How to resolve an active [`CanvasModalSession`] when switching tools, layers, tabs, or saving.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionSettleMode {
+    Commit,
+    Cancel,
+}
+
+/// Deterministic single-cursor priority slots evaluated per frame (`NavChord` → `ActiveModal` →
+/// `ActiveTool` → `GuideHover`).
+#[derive(Debug, Clone, Copy, Default)]
+struct CanvasCursorLayers {
+    nav_chord: Option<egui::CursorIcon>,
+    active_modal: Option<egui::CursorIcon>,
+    active_tool: Option<egui::CursorIcon>,
+    guide_hover: Option<egui::CursorIcon>,
+}
+
+fn resolve_canvas_cursor(layers: CanvasCursorLayers) -> Option<egui::CursorIcon> {
+    layers
+        .nav_chord
+        .or(layers.active_modal)
+        .or(layers.active_tool)
+        .or(layers.guide_hover)
+}
+
+fn ui_shortcut_preset(state: &AppState) -> UiShortcutPreset {
+    match state.preferences.shortcut_preset {
+        ShortcutPreset::Photoshop => UiShortcutPreset::Photoshop,
+        ShortcutPreset::Krita => UiShortcutPreset::Krita,
+    }
 }
 
 /// Active interactive `Select → Transform Selection` session (transforms the selection mask
@@ -8204,6 +8254,85 @@ impl PainterGuiApp {
         );
     }
 
+    /// Return the exclusive modal session currently owning canvas input.
+    #[allow(dead_code)]
+    fn active_canvas_modal(&self) -> CanvasModalSession {
+        if self.free_transform.is_some() {
+            CanvasModalSession::FreeTransform
+        } else if self.selection_transform.is_some() {
+            CanvasModalSession::SelectionTransform
+        } else if self.crop_tool.rect.is_some() {
+            CanvasModalSession::Crop
+        } else if !self.pen_tool.draft_nodes.is_empty() {
+            CanvasModalSession::PenDraft
+        } else if self.text_tool.anchor_doc.is_some() {
+            CanvasModalSession::TextEdit
+        } else if self.color_range_dialog.open {
+            CanvasModalSession::ColorRange
+        } else if self.active_guide_drag.is_some() {
+            CanvasModalSession::GuideDrag
+        } else if self.move_tool.floating_selection.is_some() {
+            CanvasModalSession::FloatingSelection
+        } else {
+            CanvasModalSession::None
+        }
+    }
+
+    /// Commit or cancel whichever exclusive [`CanvasModalSession`] is currently active.
+    #[allow(dead_code)]
+    fn settle_active_session(
+        &mut self,
+        ctx: &Context,
+        state: &AppState,
+        s: &Strings,
+        mode: SessionSettleMode,
+    ) {
+        match self.active_canvas_modal() {
+            CanvasModalSession::None => {}
+            CanvasModalSession::FreeTransform => match mode {
+                SessionSettleMode::Commit => self.commit_free_transform(),
+                SessionSettleMode::Cancel => self.cancel_free_transform(),
+            },
+            CanvasModalSession::SelectionTransform => match mode {
+                SessionSettleMode::Commit => self.commit_selection_transform(),
+                SessionSettleMode::Cancel => self.cancel_selection_transform(),
+            },
+            CanvasModalSession::Crop => match mode {
+                SessionSettleMode::Commit => {
+                    if let Some(rect) = self.crop_tool.rect {
+                        self.apply_document_crop(ctx, state, rect, "Crop");
+                    }
+                }
+                SessionSettleMode::Cancel => self.crop_tool.clear(),
+            },
+            CanvasModalSession::PenDraft => match mode {
+                SessionSettleMode::Commit => {
+                    if let Some(doc) = state.active_document() {
+                        self.commit_pen_draft(doc, state, false, s);
+                    }
+                }
+                SessionSettleMode::Cancel => self.pen_tool.clear_draft(),
+            },
+            CanvasModalSession::TextEdit => match mode {
+                SessionSettleMode::Commit => {
+                    if let Some(doc) = state.active_document() {
+                        self.commit_text_draft(doc, state, s);
+                    }
+                }
+                SessionSettleMode::Cancel => self.text_tool.clear_draft(),
+            },
+            CanvasModalSession::ColorRange => {
+                self.color_range_dialog.open = false;
+            }
+            CanvasModalSession::GuideDrag => {
+                self.active_guide_drag = None;
+            }
+            CanvasModalSession::FloatingSelection => {
+                self.commit_move_floating_selection();
+            }
+        }
+    }
+
     fn apply_layer_quick_transform(
         &mut self,
         state: &AppState,
@@ -10463,8 +10592,8 @@ impl PainterGuiApp {
                 self.clear_active_layer_pixels(state, s);
                 return;
             }
-            // Krita single-key canvas navigation:
-            // + / = (Zoom In), - (Zoom Out), 1 (100%), 2 (Fit), 3 (Fill)
+            let preset = ui_shortcut_preset(state);
+            // Single-key canvas zoom (+ / = / -) shared in both presets
             if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
                 self.step_active_zoom(ctx, state, true);
                 return;
@@ -10473,39 +10602,81 @@ impl PainterGuiApp {
                 self.step_active_zoom(ctx, state, false);
                 return;
             }
-            if i.key_pressed(Key::Num1) {
+            // Preset-aware View & Marquee shortcuts (no M conflict; Esc never silently resets rotation)
+            if shortcut_triggered(
+                preset,
+                ShortcutContext::Global,
+                ShortcutAction::ViewZoom100,
+                i,
+            ) {
                 self.set_active_zoom_pct(ctx, state, 100.0);
                 return;
             }
-            if i.key_pressed(Key::Num2) {
+            if shortcut_triggered(
+                preset,
+                ShortcutContext::Global,
+                ShortcutAction::ViewZoomFit,
+                i,
+            ) {
                 self.fit_active_doc(ctx, state);
                 return;
             }
-            if i.key_pressed(Key::Num3) {
+            if shortcut_triggered(
+                preset,
+                ShortcutContext::Global,
+                ShortcutAction::ViewZoomFill,
+                i,
+            ) {
                 self.fill_active_doc(ctx, state);
                 return;
             }
-            // Krita canvas rotation: 4 (-15°), 5 / Esc (reset 0°), 6 (+15°), M (Mirror View)
-            if i.key_pressed(Key::Num4) {
+            if shortcut_triggered(
+                preset,
+                ShortcutContext::Global,
+                ShortcutAction::ViewRotateLeft,
+                i,
+            ) {
                 self.rotate_active_by(state, -15.0);
                 return;
             }
-            if i.key_pressed(Key::Num5) || i.key_pressed(Key::Escape) {
+            if shortcut_triggered(
+                preset,
+                ShortcutContext::Global,
+                ShortcutAction::ViewRotateReset,
+                i,
+            ) {
                 self.set_active_rotation(state, 0.0);
                 return;
             }
-            if i.key_pressed(Key::Num6) {
+            if shortcut_triggered(
+                preset,
+                ShortcutContext::Global,
+                ShortcutAction::ViewRotateRight,
+                i,
+            ) {
                 self.rotate_active_by(state, 15.0);
                 return;
             }
-            if i.modifiers.shift && i.key_pressed(Key::M) {
-                self.marquee_ellipse_mode = !self.marquee_ellipse_mode;
+            if shortcut_triggered(
+                preset,
+                ShortcutContext::Global,
+                ShortcutAction::ToolMarquee,
+                i,
+            ) {
+                if state.active_tool == ToolId::MarqueeRect {
+                    self.marquee_ellipse_mode = !self.marquee_ellipse_mode;
+                }
                 self.dispatch(AppCommand::SelectTool {
                     tool: ToolId::MarqueeRect,
                 });
                 return;
             }
-            if i.key_pressed(Key::M) {
+            if shortcut_triggered(
+                preset,
+                ShortcutContext::Global,
+                ShortcutAction::ViewMirror,
+                i,
+            ) {
                 self.toggle_active_mirror_x(state);
                 return;
             }
@@ -11727,8 +11898,14 @@ impl PainterGuiApp {
                     .active_doc_id
                     .and_then(|id| self.views_by_doc.get(&id))
                     .is_some_and(|v| v.mirrored_x);
-                if sharp_menu_selectable_item_shortcut(ui, s.menu_mirror_view, mirrored, Some("M"))
-                {
+                let mirror_shortcut =
+                    shortcut_label(ui_shortcut_preset(state), ShortcutAction::ViewMirror);
+                if sharp_menu_selectable_item_shortcut(
+                    ui,
+                    s.menu_mirror_view,
+                    mirrored,
+                    Some(mirror_shortcut),
+                ) {
                     self.toggle_active_mirror_x(state);
                     ui.close();
                 }
@@ -11970,28 +12147,32 @@ impl PainterGuiApp {
                     let mode_specs = [
                         (
                             PainterIcon::Transform,
-                            "Free Transform (1)",
+                            s.tip_transform_free,
                             TransformMode::Free,
                         ),
-                        (PainterIcon::TransformSkew, "Skew (2)", TransformMode::Skew),
+                        (
+                            PainterIcon::TransformSkew,
+                            s.tip_transform_skew,
+                            TransformMode::Skew,
+                        ),
                         (
                             PainterIcon::TransformDistort,
-                            "Distort (3)",
+                            s.tip_transform_distort,
                             TransformMode::Distort,
                         ),
                         (
                             PainterIcon::TransformPerspective,
-                            "Perspective (4)",
+                            s.tip_transform_perspective,
                             TransformMode::Perspective,
                         ),
                         (
                             PainterIcon::TransformWarp,
-                            "Warp Transform (5)",
+                            s.tip_transform_warp,
                             TransformMode::Warp,
                         ),
                     ];
                     for (icon, tip, mode) in mode_specs {
-                        if sharp_icon_button(ui, icon, Vec2::new(26.0, 22.0), ft.mode == mode, tip)
+                        if sharp_icon_button(ui, icon, ICON_BTN_SIZE, ft.mode == mode, tip)
                             .clicked()
                         {
                             ft.set_mode(mode);
@@ -12010,14 +12191,14 @@ impl PainterGuiApp {
                             &mut ft.warp_preset,
                             &preset_opts,
                             88.0,
-                            "Warp preset style",
+                            s.tip_warp_preset,
                         );
                         if ft.warp_preset != prev_preset {
                             ft.apply_warp_preset();
                             changed = true;
                         }
                         if ft.warp_preset != WarpPreset::Custom {
-                            ui.add_space(4.0);
+                            ui.add_space(TOOLBAR_GAP);
                             if sharp_scrubber(
                                 ui,
                                 "Bend",
@@ -12030,15 +12211,15 @@ impl PainterGuiApp {
                                 changed = true;
                             }
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(TOOLBAR_GAP);
                         if sharp_button(
                             ui,
-                            "Reset",
+                            s.btn_reset,
                             None,
                             ButtonVariant::Secondary,
                             Vec2::new(54.0, 22.0),
                         )
-                        .on_hover_text("Reset warp mesh to flat")
+                        .on_hover_text(s.tip_warp_reset)
                         .clicked()
                         {
                             ft.warp_preset = WarpPreset::Custom;
@@ -12063,22 +12244,22 @@ impl PainterGuiApp {
                             ui,
                             "ft_pivot_anchor",
                             ft.pivot_anchor,
-                            "Reference point / pivot",
+                            s.tip_transform_pivot,
                         ) {
                             ft.set_pivot_anchor(anchor);
                         }
                         ui.add_space(2.0);
                         let prev_x = cur_x;
-                        if sharp_scrubber(ui, "X", &mut cur_x, -cw..=(cw * 2.0), "", 62.0) {
+                        if sharp_scrubber(ui, "X", &mut cur_x, -cw..=(cw * 2.0), "", 58.0) {
                             ft.translate_by(cur_x - prev_x, 0.0);
                             changed = true;
                         }
                         let prev_y = cur_y;
-                        if sharp_scrubber(ui, "Y", &mut cur_y, -ch..=(ch * 2.0), "", 62.0) {
+                        if sharp_scrubber(ui, "Y", &mut cur_y, -ch..=(ch * 2.0), "", 58.0) {
                             ft.translate_by(0.0, cur_y - prev_y);
                             changed = true;
                         }
-                        if sharp_scrubber(ui, "W", &mut cur_w, 1.0..=(cw * 4.0), "", 66.0) {
+                        if sharp_scrubber(ui, "W", &mut cur_w, 1.0..=(cw * 4.0), "", 62.0) {
                             let new_sx = (cur_w / base_w).clamp(0.02, 32.0);
                             if ft.aspect_lock {
                                 let ratio = ft.session.transform.scale_y.max(1e-4)
@@ -12095,13 +12276,13 @@ impl PainterGuiApp {
                             PainterIcon::LinkChain,
                             Vec2::new(22.0, 22.0),
                             ft.aspect_lock,
-                            "Maintain aspect ratio (hold Shift while dragging to toggle)",
+                            s.tip_transform_aspect,
                         )
                         .clicked()
                         {
                             ft.aspect_lock = !ft.aspect_lock;
                         }
-                        if sharp_scrubber(ui, "H", &mut cur_h, 1.0..=(ch * 4.0), "", 66.0) {
+                        if sharp_scrubber(ui, "H", &mut cur_h, 1.0..=(ch * 4.0), "", 62.0) {
                             let new_sy = (cur_h / base_h).clamp(0.02, 32.0);
                             if ft.aspect_lock {
                                 let ratio = ft.session.transform.scale_x.max(1e-4)
@@ -12120,7 +12301,7 @@ impl PainterGuiApp {
                             &mut ang,
                             -180.0..=180.0,
                             "°",
-                            74.0,
+                            68.0,
                         ) {
                             ft.rotate_by((ang - prev_ang).to_radians());
                             changed = true;
@@ -12129,9 +12310,9 @@ impl PainterGuiApp {
                         if sharp_icon_button(
                             ui,
                             PainterIcon::FlipHorizontal,
-                            Vec2::new(24.0, 22.0),
+                            ICON_BTN_SIZE,
                             ft.session.transform.flip_h,
-                            "Flip Horizontal (Alt+H)",
+                            s.tip_transform_flip_h,
                         )
                         .clicked()
                         {
@@ -12141,9 +12322,9 @@ impl PainterGuiApp {
                         if sharp_icon_button(
                             ui,
                             PainterIcon::FlipVertical,
-                            Vec2::new(24.0, 22.0),
+                            ICON_BTN_SIZE,
                             ft.session.transform.flip_v,
-                            "Flip Vertical (Alt+V)",
+                            s.tip_transform_flip_v,
                         )
                         .clicked()
                         {
@@ -12153,9 +12334,9 @@ impl PainterGuiApp {
                         if sharp_icon_button(
                             ui,
                             PainterIcon::RotateClockwise,
-                            Vec2::new(24.0, 22.0),
+                            ICON_BTN_SIZE,
                             false,
-                            "Rotate 90° Clockwise (Alt+R)",
+                            s.tip_transform_rot90,
                         )
                         .clicked()
                         {
@@ -12175,8 +12356,8 @@ impl PainterGuiApp {
                         "transform_interp_dd",
                         &mut ft.session.filter,
                         &interp_opts,
-                        132.0,
-                        "Resampling interpolation method",
+                        116.0,
+                        s.tip_transform_interp,
                     );
                     if ft.session.filter != prev_filter {
                         changed = true;
@@ -12184,14 +12365,12 @@ impl PainterGuiApp {
                     toolbar_divider(ui);
                     if sharp_button(
                         ui,
-                        "To Layer",
+                        s.btn_to_layer,
                         Some(PainterIcon::Layers),
                         ButtonVariant::Secondary,
-                        Vec2::new(78.0, 22.0),
+                        Vec2::new(76.0, 22.0),
                     )
-                    .on_hover_text(
-                        "Promote floating paste / transform to a new Paint layer without flattening onto current layer",
-                    )
+                    .on_hover_text(s.tip_transform_to_layer)
                     .clicked()
                     {
                         do_to_new_layer = true;
@@ -12201,9 +12380,9 @@ impl PainterGuiApp {
                         s.apply_action,
                         Some(PainterIcon::Check),
                         ButtonVariant::Primary,
-                        Vec2::new(68.0, 22.0),
+                        Vec2::new(66.0, 22.0),
                     )
-                    .on_hover_text("Apply & Flatten into layer (Enter)")
+                    .on_hover_text(s.tip_transform_apply)
                     .clicked()
                     {
                         do_apply = true;
@@ -12213,9 +12392,9 @@ impl PainterGuiApp {
                         s.dialog_cancel,
                         Some(PainterIcon::CancelCircle),
                         ButtonVariant::Danger,
-                        Vec2::new(68.0, 22.0),
+                        Vec2::new(66.0, 22.0),
                     )
-                    .on_hover_text("Cancel Transform (Esc)")
+                    .on_hover_text(s.tip_transform_cancel)
                     .clicked()
                     {
                         do_cancel = true;
@@ -15781,25 +15960,29 @@ impl PainterGuiApp {
         let rotate_mode =
             (state.active_tool == ToolId::RotateView && !nav_chord) || krita_chord_rotate;
 
-        // 2. Cursor icon feedback for Krita navigation modes
+        // 2. Cursor icon feedback via deterministic CanvasCursorLayers priority
         if resp.hovered() {
+            let mut cursor_layers = CanvasCursorLayers::default();
             if krita_chord_rotate || rotate_mode {
-                ctx.set_cursor_icon(egui::CursorIcon::Alias);
+                cursor_layers.nav_chord = Some(egui::CursorIcon::Alias);
             } else if krita_chord_zoom {
-                ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
+                cursor_layers.nav_chord = Some(egui::CursorIcon::ZoomIn);
             } else if hand_mode {
-                ctx.set_cursor_icon(if resp.dragged() {
+                cursor_layers.nav_chord = Some(if resp.dragged() {
                     egui::CursorIcon::Grabbing
                 } else {
                     egui::CursorIcon::Grab
                 });
             } else if zoom_mode {
                 let out_dir = state.zoom_tool_zooms_out ^ alt_down;
-                ctx.set_cursor_icon(if out_dir {
+                cursor_layers.active_tool = Some(if out_dir {
                     egui::CursorIcon::ZoomOut
                 } else {
                     egui::CursorIcon::ZoomIn
                 });
+            }
+            if let Some(icon) = resolve_canvas_cursor(cursor_layers) {
+                ctx.set_cursor_icon(icon);
             }
         }
 
@@ -15831,6 +16014,14 @@ impl PainterGuiApp {
             }
         } else {
             self.krita_zoom_anchor = None;
+        }
+
+        // Cleanly release stale drag state if all pointer buttons were released outside viewport
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.nav_drag_active = false;
+            self.rotate_drag_active = false;
+            self.brush_resize_anchor = None;
+            self.active_guide_drag = None;
         }
 
         // 3b. Hand tool / Spacebar / Middle-mouse Pan
@@ -20442,6 +20633,19 @@ impl PainterGuiApp {
                         setting_row(ui, s.pref_show_panel_titles, |ui| {
                             sharp_checkbox(ui, &mut draft.show_panel_titles, "");
                         });
+                        ui.add_space(6.0);
+
+                        setting_row(ui, s.pref_shortcut_preset, |ui| {
+                            sharp_segmented_control(
+                                ui,
+                                &mut draft.shortcut_preset,
+                                &[
+                                    (ShortcutPreset::Photoshop, "Photoshop"),
+                                    (ShortcutPreset::Krita, "Krita"),
+                                ],
+                                24.0,
+                            );
+                        });
                     }
                 }
             },
@@ -20602,10 +20806,21 @@ impl PainterGuiApp {
         }
     }
 
-    fn render_shortcuts_dialog(&mut self, ctx: &Context, s: &Strings) {
+    fn render_shortcuts_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
         if !self.shortcuts_open {
             return;
         }
+        let preset = ui_shortcut_preset(state);
+        let mirror_key = shortcut_label(preset, ShortcutAction::ViewMirror);
+        let marquee_key = shortcut_label(preset, ShortcutAction::ToolMarquee);
+        let view_rot_label = match preset {
+            UiShortcutPreset::Photoshop => "Shift+4 / Shift+5 / Shift+6",
+            UiShortcutPreset::Krita => "4 / 5 / 6",
+        };
+        let view_zoom_label = match preset {
+            UiShortcutPreset::Photoshop => "Ctrl+1 / Ctrl+0 / Ctrl+Alt+0",
+            UiShortcutPreset::Krita => "1 / 2 / 3 / Ctrl+Alt+0",
+        };
         let groups: &[(&str, &[(&str, &str)])] = &[
             (
                 s.menu_file,
@@ -20673,8 +20888,9 @@ impl PainterGuiApp {
                 s.menu_view,
                 &[
                     ("+ / - / Ctrl+0 / Ctrl+1", s.zoom_in),
-                    ("1 / 2 / 3 / Ctrl+Alt+0", s.fit_canvas),
-                    ("4 / 5 / 6 / M", s.menu_mirror_view),
+                    (view_zoom_label, s.fit_canvas),
+                    (view_rot_label, s.tool_rotate_view),
+                    (mirror_key, s.menu_mirror_view),
                     ("Ctrl+R / Ctrl+' / Ctrl+;", s.show_rulers),
                     ("Ctrl+Shift+; / Ctrl+Alt+;", "Snap / Lock Guides"),
                     ("Ctrl+Shift+H", s.show_extras),
@@ -20684,7 +20900,8 @@ impl PainterGuiApp {
             (
                 "Tools",
                 &[
-                    ("V / Shift+M / L / W / C", s.tool_move),
+                    ("V / L / W / C", s.tool_move),
+                    (marquee_key, s.tool_marquee_rect),
                     ("I / B / E / G / Shift+G", s.tool_brush),
                     ("S / Shift+R / O", s.tool_clone),
                     ("A / P / T / U", s.tool_select_shape),
@@ -21626,7 +21843,7 @@ impl PainterGuiApp {
         self.render_new_document_dialog(&ctx, &strings);
         self.render_color_picker_dialog(&ctx, &strings);
         self.render_preferences_dialog(&ctx, &strings);
-        self.render_shortcuts_dialog(&ctx, &strings);
+        self.render_shortcuts_dialog(&ctx, &state, &strings);
         self.render_crash_log_dialog(&ctx, &strings);
         self.render_about_dialog(&ctx, &strings);
         self.render_tab_context_menu(&ctx, &state, &strings);
@@ -23423,5 +23640,42 @@ mod tests {
 
         drop(app);
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn canvas_cursor_priority_follows_nav_modal_tool_guide_order() {
+        use egui::CursorIcon;
+        let all = CanvasCursorLayers {
+            nav_chord: Some(CursorIcon::Grabbing),
+            active_modal: Some(CursorIcon::ResizeNwSe),
+            active_tool: Some(CursorIcon::Crosshair),
+            guide_hover: Some(CursorIcon::ResizeHorizontal),
+        };
+        assert_eq!(resolve_canvas_cursor(all), Some(CursorIcon::Grabbing));
+        assert_eq!(
+            resolve_canvas_cursor(CanvasCursorLayers {
+                nav_chord: None,
+                ..all
+            }),
+            Some(CursorIcon::ResizeNwSe)
+        );
+        assert_eq!(
+            resolve_canvas_cursor(CanvasCursorLayers {
+                nav_chord: None,
+                active_modal: None,
+                ..all
+            }),
+            Some(CursorIcon::Crosshair)
+        );
+        assert_eq!(
+            resolve_canvas_cursor(CanvasCursorLayers {
+                nav_chord: None,
+                active_modal: None,
+                active_tool: None,
+                ..all
+            }),
+            Some(CursorIcon::ResizeHorizontal)
+        );
+        assert_eq!(resolve_canvas_cursor(CanvasCursorLayers::default()), None);
     }
 }

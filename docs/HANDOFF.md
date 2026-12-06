@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **160 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **163 passed**).
 
 ---
 
@@ -181,4 +181,8 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
   - Added `LiveShapeParams` (`Rect` with independent 4-corner radii `[TL, TR, BR, BL]`, `Polygon`, `Star`, `Ellipse`) + `rebuild_nodes_from_live_shape()` + `live_corner_widgets()` + `set_live_corner_radius()` in Tier 1 (`crates/core/src/engine/vector.rs`), kept synced across translate/rotate/OBB-scale and automatically cleared on freeform Bézier node edits.
   - Added live `↑`/`↓` key adjustments in `ShapeTool` while dragging (corner radius on Rectangle/RoundedRect, sides/points on Polygon/Star).
   - Rendered and hit-tested Live Corner Widgets strictly in `DirectSelection` (`Handle` → `Anchor` → `CornerWidget` → `Segment`) with uniform drag, `Alt+Drag` single-corner drag, double-click `0 ↔ last radius` toggle, live `R: …px` HUD badge, and single-step Undo.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**98** `painter-core`, **33** `painter-ui-components`, **26** `painter-gui`, **3** `painter-plugin-runtime` = **160 passed**, 0 failed).
+- [x] **Gói 0 — Shortcut Registry, Design Tokens, EN/VI Tooltips & CanvasModalSession**:
+  - Added `ShortcutPreset` (`Photoshop` default / `Krita`) in `crates/protocol` + centralized `crates/ui-components/src/shortcuts.rs` (`ShortcutAction`, `ShortcutContext`, `shortcut_label`, `shortcut_triggered`, automated conflict test `no_shortcut_conflicts_per_context_in_either_preset`).
+  - Wired Preferences > Workspace `Shortcut Preset` selector, dynamic `F1` shortcuts dialog, Menu Bar shortcut labels, and resolved `M` / `Esc` / `1..6` conflicts.
+  - Added Tier 2 Design Tokens (`TOOLBAR_HEIGHT`, `ICON_BTN_SIZE`, `TOOLBAR_GAP`, `SECTION_PAD_X`, `SECTION_PAD_Y`, `CONTROL_RADIUS`), localized Transform Options Bar EN/VI tooltips, `CanvasModalSession` + `settle_active_session`, deterministic `CanvasCursorLayers` priority, and stale drag cleanup on pointer release outside viewport.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**98** `painter-core`, **35** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **163 passed**, 0 failed).

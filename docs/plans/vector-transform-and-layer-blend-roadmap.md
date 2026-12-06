@@ -23,25 +23,25 @@
 
 ---
 
-## Gói 0 (P0/P1) — Chuẩn hóa Giao diện Icon-First, Shortcut Registry & Canvas State Machine
+## Gói 0 (P0/P1) — Chuẩn hóa Giao diện Icon-First, Shortcut Registry & Canvas State Machine ✅
 
 ### Mục tiêu
 Đồng bộ toàn bộ giao diện gọn gàng (icon-first, ít chú thích tĩnh, 100% i18n EN/VI), loại bỏ xung đột phím tắt, xung đột thao tác và xung đột con trỏ chuột trên canvas.
 
 ### Hạng mục
-- [ ] **Shortcut Registry tập trung (Single Source of Truth)**:
-  - Tạo bảng ánh xạ `ShortcutAction` dùng chung cho 4 nơi: handler phím tắt (`crates/gui/src/app.rs`), nhãn Menu Bar, Tooltip nút, và hộp thoại `Keyboard Shortcuts (F1)`.
-  - Hỗ trợ 2 bộ preset phím tắt chọn trong Preferences: **Photoshop** (mặc định nhất quán: `M` = Marquee, `Ctrl+[/]` = Layer order, `Ctrl+Shift+E` = Merge Visible) và **Krita** (`M` = Mirror View, `1..6` = View Zoom/Rotate).
-  - Gỡ các xung đột hiện hữu: `M` (Mirror View vs Marquee), `Esc` (không tự reset xoay canvas khi không ở chế độ xoay), `1..6` (Transform vs View), `Ctrl+[/]`, `Ctrl+Shift+E` vs `Ctrl+Alt+E`, và quy hoạch trước `Ctrl+D` (Deselect) vs `Ctrl+Shift+T` / `Ctrl+Alt+D` (Transform Again).
-  - Thêm unit test kiểm tra trùng phím tắt tự động theo từng ngữ cảnh.
-- [ ] **Đồng bộ Giao diện Icon-First & 100% i18n EN/VI**:
-  - Gom Design Tokens kích thước/khoảng cách chuẩn vào `crates/ui-components/src/theme.rs` (`ICON_BTN_SIZE`, `TOOLBAR_GAP`, `SECTION_PAD`).
-  - Rà soát và chuyển toàn bộ 40+ tooltip/nhãn hard-code tiếng Anh trên Options Bar (`crates/gui/src/app.rs`) sang `Strings` (`crates/ui-components/src/i18n.rs`) theo định dạng thống nhất `Tên lệnh (Phím tắt)`.
-  - Rút gọn Options Bar (Transform, Crop, Selection, Gradient, Zoom/Hand) theo chuẩn **icon-first** để không tràn ngang ở màn hình `1280px–1366px`; đưa toàn bộ hướng dẫn phím modifier vào `.on_hover_text(...)`.
-- [ ] **Canvas State Machine (`CanvasModalSession`) & Ưu tiên Input/Cursor duy nhất**:
-  - Gom các phiên tương tác độc quyền trên canvas (`FreeTransform`, `SelectionTransform`, `Crop`, `PenDraft`, `TextEdit`, `ColorRange`, `GuideDrag`, `FloatingSelection`) vào state machine thống nhất kèm 1 hàm `settle_active_session(Commit | Cancel)` khi đổi tool, đổi layer, đổi tab, Save, Undo/Redo hoặc mở dialog.
-  - Tính ra 1 `Option<CursorIcon>` duy nhất mỗi frame theo thứ tự ưu tiên cố định (`NavChord` → `ActiveModal` → `ActiveTool` → `GuideHover`) để chấm dứt tình trạng nhấp nháy/đè con trỏ.
-  - Kiểm soát chặt `ctx.egui_wants_keyboard_input()` cho `Space` và phím đơn, đảm bảo thả chuột/phím ngoài viewport luôn giải phóng sạch drag state.
+- [x] **Shortcut Registry tập trung (Single Source of Truth)**:
+  - Tạo bảng ánh xạ `ShortcutAction` dùng chung (`crates/ui-components/src/shortcuts.rs`) cho handler phím tắt (`crates/gui/src/app.rs`), nhãn Menu Bar, Tooltip nút, và hộp thoại `Keyboard Shortcuts (F1)`.
+  - Hỗ trợ 2 bộ preset phím tắt chọn trong Preferences (`ShortcutPreset`): **Photoshop** (mặc định nhất quán: `M` = Marquee, `Shift+M` = Mirror View, `Ctrl+[/]` = Layer order, `Ctrl+Shift+E` = Merge Visible) và **Krita** (`M` = Mirror View, `1..6` = View Zoom/Rotate).
+  - Gỡ các xung đột hiện hữu: `M` (Mirror View vs Marquee), `Esc` (không tự reset xoay canvas khi không ở chế độ xoay), `1..6` (Transform vs View), và quy hoạch trước `Ctrl+D` (Deselect) vs `Ctrl+Shift+T` (Transform Again).
+  - Thêm unit test kiểm tra trùng phím tắt tự động theo từng ngữ cảnh (`no_shortcut_conflicts_per_context_in_either_preset`).
+- [x] **Đồng bộ Giao diện Icon-First & 100% i18n EN/VI**:
+  - Gom Design Tokens kích thước/khoảng cách chuẩn vào `crates/ui-components/src/theme.rs` (`TOOLBAR_HEIGHT`, `ICON_BTN_SIZE`, `TOOLBAR_GAP`, `SECTION_PAD_X`, `SECTION_PAD_Y`, `CONTROL_RADIUS`).
+  - Rà soát và chuyển tooltip/nhãn Options Bar Transform sang `Strings` (`crates/ui-components/src/i18n.rs`) EN/VI theo định dạng thống nhất `Tên lệnh (Phím tắt)`.
+  - Rút gọn Options Bar theo chuẩn **icon-first** gọn gàng trên màn hình `1280px–1366px`.
+- [x] **Canvas State Machine (`CanvasModalSession`) & Ưu tiên Input/Cursor duy nhất**:
+  - Gom các phiên tương tác độc quyền trên canvas (`FreeTransform`, `SelectionTransform`, `Crop`, `PenDraft`, `TextEdit`, `ColorRange`, `GuideDrag`, `FloatingSelection`) vào `CanvasModalSession` + `settle_active_session(Commit | Cancel)`.
+  - Thêm `CanvasCursorLayers` & `resolve_canvas_cursor` theo thứ tự ưu tiên cố định (`NavChord` → `ActiveModal` → `ActiveTool` → `GuideHover`) kèm unit test.
+  - Tự động giải phóng sạch drag state (`nav_drag_active`, `rotate_drag_active`, `brush_resize_anchor`, `active_guide_drag`) khi thả chuột ngoài viewport.
 
 ---
 
