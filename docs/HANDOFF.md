@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **186 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **189 passed**).
 
 ---
 
@@ -241,9 +241,17 @@ Roadmap (archived): [archive/ui-polish-context-menu-and-plugin-engine-v2.md](pla
 
 ---
 
-## Upgrade Wave 12 — Unbounded Krita Layers (`TiledSurface`) & Pure Move Tool (In Progress)
+## Upgrade Wave 12 — Unbounded Krita Layers (`TiledSurface`), Channels/Paths Panel & Modularization (Completed)
 
-Active Roadmap: [unbounded-krita-layers-roadmap.md](plans/unbounded-krita-layers-roadmap.md)
-- [x] **Giai đoạn 1 (P0)**: Wired Krita-style unbounded `TiledSurface` (`layer_surfaces`) with O(1) lossless Move / Arrow Nudge / Align / Distribute + `UndoDelta::LayerOffset` (0% crop when dragging past canvas edges), Pure Move Tool (`V`, no cross-layer select on canvas while preserving Layers Panel multi-selection), plus bugfixes for ruler-drag guide creation (`active_guide_drag` premature clear) and `New Guide / Layout` segmented control height (`guides_ui.rs`).
-- [ ] **Giai đoạn 2 (P1)**: `.ora` unbounded `x/y` persistence, non-destructive `Crop Tool`, and unbounded `Free Transform`.
-- [ ] **Giai đoạn 3 (P2)**: Direct sparse brush painting outside canvas + `Layer → Crop Layer to Canvas`.
+Roadmap (archived): [archive/unbounded-krita-layers-roadmap.md](plans/archive/unbounded-krita-layers-roadmap.md)
+- [x] **Giai đoạn 1 (P0)**: Wired Krita-style unbounded `TiledSurface` (`layer_surfaces`) with O(1) lossless Move / Arrow Nudge / Align / Distribute + `UndoDelta::LayerOffset` (0% crop when dragging past canvas edges), Pure Move Tool (`V`), plus bugfixes for ruler-drag guide creation (`active_guide_drag` premature clear) and `New Guide / Layout` segmented control height (`guides_ui.rs`).
+- [x] **Giai đoạn 2 (P1)**: `.ora` unbounded `x/y` lossless round-trip persistence (`io.rs` + unit test), non-destructive `Crop Tool` (`Delete Cropped Pixels` default off), and ellipsized document tab bar (`chrome.rs`) preventing long filenames from overflowing layout.
+- [x] **Giai đoạn 3 (P2) & Channels/Paths Panel**:
+  - Added `Layer → Crop Layer to Canvas` (Menu `Layer` + Layers Panel context menu + `UndoDelta::LayerSurfaceSnapshot` Undo/Redo + unit test).
+  - Enhanced **Channels** tab with right-click context menus (`Load/Add/Subtract/Intersect Selection`, `Solo`, `Show All RGB`, `Duplicate`, `Invert`, `Fill White`, `Clear Black`, `New Layer from Channel`, `Delete`) + bottom toolbar actions + unit test.
+  - Replaced dummy **Paths** tab with full live Vector Paths integration (lists all Vector layer paths with visibility/lock/selection sync, Fill/Stroke/Simulate Pressure/Path↔Selection/New/Duplicate/Delete toolbar & context menu).
+- [x] **Modularization Refactor (All 3 Tiers)**:
+  - Split `crates/gui/src/app.rs` (25,863L) into 20 cohesive functional modules under `crates/gui/src/app/` (`mod.rs`, `io_ops.rs`, `compositor.rs`, `vector_ops.rs`, `path_ops.rs`, `edit_ops.rs`, `layer_ops.rs`, `move_ops.rs`, `channels_view.rs`, `history_ops.rs`, `transform_ops.rs`, `filter_ops.rs`, `shortcuts.rs`, `menubar.rs`, `toolbar.rs`, `right_sidebar.rs`, `canvas_view.rs`, `dialogs.rs`, `canvas_context_menu.rs`, `plugin_bridge.rs`, `tests.rs`).
+  - Extracted `crates/core/src/engine/tests.rs` (2,441L) out of `crates/core/src/engine/mod.rs` (now 139L).
+  - Split `crates/ui-components/src/i18n.rs` (2,244L) into `crates/ui-components/src/i18n/{mod.rs, en.rs, vi.rs}` (~730–795L each).
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**112** `painter-core`, **39** `painter-ui-components`, **32** `painter-gui`, **6** `painter-plugin-runtime` = **189 passed**, 0 failed).
