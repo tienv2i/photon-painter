@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **177 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **178 passed**).
 
 ---
 
@@ -218,4 +218,8 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
   - Updated `export_vector_svg_atomic` (`crates/gui/src/io.rs`) to emit `fill-rule`, `stroke-dasharray`, `stroke-linecap`, and `stroke-linejoin` accurately.
   - Added `import_svg_to_vector_items` (`crates/gui/src/io.rs`) via `usvg` converting SVG `<path>` subpaths (`MoveTo`/`LineTo`/`QuadTo`/`CubicTo`/`Close` + transforms + styles) into editable `VectorShapeItem`s + `File → Import SVG as Vector...` (`crates/gui/src/app.rs`) + unit test `import_svg_to_vector_items_parses_paths_styles_and_dashes`.
   - Added `join_vector_paths` and `cut_vector_path_at_node` in Tier 1 (`crates/core/src/engine/path_ops.rs`) + `Path → Join Open Paths` & `Path → Cut Path at Selected Node` with 1-step Undo + unit test `join_and_cut_vector_paths_round_trip`.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**109** `painter-core`, **37** `painter-ui-components`, **28** `painter-gui`, **3** `painter-plugin-runtime` = **177 passed**, 0 failed).
+- [x] **QA & Polish Pass — Persistent Active Brush Style, Copy/Paste/Clear Layer Style & Full EN/VI Vector Tooltips**:
+  - Added atomic `load_active_brush_style` / `save_active_brush_style` (`active_brush_style.json` via `.tmp` + `rename` in `crates/gui/src/brush_bridge.rs`) + unit test `active_brush_style_persists_atomically_across_sessions` so the active brush style persists across app restarts.
+  - Added **Copy Layer Style**, **Paste Layer Style**, and **Clear Layer Style** to the Layers Panel right-click context menu (`crates/gui/src/app.rs`) with atomic `UndoDelta::LayerStyle` undo/redo and EN/VI labels.
+  - Localized all remaining `SelectShape` Options Bar tooltips (`Dash`, `Stroke Align`, `Fill Rule`, `Duplicate`, `Delete`) in `crates/ui-components/src/i18n.rs` & `crates/gui/src/drawing_tools.rs`; verified 100% pure 3-Tier crate boundaries.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**109** `painter-core`, **37** `painter-ui-components`, **29** `painter-gui`, **3** `painter-plugin-runtime` = **178 passed**, 0 failed).

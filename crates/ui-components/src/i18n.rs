@@ -722,6 +722,14 @@ pub struct Strings {
     pub ls_start_color: &'static str,
     pub ls_end_color: &'static str,
     pub ls_presets: &'static str,
+    pub ls_copy_style: &'static str,
+    pub ls_paste_style: &'static str,
+    pub ls_clear_style: &'static str,
+    pub vector_tip_dash: &'static str,
+    pub vector_tip_stroke_align: &'static str,
+    pub vector_tip_fill_rule: &'static str,
+    pub vector_tip_duplicate: &'static str,
+    pub vector_tip_delete: &'static str,
 }
 
 impl Strings {
@@ -1399,6 +1407,14 @@ impl Strings {
         ls_start_color: "Start Color",
         ls_end_color: "End Color",
         ls_presets: "Style Presets",
+        ls_copy_style: "Copy Layer Style",
+        ls_paste_style: "Paste Layer Style",
+        ls_clear_style: "Clear Layer Style",
+        vector_tip_dash: "Stroke Dash Pattern (Solid / Dashed / Dotted)",
+        vector_tip_stroke_align: "Stroke Alignment (Center / Inside / Outside)",
+        vector_tip_fill_rule: "Fill Rule (NonZero Winding / EvenOdd Parity)",
+        vector_tip_duplicate: "Duplicate selected vector/text objects (Ctrl+D)",
+        vector_tip_delete: "Delete selected vector/text objects (Del)",
     };
 
     pub const VI: Self = Self {
@@ -2068,5 +2084,13 @@ impl Strings {
         ls_start_color: "Màu đầu",
         ls_end_color: "Màu cuối",
         ls_presets: "Mẫu hiệu ứng",
+        ls_copy_style: "Sao chép hiệu ứng Layer",
+        ls_paste_style: "Dán hiệu ứng Layer",
+        ls_clear_style: "Xóa hiệu ứng Layer",
+        vector_tip_dash: "Kiểu nét đứt (Liền / Nét đứt / Chấm)",
+        vector_tip_stroke_align: "Căn vị trí viền (Giữa / Trong / Ngoài)",
+        vector_tip_fill_rule: "Quy tắc tô kín (NonZero / EvenOdd)",
+        vector_tip_duplicate: "Nhân bản đối tượng Vector/Chữ đang chọn (Ctrl+D)",
+        vector_tip_delete: "Xóa đối tượng Vector/Chữ đang chọn (Del)",
     };
 }

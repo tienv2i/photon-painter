@@ -65,7 +65,8 @@ use painter_protocol::{
 use crate::brush_bridge::{
     apply_ui_brush_spec_command, art_ribbon_from_ui, art_ribbon_to_ui, builtin_brush_entries,
     current_ui_brush_spec, custom_tip_from_ui, custom_tip_to_ui, import_art_ribbon_from_file,
-    import_brush_tip_from_file, load_brush_presets, render_brush_preview_image, save_brush_presets,
+    import_brush_tip_from_file, load_active_brush_style, load_brush_presets,
+    render_brush_preview_image, save_active_brush_style, save_brush_presets,
     style_config_from_ui_spec,
 };
 use crate::clipboard_io::AppClipboard;
@@ -532,6 +533,7 @@ pub struct PainterGuiApp {
     layer_style_dialog: LayerStyleDialogState,
     layer_style_session: Option<LayerStyleLiveSession>,
     pending_open_layer_style: Option<u64>,
+    copied_layer_style: Option<(u8, u8, BlendMode, Option<LayerStyleConfig>)>,
     next_vector_item_id: u64,
     eyedropper_tool: EyedropperToolState,
     fill_tool: FillToolState,
@@ -746,6 +748,7 @@ impl PainterGuiApp {
         let new_doc_persistence = load_new_doc_persistence(&host.paths.config_dir);
         let gradient_presets = load_gradient_presets(&host.paths.config_dir);
         let custom_brush_presets = load_brush_presets(&host.paths.config_dir);
+        let saved_brush_style = load_active_brush_style(&host.paths.config_dir);
         let mut patterns = builtin_patterns();
         patterns.extend(load_user_patterns(&host.paths.config_dir));
         let screenshot_dir = host.paths.screenshot_dir.clone();
@@ -801,7 +804,7 @@ impl PainterGuiApp {
             active_mask_stroke: None,
             last_brush_end_pt: None,
             active_brush_preset: BrushPresetRef::BuiltIn(0),
-            brush_style: BrushStyleConfig::default(),
+            brush_style: saved_brush_style,
             active_brush_custom_tip: None,
             active_art_ribbon: None,
             active_ribbon_stroke: None,
@@ -925,6 +928,7 @@ impl PainterGuiApp {
             layer_style_dialog: LayerStyleDialogState::default(),
             layer_style_session: None,
             pending_open_layer_style: None,
+            copied_layer_style: None,
             next_vector_item_id: 1,
             eyedropper_tool: EyedropperToolState::default(),
             fill_tool: FillToolState::default(),
@@ -13847,6 +13851,10 @@ impl PainterGuiApp {
                                 if let Some(bp) = BUILTIN_BRUSH_PRESETS.get(idx) {
                                     self.active_brush_preset = BrushPresetRef::BuiltIn(idx);
                                     self.brush_style = bp.style_config();
+                                    save_active_brush_style(
+                                        &self.host.paths.config_dir,
+                                        &self.brush_style,
+                                    );
                                     self.active_brush_custom_tip = None;
                                     self.active_art_ribbon = None;
                                     self.apply_builtin_preset(bp.id);
@@ -13856,6 +13864,10 @@ impl PainterGuiApp {
                                 if let Some(cp) = self.custom_brush_presets.get(idx).cloned() {
                                     self.active_brush_preset = BrushPresetRef::Custom(idx);
                                     self.brush_style = style_config_from_ui_spec(&cp.spec);
+                                    save_active_brush_style(
+                                        &self.host.paths.config_dir,
+                                        &self.brush_style,
+                                    );
                                     self.active_brush_custom_tip =
                                         custom_tip_from_ui(&cp.spec.custom_tip);
                                     self.active_art_ribbon =
@@ -15268,6 +15280,88 @@ impl PainterGuiApp {
                                                 if !layer.kind.is_mask() {
                                                     if sharp_menu_item(ui, s.ls_blending_options, None) {
                                                         self.pending_open_layer_style = Some(layer.id);
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(ui, s.ls_copy_style, None) {
+                                                        self.copied_layer_style = Some((
+                                                            layer.opacity_pct,
+                                                            layer.fill_pct,
+                                                            layer.blend_mode,
+                                                            layer.style.clone(),
+                                                        ));
+                                                        self.status_notice =
+                                                            Some(s.ls_copy_style.to_owned());
+                                                        ui.close();
+                                                    }
+                                                    if let Some((op, fill, bm, st)) =
+                                                        self.copied_layer_style.clone()
+                                                        && sharp_menu_item(ui, s.ls_paste_style, None)
+                                                    {
+                                                        let before_op = layer.opacity_pct;
+                                                        let before_fill = layer.fill_pct;
+                                                        let before_bm = layer.blend_mode;
+                                                        let before_st = layer.style.clone();
+                                                        pending_cmds.push(
+                                                            AppCommand::SetLayerStyle {
+                                                                id: layer.id,
+                                                                opacity_pct: Some(op),
+                                                                fill_pct: Some(fill),
+                                                                blend_mode: Some(bm),
+                                                                style: st.clone(),
+                                                            },
+                                                        );
+                                                        self.push_history(HistoryTransaction {
+                                                            doc_id: doc.id,
+                                                            label: "Paste Layer Style".to_owned(),
+                                                            deltas: vec![UndoDelta::LayerStyle {
+                                                                layer_id: layer.id,
+                                                                before_opacity: before_op,
+                                                                before_fill,
+                                                                before_blend: before_bm,
+                                                                before_style: before_st,
+                                                                after_opacity: op,
+                                                                after_fill: fill,
+                                                                after_blend: bm,
+                                                                after_style: st,
+                                                            }],
+                                                        });
+                                                        self.status_notice =
+                                                            Some(s.ls_paste_style.to_owned());
+                                                        ui.close();
+                                                    }
+                                                    if layer.style.is_some()
+                                                        && sharp_menu_item(ui, s.ls_clear_style, None)
+                                                    {
+                                                        let before_op = layer.opacity_pct;
+                                                        let before_fill = layer.fill_pct;
+                                                        let before_bm = layer.blend_mode;
+                                                        let before_st = layer.style.clone();
+                                                        pending_cmds.push(
+                                                            AppCommand::SetLayerStyle {
+                                                                id: layer.id,
+                                                                opacity_pct: Some(before_op),
+                                                                fill_pct: Some(100),
+                                                                blend_mode: Some(before_bm),
+                                                                style: None,
+                                                            },
+                                                        );
+                                                        self.push_history(HistoryTransaction {
+                                                            doc_id: doc.id,
+                                                            label: "Clear Layer Style".to_owned(),
+                                                            deltas: vec![UndoDelta::LayerStyle {
+                                                                layer_id: layer.id,
+                                                                before_opacity: before_op,
+                                                                before_fill,
+                                                                before_blend: before_bm,
+                                                                before_style: before_st,
+                                                                after_opacity: before_op,
+                                                                after_fill: 100,
+                                                                after_blend: before_bm,
+                                                                after_style: None,
+                                                            }],
+                                                        });
+                                                        self.status_notice =
+                                                            Some(s.ls_clear_style.to_owned());
                                                         ui.close();
                                                     }
                                                     sharp_menu_separator(ui);
@@ -22860,6 +22954,7 @@ impl PainterGuiApp {
             }
             if out.applied {
                 self.brush_style = style_config_from_ui_spec(&dlg.spec);
+                save_active_brush_style(&self.host.paths.config_dir, &self.brush_style);
                 self.active_brush_custom_tip = custom_tip_from_ui(&dlg.spec.custom_tip);
                 self.active_art_ribbon = art_ribbon_from_ui(&dlg.spec.art_ribbon_image);
                 self.active_brush_preset = if dlg.dirty {

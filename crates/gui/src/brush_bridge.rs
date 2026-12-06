@@ -441,3 +441,45 @@ pub fn save_brush_presets(config_dir: &Path, presets: &[UserBrushPreset]) {
         let _ = std::fs::rename(&tmp, &path);
     }
 }
+
+pub fn load_active_brush_style(config_dir: &Path) -> BrushStyleConfig {
+    let path = config_dir.join("active_brush_style.json");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_active_brush_style(config_dir: &Path, style: &BrushStyleConfig) {
+    let _ = std::fs::create_dir_all(config_dir);
+    let path = config_dir.join("active_brush_style.json");
+    let tmp = config_dir.join(".active_brush_style.json.tmp");
+    if let Ok(json) = serde_json::to_string_pretty(style)
+        && std::fs::write(&tmp, json).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_brush_style_persists_atomically_across_sessions() {
+        let dir = std::env::temp_dir().join(format!(
+            "photon-painter-brush-style-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let style = BrushStyleConfig {
+            scatter_pct: 25,
+            size_jitter_pct: 35,
+            ..Default::default()
+        };
+        save_active_brush_style(&dir, &style);
+        let loaded = load_active_brush_style(&dir);
+        assert_eq!(loaded, style);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

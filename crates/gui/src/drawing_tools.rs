@@ -1216,7 +1216,7 @@ pub fn render_select_shape_options(
         &mut dash_preset,
         &[(0u8, "Solid"), (1u8, "Dash"), (2u8, "Dot")],
         56.0,
-        "Stroke Dash Pattern (Solid / Dashed / Dotted)",
+        s.vector_tip_dash,
     );
     if dash_preset != prev_dash {
         action = Some(SelectShapeInspectorAction::SetStrokeDashPreset(dash_preset));
@@ -1236,7 +1236,7 @@ pub fn render_select_shape_options(
             (VectorStrokeAlign::Outside, "Out"),
         ],
         48.0,
-        "Stroke Alignment (Center / Inside / Outside)",
+        s.vector_tip_stroke_align,
     );
     if align != prev_align {
         action = Some(SelectShapeInspectorAction::SetStrokeAlign(align));
@@ -1255,7 +1255,7 @@ pub fn render_select_shape_options(
             (VectorFillRule::EvenOdd, "EO"),
         ],
         42.0,
-        "Fill Rule (NonZero Winding / EvenOdd Parity)",
+        s.vector_tip_fill_rule,
     );
     if fill_rule != prev_rule {
         action = Some(SelectShapeInspectorAction::SetFillRule(fill_rule));
@@ -1319,7 +1319,7 @@ pub fn render_select_shape_options(
         ButtonVariant::Secondary,
         Vec2::new(68.0, 22.0),
     )
-    .on_hover_text("Duplicate selected vector/text objects (Ctrl+D)")
+    .on_hover_text(s.vector_tip_duplicate)
     .clicked()
     {
         action = Some(SelectShapeInspectorAction::Duplicate);
@@ -1331,7 +1331,7 @@ pub fn render_select_shape_options(
         ButtonVariant::Danger,
         Vec2::new(64.0, 22.0),
     )
-    .on_hover_text("Delete selected vector/text objects (Del)")
+    .on_hover_text(s.vector_tip_delete)
     .clicked()
     {
         action = Some(SelectShapeInspectorAction::Delete);
