@@ -48,6 +48,17 @@ pub enum UndoDelta {
         before: painter_protocol::LayerMaskEffect,
         after: painter_protocol::LayerMaskEffect,
     },
+    LayerStyle {
+        layer_id: u64,
+        before_opacity: u8,
+        before_fill: u8,
+        before_blend: painter_protocol::BlendMode,
+        before_style: Option<painter_protocol::LayerStyleConfig>,
+        after_opacity: u8,
+        after_fill: u8,
+        after_blend: painter_protocol::BlendMode,
+        after_style: Option<painter_protocol::LayerStyleConfig>,
+    },
     SelectionPatch {
         doc_id: u64,
         before: Option<Vec<u8>>,

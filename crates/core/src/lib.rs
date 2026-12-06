@@ -964,6 +964,29 @@ impl AppCore for PainterCore {
                     doc.dirty = true;
                 }
             }
+            AppCommand::SetLayerStyle {
+                id,
+                style,
+                opacity_pct,
+                fill_pct,
+                blend_mode,
+            } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(layer) = doc.layers.iter_mut().find(|l| l.id == id)
+                {
+                    layer.style = style.filter(|s| s.has_any_effect());
+                    if let Some(op) = opacity_pct {
+                        layer.opacity_pct = op.min(100);
+                    }
+                    if let Some(fl) = fill_pct {
+                        layer.fill_pct = fl.min(100);
+                    }
+                    if let Some(bm) = blend_mode {
+                        layer.blend_mode = bm;
+                    }
+                    doc.dirty = true;
+                }
+            }
             AppCommand::SetZoom { zoom_pct } => {
                 if let Some(doc) = self.state.active_document_mut() {
                     doc.zoom_pct = zoom_pct.clamp(10, 3200);

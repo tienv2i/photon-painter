@@ -95,6 +95,7 @@ pub fn from_proto_blend(b: BlendMode) -> UiBrushBlendMode {
         BlendMode::Lighten => UiBrushBlendMode::Lighten,
         BlendMode::SoftLight => UiBrushBlendMode::SoftLight,
         BlendMode::Difference => UiBrushBlendMode::Difference,
+        _ => UiBrushBlendMode::Normal,
     }
 }
 

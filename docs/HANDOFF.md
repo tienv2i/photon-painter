@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **166 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **168 passed**).
 
 ---
 
@@ -192,4 +192,8 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
   - Tier 1 (`crates/core/src/engine/transform_each.rs`): `TransformEachParams`, `apply_transform_each_vector` (`Copies = 0..=100` progressive `T^1..T^N`, `per_object_origin`, deterministic SplitMix64 `Random`, Skew/Reflect/ScaleStroke), and `apply_transform_each_raster` (in-place + cumulative stamping).
   - Tier 2 (`crates/ui-components/src/transform_each_ui.rs`): `TransformEachDialogState` + `TransformEachOutcome` with `dim_backdrop: false`, `sharp_titled_section`, `anchor_3x3_grid`, `Live Preview`, `Reset`, `Copy (+1)`, and EN/VI strings.
   - Tier 3 (`crates/gui/src/app.rs`, `crates/gui/src/drawing_tools.rs`): `Edit → Transform Each...` (`Ctrl+Alt+Shift+D`), `Edit → Transform Again` (`Ctrl+Shift+T`), `SelectShape` toolbar icon button, non-destructive Live Preview, and single-step Undo.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**100** `painter-core`, **36** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **166 passed**, 0 failed).
+- [x] **Gói 4A — Layer Blending Options & Layer Style (`fx`)**:
+  - Expanded `BlendMode` from 8 to 18 modes (`ColorBurn`, `LinearBurn`, `ColorDodge`, `LinearDodge`, `HardLight`, `Exclusion`, `Hue`, `Saturation`, `Color`, `Luminosity` with W3C/Photoshop non-separable RGB math) across Tier 1, SVG export, and `.ora` I/O.
+  - Added `LayerStyleConfig` (`DropShadowStyle`, `OuterGlowStyle`, `StrokeStyle` Outside/Inside/Center via 2D EDT, `ColorOverlayStyle`, `R/G/B` channel mask, `BlendIfRange` smooth split sliders, separated `fill_pct` vs `opacity_pct`), `AppCommand::SetLayerStyle`, and `UndoDelta::LayerStyle`.
+  - Built Tier 2 Studio 2-Column `show_layer_style_dialog` (`crates/ui-components/src/layer_style_ui.rs`) with `Alt+Drag` split Blend If sliders and `dim_backdrop: false`; wired clickable `fx` badge on Layers Panel, `Layer → Blending Options` + right-click context menu, Live Preview, 1-step Undo, and `.ora` persistence.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**101** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **168 passed**, 0 failed).

@@ -32,6 +32,118 @@ pub fn blend_channel_u8(mode: BlendMode, src: u8, dst: u8) -> u8 {
             ((num + 32_512) / 65_025) as u8
         }
         BlendMode::Difference => src.abs_diff(dst),
+        BlendMode::ColorBurn => {
+            if d == 255 {
+                255
+            } else {
+                let inv_d = 255 - d;
+                match (inv_d * 255 + (s >> 1)).checked_div(s) {
+                    Some(q) => 255u32.saturating_sub(q) as u8,
+                    None => 0,
+                }
+            }
+        }
+        BlendMode::LinearBurn => (s + d).saturating_sub(255) as u8,
+        BlendMode::ColorDodge => {
+            if d == 0 {
+                0
+            } else if s == 255 {
+                255
+            } else {
+                let inv_s = 255 - s;
+                ((d * 255 + (inv_s >> 1)) / inv_s).min(255) as u8
+            }
+        }
+        BlendMode::LinearDodge => (s + d).min(255) as u8,
+        BlendMode::HardLight => {
+            if s < 128 {
+                div255(2 * s * d) as u8
+            } else {
+                (255 - div255(2 * (255 - s) * (255 - d))) as u8
+            }
+        }
+        BlendMode::Exclusion => (s + d).saturating_sub(2 * div255(s * d)).min(255) as u8,
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity => src,
+    }
+}
+
+#[inline]
+fn lum(c: [f32; 3]) -> f32 {
+    0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+#[inline]
+fn clip_color(mut c: [f32; 3]) -> [f32; 3] {
+    let l = lum(c);
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    if n < 0.0 {
+        let denom = (l - n).max(1e-6);
+        for ch in &mut c {
+            *ch = l + ((*ch - l) * l) / denom;
+        }
+    }
+    if x > 1.0 {
+        let denom = (x - l).max(1e-6);
+        for ch in &mut c {
+            *ch = l + ((*ch - l) * (1.0 - l)) / denom;
+        }
+    }
+    [
+        c[0].clamp(0.0, 1.0),
+        c[1].clamp(0.0, 1.0),
+        c[2].clamp(0.0, 1.0),
+    ]
+}
+
+#[inline]
+fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - lum(c);
+    clip_color([c[0] + d, c[1] + d, c[2] + d])
+}
+
+#[inline]
+fn sat(c: [f32; 3]) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+#[inline]
+fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+    let mut idx = [0usize, 1, 2];
+    if c[idx[0]] > c[idx[1]] {
+        idx.swap(0, 1);
+    }
+    if c[idx[1]] > c[idx[2]] {
+        idx.swap(1, 2);
+    }
+    if c[idx[0]] > c[idx[1]] {
+        idx.swap(0, 1);
+    }
+    let mut out = [0.0f32; 3];
+    let c_min = c[idx[0]];
+    let c_mid = c[idx[1]];
+    let c_max = c[idx[2]];
+    if c_max > c_min {
+        out[idx[1]] = ((c_mid - c_min) * s) / (c_max - c_min);
+        out[idx[2]] = s;
+    }
+    out
+}
+
+/// Evaluate RGB blend in `[0.0, 1.0]` for both separable and non-separable (`Hue`, `Saturation`,
+/// `Color`, `Luminosity`) W3C/Photoshop blend modes.
+#[inline]
+pub fn blend_rgb_f32(mode: BlendMode, src: [f32; 3], dst: [f32; 3]) -> [f32; 3] {
+    match mode {
+        BlendMode::Hue => set_lum(set_sat(src, sat(dst)), lum(dst)),
+        BlendMode::Saturation => set_lum(set_sat(dst, sat(src)), lum(dst)),
+        BlendMode::Color => set_lum(src, lum(dst)),
+        BlendMode::Luminosity => set_lum(dst, lum(src)),
+        _ => [
+            blend_channel(mode, src[0], dst[0]),
+            blend_channel(mode, src[1], dst[1]),
+            blend_channel(mode, src[2], dst[2]),
+        ],
     }
 }
 
@@ -51,6 +163,16 @@ pub fn composite_layer_pixel_u8(
     let da = u32::from(dst[3]);
     if da == 0 {
         return [src[0], src[1], src[2], div255(sa65) as u8];
+    }
+    if mode.is_non_separable() {
+        return composite_stroke_pixel(
+            dst,
+            [src[0], src[1], src[2]],
+            (sa65 as f32) / 65_025.0,
+            mode,
+            false,
+            false,
+        );
     }
 
     if sa65 == 65_025 && da == 255 {
@@ -118,6 +240,35 @@ pub fn blend_channel(mode: BlendMode, src: f32, dst: f32) -> f32 {
         BlendMode::Lighten => src.max(dst),
         BlendMode::SoftLight => (1.0 - 2.0 * src) * dst * dst + 2.0 * src * dst,
         BlendMode::Difference => (dst - src).abs(),
+        BlendMode::ColorBurn => {
+            if dst >= 1.0 {
+                1.0
+            } else if src <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - dst) / src).min(1.0)
+            }
+        }
+        BlendMode::LinearBurn => (src + dst - 1.0).max(0.0),
+        BlendMode::ColorDodge => {
+            if dst <= 0.0 {
+                0.0
+            } else if src >= 1.0 {
+                1.0
+            } else {
+                (dst / (1.0 - src)).min(1.0)
+            }
+        }
+        BlendMode::LinearDodge => (src + dst).min(1.0),
+        BlendMode::HardLight => {
+            if src < 0.5 {
+                2.0 * src * dst
+            } else {
+                1.0 - 2.0 * (1.0 - src) * (1.0 - dst)
+            }
+        }
+        BlendMode::Exclusion => src + dst - 2.0 * src * dst,
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity => src,
     }
 }
 
@@ -158,12 +309,20 @@ pub fn composite_stroke_pixel(
         if da <= 1e-5 {
             return snap;
         }
+        let sc = [
+            fg[0] as f32 / 255.0,
+            fg[1] as f32 / 255.0,
+            fg[2] as f32 / 255.0,
+        ];
+        let dc = [
+            snap[0] as f32 / 255.0,
+            snap[1] as f32 / 255.0,
+            snap[2] as f32 / 255.0,
+        ];
+        let bc = blend_rgb_f32(blend_mode, sc, dc);
         let mut out = snap;
         for c in 0..3 {
-            let sc = fg[c] as f32 / 255.0;
-            let dc = snap[c] as f32 / 255.0;
-            let bc = blend_channel(blend_mode, sc, dc);
-            let mixed = bc * sa + dc * (1.0 - sa);
+            let mixed = bc[c] * sa + dc[c] * (1.0 - sa);
             out[c] = (mixed * 255.0).round().clamp(0.0, 255.0) as u8;
         }
         return out;
@@ -173,16 +332,24 @@ pub fn composite_stroke_pixel(
     if out_a <= 1e-5 {
         return [0, 0, 0, 0];
     }
+    let sc = [
+        fg[0] as f32 / 255.0,
+        fg[1] as f32 / 255.0,
+        fg[2] as f32 / 255.0,
+    ];
+    let dc = [
+        snap[0] as f32 / 255.0,
+        snap[1] as f32 / 255.0,
+        snap[2] as f32 / 255.0,
+    ];
+    let bc = if da > 1e-5 {
+        blend_rgb_f32(blend_mode, sc, dc)
+    } else {
+        sc
+    };
     let mut out = [0u8; 4];
     for c in 0..3 {
-        let sc = fg[c] as f32 / 255.0;
-        let dc = snap[c] as f32 / 255.0;
-        let bc = if da > 1e-5 {
-            blend_channel(blend_mode, sc, dc)
-        } else {
-            sc
-        };
-        let premul = sa * ((1.0 - da) * sc + da * bc) + da * (1.0 - sa) * dc;
+        let premul = sa * ((1.0 - da) * sc[c] + da * bc[c]) + da * (1.0 - sa) * dc[c];
         out[c] = ((premul / out_a) * 255.0).round().clamp(0.0, 255.0) as u8;
     }
     out[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;

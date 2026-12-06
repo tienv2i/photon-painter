@@ -109,16 +109,15 @@ Kết hợp sức mạnh **CorelDRAW Transformations (`Copies = N` lũy tiến)*
 Bổ sung hộp thoại chỉnh hòa trộn nâng cao và hiệu ứng layer không phá hủy chuẩn Studio 2-Column (giống `BrushStyleDialog`).
 
 ### Hạng mục
-- [ ] **Giai đoạn 4A — Blending Options + 4 hiệu ứng `fx` cốt lõi**:
-  - Tier 1 (`crates/protocol`, `crates/core/src/engine/layer_effects.rs`):
-    - Thêm `LayerStyleConfig` (`#[serde(default, skip_serializing_if = "Option::is_none")]`) trên `LayerItem`.
-    - Mở rộng `BlendMode` (`ColorBurn`, `LinearBurn`, `ColorDodge`, `LinearDodge`, `HardLight`, `Exclusion`, `Hue`, `Saturation`, `Color`, `Luminosity`).
+- [x] **Giai đoạn 4A — Blending Options + 4 hiệu ứng `fx` cốt lõi**:
+  - Tier 1 (`crates/protocol`, `crates/core/src/engine/blend.rs`, `crates/core/src/engine/layer_effects.rs`):
+    - Thêm `LayerStyleConfig` (`#[serde(default, skip_serializing_if = "Option::is_none")]`) trên `LayerItem` + `AppCommand::SetLayerStyle` + `UndoDelta::LayerStyle`.
+    - Mở rộng `BlendMode` lên 18 chế độ (bổ sung `ColorBurn`, `LinearBurn`, `ColorDodge`, `LinearDodge`, `HardLight`, `Exclusion`, `Hue`, `Saturation`, `Color`, `Luminosity`).
     - Tách rõ `fill_pct` (áp cho pixel nội dung) và `opacity_pct` (áp cho tổng layer + `fx`).
-    - Hỗ trợ lọc kênh **`R`/`G`/`B`** và **Blend If (This Layer / Underlying Layer)** có dải chuyển mềm (split slider).
-    - 4 hiệu ứng `fx` đầu tiên: **Drop Shadow**, **Outer Glow**, **Stroke** (`Outside`/`Inside`/`Center`), **Color Overlay**.
-    - Cache bitmap `fx` theo `(layer_id, pixel_revision, style_hash)`.
-  - Tier 2 (`crates/ui-components`): Studio 2-Column dialog (cột trái `176px` danh sách mục có `sharp_checkbox`, cột phải scrollable form + thanh trượt đôi **Blend If** hỗ trợ `Alt+Drag` tách nút).
-  - Tier 3 (`crates/gui`): Badge `fx` trên Layers Panel, menu chuột phải *Blending Options…*, Live Preview + 1 bước Undo, lưu/mở nguyên vẹn trong `.ora`.
+    - Hỗ trợ lọc kênh **`R`/`G`/`B`** và **Blend If (This Layer / Underlying Layer)** có dải chuyển mềm (`Alt+Drag` split slider).
+    - 4 hiệu ứng `fx` cốt lõi: **Drop Shadow**, **Outer Glow**, **Stroke** (`Outside`/`Inside`/`Center` bằng 2D EDT), **Color Overlay**.
+  - Tier 2 (`crates/ui-components/src/layer_style_ui.rs`): Studio 2-Column dialog (cột trái `176px` danh sách mục có checkbox `fx`, cột phải scrollable form + thanh trượt đôi **Blend If** hỗ trợ `Alt+Drag` tách nút + `dim_backdrop: false`).
+  - Tier 3 (`crates/gui/src/app.rs`): Badge `fx` bấm trực tiếp trên Layers Panel, menu `Layer → Blending Options` & chuột phải layer row, Live Preview + 1 bước Undo, lưu/mở nguyên vẹn trong `.ora` metadata.
 - [ ] **Giai đoạn 4B — Hiệu ứng mở rộng**:
   - **Inner Shadow**, **Inner Glow**, **Gradient Overlay**, **Bevel & Emboss**, và lưu/tải preset Layer Style.
 

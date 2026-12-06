@@ -554,7 +554,17 @@ pub fn export_vector_svg_atomic(
             BlendMode::Darken => "darken",
             BlendMode::Lighten => "lighten",
             BlendMode::SoftLight => "soft-light",
+            BlendMode::HardLight => "hard-light",
+            BlendMode::ColorBurn => "color-burn",
+            BlendMode::LinearBurn => "multiply",
+            BlendMode::ColorDodge => "color-dodge",
+            BlendMode::LinearDodge => "screen",
             BlendMode::Difference => "difference",
+            BlendMode::Exclusion => "exclusion",
+            BlendMode::Hue => "hue",
+            BlendMode::Saturation => "saturation",
+            BlendMode::Color => "color",
+            BlendMode::Luminosity => "luminosity",
         };
         let opacity = f32::from(item.opacity_pct.min(100)) / 100.0;
         let name = xml_escape(&item.display_name());
@@ -663,7 +673,17 @@ fn ora_composite_op(mode: BlendMode) -> &'static str {
         BlendMode::Darken => "svg:darken",
         BlendMode::Lighten => "svg:lighten",
         BlendMode::SoftLight => "svg:soft-light",
+        BlendMode::HardLight => "svg:hard-light",
+        BlendMode::ColorBurn => "svg:color-burn",
+        BlendMode::LinearBurn => "svg:multiply",
+        BlendMode::ColorDodge => "svg:color-dodge",
+        BlendMode::LinearDodge => "svg:plus",
         BlendMode::Difference => "svg:difference",
+        BlendMode::Exclusion => "svg:exclusion",
+        BlendMode::Hue => "svg:hue",
+        BlendMode::Saturation => "svg:saturation",
+        BlendMode::Color => "svg:color",
+        BlendMode::Luminosity => "svg:luminosity",
     }
 }
 
@@ -675,7 +695,16 @@ fn parse_ora_composite_op(op: Option<&str>) -> BlendMode {
         "svg:darken" => BlendMode::Darken,
         "svg:lighten" => BlendMode::Lighten,
         "svg:soft-light" => BlendMode::SoftLight,
+        "svg:hard-light" => BlendMode::HardLight,
+        "svg:color-burn" => BlendMode::ColorBurn,
+        "svg:color-dodge" => BlendMode::ColorDodge,
+        "svg:plus" => BlendMode::LinearDodge,
         "svg:difference" => BlendMode::Difference,
+        "svg:exclusion" => BlendMode::Exclusion,
+        "svg:hue" => BlendMode::Hue,
+        "svg:saturation" => BlendMode::Saturation,
+        "svg:color" => BlendMode::Color,
+        "svg:luminosity" => BlendMode::Luminosity,
         _ => BlendMode::Normal,
     }
 }

@@ -177,38 +177,75 @@ impl ToolId {
 pub enum BlendMode {
     #[default]
     Normal,
-    Multiply,
-    Screen,
-    Overlay,
     Darken,
+    Multiply,
+    ColorBurn,
+    LinearBurn,
     Lighten,
+    Screen,
+    ColorDodge,
+    LinearDodge,
+    Overlay,
     SoftLight,
+    HardLight,
     Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
 }
 
 impl BlendMode {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 18] = [
         Self::Normal,
-        Self::Multiply,
-        Self::Screen,
-        Self::Overlay,
         Self::Darken,
+        Self::Multiply,
+        Self::ColorBurn,
+        Self::LinearBurn,
         Self::Lighten,
+        Self::Screen,
+        Self::ColorDodge,
+        Self::LinearDodge,
+        Self::Overlay,
         Self::SoftLight,
+        Self::HardLight,
         Self::Difference,
+        Self::Exclusion,
+        Self::Hue,
+        Self::Saturation,
+        Self::Color,
+        Self::Luminosity,
     ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Normal => "Normal",
-            Self::Multiply => "Multiply",
-            Self::Screen => "Screen",
-            Self::Overlay => "Overlay",
             Self::Darken => "Darken",
+            Self::Multiply => "Multiply",
+            Self::ColorBurn => "Color Burn",
+            Self::LinearBurn => "Linear Burn",
             Self::Lighten => "Lighten",
+            Self::Screen => "Screen",
+            Self::ColorDodge => "Color Dodge",
+            Self::LinearDodge => "Linear Dodge (Add)",
+            Self::Overlay => "Overlay",
             Self::SoftLight => "Soft Light",
+            Self::HardLight => "Hard Light",
             Self::Difference => "Difference",
+            Self::Exclusion => "Exclusion",
+            Self::Hue => "Hue",
+            Self::Saturation => "Saturation",
+            Self::Color => "Color",
+            Self::Luminosity => "Luminosity",
         }
+    }
+
+    pub const fn is_non_separable(self) -> bool {
+        matches!(
+            self,
+            Self::Hue | Self::Saturation | Self::Color | Self::Luminosity
+        )
     }
 }
 
@@ -503,6 +540,192 @@ impl LayerMaskEffect {
     }
 }
 
+/// Split-slider luminance range (`0..=255`) for Photoshop-style `Blend If`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct BlendIfRange {
+    pub black_min: u8,
+    pub black_max: u8,
+    pub white_min: u8,
+    pub white_max: u8,
+}
+
+impl Default for BlendIfRange {
+    fn default() -> Self {
+        Self {
+            black_min: 0,
+            black_max: 0,
+            white_min: 255,
+            white_max: 255,
+        }
+    }
+}
+
+impl BlendIfRange {
+    pub const fn is_default(self) -> bool {
+        self.black_min == 0 && self.black_max == 0 && self.white_min == 255 && self.white_max == 255
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct DropShadowStyle {
+    pub enabled: bool,
+    pub color: [u8; 3],
+    pub opacity_pct: u8,
+    pub angle_deg: i16,
+    pub distance_px: u16,
+    pub size_px: u16,
+    pub blend_mode: BlendMode,
+}
+
+impl Default for DropShadowStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: [0, 0, 0],
+            opacity_pct: 65,
+            angle_deg: 120,
+            distance_px: 8,
+            size_px: 10,
+            blend_mode: BlendMode::Multiply,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct OuterGlowStyle {
+    pub enabled: bool,
+    pub color: [u8; 3],
+    pub opacity_pct: u8,
+    pub size_px: u16,
+    pub blend_mode: BlendMode,
+}
+
+impl Default for OuterGlowStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: [255, 240, 160],
+            opacity_pct: 75,
+            size_px: 12,
+            blend_mode: BlendMode::Screen,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeStylePosition {
+    #[default]
+    Outside,
+    Inside,
+    Center,
+}
+
+impl StrokeStylePosition {
+    pub const ALL: [Self; 3] = [Self::Outside, Self::Inside, Self::Center];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Outside => "Outside",
+            Self::Inside => "Inside",
+            Self::Center => "Center",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct StrokeStyle {
+    pub enabled: bool,
+    pub color: [u8; 3],
+    pub opacity_pct: u8,
+    pub size_px: u16,
+    pub position: StrokeStylePosition,
+    pub blend_mode: BlendMode,
+}
+
+impl Default for StrokeStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: [0, 0, 0],
+            opacity_pct: 100,
+            size_px: 3,
+            position: StrokeStylePosition::Outside,
+            blend_mode: BlendMode::Normal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct ColorOverlayStyle {
+    pub enabled: bool,
+    pub color: [u8; 3],
+    pub opacity_pct: u8,
+    pub blend_mode: BlendMode,
+}
+
+impl Default for ColorOverlayStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: [230, 57, 70],
+            opacity_pct: 100,
+            blend_mode: BlendMode::Normal,
+        }
+    }
+}
+
+/// Non-destructive Layer Blending Options & Layer Style (`fx`) configuration persisted per layer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct LayerStyleConfig {
+    pub channel_r: bool,
+    pub channel_g: bool,
+    pub channel_b: bool,
+    pub blend_if_this: BlendIfRange,
+    pub blend_if_under: BlendIfRange,
+    pub drop_shadow: DropShadowStyle,
+    pub outer_glow: OuterGlowStyle,
+    pub stroke: StrokeStyle,
+    pub color_overlay: ColorOverlayStyle,
+}
+
+impl Default for LayerStyleConfig {
+    fn default() -> Self {
+        Self {
+            channel_r: true,
+            channel_g: true,
+            channel_b: true,
+            blend_if_this: BlendIfRange::default(),
+            blend_if_under: BlendIfRange::default(),
+            drop_shadow: DropShadowStyle::default(),
+            outer_glow: OuterGlowStyle::default(),
+            stroke: StrokeStyle::default(),
+            color_overlay: ColorOverlayStyle::default(),
+        }
+    }
+}
+
+impl LayerStyleConfig {
+    /// True when any visible `fx` effect is enabled (controls the `fx` badge on Layers Panel).
+    pub const fn has_fx(&self) -> bool {
+        self.drop_shadow.enabled
+            || self.outer_glow.enabled
+            || self.stroke.enabled
+            || self.color_overlay.enabled
+    }
+
+    /// True when any `fx`, channel mask, or `Blend If` range deviates from default normal blending.
+    pub const fn has_any_effect(&self) -> bool {
+        self.has_fx()
+            || !self.channel_r
+            || !self.channel_g
+            || !self.channel_b
+            || !self.blend_if_this.is_default()
+            || !self.blend_if_under.is_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LayerItem {
     pub id: u64,
@@ -533,6 +756,8 @@ pub struct LayerItem {
     pub clone_source_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_rgba: Option<[u8; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<LayerStyleConfig>,
 }
 
 /// IDs in a layer subtree, including masks, in document stacking order.
@@ -582,6 +807,7 @@ impl LayerItem {
             mask_effect: LayerMaskEffect::for_kind(kind),
             clone_source_id: None,
             fill_rgba: None,
+            style: None,
         }
     }
 }
@@ -1541,6 +1767,13 @@ pub enum AppCommand {
         id: u64,
         blend_mode: BlendMode,
     },
+    SetLayerStyle {
+        id: u64,
+        style: Option<LayerStyleConfig>,
+        opacity_pct: Option<u8>,
+        fill_pct: Option<u8>,
+        blend_mode: Option<BlendMode>,
+    },
     SetZoom {
         zoom_pct: u32,
     },
@@ -1644,6 +1877,7 @@ impl ProtocolCommand for AppCommand {
             Self::SetLayerOpacity { .. } => "set_layer_opacity",
             Self::SetLayerFill { .. } => "set_layer_fill",
             Self::SetLayerBlendMode { .. } => "set_layer_blend_mode",
+            Self::SetLayerStyle { .. } => "set_layer_style",
             Self::SetZoom { .. } => "set_zoom",
             Self::ToggleQuickMask => "toggle_quick_mask",
             Self::ToggleRulers => "toggle_rulers",

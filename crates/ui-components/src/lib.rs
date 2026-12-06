@@ -25,6 +25,7 @@ pub mod gradient_ui;
 pub mod guides_ui;
 pub mod i18n;
 pub mod icons;
+pub mod layer_style_ui;
 pub mod new_document;
 pub mod panel;
 pub mod pattern_fill_ui;
@@ -101,6 +102,10 @@ pub use guides_ui::{
 };
 pub use i18n::{Strings, UiLocale};
 pub use icons::{PainterIcon, enable_svg_icons, paint_svg_icon, rasterize_svg_rgba};
+pub use layer_style_ui::{
+    LAYER_BLEND_MODE_LABELS, LayerStyleDialogState, LayerStyleOutcome, LayerStyleTab,
+    UiBlendIfRange, show_layer_style_dialog,
+};
 pub use new_document::{
     DocBgMode, DocBgPreset, DocBitDepth, DocColorModel, DocColorProfile, DocUnit,
     NewDocumentDialogState, NewDocumentDraft, NewDocumentOutcome, NewDocumentPersistence,

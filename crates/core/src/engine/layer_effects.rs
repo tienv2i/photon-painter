@@ -1,6 +1,8 @@
 //! Non-destructive mask evaluation on temporary layer buffers.
 
-use painter_protocol::{LayerItem, LayerMaskEffect, LayerNodeKind};
+use painter_protocol::{
+    BlendIfRange, LayerItem, LayerMaskEffect, LayerNodeKind, LayerStyleConfig, StrokeStylePosition,
+};
 use rayon::prelude::*;
 
 use super::{
@@ -14,9 +16,360 @@ pub fn has_live_layer_effects(layers: &[LayerItem]) -> bool {
     layers.iter().any(|layer| {
         layer.visible
             && layer.opacity_pct > 0
-            && layer.parent_id.is_some()
-            && (effect(layer).is_some() || layer.kind == LayerNodeKind::TransparencyMask)
+            && ((layer.parent_id.is_some()
+                && (effect(layer).is_some() || layer.kind == LayerNodeKind::TransparencyMask))
+                || layer
+                    .style
+                    .as_ref()
+                    .is_some_and(LayerStyleConfig::has_any_effect))
     })
+}
+
+/// Evaluate Photoshop-style `Blend If` attenuation (`0.0..=1.0`) for a grayscale luminance `0..=255`.
+#[inline]
+pub fn evaluate_blend_if_factor(luma: u8, range: BlendIfRange) -> f32 {
+    if range.is_default() {
+        return 1.0;
+    }
+    let b_min = range.black_min.min(range.black_max);
+    let b_max = range.black_min.max(range.black_max);
+    let w_min = range.white_min.min(range.white_max);
+    let w_max = range.white_min.max(range.white_max);
+
+    let dark = if b_min == 0 && b_max == 0 {
+        1.0
+    } else if luma <= b_min {
+        0.0
+    } else if luma >= b_max {
+        1.0
+    } else {
+        f32::from(luma - b_min) / f32::from(b_max - b_min)
+    };
+    let light = if w_min == 255 && w_max == 255 {
+        1.0
+    } else if luma >= w_max {
+        0.0
+    } else if luma <= w_min {
+        1.0
+    } else {
+        f32::from(w_max - luma) / f32::from(w_max - w_min)
+    };
+    dark * light
+}
+
+#[inline]
+fn rgb_luma_u8(r: u8, g: u8, b: u8) -> u8 {
+    ((77u32 * u32::from(r) + 150u32 * u32::from(g) + 29u32 * u32::from(b) + 128) >> 8) as u8
+}
+
+/// Fast 1D squared Euclidean Distance Transform (Felzenszwalb & Huttenlocher, O(n)).
+fn edt_1d(f: &[f32], out: &mut [f32]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let mut v = vec![0usize; n];
+    let mut z = vec![0.0f32; n + 1];
+    let mut k = 0usize;
+    v[0] = 0;
+    z[0] = f32::NEG_INFINITY;
+    z[1] = f32::INFINITY;
+    for q in 1..n {
+        let mut s;
+        loop {
+            let vk = v[k];
+            let num = (f[q] + (q * q) as f32) - (f[vk] + (vk * vk) as f32);
+            let den = 2.0 * (q as f32 - vk as f32);
+            s = num / den;
+            if s <= z[k] {
+                if k == 0 {
+                    break;
+                }
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f32::INFINITY;
+    }
+    let mut k = 0usize;
+    for (q, dst) in out.iter_mut().enumerate() {
+        while z[k + 1] < q as f32 {
+            k += 1;
+        }
+        let d = q as f32 - v[k] as f32;
+        *dst = d * d + f[v[k]];
+    }
+}
+
+/// Compute 2D Euclidean distance to the nearest `target_inside` pixel (`alpha >= 128`).
+fn compute_2d_edt(alpha: &[u8], w: usize, h: usize, target_inside: bool) -> Vec<f32> {
+    const INF: f32 = 1e12;
+    let n = w * h;
+    let mut tmp = vec![0.0f32; n];
+    let mut col_in = vec![0.0f32; h];
+    let mut col_out = vec![0.0f32; h];
+    for x in 0..w {
+        for y in 0..h {
+            let inside = alpha[y * w + x] >= 128;
+            col_in[y] = if inside == target_inside { 0.0 } else { INF };
+        }
+        edt_1d(&col_in, &mut col_out);
+        for y in 0..h {
+            tmp[y * w + x] = col_out[y];
+        }
+    }
+    let mut dist = vec![0.0f32; n];
+    for y in 0..h {
+        let row_s = &tmp[y * w..(y + 1) * w];
+        let row_d = &mut dist[y * w..(y + 1) * w];
+        edt_1d(row_s, row_d);
+        for d in row_d.iter_mut() {
+            *d = d.sqrt();
+        }
+    }
+    dist
+}
+
+fn composite_styled_layer(
+    destination: &mut [[u8; 4]],
+    source_px: &[[u8; 4]],
+    width: u32,
+    height: u32,
+    layer: &LayerItem,
+    style: &LayerStyleConfig,
+) {
+    let w = width as usize;
+    let h = height as usize;
+    let n = w * h;
+    if destination.len() != n || source_px.len() != n {
+        return;
+    }
+    let layer_op = f32::from(layer.opacity_pct.min(100)) / 100.0;
+    let fill_op = f32::from(layer.fill_pct.min(100)) / 100.0;
+    let content_op = layer_op * fill_op;
+
+    let alpha_buf: Vec<u8> = source_px.iter().map(|p| p[3]).collect();
+    let full_roi = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: width,
+        y1: height,
+    };
+
+    // 1. Drop Shadow (behind layer content)
+    if style.drop_shadow.enabled && style.drop_shadow.opacity_pct > 0 {
+        let ds = style.drop_shadow;
+        let rad = f32::from(ds.angle_deg).to_radians();
+        let dx = (f32::from(ds.distance_px) * rad.cos()).round() as i32;
+        let dy = (f32::from(ds.distance_px) * rad.sin()).round() as i32;
+        let mut shifted = vec![0u8; n];
+        for y in 0..h {
+            let sy = y as i32 - dy;
+            if sy < 0 || sy >= h as i32 {
+                continue;
+            }
+            for x in 0..w {
+                let sx = x as i32 - dx;
+                if sx >= 0 && sx < w as i32 {
+                    shifted[y * w + x] = alpha_buf[sy as usize * w + sx as usize];
+                }
+            }
+        }
+        let mask = if ds.size_px > 0 {
+            let mut blurred = vec![0u8; n];
+            let r = (f32::from(ds.size_px) * 0.5).clamp(0.5, 64.0);
+            let blur = GaussianBlurFilter {
+                radius_x: r,
+                radius_y: r,
+            };
+            blur.apply_mask(&shifted, &mut blurred, width, height, full_roi);
+            blurred
+        } else {
+            shifted
+        };
+        let eff_op = (f32::from(ds.opacity_pct.min(100)) / 100.0) * layer_op;
+        for (dst, &ma) in destination.iter_mut().zip(&mask) {
+            if ma == 0 {
+                continue;
+            }
+            *dst = composite_stroke_pixel(
+                *dst,
+                ds.color,
+                (f32::from(ma) / 255.0) * eff_op,
+                ds.blend_mode,
+                false,
+                false,
+            );
+        }
+    }
+
+    // 2. Outer Glow (behind layer content)
+    if style.outer_glow.enabled && style.outer_glow.opacity_pct > 0 && style.outer_glow.size_px > 0
+    {
+        let og = style.outer_glow;
+        let mut blurred = vec![0u8; n];
+        let r = (f32::from(og.size_px) * 0.5).clamp(0.5, 64.0);
+        let blur = GaussianBlurFilter {
+            radius_x: r,
+            radius_y: r,
+        };
+        blur.apply_mask(&alpha_buf, &mut blurred, width, height, full_roi);
+        let eff_op = (f32::from(og.opacity_pct.min(100)) / 100.0) * layer_op;
+        for ((dst, &ga), &oa) in destination.iter_mut().zip(&blurred).zip(&alpha_buf) {
+            if ga == 0 || oa == 255 {
+                continue;
+            }
+            let outside_w = 1.0 - f32::from(oa) / 255.0;
+            let a = (f32::from(ga) / 255.0) * outside_w * eff_op;
+            if a > 1e-4 {
+                *dst = composite_stroke_pixel(*dst, og.color, a, og.blend_mode, false, false);
+            }
+        }
+    }
+
+    // 3. Layer Content (+ Color Overlay, Blend If, R/G/B Channel Mask)
+    let co = style.color_overlay;
+    let co_op = if co.enabled && co.opacity_pct > 0 {
+        f32::from(co.opacity_pct.min(100)) / 100.0
+    } else {
+        0.0
+    };
+    let all_channels = style.channel_r && style.channel_g && style.channel_b;
+    let has_blend_if = !style.blend_if_this.is_default() || !style.blend_if_under.is_default();
+    for (dst, &src) in destination.iter_mut().zip(source_px) {
+        if src[3] == 0 {
+            continue;
+        }
+        let blend_if_w = if has_blend_if {
+            let this_f =
+                evaluate_blend_if_factor(rgb_luma_u8(src[0], src[1], src[2]), style.blend_if_this);
+            let under_f =
+                evaluate_blend_if_factor(rgb_luma_u8(dst[0], dst[1], dst[2]), style.blend_if_under);
+            this_f * under_f
+        } else {
+            1.0
+        };
+        if blend_if_w <= 1e-4 {
+            continue;
+        }
+        let orig_dst = *dst;
+        // Content pixels at fill_pct * opacity_pct
+        let mut cur = orig_dst;
+        if content_op > 1e-4 {
+            let mut content_rgb = [src[0], src[1], src[2]];
+            if co_op > 1e-4 {
+                let tinted = composite_stroke_pixel(
+                    [src[0], src[1], src[2], 255],
+                    co.color,
+                    co_op,
+                    co.blend_mode,
+                    false,
+                    false,
+                );
+                content_rgb = [tinted[0], tinted[1], tinted[2]];
+            }
+            cur = composite_stroke_pixel(
+                cur,
+                content_rgb,
+                (f32::from(src[3]) / 255.0) * content_op * blend_if_w,
+                layer.blend_mode,
+                false,
+                false,
+            );
+        } else if co_op > 1e-4 {
+            // Fill = 0% with Color Overlay enabled: overlay renders at layer opacity
+            cur = composite_stroke_pixel(
+                cur,
+                co.color,
+                (f32::from(src[3]) / 255.0) * co_op * layer_op * blend_if_w,
+                co.blend_mode,
+                false,
+                false,
+            );
+        }
+        if all_channels {
+            *dst = cur;
+        } else {
+            if style.channel_r {
+                dst[0] = cur[0];
+            }
+            if style.channel_g {
+                dst[1] = cur[1];
+            }
+            if style.channel_b {
+                dst[2] = cur[2];
+            }
+            dst[3] = cur[3];
+        }
+    }
+
+    // 4. Stroke (Outside / Inside / Center)
+    if style.stroke.enabled && style.stroke.opacity_pct > 0 && style.stroke.size_px > 0 {
+        let st = style.stroke;
+        let sz = f32::from(st.size_px);
+        let eff_op = (f32::from(st.opacity_pct.min(100)) / 100.0) * layer_op;
+        let dist_outside = if matches!(
+            st.position,
+            StrokeStylePosition::Outside | StrokeStylePosition::Center
+        ) {
+            Some(compute_2d_edt(&alpha_buf, w, h, true))
+        } else {
+            None
+        };
+        let dist_inside = if matches!(
+            st.position,
+            StrokeStylePosition::Inside | StrokeStylePosition::Center
+        ) {
+            Some(compute_2d_edt(&alpha_buf, w, h, false))
+        } else {
+            None
+        };
+        for (i, dst_px) in destination.iter_mut().enumerate().take(n) {
+            let cov = match st.position {
+                StrokeStylePosition::Outside => {
+                    let d = dist_outside.as_ref().unwrap()[i];
+                    if d > 0.0 && d <= sz + 0.5 {
+                        (sz + 0.5 - d).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                }
+                StrokeStylePosition::Inside => {
+                    let d = dist_inside.as_ref().unwrap()[i];
+                    if d > 0.0 && d <= sz + 0.5 {
+                        (sz + 0.5 - d).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                }
+                StrokeStylePosition::Center => {
+                    let half = sz * 0.5;
+                    let d_out = dist_outside.as_ref().unwrap()[i];
+                    let d_in = dist_inside.as_ref().unwrap()[i];
+                    let d = if d_out > 0.0 { d_out } else { d_in };
+                    if d <= half + 0.5 {
+                        (half + 0.5 - d).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            if cov > 1e-4 {
+                *dst_px = composite_stroke_pixel(
+                    *dst_px,
+                    st.color,
+                    cov * eff_op,
+                    st.blend_mode,
+                    false,
+                    false,
+                );
+            }
+        }
+    }
 }
 
 /// True when the document can be flattened by the GPU display path without losing anything.
@@ -251,6 +604,17 @@ pub fn composite_with_layer_effects<'a>(
                                 as u8;
                         }
                     }
+                }
+                if let Some(style) = layer.style.as_ref().filter(|s| s.has_any_effect()) {
+                    composite_styled_layer(
+                        destination,
+                        source.as_chunks::<4>().0,
+                        self.width,
+                        self.height,
+                        layer,
+                        style,
+                    );
+                    continue;
                 }
                 let opacity_num =
                     u32::from(layer.opacity_pct.min(100)) * u32::from(layer.fill_pct.min(100));
@@ -592,5 +956,60 @@ mod tests {
         let group = LayerItem::new_of_kind(5, LayerNodeKind::Group, "G", None);
         let nested = LayerItem::new_of_kind(6, LayerNodeKind::Paint, "N", Some(5));
         assert!(!is_plain_stack(&[group, nested]), "groups need CPU");
+    }
+
+    #[test]
+    fn layer_style_fx_blend_if_and_channel_mask_render_accurately() {
+        let w = 24u32;
+        let h = 24u32;
+        let mut bg_buf = vec![0u8; (w * h * 4) as usize];
+        for px in bg_buf.as_chunks_mut::<4>().0 {
+            *px = [20, 40, 200, 255];
+        }
+        let mut fg_buf = vec![0u8; (w * h * 4) as usize];
+        for y in 8..16 {
+            for x in 8..16 {
+                let off = ((y * w + x) * 4) as usize;
+                fg_buf[off..off + 4].copy_from_slice(&[240, 240, 240, 255]);
+            }
+        }
+        let bg = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "BG", None);
+        let mut fg = LayerItem::new_of_kind(2, LayerNodeKind::Paint, "FG", None);
+        fg.fill_pct = 0; // Fill 0% hides raw pixels while keeping fx visible!
+        let mut style = LayerStyleConfig::default();
+        style.color_overlay.enabled = true;
+        style.color_overlay.color = [255, 0, 0];
+        style.color_overlay.opacity_pct = 100;
+        style.stroke.enabled = true;
+        style.stroke.color = [0, 255, 0];
+        style.stroke.size_px = 2;
+        style.stroke.position = StrokeStylePosition::Outside;
+        fg.style = Some(style);
+        assert!(!is_plain_stack(&[fg.clone(), bg.clone()]));
+
+        let out = composite_with_layer_effects(w, h, &[fg, bg], |id| match id {
+            1 => Some(&bg_buf),
+            2 => Some(&fg_buf),
+            _ => None,
+        });
+        // Center pixel (12, 12) gets pure red Color Overlay despite fill_pct == 0
+        let c_off = ((12 * w + 12) * 4) as usize;
+        assert_eq!(&out[c_off..c_off + 4], &[255, 0, 0, 255]);
+        // Pixel 1px outside box (7, 12) gets green Outside Stroke
+        let s_off = ((12 * w + 7) * 4) as usize;
+        assert_eq!(&out[s_off..s_off + 4], &[0, 255, 0, 255]);
+
+        // Blend If split range factor check
+        let range = BlendIfRange {
+            black_min: 50,
+            black_max: 150,
+            white_min: 200,
+            white_max: 250,
+        };
+        assert_eq!(evaluate_blend_if_factor(40, range), 0.0);
+        assert!((evaluate_blend_if_factor(100, range) - 0.5).abs() < 1e-4);
+        assert_eq!(evaluate_blend_if_factor(175, range), 1.0);
+        assert!((evaluate_blend_if_factor(225, range) - 0.5).abs() < 1e-4);
+        assert_eq!(evaluate_blend_if_factor(255, range), 0.0);
     }
 }

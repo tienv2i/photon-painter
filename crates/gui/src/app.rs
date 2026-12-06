@@ -53,11 +53,12 @@ use painter_core::engine::{
 };
 use painter_host::StartedHost;
 use painter_protocol::{
-    AntiAliasingPref, AppCommand, AppState, BackgroundMode, BitDepth, BlendMode,
-    BrushSmoothingMode, BrushStyleConfig, BrushTipShape, ColorModel, ColorProfile, DocumentTab,
-    FontPreset, GridConfig, GridStyle, GuideLine, GuideOrientation, LayerColorLabel, LayerItem,
-    LayerNodeKind, Locale, MeasurementUnit, PreferencesState, ResampleFilter, SelectionOp,
-    ShapeKind, ShortcutPreset, SnapConfig, ThemePref, ToolId,
+    AntiAliasingPref, AppCommand, AppState, BackgroundMode, BitDepth, BlendIfRange, BlendMode,
+    BrushSmoothingMode, BrushStyleConfig, BrushTipShape, ColorModel, ColorOverlayStyle,
+    ColorProfile, DocumentTab, DropShadowStyle, FontPreset, GridConfig, GridStyle, GuideLine,
+    GuideOrientation, LayerColorLabel, LayerItem, LayerNodeKind, LayerStyleConfig, Locale,
+    MeasurementUnit, OuterGlowStyle, PreferencesState, ResampleFilter, SelectionOp, ShapeKind,
+    ShortcutPreset, SnapConfig, StrokeStyle, StrokeStylePosition, ThemePref, ToolId,
 };
 
 use crate::brush_bridge::{
@@ -125,16 +126,16 @@ use painter_ui_components::{
     ColorRangeLabels, DefinePatternDialogState, DocBgMode, DocBitDepth, DocColorModel,
     DocColorProfile, DocTabItem, DocUnit, EditFillDialogState, EmbeddedFont, EmbeddedFontManager,
     GradientEditorDialogState, GradientManagerDialogState, GradientPresetRef, GridSnapDialogState,
-    ICON_BTN_SIZE, KritaLayerRowSpec, NewDocumentDialogState, NewDocumentDraft,
-    NewDocumentPersistence, NewGuideDialogState, PainterIcon, PanelTabSpec, SharpDialogSpec,
-    SharpDialogState, SharpThemeController, ShortcutAction, ShortcutContext, Strings,
-    StrokeSelectionDialogState, TOOLBAR_GAP, TransformEachDialogState, TransformRotateHud,
-    UiAnchor3x3, UiEditFillContent, UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation,
-    UiLocale, UiPatternEntry, UiShortcutPreset, UiSmartGuideKind, UiSmartGuideSegment,
-    UiSnapConfig, UiStrokeColorSource, UiStrokeDrawMode, UiStrokeFillMode, UiStrokePosition,
-    UserBrushPreset, UserGradientPreset, ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX,
-    background_layer_row, brush_preset_dropdown, color_channel_slider, color_cube_picker,
-    compact_anchor_3x3, display_texture_filter, dock_panel, dock_panel_flex,
+    ICON_BTN_SIZE, KritaLayerRowSpec, LayerStyleDialogState, NewDocumentDialogState,
+    NewDocumentDraft, NewDocumentPersistence, NewGuideDialogState, PainterIcon, PanelTabSpec,
+    SharpDialogSpec, SharpDialogState, SharpThemeController, ShortcutAction, ShortcutContext,
+    Strings, StrokeSelectionDialogState, TOOLBAR_GAP, TransformEachDialogState, TransformRotateHud,
+    UiAnchor3x3, UiBlendIfRange, UiEditFillContent, UiGridConfig, UiGridStyle, UiGuideLine,
+    UiGuideOrientation, UiLocale, UiPatternEntry, UiShortcutPreset, UiSmartGuideKind,
+    UiSmartGuideSegment, UiSnapConfig, UiStrokeColorSource, UiStrokeDrawMode, UiStrokeFillMode,
+    UiStrokePosition, UserBrushPreset, UserGradientPreset, ZOOM_CLICK_SLOP_PX,
+    ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_dropdown, color_channel_slider,
+    color_cube_picker, compact_anchor_3x3, display_texture_filter, dock_panel, dock_panel_flex,
     dock_panel_with_header_action, dock_sidebar_right, dock_tool_rail_left_with_toggle,
     document_tab_bar, enable_svg_icons, fg_bg_swatch_pair, format_bytes_human, hsv_to_rgb,
     krita_layer_row, layer_row_tinted, menubar_strip, next_zoom_ladder_step,
@@ -150,10 +151,11 @@ use painter_ui_components::{
     shortcut_triggered, show_about_dialog, show_brush_manager_dialog, show_brush_style_dialog,
     show_color_picker_dialog, show_color_range_dialog, show_crash_log_dialog,
     show_define_pattern_dialog, show_edit_fill_dialog, show_gradient_editor_dialog,
-    show_gradient_manager_dialog, show_grid_snap_dialog, show_new_document_dialog,
-    show_new_guide_dialog, show_shortcuts_dialog, show_stroke_selection_dialog,
-    show_transform_each_dialog, show_unsaved_close_dialog, status_bar_strip, status_zoom_control,
-    tool_rail_group_divider, toolbar_divider, toolbar_strip, vertical_spring_reserved,
+    show_gradient_manager_dialog, show_grid_snap_dialog, show_layer_style_dialog,
+    show_new_document_dialog, show_new_guide_dialog, show_shortcuts_dialog,
+    show_stroke_selection_dialog, show_transform_each_dialog, show_unsaved_close_dialog,
+    status_bar_strip, status_zoom_control, tool_rail_group_divider, toolbar_divider, toolbar_strip,
+    vertical_spring_reserved,
 };
 
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -287,6 +289,16 @@ struct VectorLiveEditCache {
     active_ids: Vec<u64>,
     below_backdrop: Vec<u8>,
     prev_dirty: Option<PixelRect>,
+}
+
+/// Snapshot session for live preview in the `Layer Style / Blending Options (fx)` dialog.
+struct LayerStyleLiveSession {
+    doc_id: u64,
+    layer_id: u64,
+    orig_opacity: u8,
+    orig_fill: u8,
+    orig_blend: BlendMode,
+    orig_style: Option<LayerStyleConfig>,
 }
 
 /// Snapshot session for live preview in the `Transform Each & Clone` dialog (zero Undo garbage).
@@ -510,6 +522,9 @@ pub struct PainterGuiApp {
     transform_each_dialog: TransformEachDialogState,
     transform_each_session: Option<TransformEachLiveSession>,
     last_transform_each: Option<TransformEachParams>,
+    layer_style_dialog: LayerStyleDialogState,
+    layer_style_session: Option<LayerStyleLiveSession>,
+    pending_open_layer_style: Option<u64>,
     next_vector_item_id: u64,
     eyedropper_tool: EyedropperToolState,
     fill_tool: FillToolState,
@@ -599,6 +614,7 @@ impl PainterGuiApp {
                 layer.mask_effect,
                 layer.fill_rgba,
                 layer.clone_source_id,
+                &layer.style,
             )
                 .hash(&mut hash);
         }
@@ -880,6 +896,9 @@ impl PainterGuiApp {
             transform_each_dialog: TransformEachDialogState::default(),
             transform_each_session: None,
             last_transform_each: None,
+            layer_style_dialog: LayerStyleDialogState::default(),
+            layer_style_session: None,
+            pending_open_layer_style: None,
             next_vector_item_id: 1,
             eyedropper_tool: EyedropperToolState::default(),
             fill_tool: FillToolState::default(),
@@ -7813,6 +7832,22 @@ impl PainterGuiApp {
                             effect: *before,
                         });
                     }
+                    UndoDelta::LayerStyle {
+                        layer_id,
+                        before_opacity,
+                        before_fill,
+                        before_blend,
+                        before_style,
+                        ..
+                    } => {
+                        self.dispatch(AppCommand::SetLayerStyle {
+                            id: *layer_id,
+                            style: before_style.clone(),
+                            opacity_pct: Some(*before_opacity),
+                            fill_pct: Some(*before_fill),
+                            blend_mode: Some(*before_blend),
+                        });
+                    }
                     UndoDelta::AddedLayerSubtree {
                         root_id,
                         previous_active_id,
@@ -7926,6 +7961,22 @@ impl PainterGuiApp {
                         self.dispatch(AppCommand::SetLayerMaskEffect {
                             id: *layer_id,
                             effect: *after,
+                        });
+                    }
+                    UndoDelta::LayerStyle {
+                        layer_id,
+                        after_opacity,
+                        after_fill,
+                        after_blend,
+                        after_style,
+                        ..
+                    } => {
+                        self.dispatch(AppCommand::SetLayerStyle {
+                            id: *layer_id,
+                            style: after_style.clone(),
+                            opacity_pct: Some(*after_opacity),
+                            fill_pct: Some(*after_fill),
+                            blend_mode: Some(*after_blend),
                         });
                     }
                     UndoDelta::AddedLayerSubtree {
@@ -11473,6 +11524,13 @@ impl PainterGuiApp {
                     }
                 });
                 sharp_menu_separator(ui);
+                if sharp_menu_item(ui, s.ls_blending_options, None) {
+                    if let Some(doc) = state.active_document() {
+                        self.pending_open_layer_style = Some(doc.active_layer_id);
+                    }
+                    ui.close();
+                }
+                sharp_menu_separator(ui);
                 if sharp_menu_item(ui, s.menu_duplicate_layer, Some("Ctrl+J")) {
                     if let Some(doc) = state.active_document() {
                         self.duplicate_layer_with_pixels(doc.active_layer_id);
@@ -14633,6 +14691,55 @@ impl PainterGuiApp {
                                                 self.renaming_layer_id = Some(layer.id);
                                                 self.renaming_layer_buf = layer.name.clone();
                                             }
+                                            if layer.style.as_ref().is_some_and(LayerStyleConfig::has_fx) {
+                                                let badge_rect = Rect::from_min_size(
+                                                    Pos2::new(row_resp.rect.right() - 26.0, row_resp.rect.center().y - 7.5),
+                                                    Vec2::new(20.0, 15.0),
+                                                );
+                                                let badge_resp = ui
+                                                    .interact(
+                                                        badge_rect,
+                                                        ui.scope_id().with(("fx_badge", layer.id)),
+                                                        Sense::click(),
+                                                    )
+                                                    .on_hover_text(s.ls_blending_options);
+                                                let pal = sharp_palette(ui.ctx());
+                                                ui.painter().rect_filled(
+                                                    badge_rect,
+                                                    CornerRadius::same(2),
+                                                    if badge_resp.hovered() {
+                                                        pal.accent
+                                                    } else {
+                                                        pal.bg_elevated
+                                                    },
+                                                );
+                                                ui.painter().rect_stroke(
+                                                    badge_rect,
+                                                    CornerRadius::same(2),
+                                                    Stroke::new(1.0, pal.accent),
+                                                    StrokeKind::Inside,
+                                                );
+                                                let g = ui.painter().layout_no_wrap(
+                                                    "fx".to_owned(),
+                                                    egui::FontId::proportional(9.5),
+                                                    if badge_resp.hovered() {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        pal.accent
+                                                    },
+                                                );
+                                                ui.painter().galley(
+                                                    Pos2::new(
+                                                        badge_rect.center().x - g.size().x * 0.5,
+                                                        badge_rect.center().y - g.size().y * 0.5,
+                                                    ),
+                                                    g,
+                                                    pal.accent,
+                                                );
+                                                if badge_resp.clicked() {
+                                                    self.pending_open_layer_style = Some(layer.id);
+                                                }
+                                            }
                                             if out.selected {
                                                 let (cmd_down, shift_down, alt_down) =
                                                     ui.input(|i| {
@@ -14725,6 +14832,11 @@ impl PainterGuiApp {
                                                     ui.close();
                                                 }
                                                 if !layer.kind.is_mask() {
+                                                    if sharp_menu_item(ui, s.ls_blending_options, None) {
+                                                        self.pending_open_layer_style = Some(layer.id);
+                                                        ui.close();
+                                                    }
+                                                    sharp_menu_separator(ui);
                                                     for kind in [LayerNodeKind::FilterMask, LayerNodeKind::TransformMask] {
                                                         let label = match kind {
                                                             LayerNodeKind::FilterMask => s.layer_kind_effect_filter_mask,
@@ -21277,6 +21389,223 @@ impl PainterGuiApp {
         }
     }
 
+    fn blend_mode_to_idx(mode: BlendMode) -> usize {
+        BlendMode::ALL.iter().position(|&m| m == mode).unwrap_or(0)
+    }
+
+    fn blend_mode_from_idx(idx: usize) -> BlendMode {
+        BlendMode::ALL
+            .get(idx)
+            .copied()
+            .unwrap_or(BlendMode::Normal)
+    }
+
+    fn open_layer_style_dialog(&mut self, state: &AppState, layer_id: u64) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Some(layer) = doc.layers.iter().find(|l| l.id == layer_id) else {
+            return;
+        };
+        if layer.kind.is_mask() {
+            return;
+        }
+        let st = layer.style.clone().unwrap_or_default();
+        self.layer_style_session = Some(LayerStyleLiveSession {
+            doc_id: doc.id,
+            layer_id,
+            orig_opacity: layer.opacity_pct,
+            orig_fill: layer.fill_pct,
+            orig_blend: layer.blend_mode,
+            orig_style: layer.style.clone(),
+        });
+        let d = &mut self.layer_style_dialog;
+        d.blend_mode_idx = Self::blend_mode_to_idx(layer.blend_mode);
+        d.opacity_pct = f32::from(layer.opacity_pct);
+        d.fill_pct = f32::from(layer.fill_pct);
+        d.channel_r = st.channel_r;
+        d.channel_g = st.channel_g;
+        d.channel_b = st.channel_b;
+        d.blend_if_this = UiBlendIfRange {
+            black_min: st.blend_if_this.black_min,
+            black_max: st.blend_if_this.black_max,
+            white_min: st.blend_if_this.white_min,
+            white_max: st.blend_if_this.white_max,
+        };
+        d.blend_if_under = UiBlendIfRange {
+            black_min: st.blend_if_under.black_min,
+            black_max: st.blend_if_under.black_max,
+            white_min: st.blend_if_under.white_min,
+            white_max: st.blend_if_under.white_max,
+        };
+        d.ds_enabled = st.drop_shadow.enabled;
+        d.ds_color = st.drop_shadow.color;
+        d.ds_opacity_pct = f32::from(st.drop_shadow.opacity_pct);
+        d.ds_angle_deg = f32::from(st.drop_shadow.angle_deg);
+        d.ds_distance_px = f32::from(st.drop_shadow.distance_px);
+        d.ds_size_px = f32::from(st.drop_shadow.size_px);
+        d.ds_blend_idx = Self::blend_mode_to_idx(st.drop_shadow.blend_mode);
+        d.og_enabled = st.outer_glow.enabled;
+        d.og_color = st.outer_glow.color;
+        d.og_opacity_pct = f32::from(st.outer_glow.opacity_pct);
+        d.og_size_px = f32::from(st.outer_glow.size_px);
+        d.og_blend_idx = Self::blend_mode_to_idx(st.outer_glow.blend_mode);
+        d.st_enabled = st.stroke.enabled;
+        d.st_color = st.stroke.color;
+        d.st_opacity_pct = f32::from(st.stroke.opacity_pct);
+        d.st_size_px = f32::from(st.stroke.size_px);
+        d.st_position_idx = match st.stroke.position {
+            StrokeStylePosition::Outside => 0,
+            StrokeStylePosition::Inside => 1,
+            StrokeStylePosition::Center => 2,
+        };
+        d.st_blend_idx = Self::blend_mode_to_idx(st.stroke.blend_mode);
+        d.co_enabled = st.color_overlay.enabled;
+        d.co_color = st.color_overlay.color;
+        d.co_opacity_pct = f32::from(st.color_overlay.opacity_pct);
+        d.co_blend_idx = Self::blend_mode_to_idx(st.color_overlay.blend_mode);
+        d.open = true;
+        d.dialog.request_auto_fit();
+    }
+
+    fn layer_style_from_ui(&self) -> (u8, u8, BlendMode, Option<LayerStyleConfig>) {
+        let d = &self.layer_style_dialog;
+        let style = LayerStyleConfig {
+            channel_r: d.channel_r,
+            channel_g: d.channel_g,
+            channel_b: d.channel_b,
+            blend_if_this: BlendIfRange {
+                black_min: d.blend_if_this.black_min,
+                black_max: d.blend_if_this.black_max,
+                white_min: d.blend_if_this.white_min,
+                white_max: d.blend_if_this.white_max,
+            },
+            blend_if_under: BlendIfRange {
+                black_min: d.blend_if_under.black_min,
+                black_max: d.blend_if_under.black_max,
+                white_min: d.blend_if_under.white_min,
+                white_max: d.blend_if_under.white_max,
+            },
+            drop_shadow: DropShadowStyle {
+                enabled: d.ds_enabled,
+                color: d.ds_color,
+                opacity_pct: d.ds_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                angle_deg: d.ds_angle_deg.round().clamp(-180.0, 180.0) as i16,
+                distance_px: d.ds_distance_px.round().clamp(0.0, 200.0) as u16,
+                size_px: d.ds_size_px.round().clamp(0.0, 128.0) as u16,
+                blend_mode: Self::blend_mode_from_idx(d.ds_blend_idx),
+            },
+            outer_glow: OuterGlowStyle {
+                enabled: d.og_enabled,
+                color: d.og_color,
+                opacity_pct: d.og_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                size_px: d.og_size_px.round().clamp(0.0, 128.0) as u16,
+                blend_mode: Self::blend_mode_from_idx(d.og_blend_idx),
+            },
+            stroke: StrokeStyle {
+                enabled: d.st_enabled,
+                color: d.st_color,
+                opacity_pct: d.st_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                size_px: d.st_size_px.round().clamp(1.0, 64.0) as u16,
+                position: match d.st_position_idx {
+                    1 => StrokeStylePosition::Inside,
+                    2 => StrokeStylePosition::Center,
+                    _ => StrokeStylePosition::Outside,
+                },
+                blend_mode: Self::blend_mode_from_idx(d.st_blend_idx),
+            },
+            color_overlay: ColorOverlayStyle {
+                enabled: d.co_enabled,
+                color: d.co_color,
+                opacity_pct: d.co_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                blend_mode: Self::blend_mode_from_idx(d.co_blend_idx),
+            },
+        };
+        let opt = style.has_any_effect().then_some(style);
+        (
+            d.opacity_pct.round().clamp(0.0, 100.0) as u8,
+            d.fill_pct.round().clamp(0.0, 100.0) as u8,
+            Self::blend_mode_from_idx(d.blend_mode_idx),
+            opt,
+        )
+    }
+
+    fn render_layer_style_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
+        if let Some(lid) = self.pending_open_layer_style.take() {
+            self.open_layer_style_dialog(state, lid);
+        }
+        if !self.layer_style_dialog.open {
+            return;
+        }
+        let out = show_layer_style_dialog(ctx, &mut self.layer_style_dialog, s);
+        if out.apply {
+            self.layer_style_dialog.open = false;
+            if let Some(sess) = self.layer_style_session.take() {
+                let (op, fl, bm, style) = self.layer_style_from_ui();
+                self.dispatch(AppCommand::SetLayerStyle {
+                    id: sess.layer_id,
+                    style: style.clone(),
+                    opacity_pct: Some(op),
+                    fill_pct: Some(fl),
+                    blend_mode: Some(bm),
+                });
+                if op != sess.orig_opacity
+                    || fl != sess.orig_fill
+                    || bm != sess.orig_blend
+                    || style != sess.orig_style
+                {
+                    self.push_history(HistoryTransaction {
+                        doc_id: sess.doc_id,
+                        label: "Layer Style".to_owned(),
+                        deltas: vec![UndoDelta::LayerStyle {
+                            layer_id: sess.layer_id,
+                            before_opacity: sess.orig_opacity,
+                            before_fill: sess.orig_fill,
+                            before_blend: sess.orig_blend,
+                            before_style: sess.orig_style,
+                            after_opacity: op,
+                            after_fill: fl,
+                            after_blend: bm,
+                            after_style: style,
+                        }],
+                    });
+                }
+            }
+        } else if out.cancel {
+            self.layer_style_dialog.open = false;
+            if let Some(sess) = self.layer_style_session.take() {
+                self.dispatch(AppCommand::SetLayerStyle {
+                    id: sess.layer_id,
+                    style: sess.orig_style,
+                    opacity_pct: Some(sess.orig_opacity),
+                    fill_pct: Some(sess.orig_fill),
+                    blend_mode: Some(sess.orig_blend),
+                });
+            }
+        } else if out.preview_changed
+            && let Some(sess) = self.layer_style_session.as_ref()
+        {
+            if self.layer_style_dialog.live_preview {
+                let (op, fl, bm, style) = self.layer_style_from_ui();
+                self.dispatch(AppCommand::SetLayerStyle {
+                    id: sess.layer_id,
+                    style,
+                    opacity_pct: Some(op),
+                    fill_pct: Some(fl),
+                    blend_mode: Some(bm),
+                });
+            } else {
+                self.dispatch(AppCommand::SetLayerStyle {
+                    id: sess.layer_id,
+                    style: sess.orig_style.clone(),
+                    opacity_pct: Some(sess.orig_opacity),
+                    fill_pct: Some(sess.orig_fill),
+                    blend_mode: Some(sess.orig_blend),
+                });
+            }
+        }
+    }
+
     fn render_transform_each_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
         if !self.transform_each_dialog.open {
             return;
@@ -22330,6 +22659,7 @@ impl PainterGuiApp {
         self.render_new_document_dialog(&ctx, &strings);
         self.render_color_picker_dialog(&ctx, &strings);
         self.render_preferences_dialog(&ctx, &strings);
+        self.render_layer_style_dialog(&ctx, &state, &strings);
         self.render_transform_each_dialog(&ctx, &state, &strings);
         self.render_shortcuts_dialog(&ctx, &state, &strings);
         self.render_crash_log_dialog(&ctx, &strings);
