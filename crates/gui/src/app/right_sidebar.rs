@@ -284,6 +284,14 @@ impl PainterGuiApp {
                                     })
                                     .collect();
 
+                            if let Some(doc) = state.active_document() {
+                                self.sync_layer_thumbnail_textures(
+                                    ui.ctx(),
+                                    doc,
+                                    &visible_indices_depths,
+                                );
+                            }
+
                             let visible_rows: Vec<LayerTreeRowProps<'_>> = if let Some(doc) =
                                 state.active_document()
                             {
@@ -334,6 +342,10 @@ impl PainterGuiApp {
                                                 .contains(&layer.id),
                                             color_label: map_to_ui_color_label(layer.color_label),
                                             thumb_fill,
+                                            thumb_tex: self
+                                                .layer_thumb_textures
+                                                .get(&layer.id)
+                                                .map(|c| (c.texture.id(), c.dims)),
                                             has_fx: layer
                                                 .style
                                                 .as_ref()
@@ -1813,6 +1825,110 @@ impl PainterGuiApp {
                 label: label.into(),
                 deltas: vec![UndoDelta::LayerStack { before, after }],
             });
+        }
+    }
+
+    fn group_subtree_thumb_rev(&self, doc: &DocumentTab, root_id: u64) -> u64 {
+        let mut sub_ids = std::collections::HashSet::from([root_id]);
+        loop {
+            let prev = sub_ids.len();
+            for l in &doc.layers {
+                if let Some(pid) = l.parent_id
+                    && sub_ids.contains(&pid)
+                {
+                    sub_ids.insert(l.id);
+                }
+            }
+            if sub_ids.len() == prev {
+                break;
+            }
+        }
+        let mut acc = 0u64;
+        for l in &doc.layers {
+            if sub_ids.contains(&l.id) {
+                let r = self
+                    .layer_thumb_local_revs
+                    .get(&l.clone_source_id.unwrap_or(l.id))
+                    .copied()
+                    .unwrap_or(0);
+                acc = acc.wrapping_mul(1_099_511_628_211) ^ r ^ l.id;
+            }
+        }
+        acc
+    }
+
+    fn sync_layer_thumbnail_textures(
+        &mut self,
+        ctx: &Context,
+        doc: &DocumentTab,
+        visible_indices_depths: &[(usize, usize)],
+    ) {
+        let doc_full_rev = self
+            .doc_thumb_full_revisions
+            .get(&doc.id)
+            .copied()
+            .unwrap_or(0);
+        let style_key = Self::doc_style_key(doc);
+        for &(idx, _depth) in visible_indices_depths {
+            let Some(layer) = doc.layers.get(idx) else {
+                continue;
+            };
+            let local_rev = if layer.kind.is_group() {
+                self.group_subtree_thumb_rev(doc, layer.id)
+            } else {
+                self.layer_thumb_local_revs
+                    .get(&layer.clone_source_id.unwrap_or(layer.id))
+                    .copied()
+                    .unwrap_or(0)
+            };
+            let style_rev = if layer.kind.is_group()
+                || layer.kind == LayerNodeKind::Fill
+                || layer.kind == LayerNodeKind::Clone
+            {
+                style_key
+            } else {
+                0
+            };
+            let cache_key = (doc_full_rev, style_rev, local_rev, doc.width, doc.height);
+            if self
+                .layer_thumb_textures
+                .get(&layer.id)
+                .is_some_and(|c| c.key == cache_key)
+            {
+                continue;
+            }
+            let Ok((tw, th, rgba)) =
+                painter_core::render_layer_thumbnail_with(doc, layer.id, 48, |id| {
+                    self.layer_pixels
+                        .get(&id)
+                        .map(|(w, h, buf)| (*w, *h, buf.as_slice()))
+                })
+            else {
+                continue;
+            };
+            if tw == 0 || th == 0 || rgba.len() != (tw as usize) * (th as usize) * 4 {
+                continue;
+            }
+            let img = ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &rgba);
+            if let Some(entry) = self.layer_thumb_textures.get_mut(&layer.id) {
+                entry.texture.set(img, egui::TextureOptions::LINEAR);
+                entry.key = cache_key;
+                entry.dims = [tw, th];
+            } else {
+                let texture = ctx.load_texture(
+                    format!("layer-thumb-{}", layer.id),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.layer_thumb_textures.insert(
+                    layer.id,
+                    CachedLayerThumb {
+                        key: cache_key,
+                        dims: [tw, th],
+                        texture,
+                    },
+                );
+            }
         }
     }
 }

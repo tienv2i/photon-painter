@@ -1,8 +1,8 @@
 # Photon Painter — Progress & Handoff
 
-- **Last Updated**: 2026-12-06
+- **Last Updated**: 2026-12-07
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **194 passed**).
+- **Workspace Status**: All checks green (`python3 scripts/check_architecture.py` PASS [`Stage 5 metric = 58`], `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **282 passed, 0 failed** [1 ignored]).
 
 ---
 
@@ -286,3 +286,21 @@ Roadmap: [cli-first-architecture-migration.md](plans/cli-first-architecture-migr
   - Upgraded **Text Tool (`T`)**: added toolbar Fill & Outline color swatches + dynamic palette sync on re-editing existing text, non-blocking background OS System Font loader (`SystemFontCatalog`), oriented 4-corner UV `Mesh` preview under canvas rotation, `line_height` cache key fix, fast Pass-1 layout measurement, and rotated box hit-test drag handling.
 - [ ] **Remaining Stage 5 & 6**: Finalize GUI-to-Core pixel/undo cutover in `crates/gui` (drop local `layer_pixels`/`undo_stack` and remaining `58` direct `painter_core::engine` refs so `check_architecture.py --strict-gui` passes), add dev-mode per-command `tracing::debug!` + structured `AppEvent` signals, and verify full GUI↔Headless `Journal` replay (`0-divergence`).
 - **Verification**: `python3 scripts/check_architecture.py` (**PASS**), `cargo fmt --all -- --check` (**ok**), `cargo clippy --workspace --all-targets -- -D warnings` (**ok**), and `cargo test --workspace` (**140** `painter-core`, **81** `painter-ui-components`, **41** `painter-gui`, **10** `painter-cli`, **6** `painter-plugin-runtime` [1 ignored] = **278 passed**, 0 failed).
+
+---
+
+## Upgrade Wave 15 — Live Layer Thumbnails, Shortcut Parity Fixes & Feature Roadmaps (Completed / Documented)
+
+- [x] **Live Layer Thumbnails (`protocol` / `core` / `cli` / `ui-components` / `gui`)**:
+  - Added [`AppQuery::LayerThumbnail`](../crates/protocol/src/lib.rs#L3239-L3245), premultiplied-alpha aspect-preserving box downsampling (`downsample_thumbnail_rgba`, `mask_to_thumbnail_rgba`, `solid_thumbnail_rgba` in `crates/core/src/engine/transform.rs`), and shared [`render_layer_thumbnail_with`](../crates/core/src/runtime_store.rs#L6858-L6966) supporting `Paint`, `Vector` (with Text), `Fill`, `TransparencyMask`/`FilterMask`/`TransformMask` (grayscale matte), `Group` subtrees, and `Clone` layers (`layer_thumbnail_query_and_aspect_downsample_cover_all_kinds`).
+  - Exposed CLI command `photon-painter-ctl layer thumbnail --id <id> [--doc-id <id>] [--size 64] [--out thumb.png]` in `crates/cli/src/main.rs` (`0` extra crates).
+  - Upgraded Tier 2 `krita_layer_row` / `background_layer_row` (`crates/ui-components/src/{chrome.rs, sidebar.rs}`) with `24×24` thumbnail previews over a shared crisp checkerboard + subtle node-kind corner badge on non-Paint layers (`layers_tab_renders_custom_thumbnail_texture_when_provided`), backed by per-layer dirty-revision texture caching (`CachedLayerThumb` in `crates/gui/src/app/{mod.rs, history_ops.rs, right_sidebar.rs}`) preserving `Stage 5 metric = 58`.
+- [x] **Keyboard Repeat & Delete/Backspace Parity Fixes (`crates/gui/src/app/shortcuts.rs`)**:
+  - Added `non_repeating_key_pressed` for one-shot shortcuts and `held_clipboard_shortcut` debounce across `egui::Event::Cut` / `Copy` / `Paste` while preserving intentional auto-repeat for `[`/`]`, `Ctrl+Z/Y`, Arrow keys, and `+`/`-` (`clipboard_and_oneshot_shortcuts_ignore_auto_repeat_until_released`).
+  - Unified plain `Backspace` with `Delete` for vector item/node deletion and paint/selection pixel clearing (`plain_backspace_clears_selected_pixels_on_paint_layer`).
+- [x] **Plans, Archive Cleanup & Open-Source Porting Analysis**:
+  - Archived Wave 14 milestone record at [cli-first-waves-1-to-7-completed.md](plans/archive/cli-first-waves-1-to-7-completed.md) and scoped [cli-first-architecture-migration.md](plans/cli-first-architecture-migration.md) to remaining Stages 5 & 6.
+  - Added [ui-dialog-semantic-automation.md](plans/ui-dialog-semantic-automation.md) (mouse-free `ui menu`, `ui dialog inspect/set/press`, `ui key`/`text` roadmap).
+  - Added [vanishing-point-refine-edge-camera-raw.md](plans/vanishing-point-refine-edge-camera-raw.md) incorporating `photocraft-raw` / `craft-develop`, `matting`, and `vanishing` porting paths.
+  - Documented full non-PSD issue audit, `../photocraft` reusable crate/module breakdown (`photocraft-tablet`, `photocraft-raw`, `content_aware`, `color_to_alpha`, `bg_erase`, `mixer`, `text warp/area/trace`), and right-sidebar docking/flyout/mask-thumb mechanisms in [PHOTOCRAFT_REUSE_AND_SIDEBAR_ANALYSIS.md](PHOTOCRAFT_REUSE_AND_SIDEBAR_ANALYSIS.md).
+- **Verification**: `python3 scripts/check_architecture.py` (**PASS**, `Stage 5 metric = 58`), `cargo fmt --all -- --check` (**ok**), `cargo clippy --workspace --all-targets -- -D warnings` (**ok**), and `cargo test --workspace` (**141** `painter-core`, **82** `painter-ui-components`, **43** `painter-gui`, **10** `painter-cli`, **6** `painter-plugin-runtime` [1 ignored] = **282 passed**, 0 failed).

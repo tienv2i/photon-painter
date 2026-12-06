@@ -125,9 +125,10 @@ pub use tiled_surface::{
 };
 pub use transform::{
     FloatingTransformSession, QuickTransformKind, Transform2D, TransformMode, WarpPreset,
-    apply_quick_transform_to_layer, canvas_anchor_offset, crop_mask, crop_rgba, eval_warp_grid,
-    non_transparent_bounds, quick_transform_mask, quick_transform_rgba, resample_mask,
-    resample_rgba, resize_canvas_mask, resize_canvas_rgba, resize_image_mask, resize_image_rgba,
+    apply_quick_transform_to_layer, canvas_anchor_offset, crop_mask, crop_rgba,
+    downsample_thumbnail_rgba, eval_warp_grid, mask_to_thumbnail_rgba, non_transparent_bounds,
+    quick_transform_mask, quick_transform_rgba, resample_mask, resample_rgba, resize_canvas_mask,
+    resize_canvas_rgba, resize_image_mask, resize_image_rgba, solid_thumbnail_rgba,
     warp_grid_for_preset, warp_grid_from_quad,
 };
 pub use transform_each::{

@@ -1,5 +1,20 @@
 use super::*;
 
+#[inline]
+fn non_repeating_key_pressed(i: &egui::InputState, key: Key) -> bool {
+    i.events.iter().any(|ev| {
+        matches!(
+            ev,
+            egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat: false,
+                ..
+            } if *k == key
+        )
+    })
+}
+
 impl PainterGuiApp {
     pub(super) fn handle_shortcuts(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
         if self.plugins.open()
@@ -403,71 +418,75 @@ impl PainterGuiApp {
                 return;
             }
 
-            if i.key_pressed(Key::F11) {
+            if non_repeating_key_pressed(i, Key::F11) {
                 self.toggle_fullscreen(ctx);
                 return;
             }
-            if i.key_pressed(Key::F1) {
+            if non_repeating_key_pressed(i, Key::F1) {
                 self.shortcuts_dialog_state.request_auto_fit();
                 self.shortcuts_open = true;
                 return;
             }
-            if !ctrl && !i.modifiers.alt && i.key_pressed(Key::Tab) {
+            if !ctrl && !i.modifiers.alt && non_repeating_key_pressed(i, Key::Tab) {
                 self.canvas_only_mode = !self.canvas_only_mode;
                 return;
             }
-            if i.modifiers.shift && !ctrl && !i.modifiers.alt && i.key_pressed(Key::F5) {
+            if i.modifiers.shift
+                && !ctrl
+                && !i.modifiers.alt
+                && non_repeating_key_pressed(i, Key::F5)
+            {
                 self.open_edit_fill_dialog(state);
                 return;
             }
-            if i.modifiers.alt && !ctrl && i.key_pressed(Key::Backspace) {
+            if i.modifiers.alt && !ctrl && non_repeating_key_pressed(i, Key::Backspace) {
                 self.fill_active_with_color(state, state.fg_color, s.menu_fill_fg, s);
                 return;
             }
-            if ctrl && !i.modifiers.alt && i.key_pressed(Key::Backspace) {
+            if ctrl && !i.modifiers.alt && non_repeating_key_pressed(i, Key::Backspace) {
                 self.fill_active_with_color(state, state.bg_color, s.menu_fill_bg, s);
                 return;
             }
-            if ctrl && i.modifiers.alt && i.key_pressed(Key::N) {
+            if ctrl && i.modifiers.alt && non_repeating_key_pressed(i, Key::N) {
                 self.new_document_from_clipboard(ctx, s);
                 return;
             }
-            if ctrl && i.modifiers.shift && i.key_pressed(Key::N) {
+            if ctrl && i.modifiers.shift && non_repeating_key_pressed(i, Key::N) {
                 self.dispatch(AppCommand::AddLayer { name: None });
                 return;
             }
-            if ctrl && i.modifiers.alt && i.key_pressed(Key::J) {
+            if ctrl && i.modifiers.alt && non_repeating_key_pressed(i, Key::J) {
                 self.selection_to_new_layer(state, s);
                 return;
             }
-            if ctrl && i.modifiers.shift && i.key_pressed(Key::X) {
+            if ctrl && i.modifiers.shift && non_repeating_key_pressed(i, Key::X) {
                 self.open_liquify_dialog(state, s);
                 return;
             }
-            if ctrl && i.key_pressed(Key::Num2) {
+            if ctrl && non_repeating_key_pressed(i, Key::Num2) {
                 self.reset_channel_view();
                 return;
             }
-            if ctrl && i.key_pressed(Key::Num3) {
+            if ctrl && non_repeating_key_pressed(i, Key::Num3) {
                 self.channel_solo = Some(0);
                 self.active_channel_idx = 1;
                 self.active_saved_channel_id = None;
                 return;
             }
-            if ctrl && i.key_pressed(Key::Num4) {
+            if ctrl && non_repeating_key_pressed(i, Key::Num4) {
                 self.channel_solo = Some(1);
                 self.active_channel_idx = 2;
                 self.active_saved_channel_id = None;
                 return;
             }
-            if ctrl && i.key_pressed(Key::Num5) {
+            if ctrl && non_repeating_key_pressed(i, Key::Num5) {
                 self.channel_solo = Some(2);
                 self.active_channel_idx = 3;
                 self.active_saved_channel_id = None;
                 return;
             }
             // egui-winit translates Ctrl+C / Ctrl+X / Ctrl+V into Event::Copy / Cut / Paste /
-            // PasteImage (and returns early without emitting Event::Key for C/X/V), so listen to ALL!
+            // PasteImage on every OS auto-repeat without emitting Event::Key; debounce while held.
             let ev_copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
             let ev_cut = i.events.iter().any(|e| matches!(e, egui::Event::Cut));
             let ev_paste = i
@@ -475,69 +494,117 @@ impl PainterGuiApp {
                 .iter()
                 .any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_)));
 
-            if ev_cut || (ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::X)) {
+            // Clear clipboard repeat guard once C/X/V is released, or once Ctrl is released and no
+            // clipboard event is firing on the frame.
+            if (!ctrl && !ev_copy && !ev_cut && !ev_paste)
+                || i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::C | Key::X | Key::V,
+                            pressed: false,
+                            ..
+                        }
+                    )
+                })
+            {
+                self.held_clipboard_shortcut = None;
+            }
+
+            let cut_key = ctrl
+                && !i.modifiers.shift
+                && !i.modifiers.alt
+                && non_repeating_key_pressed(i, Key::X);
+            if cut_key
+                || (ev_cut && self.held_clipboard_shortcut != Some(ClipboardShortcutKind::Cut))
+            {
+                self.held_clipboard_shortcut = Some(ClipboardShortcutKind::Cut);
                 self.cut_active(state, s);
                 return;
             }
-            if ctrl && i.modifiers.shift && (ev_copy || i.key_pressed(Key::C)) {
+            let copy_key = non_repeating_key_pressed(i, Key::C);
+            if ctrl
+                && i.modifiers.shift
+                && (copy_key
+                    || (ev_copy
+                        && self.held_clipboard_shortcut != Some(ClipboardShortcutKind::Copy)))
+            {
+                self.held_clipboard_shortcut = Some(ClipboardShortcutKind::Copy);
                 self.copy_active(state, true, s);
                 return;
             }
-            if ev_copy || (ctrl && !i.modifiers.alt && i.key_pressed(Key::C)) {
+            if (ctrl && !i.modifiers.alt && copy_key)
+                || (ev_copy && self.held_clipboard_shortcut != Some(ClipboardShortcutKind::Copy))
+            {
+                self.held_clipboard_shortcut = Some(ClipboardShortcutKind::Copy);
                 self.copy_active(state, false, s);
                 return;
             }
-            if ctrl && i.modifiers.shift && (ev_paste || i.key_pressed(Key::V)) {
+            let paste_key = non_repeating_key_pressed(i, Key::V);
+            if ctrl
+                && i.modifiers.shift
+                && (paste_key
+                    || (ev_paste
+                        && self.held_clipboard_shortcut != Some(ClipboardShortcutKind::Paste)))
+            {
+                self.held_clipboard_shortcut = Some(ClipboardShortcutKind::Paste);
                 self.paste_from_clipboard(state, true, s);
                 return;
             }
-            if ev_paste || (ctrl && !i.modifiers.alt && i.key_pressed(Key::V)) {
+            if (ctrl && !i.modifiers.alt && paste_key)
+                || (ev_paste && self.held_clipboard_shortcut != Some(ClipboardShortcutKind::Paste))
+            {
+                self.held_clipboard_shortcut = Some(ClipboardShortcutKind::Paste);
                 self.paste_from_clipboard(state, false, s);
                 return;
             }
-            if ctrl && i.modifiers.alt && i.key_pressed(Key::I) {
+            if ctrl && i.modifiers.alt && non_repeating_key_pressed(i, Key::I) {
                 self.open_image_size_dialog(state);
                 return;
             }
-            if ctrl && i.modifiers.alt && i.key_pressed(Key::B) {
+            if ctrl && i.modifiers.alt && non_repeating_key_pressed(i, Key::B) {
                 self.make_blend_from_selection(state);
                 return;
             }
-            if ctrl && i.modifiers.alt && i.key_pressed(Key::C) {
+            if ctrl && i.modifiers.alt && non_repeating_key_pressed(i, Key::C) {
                 self.open_canvas_size_dialog(state);
                 return;
             }
-            if ctrl && i.modifiers.shift && i.modifiers.alt && i.key_pressed(Key::D) {
+            if ctrl && i.modifiers.shift && i.modifiers.alt && non_repeating_key_pressed(i, Key::D)
+            {
                 self.open_transform_each_dialog(state, s);
                 return;
             }
-            if ctrl && i.modifiers.shift && i.key_pressed(Key::T) {
+            if ctrl && i.modifiers.shift && non_repeating_key_pressed(i, Key::T) {
                 self.apply_transform_again(state, s);
                 return;
             }
-            if ctrl && i.key_pressed(Key::T) {
+            if ctrl && non_repeating_key_pressed(i, Key::T) {
                 self.begin_free_transform(state, s);
                 return;
             }
-            if ctrl && (i.key_pressed(Key::K) || i.key_pressed(Key::Comma)) {
+            if ctrl
+                && (non_repeating_key_pressed(i, Key::K)
+                    || non_repeating_key_pressed(i, Key::Comma))
+            {
                 self.open_preferences(state);
                 return;
             }
-            if ctrl && i.key_pressed(Key::N) {
+            if ctrl && non_repeating_key_pressed(i, Key::N) {
                 self.open_new_document(state);
                 return;
             }
-            if ctrl && i.key_pressed(Key::O) {
+            if ctrl && non_repeating_key_pressed(i, Key::O) {
                 self.trigger_open_dialog(ctx);
                 return;
             }
-            if ctrl && i.modifiers.shift && i.key_pressed(Key::S) {
+            if ctrl && i.modifiers.shift && non_repeating_key_pressed(i, Key::S) {
                 if let Some(doc) = state.active_document() {
                     self.trigger_save_ora_dialog(ctx, doc);
                 }
                 return;
             }
-            if ctrl && i.key_pressed(Key::S) {
+            if ctrl && non_repeating_key_pressed(i, Key::S) {
                 if let Some(doc) = state.active_document() {
                     if let Some(p) = doc.file_path.as_deref() {
                         self.save_document_to_ora(doc, Path::new(p));
@@ -555,17 +622,17 @@ impl PainterGuiApp {
                 self.undo_active_doc(state);
                 return;
             }
-            if ctrl && i.key_pressed(Key::J) {
+            if ctrl && non_repeating_key_pressed(i, Key::J) {
                 if let Some(doc) = state.active_document() {
                     self.duplicate_layer_with_pixels(doc.active_layer_id);
                 }
                 return;
             }
-            if ctrl && i.modifiers.alt && i.key_pressed(Key::E) {
+            if ctrl && i.modifiers.alt && non_repeating_key_pressed(i, Key::E) {
                 self.merge_visible_layers(state);
                 return;
             }
-            if ctrl && i.key_pressed(Key::E) && !i.modifiers.shift {
+            if ctrl && non_repeating_key_pressed(i, Key::E) && !i.modifiers.shift {
                 if let Some(doc) = state.active_document() {
                     if doc.effective_selected_layer_ids().len() >= 2 {
                         self.merge_selected_layers(state, "Merge Layers");
@@ -575,7 +642,7 @@ impl PainterGuiApp {
                 }
                 return;
             }
-            if ctrl && i.key_pressed(Key::G) {
+            if ctrl && non_repeating_key_pressed(i, Key::G) {
                 if let Some(doc) = state.active_document() {
                     self.dispatch(AppCommand::GroupSelectedLayer {
                         id: doc.active_layer_id,
@@ -584,24 +651,28 @@ impl PainterGuiApp {
                 }
                 return;
             }
-            if ctrl && i.modifiers.shift && i.key_pressed(Key::E) {
+            if ctrl && i.modifiers.shift && non_repeating_key_pressed(i, Key::E) {
                 if let Some(doc) = state.active_document() {
                     self.trigger_export_dialog(ctx, doc);
                 }
                 return;
             }
-            if ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::Q) {
+            if ctrl
+                && !i.modifiers.shift
+                && !i.modifiers.alt
+                && non_repeating_key_pressed(i, Key::Q)
+            {
                 let ids: Vec<u64> = state.documents.iter().map(|d| d.id).collect();
                 self.request_close_documents(ctx, state, ids, true);
                 return;
             }
-            if ctrl && i.modifiers.alt && i.key_pressed(Key::W) {
+            if ctrl && i.modifiers.alt && non_repeating_key_pressed(i, Key::W) {
                 let ids: Vec<u64> = state.documents.iter().map(|d| d.id).collect();
                 self.request_close_documents(ctx, state, ids, false);
                 return;
             }
             if ctrl
-                && i.key_pressed(Key::W)
+                && non_repeating_key_pressed(i, Key::W)
                 && let Some(id) = state.active_doc_id
             {
                 self.request_close_documents(ctx, state, vec![id], false);
@@ -735,7 +806,11 @@ impl PainterGuiApp {
                 }
                 return;
             }
-            if i.key_pressed(Key::Delete) {
+            if !ctrl
+                && !i.modifiers.alt
+                && (non_repeating_key_pressed(i, Key::Delete)
+                    || non_repeating_key_pressed(i, Key::Backspace))
+            {
                 if state.active_tool == ToolId::Move
                     && let Some(doc) = state.active_document()
                 {

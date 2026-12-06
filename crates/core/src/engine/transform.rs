@@ -510,6 +510,120 @@ fn fill_rgba_buffer(w: u32, h: u32, fill_rgba: [u8; 4]) -> Vec<u8> {
     buf
 }
 
+fn downsample_thumbnail_impl(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    max_edge: u32,
+    mask_matte: bool,
+) -> (u32, u32, Vec<u8>) {
+    let max_edge = max_edge.clamp(8, 256);
+    if src_w == 0 || src_h == 0 || src.len() < (src_w as usize) * (src_h as usize) * 4 {
+        return (0, 0, Vec::new());
+    }
+    let (dst_w, dst_h) = fit_dimensions(src_w, src_h, max_edge, max_edge);
+    if dst_w == 0 || dst_h == 0 {
+        return (0, 0, Vec::new());
+    }
+
+    let large = u64::from(src_w) * u64::from(src_h) > 4_000_000;
+    let sw = src_w as usize;
+    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+
+    for dy in 0..dst_h {
+        let sy0 = ((u64::from(dy) * u64::from(src_h)) / u64::from(dst_h)) as usize;
+        let sy1 = (((u64::from(dy + 1) * u64::from(src_h)).div_ceil(u64::from(dst_h))) as usize)
+            .max(sy0 + 1)
+            .min(src_h as usize);
+        let step_y = if large { ((sy1 - sy0) / 16).max(1) } else { 1 };
+        for dx in 0..dst_w {
+            let sx0 = ((u64::from(dx) * u64::from(src_w)) / u64::from(dst_w)) as usize;
+            let sx1 = (((u64::from(dx + 1) * u64::from(src_w)).div_ceil(u64::from(dst_w)))
+                as usize)
+                .max(sx0 + 1)
+                .min(sw);
+            let step_x = if large { ((sx1 - sx0) / 16).max(1) } else { 1 };
+
+            let mut sum_r = 0u64;
+            let mut sum_g = 0u64;
+            let mut sum_b = 0u64;
+            let mut sum_a = 0u64;
+            let mut count = 0u64;
+
+            for sy in (sy0..sy1).step_by(step_y) {
+                let row = sy * sw;
+                for sx in (sx0..sx1).step_by(step_x) {
+                    let off = (row + sx) * 4;
+                    if mask_matte {
+                        let v = (u64::from(src[off]) * u64::from(src[off + 3])) / 255;
+                        sum_r += v;
+                    } else {
+                        let a = u64::from(src[off + 3]);
+                        sum_r += u64::from(src[off]) * a;
+                        sum_g += u64::from(src[off + 1]) * a;
+                        sum_b += u64::from(src[off + 2]) * a;
+                        sum_a += a;
+                    }
+                    count += 1;
+                }
+            }
+
+            let dst_off = ((dy as usize) * (dst_w as usize) + (dx as usize)) * 4;
+            if count == 0 {
+                continue;
+            }
+            if mask_matte {
+                let v = (sum_r / count).min(255) as u8;
+                out[dst_off] = v;
+                out[dst_off + 1] = v;
+                out[dst_off + 2] = v;
+                out[dst_off + 3] = 255;
+            } else if sum_a > 0 {
+                let avg_a = ((sum_a as f32) / (count as f32)).round().clamp(0.0, 255.0) as u8;
+                let inv_a = 1.0 / (sum_a as f32);
+                out[dst_off] = ((sum_r as f32) * inv_a).round().clamp(0.0, 255.0) as u8;
+                out[dst_off + 1] = ((sum_g as f32) * inv_a).round().clamp(0.0, 255.0) as u8;
+                out[dst_off + 2] = ((sum_b as f32) * inv_a).round().clamp(0.0, 255.0) as u8;
+                out[dst_off + 3] = avg_a;
+            }
+        }
+    }
+
+    (dst_w, dst_h, out)
+}
+
+/// Premultiplied-alpha-safe aspect-preserving box downsample for sharp miniature layer thumbnails.
+pub fn downsample_thumbnail_rgba(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    max_edge: u32,
+) -> (u32, u32, Vec<u8>) {
+    downsample_thumbnail_impl(src, src_w, src_h, max_edge, false)
+}
+
+/// Converts a layer mask buffer `[gray, _, _, alpha]` into an opaque grayscale thumbnail.
+pub fn mask_to_thumbnail_rgba(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    max_edge: u32,
+) -> (u32, u32, Vec<u8>) {
+    downsample_thumbnail_impl(src, src_w, src_h, max_edge, true)
+}
+
+/// Aspect-preserving solid-color thumbnail for Fill layers.
+pub fn solid_thumbnail_rgba(
+    fill_rgba: [u8; 4],
+    src_w: u32,
+    src_h: u32,
+    max_edge: u32,
+) -> (u32, u32, Vec<u8>) {
+    let max_edge = max_edge.clamp(8, 256);
+    let (dst_w, dst_h) = fit_dimensions(src_w.max(1), src_h.max(1), max_edge, max_edge);
+    (dst_w, dst_h, fill_rgba_buffer(dst_w, dst_h, fill_rgba))
+}
+
 /// Resize an RGBA8 canvas (expanding, cropping, or shifting) by placing `src` at `(offset_x, offset_y)`
 /// inside a `dst_w × dst_h` surface pre-filled with `fill_rgba`.
 #[allow(clippy::too_many_arguments)]

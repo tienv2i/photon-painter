@@ -3200,6 +3200,10 @@ impl ProtocolCommand for AppCommand {
     }
 }
 
+fn default_thumb_size() -> u32 {
+    64
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "query", rename_all = "snake_case")]
 pub enum AppQuery {
@@ -3232,6 +3236,13 @@ pub enum AppQuery {
     Histogram {
         #[serde(default)]
         doc_id: Option<u64>,
+    },
+    LayerThumbnail {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        layer_id: u64,
+        #[serde(default = "default_thumb_size")]
+        size: u32,
     },
 }
 

@@ -4,6 +4,9 @@ pub mod runtime_store;
 
 use std::path::Path;
 
+pub use engine::transform::{
+    downsample_thumbnail_rgba, mask_to_thumbnail_rgba, solid_thumbnail_rgba,
+};
 use fw_protocol::{CommandResponse, Envelope, ProtocolError};
 use fw_runtime::AppCore;
 use painter_protocol::{
@@ -13,6 +16,7 @@ use painter_protocol::{
 };
 pub use runtime_store::{
     CoreDocumentRuntime, CoreRenderSnapshot, RenderStoreHandle, RenderStoreSnapshot,
+    render_layer_thumbnail_with,
 };
 
 pub struct PainterCore {
@@ -2680,6 +2684,14 @@ impl AppCore for PainterCore {
             AppQuery::Histogram { doc_id } => self
                 .runtime
                 .query_histogram(&self.state, doc_id)
+                .map_err(|m| ProtocolError::new("query_error", m)),
+            AppQuery::LayerThumbnail {
+                doc_id,
+                layer_id,
+                size,
+            } => self
+                .runtime
+                .query_layer_thumbnail(&self.state, doc_id, layer_id, size)
                 .map_err(|m| ProtocolError::new("query_error", m)),
         }
     }
@@ -7321,5 +7333,169 @@ mod tests {
             core.runtime.composite_document_rgba(&doc_r2, false),
             comp_v2
         );
+    }
+
+    #[test]
+    fn layer_thumbnail_query_and_aspect_downsample_cover_all_kinds() {
+        let mut core = PainterCore::default();
+        assert!(
+            core.dispatch(Envelope::new(
+                "new-doc",
+                ClientKind::Cli,
+                AppCommand::NewDocument {
+                    width: Some(120),
+                    height: Some(60),
+                    title: Some("ThumbTest".to_owned()),
+                    background_mode: Some(BackgroundMode::AsCanvasColor),
+                    background_rgba: Some([0, 0, 0, 0]),
+                    unit: None,
+                    bit_depth: None,
+                    color_model: None,
+                    color_profile: None,
+                    dpi: None,
+                    add_empty_layer: Some(true),
+                },
+            ))
+            .ok
+        );
+        let doc_id = core.snapshot().active_doc_id.unwrap();
+        let paint_lid = core.snapshot().active_document().unwrap().active_layer_id;
+
+        // Paint layer: draw a red brush stroke
+        assert!(
+            core.dispatch(Envelope::new(
+                "fg",
+                ClientKind::Cli,
+                AppCommand::SetForegroundColor { rgb: [220, 40, 30] },
+            ))
+            .ok
+        );
+        assert!(
+            core.dispatch(Envelope::new(
+                "brush",
+                ClientKind::Cli,
+                AppCommand::SetBrushOptions {
+                    size: Some(20),
+                    hardness: None,
+                    opacity: None,
+                    flow: None,
+                },
+            ))
+            .ok
+        );
+        assert!(
+            core.dispatch(Envelope::new(
+                "stroke",
+                ClientKind::Cli,
+                AppCommand::StrokeBrushPath {
+                    layer_id: Some(paint_lid),
+                    points: vec![[10.0, 30.0], [110.0, 30.0]],
+                    eraser: false,
+                },
+            ))
+            .ok
+        );
+
+        let paint_thumb = core
+            .query(AppQuery::LayerThumbnail {
+                doc_id: Some(doc_id),
+                layer_id: paint_lid,
+                size: 40,
+            })
+            .expect("paint thumbnail");
+        assert_eq!(paint_thumb["width"].as_u64(), Some(40));
+        assert_eq!(paint_thumb["height"].as_u64(), Some(20));
+        assert!(paint_thumb["non_transparent_pixels"].as_u64().unwrap() > 0);
+        assert!(
+            !paint_thumb["png_base64"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty()
+        );
+
+        // Fill layer thumbnail (2:1 aspect preserved)
+        assert!(
+            core.dispatch(Envelope::new(
+                "fill-layer",
+                ClientKind::Cli,
+                AppCommand::AddLayerOfKind {
+                    name: Some("BlueFill".to_owned()),
+                    kind: LayerNodeKind::Fill,
+                    parent_id: None,
+                },
+            ))
+            .ok
+        );
+        let fill_lid = core.snapshot().active_document().unwrap().active_layer_id;
+        let fill_thumb = core
+            .query(AppQuery::LayerThumbnail {
+                doc_id: Some(doc_id),
+                layer_id: fill_lid,
+                size: 32,
+            })
+            .expect("fill thumbnail");
+        assert_eq!(fill_thumb["width"].as_u64(), Some(32));
+        assert_eq!(fill_thumb["height"].as_u64(), Some(16));
+        assert_eq!(fill_thumb["non_transparent_pixels"].as_u64(), Some(32 * 16));
+
+        // Group layer thumbnail compositing child layers
+        assert!(
+            core.dispatch(Envelope::new(
+                "grp-layer",
+                ClientKind::Cli,
+                AppCommand::AddLayerOfKind {
+                    name: Some("MyGroup".to_owned()),
+                    kind: LayerNodeKind::Group,
+                    parent_id: None,
+                },
+            ))
+            .ok
+        );
+        let grp_lid = core.snapshot().active_document().unwrap().active_layer_id;
+        assert!(
+            core.dispatch(Envelope::new(
+                "vec-in-grp",
+                ClientKind::Cli,
+                AppCommand::AddLayerOfKind {
+                    name: Some("ShapeChild".to_owned()),
+                    kind: LayerNodeKind::Vector,
+                    parent_id: Some(grp_lid),
+                },
+            ))
+            .ok
+        );
+        assert!(
+            core.dispatch(Envelope::new(
+                "rect",
+                ClientKind::Cli,
+                AppCommand::AddVectorShape {
+                    layer_id: None,
+                    name: None,
+                    kind: painter_protocol::ShapeKind::Rectangle,
+                    x: 20.0,
+                    y: 10.0,
+                    width: 80.0,
+                    height: 40.0,
+                    corner_radius: None,
+                    sides: None,
+                    inner_ratio: None,
+                    fill_rgba: Some([30, 180, 90, 255]),
+                    stroke_rgba: None,
+                    stroke_width: None,
+                    opacity_pct: None,
+                },
+            ))
+            .ok
+        );
+        let grp_thumb = core
+            .query(AppQuery::LayerThumbnail {
+                doc_id: Some(doc_id),
+                layer_id: grp_lid,
+                size: 48,
+            })
+            .expect("group thumbnail");
+        assert_eq!(grp_thumb["width"].as_u64(), Some(48));
+        assert_eq!(grp_thumb["height"].as_u64(), Some(24));
+        assert!(grp_thumb["non_transparent_pixels"].as_u64().unwrap() > 100);
     }
 }

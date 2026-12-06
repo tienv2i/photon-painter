@@ -159,6 +159,7 @@ impl PainterGuiApp {
 
     pub(super) fn update_layer_texture_partial(&mut self, layer_id: u64, dirty: PixelRect) {
         // The CPU buffer changed inside `dirty`, so record an incremental dirty-rect update.
+        self.bump_layer_thumb_rev(layer_id);
         if let Some(doc_id) = self.doc_id_for_layer(layer_id) {
             self.note_doc_pixels_changed_in_rect(doc_id, dirty);
         }
@@ -192,6 +193,7 @@ impl PainterGuiApp {
     }
 
     pub(super) fn reupload_layer_texture_full(&mut self, layer_id: u64) {
+        self.bump_layer_thumb_rev(layer_id);
         if let Some(doc_id) = self.doc_id_for_layer(layer_id) {
             self.note_doc_pixels_changed(doc_id);
         }

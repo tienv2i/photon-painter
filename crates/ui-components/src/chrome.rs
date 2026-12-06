@@ -3,7 +3,7 @@
 
 use egui::{
     Color32, ColorImage, Context, CornerRadius, Frame, Id, Margin, Panel, Pos2, Rect, Sense,
-    Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+    Stroke, StrokeKind, TextureHandle, TextureId, TextureOptions, Ui, Vec2,
 };
 
 use crate::button::sharp_icon_button;
@@ -1415,6 +1415,7 @@ pub struct KritaLayerRowSpec<'a> {
     pub id: u64,
     pub name: &'a str,
     pub kind_icon: PainterIcon,
+    pub show_kind_badge: bool,
     pub depth: usize,
     pub can_expand: bool,
     pub vector_child: bool,
@@ -1427,6 +1428,7 @@ pub struct KritaLayerRowSpec<'a> {
     pub multi_selected: bool,
     pub color_label: Option<[u8; 3]>,
     pub thumb_fill: Option<Color32>,
+    pub thumb_tex: Option<(TextureId, [u32; 2])>,
     pub alpha_lock_tip: &'a str,
     pub inherit_alpha_tip: &'a str,
 }
@@ -1458,7 +1460,7 @@ pub fn krita_layer_row(
     let p = sharp_palette(ui.ctx());
     let mut out = KritaLayerRowOutcome::default();
     let mut commit_rename = false;
-    let row_h = 30.0;
+    let row_h = 32.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
 
     // Left geometry: Color Label (3px) -> Eye (22px) -> Indent (depth*12px) -> Optional Chevron (14px) -> Thumb (20px)
@@ -1500,8 +1502,8 @@ pub fn krita_layer_row(
         Pos2::new(alpha_rect.left(), rect.bottom()),
     );
     let thumb = Rect::from_center_size(
-        Pos2::new(body_rect.left() + 12.0, body_rect.center().y),
-        Vec2::splat(20.0),
+        Pos2::new(body_rect.left() + 14.0, body_rect.center().y),
+        Vec2::splat(24.0),
     );
     let body_resp = ui.interact(
         body_rect,
@@ -1602,28 +1604,97 @@ pub fn krita_layer_row(
         );
     }
 
-    // Thumbnail square + node kind SVG icon
-    ui.painter().rect_filled(
-        thumb,
-        CornerRadius::ZERO,
-        spec.thumb_fill.unwrap_or(p.bg_elevated),
-    );
-    ui.painter().rect_stroke(
-        thumb,
-        CornerRadius::ZERO,
-        Stroke::new(1.0, p.border_strong),
-        StrokeKind::Inside,
-    );
-    paint_svg_icon(
-        ui.painter(),
-        thumb.shrink(4.0),
-        spec.kind_icon,
-        if spec.visible {
-            p.text_secondary
+    // Thumbnail square: live preview texture over checkerboard, solid fill, or node-kind fallback
+    if let Some((tex_id, [tw, th])) = spec.thumb_tex
+        && tw > 0
+        && th > 0
+    {
+        paint_thumb_checkerboard(ui.painter(), thumb, 4.0);
+        let inner = thumb.shrink(1.0);
+        let scale = (inner.width() / tw as f32).min(inner.height() / th as f32);
+        let fit_size = Vec2::new((tw as f32 * scale).max(1.0), (th as f32 * scale).max(1.0));
+        let fit_rect = Rect::from_center_size(inner.center(), fit_size);
+        let tint = if spec.visible {
+            Color32::WHITE
         } else {
-            p.text_muted
-        },
-    );
+            Color32::from_white_alpha(140)
+        };
+        ui.painter().image(
+            tex_id,
+            fit_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            tint,
+        );
+        ui.painter().rect_stroke(
+            thumb,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, p.border_strong),
+            StrokeKind::Inside,
+        );
+        if spec.show_kind_badge {
+            let badge = Rect::from_min_max(
+                Pos2::new(thumb.right() - 10.0, thumb.bottom() - 10.0),
+                Pos2::new(thumb.right() - 1.0, thumb.bottom() - 1.0),
+            );
+            ui.painter().rect_filled(
+                badge,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(18, 22, 28, 215),
+            );
+            paint_svg_icon(
+                ui.painter(),
+                badge.shrink(1.0),
+                spec.kind_icon,
+                if spec.visible {
+                    p.text_primary
+                } else {
+                    p.text_muted
+                },
+            );
+        }
+    } else if let Some(fill) = spec.thumb_fill {
+        if fill.a() < 255 {
+            paint_thumb_checkerboard(ui.painter(), thumb, 4.0);
+        }
+        ui.painter().rect_filled(thumb, CornerRadius::ZERO, fill);
+        ui.painter().rect_stroke(
+            thumb,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, p.border_strong),
+            StrokeKind::Inside,
+        );
+        if spec.show_kind_badge {
+            paint_svg_icon(
+                ui.painter(),
+                thumb.shrink(5.0),
+                spec.kind_icon,
+                if spec.visible {
+                    p.text_secondary
+                } else {
+                    p.text_muted
+                },
+            );
+        }
+    } else {
+        ui.painter()
+            .rect_filled(thumb, CornerRadius::ZERO, p.bg_elevated);
+        ui.painter().rect_stroke(
+            thumb,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, p.border_strong),
+            StrokeKind::Inside,
+        );
+        paint_svg_icon(
+            ui.painter(),
+            thumb.shrink(5.0),
+            spec.kind_icon,
+            if spec.visible {
+                p.text_secondary
+            } else {
+                p.text_muted
+            },
+        );
+    }
 
     // Name label or inline rename input
     let text_clip = Rect::from_min_max(
@@ -2030,6 +2101,29 @@ pub fn sharp_inline_slider_row(
 
 /// Locked bottom Background row pinned at the base of the Layers panel.
 /// Click to open the Background Color selector popup (Transparent / White / Black / Custom / Convert).
+fn paint_thumb_checkerboard(painter: &egui::Painter, rect: Rect, cell: f32) {
+    let clipped = painter.with_clip_rect(rect);
+    let light = Color32::from_gray(208);
+    let dark = Color32::from_gray(148);
+    clipped.rect_filled(rect, CornerRadius::ZERO, light);
+    let cols = (rect.width() / cell).ceil() as usize;
+    let rows = (rect.height() / cell).ceil() as usize;
+    for row in 0..rows {
+        for col in 0..cols {
+            if (row + col) % 2 == 1 {
+                let cr = Rect::from_min_size(
+                    Pos2::new(
+                        rect.left() + col as f32 * cell,
+                        rect.top() + row as f32 * cell,
+                    ),
+                    Vec2::splat(cell),
+                );
+                clipped.rect_filled(cr, CornerRadius::ZERO, dark);
+            }
+        }
+    }
+}
+
 pub fn background_layer_row(
     ui: &mut Ui,
     label: &str,
@@ -2037,7 +2131,7 @@ pub fn background_layer_row(
     rgba: [u8; 4],
 ) -> egui::Response {
     let p = sharp_palette(ui.ctx());
-    let row_h = 30.0;
+    let row_h = 32.0;
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
 
@@ -2052,29 +2146,17 @@ pub fn background_layer_row(
         Stroke::new(1.0, p.border_strong),
     );
 
-    // 20×20 Swatch thumbnail (checkerboard if transparent, solid if opaque)
+    // 24×24 Swatch thumbnail (checkerboard if transparent, solid if opaque)
     let thumb = Rect::from_center_size(
         Pos2::new(rect.left() + 18.0, rect.center().y),
-        Vec2::splat(20.0),
+        Vec2::splat(24.0),
     );
     if rgba[3] == 0 {
-        let cell = 5.0;
-        let light = Color32::from_gray(208);
-        let dark = Color32::from_gray(148);
-        for row in 0..4 {
-            for col in 0..4 {
-                let c = if (row + col) % 2 == 0 { light } else { dark };
-                let cr = Rect::from_min_size(
-                    Pos2::new(
-                        thumb.left() + col as f32 * cell,
-                        thumb.top() + row as f32 * cell,
-                    ),
-                    Vec2::splat(cell),
-                );
-                ui.painter().rect_filled(cr, CornerRadius::ZERO, c);
-            }
-        }
+        paint_thumb_checkerboard(ui.painter(), thumb, 4.0);
     } else {
+        if rgba[3] < 255 {
+            paint_thumb_checkerboard(ui.painter(), thumb, 4.0);
+        }
         ui.painter().rect_filled(
             thumb,
             CornerRadius::ZERO,

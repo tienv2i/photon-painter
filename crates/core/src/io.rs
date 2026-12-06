@@ -940,6 +940,16 @@ fn encode_rgba_png(width: u32, height: u32, rgba8: &[u8]) -> Result<Vec<u8>, Str
     Ok(out.into_inner())
 }
 
+pub(crate) fn encode_png_rgba(width: u32, height: u32, rgba8: &[u8]) -> Result<Vec<u8>, String> {
+    let img = RgbaImage::from_raw(width, height, rgba8.to_vec())
+        .ok_or_else(|| "invalid RGBA8 buffer dimensions".to_owned())?;
+    let mut out = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(|e| format!("encode png failed: {e}"))?;
+    Ok(out.into_inner())
+}
+
 fn encode_thumbnail_png(
     width: u32,
     height: u32,

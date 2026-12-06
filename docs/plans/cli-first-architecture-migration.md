@@ -1,6 +1,7 @@
 # Kế hoạch Chuyển đổi Kiến trúc: Automation-Agent-First & CLI-First Pure-View (`photon-framework`)
 
-- **Trạng thái**: Active Architecture Migration Plan
+- **Trạng thái**: Active Architecture Migration Plan (Còn lại **Giai đoạn 5 & Giai đoạn 6** — các phần đã hoàn thành của Waves #1–#7 đã được lưu trữ tại [archive/cli-first-waves-1-to-7-completed.md](archive/cli-first-waves-1-to-7-completed.md)).
+- **Kế hoạch liên quan mới**: [ui-dialog-semantic-automation.md](ui-dialog-semantic-automation.md) (Điều khiển UI, Menu & Dialog không cần chuột).
 - **Mục tiêu cốt lõi**: Chuyển đổi `photon-painter` về đúng triết lý **Automation-Agent-First** trên nền `photon-framework` (`fw-*` + `comp-*`), tách bạch tuyệt đối **Tầng Xử lý (CLI/Core Plane)** và **Tầng Giao diện (Pure Component View Plane)**. Mọi thao tác nghiệp vụ, điều khiển hộp thoại, công cụ, vùng nhìn và cử chỉ chuột đều đi qua `AppCommand` / `photon-painter-ctl` (`CLI` / `IPC` / `MCP`), cho phép AI Agent điều khiển 100% phần mềm mà **không cần chạm màn hình hay phụ thuộc cửa sổ GUI**.
 
 ---
@@ -88,7 +89,7 @@ flowchart LR
 
 Để không làm gãy workspace đang hoạt động (`194` tests pass), quá trình chuyển đổi được thực hiện cuốn chiếu theo **6 giai đoạn kiểm chứng độc lập**:
 
-### Giai đoạn 1 — Chuẩn hóa `DocumentStore` & Đưa Toàn bộ State Gốc về `painter-core`
+### Giai đoạn 1 — Chuẩn hóa `DocumentStore` & Đưa Toàn bộ State Gốc về `painter-core` *(Đã hoàn thành — [archived](archive/cli-first-waves-1-to-7-completed.md))*
 - **Mục tiêu**: Chuyển quyền sở hữu dữ liệu từ `PainterGuiApp` về `PainterCore` mà chưa đổi giao diện ngoài.
 - **Hạng mục**:
   1. Thiết kế `DocumentRuntime` trong `crates/core` chứa: `TiledSurface` (CoW `Arc<[u8; TILE_BYTES]>`), `Vec<VectorShapeItem>`, `SelectionMask`, `Vec<SavedChannel>`, `HistoryTimeline` (`undo_stack` / `redo_stack`), và bộ tạo ảnh ghép `composite_doc_region`.
@@ -97,7 +98,7 @@ flowchart LR
   4. Cung cấp `RenderSnapshot` (dùng chung `Arc` tile) từ `CoreHandle` sang `crates/gui` để cập nhật GPU texture.
 - **Cổng kiểm chứng**: Khởi chạy `photon-painter-headless`, dùng `photon-painter-ctl` tạo tài liệu -> vẽ cọ -> thêm vector -> tô màu -> xuất ra PNG/ORA -> kiểm tra pixel ảnh xuất ra khớp 100% không cần mở GUI.
 
-### Giai đoạn 2 — Mở rộng `painter-protocol` & Chuẩn hóa CLI phân cấp (`photon-painter-ctl`)
+### Giai đoạn 2 — Mở rộng `painter-protocol` & Chuẩn hóa CLI phân cấp (`photon-painter-ctl`) *(Đã hoàn thành — [archived](archive/cli-first-waves-1-to-7-completed.md))*
 - **Mục tiêu**: Phủ kín 100% thao tác nghiệp vụ và trạng thái UI trong `AppCommand` / `AppQuery` và CLI thân thiện cho Agent.
 - **Hạng mục**:
   1. Tổ chức lại `AppCommand` theo nhóm module rõ ràng (vẫn giữ tương thích JSON phẳng hoặc theo namespace):
@@ -113,7 +114,7 @@ flowchart LR
   2. Nâng cấp `crates/cli` (`photon-painter-ctl`) từ việc chỉ có `dispatch <raw_json>` thành **hệ thống subcommand có kiểu đầy đủ (`clap`)** (`photon-painter-ctl doc new ...`, `photon-painter-ctl layer style ...`, `photon-painter-ctl paint stroke ...`, `photon-painter-ctl filter apply ...`, `photon-painter-ctl ui dialog ...`, `photon-painter-ctl render ...`) song song với `dispatch` JSON và `batch` chạy chuỗi lệnh NDJSON.
   3. Cập nhật `crates/mcp` (`photon-painter-mcp`) tự động phơi bày danh mục lệnh phân nhóm và helper đọc ảnh/vùng ảnh cho AI Agent.
 
-### Giai đoạn 3 — Máy Trạng thái Phiên Tương tác (`Interactive Session State Machine`) trong `painter-core`
+### Giai đoạn 3 — Máy Trạng thái Phiên Tương tác (`Interactive Session State Machine`) trong `painter-core` *(Đã hoàn thành tại Core; đồng bộ GUI tiếp nối ở Giai đoạn 5)*
 - **Mục tiêu**: Mọi thao tác kéo chuột nhiều bước (Live Preview / Modal Canvas Session) đều chạy trong `PainterCore`.
 - **Hạng mục**:
   1. Đưa các phiên tương tác từ `crates/gui` xuống `crates/core::sessions`:
@@ -123,7 +124,7 @@ flowchart LR
      - `DialogLivePreviewSession` (Filter, Adjustments, Layer Style `fx`, Image/Canvas Size, Stroke Selection, Transform Each, Color Range, Liquify).
   2. Mọi thay đổi `draft` trong hộp thoại (`UiCmd::PatchDialog`) cập nhật trực tiếp buffer preview không phá hủy trong `PainterCore`; `ConfirmDialog` ghi đúng 1 `HistoryTransaction`, `CancelDialog` khôi phục tức thì `0` rác Undo.
 
-### Giai đoạn 4 — Component hóa Toàn diện Tầng 2 (`crates/ui-components` + `comp-egui-*`)
+### Giai đoạn 4 — Component hóa Toàn diện Tầng 2 (`crates/ui-components` + `comp-egui-*`) *(Đã hoàn thành — [archived](archive/cli-first-waves-1-to-7-completed.md))*
 - **Mục tiêu**: Xây dựng toàn bộ giao diện từ các Component độc lập nối với nhau theo luồng dữ liệu một chiều.
 - **Hạng mục**:
   1. Tận dụng tối đa `comp-egui-kit` và `comp-egui-viewport` của `photon-framework` (DPI, cửa sổ đa frame Wayland/X11, tiled viewport pool, sidebar dock).

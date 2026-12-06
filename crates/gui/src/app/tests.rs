@@ -1795,3 +1795,218 @@ fn ctl_drawing_commands_paint_vector_and_export_png() {
     drop(app);
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+fn make_shortcut_test_app(
+    tag: &str,
+    ctx: &Context,
+) -> (tokio::runtime::Runtime, std::path::PathBuf, PainterGuiApp) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tmp = std::env::temp_dir().join(format!("photon-shortcut-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (identity, paths) =
+        default_identity(Some("sandbox"), Some(tmp.clone()), Some(tag)).unwrap();
+    let host = start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+    let app = PainterGuiApp::from_ctx(ctx, rt.handle().clone(), host, true);
+    (rt, tmp, app)
+}
+
+fn run_shortcuts_frame(ctx: &Context, raw: egui::RawInput, app: &mut PainterGuiApp, s: &Strings) {
+    let mut out = ctx.run_ui(raw, |ui| {
+        let st = app.host.core.latest_snapshot();
+        app.handle_shortcuts(ui.ctx(), &st, s);
+    });
+    out.textures_delta.clear();
+}
+
+#[test]
+fn clipboard_and_oneshot_shortcuts_ignore_auto_repeat_until_released() {
+    let ctx = Context::default();
+    let (_rt, tmp, mut app) = make_shortcut_test_app("repeat-guard", &ctx);
+    app.dispatch(AppCommand::NewDocument {
+        title: Some("RepeatGuard".to_owned()),
+        width: Some(32),
+        height: Some(32),
+        dpi: Some(72),
+        unit: None,
+        color_model: None,
+        bit_depth: None,
+        color_profile: None,
+        background_mode: Some(BackgroundMode::AsCanvasColor),
+        background_rgba: Some([0, 0, 0, 0]),
+        add_empty_layer: Some(true),
+    });
+    let state0 = app.host.core.latest_snapshot();
+    let lid = state0.active_document().unwrap().active_layer_id;
+    let mut px = vec![0u8; 32 * 32 * 4];
+    px[0..4].copy_from_slice(&[255, 0, 0, 255]);
+    app.layer_pixels.insert(lid, (32, 32, px));
+
+    let s = Strings::for_locale(UiLocale::En);
+    let ctrl_mods = egui::Modifiers::CTRL;
+    let set_ctrl = egui::Event::ModifiersChanged(ctrl_mods);
+
+    // 1. Copy then simulate holding Ctrl+V across 3 repeat frames without releasing V
+    let mut raw_copy = egui::RawInput::default();
+    raw_copy.events.push(set_ctrl.clone());
+    raw_copy.events.push(egui::Event::Copy);
+    run_shortcuts_frame(&ctx, raw_copy, &mut app, &s);
+
+    for _ in 0..3 {
+        let mut raw_paste = egui::RawInput::default();
+        raw_paste.events.push(set_ctrl.clone());
+        raw_paste.events.push(egui::Event::Paste("".to_owned()));
+        run_shortcuts_frame(&ctx, raw_paste, &mut app, &s);
+    }
+    assert!(
+        app.free_transform.is_some(),
+        "first Ctrl+V should start a floating paste session"
+    );
+    if let Some(ft) = app.free_transform.as_mut() {
+        ft.translate_by(4.0, 0.0);
+    }
+    assert_eq!(
+        app.undo_stack
+            .iter()
+            .filter(|e| e.label == s.menu_paste)
+            .count(),
+        0,
+        "holding Ctrl+V auto-repeat must not commit & trigger extra pastes"
+    );
+
+    // Release V, then press Ctrl+V a second time -> commits previous floating selection (+1 Undo) and starts 2nd paste
+    let mut raw_rel = egui::RawInput::default();
+    raw_rel.events.push(egui::Event::Key {
+        key: Key::V,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: ctrl_mods,
+    });
+    run_shortcuts_frame(&ctx, raw_rel, &mut app, &s);
+
+    let mut raw_paste2 = egui::RawInput::default();
+    raw_paste2.events.push(set_ctrl.clone());
+    raw_paste2.events.push(egui::Event::Paste("".to_owned()));
+    run_shortcuts_frame(&ctx, raw_paste2, &mut app, &s);
+    assert_eq!(
+        app.undo_stack
+            .iter()
+            .filter(|e| e.label == s.menu_paste)
+            .count(),
+        1
+    );
+
+    app.commit_free_transform();
+    let paste_commits = app
+        .undo_stack
+        .iter()
+        .filter(|e| e.label == s.menu_paste)
+        .count();
+    assert_eq!(
+        paste_commits, 2,
+        "expected exact 2 pastes across two key taps"
+    );
+
+    // 2. Holding Ctrl+J (Duplicate Layer) with repeat=true should only duplicate once
+    let before_dup_layers = app
+        .host
+        .core
+        .latest_snapshot()
+        .active_document()
+        .unwrap()
+        .layers
+        .len();
+    for repeat in [false, true, true] {
+        let mut raw_dup = egui::RawInput::default();
+        raw_dup.events.push(set_ctrl.clone());
+        raw_dup.events.push(egui::Event::Key {
+            key: Key::J,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: ctrl_mods,
+        });
+        run_shortcuts_frame(&ctx, raw_dup, &mut app, &s);
+    }
+    assert_eq!(
+        app.host
+            .core
+            .latest_snapshot()
+            .active_document()
+            .unwrap()
+            .layers
+            .len(),
+        before_dup_layers + 1,
+        "Ctrl+J auto-repeat should duplicate layer only once"
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn plain_backspace_clears_selected_pixels_on_paint_layer() {
+    let ctx = Context::default();
+    let (_rt, tmp, mut app) = make_shortcut_test_app("bksp-clear", &ctx);
+    app.dispatch(AppCommand::NewDocument {
+        title: Some("BkspClear".to_owned()),
+        width: Some(16),
+        height: Some(16),
+        dpi: Some(72),
+        unit: None,
+        color_model: None,
+        bit_depth: None,
+        color_profile: None,
+        background_mode: Some(BackgroundMode::AsCanvasColor),
+        background_rgba: Some([0, 0, 0, 0]),
+        add_empty_layer: Some(true),
+    });
+    let state = app.host.core.latest_snapshot();
+    let doc_id = state.active_doc_id.unwrap();
+    let lid = state.active_document().unwrap().active_layer_id;
+    let mut px = vec![0u8; 16 * 16 * 4];
+    for c in px.as_chunks_mut::<4>().0 {
+        *c = [20, 120, 220, 255];
+    }
+    app.layer_pixels.insert(lid, (16, 16, px));
+    let mut mask = SelectionMask::new_empty(16, 16);
+    mask.apply_rect(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 4,
+            y1: 4,
+        },
+        SelectionOp::Replace,
+    );
+    app.selections_by_doc.insert(doc_id, mask);
+
+    let s = Strings::for_locale(UiLocale::En);
+    let mut raw_bksp = egui::RawInput::default();
+    raw_bksp.events.push(egui::Event::Key {
+        key: Key::Backspace,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    run_shortcuts_frame(&ctx, raw_bksp, &mut app, &s);
+
+    let buf = &app.layer_pixels[&lid].2;
+    assert_eq!(
+        &buf[0..4],
+        &[0, 0, 0, 0],
+        "pixel inside selection should clear on Backspace"
+    );
+    assert_eq!(
+        &buf[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4],
+        &[20, 120, 220, 255],
+        "pixel outside selection should remain untouched"
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}

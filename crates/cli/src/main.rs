@@ -319,6 +319,17 @@ enum LayerSubCmd {
         #[arg(long)]
         align_to_canvas: bool,
     },
+    /// Query a layer's miniature RGBA thumbnail (optionally writing decoded PNG to `--out`).
+    Thumbnail {
+        #[arg(long)]
+        doc_id: Option<u64>,
+        #[arg(long)]
+        id: u64,
+        #[arg(long, default_value_t = 64)]
+        size: u32,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2318,6 +2329,7 @@ fn main() -> ExitCode {
         }
     };
 
+    let mut out_png_path: Option<PathBuf> = None;
     let req: IpcRequest<AppCommand, AppQuery> = match cli.cmd {
         SubCmd::Logs { last, request_id } => {
             match read_log_entries(&paths.log_dir, APP_SLUG, Some(last), request_id.as_deref()) {
@@ -2587,6 +2599,21 @@ fn main() -> ExitCode {
                 Ok(cmd) => dispatch_one(cmd),
                 Err(e) => return fail_json(e, cli.pretty),
             },
+            LayerSubCmd::Thumbnail {
+                doc_id,
+                id,
+                size,
+                out,
+            } => {
+                out_png_path = out;
+                IpcRequest::Query {
+                    query: AppQuery::LayerThumbnail {
+                        doc_id,
+                        layer_id: id,
+                        size,
+                    },
+                }
+            }
         },
         SubCmd::Tool(sub) => match sub {
             ToolSubCmd::Select { tool } => {
@@ -3310,6 +3337,25 @@ fn main() -> ExitCode {
         &req,
     )) {
         Ok(resp) => {
+            if let Some(out_path) = out_png_path
+                && let Ok(json_val) = serde_json::to_value(&resp)
+                && let Some(b64) = json_val
+                    .get("png_base64")
+                    .or_else(|| json_val.get("payload").and_then(|p| p.get("png_base64")))
+                    .or_else(|| json_val.get("result").and_then(|p| p.get("png_base64")))
+                    .or_else(|| json_val.get("data").and_then(|p| p.get("png_base64")))
+                    .and_then(|v| v.as_str())
+                && let Ok(bytes) = decode_base64(b64)
+            {
+                if let Some(parent) = out_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(err) = std::fs::write(&out_path, bytes) {
+                    return fail_json(format!("write thumbnail PNG failed: {err}"), cli.pretty);
+                }
+            }
             let failed = matches!(&resp, IpcResponse::Command { response } if !response.ok);
             let _ = print_ipc_response(&resp, cli.pretty);
             if failed {
@@ -3320,6 +3366,38 @@ fn main() -> ExitCode {
         }
         Err(err) => fail_json(err, cli.pretty),
     }
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("invalid base64 byte: {b}")),
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return Err("invalid base64 length".to_owned());
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.as_chunks::<4>().0 {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -4708,5 +4786,27 @@ mod tests {
             }
             _ => panic!("expected VectorSubCmd::RasterizeText"),
         }
+
+        let thumb_cli = Cli::try_parse_from([
+            "photon-painter-ctl",
+            "layer",
+            "thumbnail",
+            "--doc-id",
+            "2",
+            "--id",
+            "5",
+            "--size",
+            "48",
+        ])
+        .expect("parse layer thumbnail");
+        assert!(matches!(
+            thumb_cli.cmd,
+            SubCmd::Layer(LayerSubCmd::Thumbnail {
+                doc_id: Some(2),
+                id: 5,
+                size: 48,
+                out: None,
+            })
+        ));
     }
 }

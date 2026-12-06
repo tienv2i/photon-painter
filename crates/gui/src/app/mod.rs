@@ -359,6 +359,21 @@ struct ToolFlyoutPrefs {
     eyedropper_measure: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClipboardShortcutKind {
+    Cut,
+    Copy,
+    Paste,
+}
+
+type LayerThumbKey = (u64, u64, u64, u32, u32);
+
+struct CachedLayerThumb {
+    key: LayerThumbKey,
+    dims: [u32; 2],
+    texture: TextureHandle,
+}
+
 pub struct PainterGuiApp {
     plugins: plugin_bridge::PluginBridge,
     rt: tokio::runtime::Handle,
@@ -508,6 +523,11 @@ pub struct PainterGuiApp {
     layer_surfaces: HashMap<u64, painter_core::engine::TiledSurface>,
     layer_textures: HashMap<u64, TextureHandle>,
     layer_texture_filters: HashMap<u64, egui::TextureFilter>,
+    /// Cached miniature layer thumbnails per `layer_id`.
+    layer_thumb_textures: HashMap<u64, CachedLayerThumb>,
+    layer_thumb_local_revs: HashMap<u64, u64>,
+    /// Bumped whenever a full-document or one-shot pixel mutation happens (excludes per-frame partial brush dabs).
+    doc_thumb_full_revisions: HashMap<u64, u64>,
     /// Bumped whenever any layer buffer of a document is mutated, for cache keys.
     doc_pixel_revisions: HashMap<u64, u64>,
     quick_mask_textures: HashMap<u64, TextureHandle>,
@@ -589,6 +609,8 @@ pub struct PainterGuiApp {
     dodge_tool: DodgeToolState,
     text_tool: TextToolState,
     clipboard: AppClipboard,
+    /// Tracks held Cut/Copy/Paste chord to suppress `egui-winit` auto-repeat events (#21320).
+    held_clipboard_shortcut: Option<ClipboardShortcutKind>,
     recent_files: Vec<PathBuf>,
     show_tool_rail: bool,
     show_toolbar: bool,
@@ -627,7 +649,14 @@ impl PainterGuiApp {
     fn note_doc_pixels_changed(&mut self, doc_id: u64) {
         let entry = self.doc_pixel_revisions.entry(doc_id).or_insert(0);
         *entry = entry.wrapping_add(1);
+        let thumb_full = self.doc_thumb_full_revisions.entry(doc_id).or_insert(0);
+        *thumb_full = thumb_full.wrapping_add(1);
         self.doc_dirty_rects.insert(doc_id, None);
+    }
+
+    pub(super) fn bump_layer_thumb_rev(&mut self, layer_id: u64) {
+        let rev = self.layer_thumb_local_revs.entry(layer_id).or_insert(0);
+        *rev = rev.wrapping_add(1);
     }
 
     fn note_doc_pixels_changed_in_rect(&mut self, doc_id: u64, dirty: PixelRect) {
@@ -674,6 +703,7 @@ impl PainterGuiApp {
     /// Drop every per-document cache and buffer when its tab closes.
     fn release_document_resources(&mut self, doc_id: u64) {
         self.doc_pixel_revisions.remove(&doc_id);
+        self.doc_thumb_full_revisions.remove(&doc_id);
         self.views_by_doc.remove(&doc_id);
         self.selections_by_doc.remove(&doc_id);
         self.saved_channels_by_doc.remove(&doc_id);
@@ -714,6 +744,8 @@ impl PainterGuiApp {
             self.layer_pixels.clear();
             self.layer_textures.clear();
             self.layer_texture_filters.clear();
+            self.layer_thumb_textures.clear();
+            self.layer_thumb_local_revs.clear();
             return;
         }
         let live: std::collections::HashSet<u64> = state
@@ -724,6 +756,9 @@ impl PainterGuiApp {
         self.layer_pixels.retain(|id, _| live.contains(id));
         self.layer_textures.retain(|id, _| live.contains(id));
         self.layer_texture_filters.retain(|id, _| live.contains(id));
+        self.layer_thumb_textures.retain(|id, _| live.contains(id));
+        self.layer_thumb_local_revs
+            .retain(|id, _| live.contains(id));
         self.vector_layers.retain(|id, _| live.contains(id));
     }
 
@@ -915,6 +950,9 @@ impl PainterGuiApp {
             layer_surfaces: HashMap::new(),
             layer_textures: HashMap::new(),
             layer_texture_filters: HashMap::new(),
+            layer_thumb_textures: HashMap::new(),
+            layer_thumb_local_revs: HashMap::new(),
+            doc_thumb_full_revisions: HashMap::new(),
             doc_pixel_revisions: HashMap::new(),
             quick_mask_textures: HashMap::new(),
             quick_mask_texture_filters: HashMap::new(),
@@ -983,6 +1021,7 @@ impl PainterGuiApp {
             dodge_tool: DodgeToolState::default(),
             text_tool: TextToolState::default(),
             clipboard: AppClipboard::default(),
+            held_clipboard_shortcut: None,
             recent_files,
             show_tool_rail: true,
             show_toolbar: true,
@@ -1572,6 +1611,7 @@ impl PainterGuiApp {
                     if let Some((w, h, px_arc)) = snap.layer_pixels.get(&lid) {
                         self.layer_pixels.insert(lid, (*w, *h, (**px_arc).clone()));
                         self.layer_textures.remove(&lid);
+                        self.bump_layer_thumb_rev(lid);
                         doc_touched = true;
                     }
                     if let Some(surf_arc) = snap.layer_surfaces.get(&lid) {
@@ -1597,6 +1637,7 @@ impl PainterGuiApp {
                                 .insert(lid, (doc.width, doc.height, rendered));
                             self.layer_textures.remove(&lid);
                         }
+                        self.bump_layer_thumb_rev(lid);
                         doc_touched = true;
                     } else if layer.kind != LayerNodeKind::Vector {
                         self.vector_layers.remove(&lid);

@@ -38,17 +38,18 @@ use crate::engine::{
     boolean_vector_paths, builtin_patterns, canvas_anchor_offset, combined_vector_bounds,
     composite_layers_below_with_source, composite_stroke_pixel, composite_with_layer_effects,
     composite_with_layer_effects_in_rect, compute_align_deltas, compute_distribute_deltas,
-    compute_histogram_rgba, crop_mask, crop_rgba, cut_vector_path_at_node, expand_vector_stroke,
-    extract_rgba_patch, flood_fill_rgba, has_live_layer_effects, is_plain_stack, join_vector_paths,
+    compute_histogram_rgba, crop_mask, crop_rgba, cut_vector_path_at_node,
+    downsample_thumbnail_rgba, expand_vector_stroke, extract_rgba_patch, flood_fill_rgba,
+    has_live_layer_effects, is_plain_stack, join_vector_paths, mask_to_thumbnail_rgba,
     non_transparent_bounds, offset_vector_path, push_history_transaction, quick_transform_mask,
     quick_transform_rgba, quick_transform_vector_items, render_gradient_mask, render_gradient_rgba,
     render_vector_layer_rgba_with_text, resize_canvas_mask, resize_canvas_rgba, resize_image_mask,
-    resize_image_rgba, sample_color_average, scale_vector_item, stroke_polyline_with_brush,
-    transform_vector_item_with_session, translate_vector_item, union_alignment_bounds,
-    warp_grid_from_quad,
+    resize_image_rgba, sample_color_average, scale_vector_item, solid_thumbnail_rgba,
+    stroke_polyline_with_brush, transform_vector_item_with_session, translate_vector_item,
+    union_alignment_bounds, warp_grid_from_quad,
 };
 use crate::io::{
-    NativeLayerExport, OraLayerExport, OraSaveLayers, export_raster_atomic,
+    NativeLayerExport, OraLayerExport, OraSaveLayers, encode_png_rgba, export_raster_atomic,
     export_vector_svg_atomic, import_svg_to_vector_items, open_document_path, save_ora_atomic,
 };
 
@@ -6801,6 +6802,201 @@ impl CoreDocumentRuntime {
             "mean_luma": mean_of(&hist.luma),
         }))
     }
+
+    pub fn render_layer_thumbnail_rgba(
+        &self,
+        doc: &DocumentTab,
+        layer_id: u64,
+        size: u32,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        render_layer_thumbnail_with(doc, layer_id, size, |lid| {
+            self.layer_pixels
+                .get(&lid)
+                .map(|(w, h, buf)| (*w, *h, buf.as_slice()))
+        })
+    }
+
+    pub fn query_layer_thumbnail(
+        &self,
+        state: &AppState,
+        doc_id: Option<u64>,
+        layer_id: u64,
+        size: u32,
+    ) -> Result<serde_json::Value, String> {
+        let doc = match doc_id {
+            Some(id) => state
+                .documents
+                .iter()
+                .find(|d| d.id == id)
+                .ok_or_else(|| format!("Document {id} not found"))?,
+            None => state
+                .active_document()
+                .ok_or_else(|| "No active document".to_owned())?,
+        };
+        let (width, height, rgba) = self.render_layer_thumbnail_rgba(doc, layer_id, size)?;
+        let non_transparent_pixels = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .count();
+        let png = encode_png_rgba(width, height, &rgba)?;
+        Ok(serde_json::json!({
+            "doc_id": doc.id,
+            "layer_id": layer_id,
+            "width": width,
+            "height": height,
+            "non_transparent_pixels": non_transparent_pixels,
+            "png_base64": encode_base64(&png),
+        }))
+    }
+}
+
+/// Authoritative pure thumbnail generator shared across Core queries and attached render shells.
+pub fn render_layer_thumbnail_with<'a>(
+    doc: &DocumentTab,
+    layer_id: u64,
+    size: u32,
+    get_pixels: impl Fn(u64) -> Option<(u32, u32, &'a [u8])>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let layer = doc
+        .layers
+        .iter()
+        .find(|l| l.id == layer_id)
+        .ok_or_else(|| format!("Layer {layer_id} not found in document {}", doc.id))?;
+    let max_edge = size.clamp(8, 256);
+
+    match layer.kind {
+        LayerNodeKind::Fill => Ok(solid_thumbnail_rgba(
+            layer.fill_rgba.unwrap_or([0, 0, 0, 0]),
+            doc.width,
+            doc.height,
+            max_edge,
+        )),
+        LayerNodeKind::TransparencyMask
+        | LayerNodeKind::FilterMask
+        | LayerNodeKind::TransformMask
+        | LayerNodeKind::SelectionMask => {
+            if let Some((w, h, buf)) = get_pixels(layer.id)
+                && w > 0
+                && h > 0
+            {
+                Ok(mask_to_thumbnail_rgba(buf, w, h, max_edge))
+            } else {
+                Ok(solid_thumbnail_rgba(
+                    [255, 255, 255, 255],
+                    doc.width,
+                    doc.height,
+                    max_edge,
+                ))
+            }
+        }
+        LayerNodeKind::Group => {
+            let mut sub_ids: HashSet<u64> = HashSet::from([layer.id]);
+            loop {
+                let prev_len = sub_ids.len();
+                for candidate in &doc.layers {
+                    if let Some(pid) = candidate.parent_id
+                        && sub_ids.contains(&pid)
+                    {
+                        sub_ids.insert(candidate.id);
+                    }
+                }
+                if sub_ids.len() == prev_len {
+                    break;
+                }
+            }
+            let subtree_layers: Vec<LayerItem> = doc
+                .layers
+                .iter()
+                .filter(|l| sub_ids.contains(&l.id))
+                .cloned()
+                .map(|mut l| {
+                    if l.id == layer.id {
+                        l.parent_id = None;
+                        l.visible = true;
+                        l.pass_through = false;
+                    }
+                    l
+                })
+                .collect();
+            let pixel_count = (doc.width as usize).saturating_mul(doc.height as usize);
+            let pixel_len = pixel_count.saturating_mul(4);
+            let mut fill_buffers: HashMap<u64, Vec<u8>> = HashMap::new();
+            for item in &subtree_layers {
+                if item.kind == LayerNodeKind::Fill
+                    && let Some(fill) = item.fill_rgba
+                {
+                    fill_buffers.insert(item.id, fill.repeat(pixel_count));
+                }
+            }
+            let comp =
+                composite_with_layer_effects(doc.width, doc.height, &subtree_layers, |lid| {
+                    if let Some((w, h, buf)) = get_pixels(lid)
+                        && w == doc.width
+                        && h == doc.height
+                        && buf.len() == pixel_len
+                    {
+                        return Some(buf);
+                    }
+                    fill_buffers.get(&lid).map(Vec::as_slice)
+                });
+            Ok(downsample_thumbnail_rgba(
+                &comp, doc.width, doc.height, max_edge,
+            ))
+        }
+        LayerNodeKind::Paint
+        | LayerNodeKind::Vector
+        | LayerNodeKind::Clone
+        | LayerNodeKind::Filter
+        | LayerNodeKind::File => {
+            let src_id = layer.clone_source_id.unwrap_or(layer.id);
+            if let Some((w, h, buf)) = get_pixels(src_id)
+                && w > 0
+                && h > 0
+            {
+                return Ok(downsample_thumbnail_rgba(buf, w, h, max_edge));
+            }
+            Ok(solid_thumbnail_rgba(
+                [0, 0, 0, 0],
+                doc.width,
+                doc.height,
+                max_edge,
+            ))
+        }
+    }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// Frequency-separating Healing Brush stroke: interpolates destination low-frequency tone via

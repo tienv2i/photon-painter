@@ -724,6 +724,7 @@ pub struct LayerTreeRowProps<'a> {
     pub multi_selected: bool,
     pub color_label: UiLayerColorLabel,
     pub thumb_fill: Option<Color32>,
+    pub thumb_tex: Option<(egui::TextureId, [u32; 2])>,
     pub has_fx: bool,
     pub has_any_style: bool,
     pub has_text: bool,
@@ -2193,6 +2194,7 @@ fn render_vector_children_rows(
             id: child.id,
             name: child.name,
             kind_icon: child.kind_icon,
+            show_kind_badge: false,
             depth: layer.depth + 1,
             can_expand: false,
             vector_child: true,
@@ -2205,6 +2207,7 @@ fn render_vector_children_rows(
             multi_selected: false,
             color_label: None,
             thumb_fill: None,
+            thumb_tex: None,
             alpha_lock_tip: "",
             inherit_alpha_tip: "",
         };
@@ -2630,7 +2633,7 @@ pub fn render_layers_tab(ui: &mut Ui, props: &LayersTabProps<'_>, s: &Strings) -
         &mut outcome.actions,
     );
 
-    let bg_row_h = 30.0;
+    let bg_row_h = 32.0;
     let bottom_fixed_h = bg_row_h + toolbar_h;
     let list_max_h = (ui.available_height() - bottom_fixed_h).max(36.0);
     let q = filter_buf.trim().to_ascii_lowercase();
@@ -2650,6 +2653,8 @@ pub fn render_layers_tab(ui: &mut Ui, props: &LayersTabProps<'_>, s: &Strings) -
                     id: layer.id,
                     name: layer.name,
                     kind_icon: layer.kind.icon(),
+                    show_kind_badge: layer.kind != UiLayerNodeKind::Paint
+                        && layer.kind != UiLayerNodeKind::Fill,
                     depth: layer.depth,
                     can_expand: layer.can_expand,
                     vector_child: false,
@@ -2662,6 +2667,7 @@ pub fn render_layers_tab(ui: &mut Ui, props: &LayersTabProps<'_>, s: &Strings) -
                     multi_selected: layer.multi_selected,
                     color_label: layer.color_label.rgb(),
                     thumb_fill: layer.thumb_fill,
+                    thumb_tex: layer.thumb_tex,
                     alpha_lock_tip: s.layer_alpha_lock_tip,
                     inherit_alpha_tip: s.layer_inherit_alpha_tip,
                 };
@@ -3194,6 +3200,7 @@ mod tests {
                 multi_selected: false,
                 color_label: UiLayerColorLabel::Blue,
                 thumb_fill: None,
+                thumb_tex: None,
                 has_fx: true,
                 has_any_style: true,
                 has_text: false,
@@ -3218,6 +3225,7 @@ mod tests {
                 multi_selected: false,
                 color_label: UiLayerColorLabel::None,
                 thumb_fill: None,
+                thumb_tex: None,
                 has_fx: false,
                 has_any_style: false,
                 has_text: false,
@@ -3414,6 +3422,7 @@ mod tests {
             multi_selected: false,
             color_label: UiLayerColorLabel::None,
             thumb_fill: None,
+            thumb_tex: None,
             has_fx: false,
             has_any_style: false,
             has_text: true,
@@ -3491,6 +3500,7 @@ mod tests {
             multi_selected: false,
             color_label: UiLayerColorLabel::None,
             thumb_fill: None,
+            thumb_tex: None,
             has_fx: false,
             has_any_style: false,
             has_text: false,
@@ -3584,6 +3594,63 @@ mod tests {
         assert!(
             find_text_center(&shapes_bg_popup, s.bg_clone_to_layer).is_some(),
             "left-click on Background row should still open Background Color popup"
+        );
+    }
+
+    #[test]
+    fn layers_tab_renders_custom_thumbnail_texture_when_provided() {
+        let ctx = egui::Context::default();
+        let s = crate::i18n::Strings::for_locale(crate::i18n::UiLocale::En);
+        let size = Vec2::new(260.0, 320.0);
+        let tex_id = egui::TextureId::Managed(77);
+        let visible_layers = [LayerTreeRowProps {
+            id: 1,
+            name: "Paint 1",
+            kind: UiLayerNodeKind::Paint,
+            depth: 0,
+            parent_id: None,
+            can_expand: false,
+            expanded: false,
+            visible: true,
+            locked: false,
+            effectively_locked: false,
+            alpha_locked: false,
+            inherit_alpha: false,
+            selected: true,
+            multi_selected: false,
+            color_label: UiLayerColorLabel::None,
+            thumb_fill: None,
+            thumb_tex: Some((tex_id, [48, 24])),
+            has_fx: false,
+            has_any_style: false,
+            has_text: false,
+            is_renaming: false,
+            vector_children_editable: false,
+            vector_children: &[],
+        }];
+        let all_layers = [LayerHierarchyItem {
+            id: 1,
+            name: "Paint 1",
+            kind: UiLayerNodeKind::Paint,
+            parent_id: None,
+            effectively_locked: false,
+        }];
+        let props = make_test_layers_props(&visible_layers, &all_layers, UiLayerSliderDrawer::None);
+        let (_, shapes) = run_layers_frame(&ctx, size, Vec::new(), &props, &s);
+
+        fn has_texture_mesh(shapes: &[egui::epaint::ClippedShape], id: egui::TextureId) -> bool {
+            shapes.iter().any(|cs| match &cs.shape {
+                egui::Shape::Mesh(m) => m.texture_id == id,
+                egui::Shape::Vec(v) => v.iter().any(|sub| match sub {
+                    egui::Shape::Mesh(m) => m.texture_id == id,
+                    _ => false,
+                }),
+                _ => false,
+            })
+        }
+        assert!(
+            has_texture_mesh(&shapes, tex_id),
+            "expected layer row to render textured quad for thumbnail"
         );
     }
 }
