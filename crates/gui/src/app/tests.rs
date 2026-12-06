@@ -1215,3 +1215,86 @@ fn pure_move_tool_drag_bounds_and_duplicate_preserve_unbounded_surface() {
     drop(app);
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+#[test]
+fn vector_free_transform_warp_and_quick_transform_preserve_vector_and_undo() {
+    let (mut app, tmp, _rt) = test_app("vector-free-transform");
+    let vlayer = LayerItem::new_of_kind(1, LayerNodeKind::Vector, "Shapes", None);
+    open_test_doc(&mut app, vec![vlayer], 100, 100);
+    let state = app.host.core.latest_snapshot();
+    let doc = state.active_document().unwrap();
+    let lid = doc.active_layer_id;
+    let s = Strings::for_locale(UiLocale::En);
+
+    let rect = VectorShapeItem::from_rect(
+        10,
+        10.0,
+        20.0,
+        50.0,
+        40.0,
+        0.0,
+        Some([255, 0, 0, 255]),
+        None,
+        0.0,
+    );
+    app.vector_layers.insert(lid, vec![rect.clone()]);
+
+    // 1. Free Transform (scale 2x + translate) on Vector layer -> commit + Undo/Redo
+    app.begin_free_transform_in_mode(&state, &s, TransformMode::Free);
+    assert!(app.free_transform.is_some());
+    {
+        let ft = app.free_transform.as_mut().unwrap();
+        assert!(ft.vector_target.is_some());
+        ft.session.transform.scale_x = 2.0;
+        ft.session.transform.scale_y = 2.0;
+        ft.session.transform.center_x += 10.0;
+    }
+    app.update_free_transform_preview();
+    app.commit_free_transform();
+    assert!(app.free_transform.is_none());
+
+    let after = &app.vector_layers[&lid][0];
+    let b = after.bounds().unwrap();
+    // Original center=(30,30), size=(40,20) -> scaled 2x size=(80,40), center=(40,30) => [0..80, 10..50]
+    assert!((b[0] - 0.0).abs() < 1e-3);
+    assert!((b[1] - 10.0).abs() < 1e-3);
+    assert!((b[2] - 80.0).abs() < 1e-3);
+    assert!((b[3] - 50.0).abs() < 1e-3);
+
+    // Undo restores original bounds [10..50, 20..40]
+    app.undo_active_doc(&state);
+    assert_eq!(app.vector_layers[&lid][0], rect);
+
+    // 2. Warp mode promotes straight segments to curved cubic handles and cancels cleanly
+    app.begin_free_transform_in_mode(&state, &s, TransformMode::Warp);
+    {
+        let ft = app.free_transform.as_mut().unwrap();
+        ft.warp_preset = WarpPreset::Arc;
+        ft.warp_bend = 50.0;
+        ft.apply_warp_preset();
+    }
+    app.update_free_transform_preview();
+    let warped = &app.vector_layers[&lid][0];
+    assert!(
+        warped
+            .nodes
+            .iter()
+            .any(|n| (n.handle_out[0] - n.pos[0]).hypot(n.handle_out[1] - n.pos[1]) > 1.0)
+    );
+    app.cancel_free_transform();
+    assert_eq!(app.vector_layers[&lid][0], rect);
+
+    // 3. Quick Transform (Rotate 90° CW) on Vector layer + Undo
+    app.apply_layer_quick_transform(&state, &s, QuickTransformKind::Rotate90Cw);
+    let rot_b = app.vector_layers[&lid][0].bounds().unwrap();
+    // 40×20 rect rotated 90° around center (30, 30) becomes 20×40 => [20..40, 10..50]
+    assert!((rot_b[0] - 20.0).abs() < 1e-3);
+    assert!((rot_b[1] - 10.0).abs() < 1e-3);
+    assert!((rot_b[2] - 40.0).abs() < 1e-3);
+    assert!((rot_b[3] - 50.0).abs() < 1e-3);
+    app.undo_active_doc(&state);
+    assert_eq!(app.vector_layers[&lid][0], rect);
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}

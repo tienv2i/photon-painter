@@ -2183,6 +2183,129 @@ fn rotate_point_around(p: [f32; 2], pivot: [f32; 2], sin: f32, cos: f32) -> [f32
     ]
 }
 
+/// Transform a [`VectorShapeItem`] non-destructively using a [`FloatingTransformSession`],
+/// supporting Free Transform (affine), Skew / Distort / Perspective (projective homography),
+/// and 4×4 Bicubic Warp while preserving 100% vector editability.
+pub fn transform_vector_item_with_session(
+    item: &mut VectorShapeItem,
+    session: &crate::engine::transform::FloatingTransformSession,
+) {
+    if let Some(t) = &mut item.text {
+        let old_center = t.center();
+        let new_center = session.map_doc_point(old_center);
+        let ax = session.transform.scale_x.abs();
+        let ay = session.transform.scale_y.abs();
+        let font_scale = if ax > 1e-4 && ay > 1e-4 {
+            (ax + ay) * 0.5
+        } else {
+            ax.max(ay)
+        };
+        t.font_size = (t.font_size * font_scale).clamp(6.0, 512.0);
+        t.layout_size = [
+            (t.layout_size[0] * ax).max(8.0),
+            (t.layout_size[1] * ay).max(8.0),
+        ];
+        if let Some(bw) = &mut t.box_width {
+            *bw = (*bw * ax).max(24.0);
+        }
+        t.rotation_rad += session.transform.angle_rad;
+        t.anchor = [
+            new_center[0] - t.layout_size[0] * 0.5,
+            new_center[1] - t.layout_size[1] * 0.5,
+        ];
+        item.sync_text_nodes();
+        return;
+    }
+
+    item.live_shape = None;
+
+    // In 4×4 Bicubic Warp mode, promote straight line segments to cubic Bézier handles at 1/3
+    // and 2/3 along each edge before mapping so rectangles/polygons curve smoothly with the warp.
+    if session.warp_grid.is_some() && item.nodes.len() >= 2 {
+        let n = item.nodes.len();
+        let seg_count = if item.closed { n } else { n - 1 };
+        let orig_pos: Vec<[f32; 2]> = item.nodes.iter().map(|nd| nd.pos).collect();
+        for i in 0..seg_count {
+            let j = (i + 1) % n;
+            let p0 = orig_pos[i];
+            let p1 = orig_pos[j];
+            let out_collapsed = (item.nodes[i].handle_out[0] - p0[0]).abs() < 1e-4
+                && (item.nodes[i].handle_out[1] - p0[1]).abs() < 1e-4;
+            let in_collapsed = (item.nodes[j].handle_in[0] - p1[0]).abs() < 1e-4
+                && (item.nodes[j].handle_in[1] - p1[1]).abs() < 1e-4;
+            if out_collapsed && in_collapsed {
+                item.nodes[i].handle_out =
+                    [p0[0] + (p1[0] - p0[0]) / 3.0, p0[1] + (p1[1] - p0[1]) / 3.0];
+                item.nodes[j].handle_in = [
+                    p0[0] + (p1[0] - p0[0]) * (2.0 / 3.0),
+                    p0[1] + (p1[1] - p0[1]) * (2.0 / 3.0),
+                ];
+            }
+        }
+    }
+
+    for node in &mut item.nodes {
+        node.pos = session.map_doc_point(node.pos);
+        node.handle_in = session.map_doc_point(node.handle_in);
+        node.handle_out = session.map_doc_point(node.handle_out);
+    }
+
+    if session.custom_quad.is_none() && session.warp_grid.is_none() {
+        item.angle_rad += session.transform.angle_rad;
+    }
+}
+
+/// Apply a lossless quick orthogonal transform (Flip H/V, Rotate 90° CW/CCW/180°) directly
+/// to the selected editable vector items (or all editable items if `selected_ids` is empty).
+/// Returns `true` if at least one item was transformed.
+pub fn quick_transform_vector_items(
+    items: &mut [VectorShapeItem],
+    selected_ids: &[u64],
+    kind: crate::engine::transform::QuickTransformKind,
+) -> bool {
+    let target_ids: Vec<u64> = items
+        .iter()
+        .filter(|it| it.is_editable() && (selected_ids.is_empty() || selected_ids.contains(&it.id)))
+        .map(|it| it.id)
+        .collect();
+    if target_ids.is_empty() {
+        return false;
+    }
+    let Some(bounds) = combined_vector_bounds(items, &target_ids) else {
+        return false;
+    };
+    let pivot = [(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5];
+    for item in items.iter_mut() {
+        if !target_ids.contains(&item.id) {
+            continue;
+        }
+        match kind {
+            crate::engine::transform::QuickTransformKind::FlipHorizontal => {
+                if item.live_shape.is_some() {
+                    item.live_shape = None;
+                }
+                scale_vector_item(item, pivot, -1.0, 1.0);
+            }
+            crate::engine::transform::QuickTransformKind::FlipVertical => {
+                if item.live_shape.is_some() {
+                    item.live_shape = None;
+                }
+                scale_vector_item(item, pivot, 1.0, -1.0);
+            }
+            crate::engine::transform::QuickTransformKind::Rotate90Cw => {
+                rotate_vector_item(item, pivot, FRAC_PI_2);
+            }
+            crate::engine::transform::QuickTransformKind::Rotate90Ccw => {
+                rotate_vector_item(item, pivot, -FRAC_PI_2);
+            }
+            crate::engine::transform::QuickTransformKind::Rotate180 => {
+                rotate_vector_item(item, pivot, PI);
+            }
+        }
+    }
+    true
+}
+
 /// Rasterize the alpha coverage of `items` (including Text Objects via `rasterize_text`) into a
 /// fresh 8-bit [`SelectionMask`] of size `w × h`.
 pub fn rasterize_vector_items_to_selection_mask_with_text<F>(

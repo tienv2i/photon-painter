@@ -886,21 +886,39 @@ pub struct FreeTransformState {
     pub is_pasted: bool,
     /// History label used when committing this transform session.
     pub commit_label: String,
+    /// When transforming a Vector layer (`LayerNodeKind::Vector`), stores
+    /// `(before_all_items, target_item_ids)` so preview/commit/cancel operate directly on
+    /// vector geometry without rasterizing.
+    pub vector_target: Option<(Vec<painter_core::engine::VectorShapeItem>, Vec<u64>)>,
 }
 
 impl FreeTransformState {
     pub fn new(session: FloatingTransformSession) -> Self {
-        Self::with_origin(session, false, "Free Transform")
+        Self::with_origin(session, false, "Free Transform", None)
     }
 
     pub fn new_pasted(session: FloatingTransformSession, label: impl Into<String>) -> Self {
-        Self::with_origin(session, true, label)
+        Self::with_origin(session, true, label, None)
+    }
+
+    pub fn new_vector(
+        session: FloatingTransformSession,
+        before_items: Vec<painter_core::engine::VectorShapeItem>,
+        target_ids: Vec<u64>,
+    ) -> Self {
+        Self::with_origin(
+            session,
+            false,
+            "Free Transform",
+            Some((before_items, target_ids)),
+        )
     }
 
     fn with_origin(
         session: FloatingTransformSession,
         is_pasted: bool,
         label: impl Into<String>,
+        vector_target: Option<(Vec<painter_core::engine::VectorShapeItem>, Vec<u64>)>,
     ) -> Self {
         let drag_start_transform = session.transform;
         let drag_start_quad = session.current_corners();
@@ -925,6 +943,7 @@ impl FreeTransformState {
             warp_bend: 50.0,
             is_pasted,
             commit_label: label.into(),
+            vector_target,
         }
     }
 

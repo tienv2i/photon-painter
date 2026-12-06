@@ -1092,6 +1092,45 @@ impl QuadInverseHomography {
     }
 }
 
+/// Forward projective homography mapping unit-square `(u, v)` to convex quad `q = [TL, TR, BR, BL]`.
+/// Falls back to bilinear quad interpolation if the quad is degenerate.
+pub fn map_unit_uv_to_quad(q: [[f32; 2]; 4], u: f32, v: f32) -> [f32; 2] {
+    let (x0, y0) = (q[0][0], q[0][1]);
+    let (x1, y1) = (q[1][0], q[1][1]);
+    let (x2, y2) = (q[2][0], q[2][1]);
+    let (x3, y3) = (q[3][0], q[3][1]);
+
+    let dx1 = x1 - x2;
+    let dx2 = x3 - x2;
+    let dx3 = x0 - x1 + x2 - x3;
+    let dy1 = y1 - y2;
+    let dy2 = y3 - y2;
+    let dy3 = y0 - y1 + y2 - y3;
+
+    let det = dx1 * dy2 - dx2 * dy1;
+    if det.abs() >= 1e-8 {
+        let g = (dx3 * dy2 - dx2 * dy3) / det;
+        let h = (dx1 * dy3 - dx3 * dy1) / det;
+        let a = x1 - x0 + g * x1;
+        let b = x3 - x0 + h * x3;
+        let c = x0;
+        let d = y1 - y0 + g * y1;
+        let e = y3 - y0 + h * y3;
+        let f = y0;
+        let w = g * u + h * v + 1.0;
+        if w.abs() >= 1e-6 {
+            return [(a * u + b * v + c) / w, (d * u + e * v + f) / w];
+        }
+    }
+    // Bilinear fallback
+    let top = [x0 + (x1 - x0) * u, y0 + (y1 - y0) * u];
+    let bot = [x3 + (x2 - x3) * u, y3 + (y2 - y3) * u];
+    [
+        top[0] + (bot[0] - top[0]) * v,
+        top[1] + (bot[1] - top[1]) * v,
+    ]
+}
+
 #[inline]
 fn bernstein3(t: f32) -> [f32; 4] {
     let it = 1.0 - t;
@@ -1215,6 +1254,9 @@ pub struct FloatingTransformSession {
     /// Optional static clipping mask (e.g. for Paste Into Selection): pasted pixels float and
     /// transform freely, while preview/commit output is clipped inside this mask.
     clip_mask: Option<Vec<u8>>,
+    /// Optional exact floating-point source bounding box `[min_x, min_y, max_x, max_y]`
+    /// used by geometry-only (Vector) transform sessions.
+    source_bounds_f32: Option<[f32; 4]>,
     pub transform: Transform2D,
     /// Active projective quad `[TL, TR, BR, BL]` when in Skew / Distort / Perspective mode.
     pub custom_quad: Option<[[f32; 2]; 4]>,
@@ -1289,6 +1331,114 @@ impl FloatingTransformSession {
             max_y = max_y.max(cy);
         }
         [min_x, min_y, max_x, max_y]
+    }
+
+    /// Begin a lightweight geometry-only floating transform session for Vector shapes/paths
+    /// from their exact floating-point bounding box `[min_x, min_y, max_x, max_y]`.
+    pub fn begin_bounds(
+        doc_id: u64,
+        layer_id: u64,
+        canvas_w: u32,
+        canvas_h: u32,
+        bounds: [f32; 4],
+    ) -> Option<Self> {
+        let min_x = bounds[0];
+        let min_y = bounds[1];
+        let max_x = bounds[2];
+        let max_y = bounds[3];
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return None;
+        }
+        let w_f = (max_x - min_x).max(1.0);
+        let h_f = (max_y - min_y).max(1.0);
+        let base_rect = PixelRect {
+            x0: min_x.floor().max(0.0) as u32,
+            y0: min_y.floor().max(0.0) as u32,
+            x1: max_x.ceil().max(min_x.floor() + 1.0) as u32,
+            y1: max_y.ceil().max(min_y.floor() + 1.0) as u32,
+        };
+        let floating_w = w_f.ceil().max(1.0) as u32;
+        let floating_h = h_f.ceil().max(1.0) as u32;
+        let transform = Transform2D {
+            center_x: (min_x + max_x) * 0.5,
+            center_y: (min_y + max_y) * 0.5,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            angle_rad: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        Some(Self {
+            doc_id,
+            layer_id,
+            canvas_w,
+            canvas_h,
+            base_rect,
+            floating_w,
+            floating_h,
+            original_layer_rgba: Vec::new(),
+            backdrop_layer_rgba: Vec::new(),
+            floating_rgba: Vec::new(),
+            original_selection: None,
+            original_contours: None,
+            floating_selection: None,
+            last_rendered_rect: None,
+            clip_mask: None,
+            source_bounds_f32: Some([min_x, min_y, min_x + w_f, min_y + h_f]),
+            transform,
+            custom_quad: None,
+            warp_grid: None,
+            filter: ResampleFilter::Bilinear,
+            interactive_preview: false,
+        })
+    }
+
+    /// Map a document-space point from the original source bounding box through the active
+    /// Free Transform (affine), Skew/Distort/Perspective (projective homography), or 4×4 Warp.
+    pub fn map_doc_point(&self, pt: [f32; 2]) -> [f32; 2] {
+        let [min_x, min_y, max_x, max_y] = self.source_bounds_f32.unwrap_or([
+            self.base_rect.x0 as f32,
+            self.base_rect.y0 as f32,
+            self.base_rect.x0 as f32 + self.floating_w as f32,
+            self.base_rect.y0 as f32 + self.floating_h as f32,
+        ]);
+        let src_w = (max_x - min_x).max(1e-4);
+        let src_h = (max_y - min_y).max(1e-4);
+        let mut u = (pt[0] - min_x) / src_w;
+        let mut v = (pt[1] - min_y) / src_h;
+
+        if let Some(grid) = self.warp_grid {
+            if self.transform.flip_h {
+                u = 1.0 - u;
+            }
+            if self.transform.flip_v {
+                v = 1.0 - v;
+            }
+            return eval_warp_grid(&grid, u, v);
+        }
+
+        if let Some(q) = self.custom_quad {
+            if self.transform.flip_h {
+                u = 1.0 - u;
+            }
+            if self.transform.flip_v {
+                v = 1.0 - v;
+            }
+            return map_unit_uv_to_quad(q, u, v);
+        }
+
+        let src_cx = (min_x + max_x) * 0.5;
+        let src_cy = (min_y + max_y) * 0.5;
+        let lx = pt[0] - src_cx;
+        let ly = pt[1] - src_cy;
+        let (sx, sy) = self.transform.signed_scale();
+        let scaled_x = lx * sx;
+        let scaled_y = ly * sy;
+        let (sin_a, cos_a) = self.transform.angle_rad.sin_cos();
+        [
+            self.transform.center_x + scaled_x * cos_a - scaled_y * sin_a,
+            self.transform.center_y + scaled_x * sin_a + scaled_y * cos_a,
+        ]
     }
 
     /// Begin a floating transform session on either the active selection cutout or the layer's
@@ -1399,6 +1549,7 @@ impl FloatingTransformSession {
             floating_selection,
             last_rendered_rect: Some(base_rect),
             clip_mask: None,
+            source_bounds_f32: None,
             transform,
             custom_quad: None,
             warp_grid: None,
@@ -1487,6 +1638,7 @@ impl FloatingTransformSession {
             floating_selection: None,
             last_rendered_rect: None,
             clip_mask,
+            source_bounds_f32: None,
             transform,
             custom_quad: None,
             warp_grid: None,
@@ -1501,6 +1653,8 @@ impl FloatingTransformSession {
             [grid[0], grid[3], grid[15], grid[12]]
         } else if let Some(q) = self.custom_quad {
             q
+        } else if let Some([min_x, min_y, max_x, max_y]) = self.source_bounds_f32 {
+            self.transform.corners(max_x - min_x, max_y - min_y)
         } else {
             self.transform
                 .corners(self.floating_w as f32, self.floating_h as f32)

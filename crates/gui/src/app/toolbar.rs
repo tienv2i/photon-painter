@@ -228,22 +228,24 @@ impl PainterGuiApp {
                         }
                     }
 
-                    toolbar_divider(ui);
-                    let interp_opts: Vec<(ResampleFilter, &str)> = ResampleFilter::ALL
-                        .iter()
-                        .map(|&f| (f, f.label()))
-                        .collect();
-                    let prev_filter = ft.session.filter;
-                    sharp_dropdown_tipped(
-                        ui,
-                        "transform_interp_dd",
-                        &mut ft.session.filter,
-                        &interp_opts,
-                        116.0,
-                        s.tip_transform_interp,
-                    );
-                    if ft.session.filter != prev_filter {
-                        changed = true;
+                    if ft.vector_target.is_none() {
+                        toolbar_divider(ui);
+                        let interp_opts: Vec<(ResampleFilter, &str)> = ResampleFilter::ALL
+                            .iter()
+                            .map(|&f| (f, f.label()))
+                            .collect();
+                        let prev_filter = ft.session.filter;
+                        sharp_dropdown_tipped(
+                            ui,
+                            "transform_interp_dd",
+                            &mut ft.session.filter,
+                            &interp_opts,
+                            116.0,
+                            s.tip_transform_interp,
+                        );
+                        if ft.session.filter != prev_filter {
+                            changed = true;
+                        }
                     }
                     toolbar_divider(ui);
                     if sharp_button(

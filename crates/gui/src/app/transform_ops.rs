@@ -504,6 +504,31 @@ impl PainterGuiApp {
         let Some(doc) = state.active_document() else {
             return;
         };
+        if let Some(active) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
+            && active.kind == LayerNodeKind::Vector
+        {
+            let lid = match self.check_vector_edit_target(doc) {
+                Ok(id) => id,
+                Err(reason) => {
+                    self.status_notice = Some(block_reason_message(s, reason).to_owned());
+                    return;
+                }
+            };
+            let before = self.snapshot_vector_items(lid);
+            let mut after = before.clone();
+            let selected_ids: Vec<u64> = if self.select_shape_tool.active_layer_id == Some(lid) {
+                self.select_shape_tool.selected_ids.clone()
+            } else {
+                Vec::new()
+            };
+            if quick_transform_vector_items(&mut after, &selected_ids, kind) {
+                self.commit_vector_items(doc, lid, after, Some(before), Some(kind.label()));
+                self.status_notice = Some(kind.label().to_owned());
+            } else {
+                self.status_notice = Some("Nothing to transform on active layer".to_owned());
+            }
+            return;
+        }
         let has_sel = self.has_active_selection(doc.id);
         let opts = ApplyOptions {
             target: ApplyTarget::ActiveLayer,
@@ -555,6 +580,49 @@ impl PainterGuiApp {
         let Some(doc) = state.active_document() else {
             return;
         };
+        if let Some(active) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
+            && active.kind == LayerNodeKind::Vector
+        {
+            let lid = match self.check_vector_edit_target(doc) {
+                Ok(id) => id,
+                Err(reason) => {
+                    self.status_notice = Some(block_reason_message(s, reason).to_owned());
+                    return;
+                }
+            };
+            let before = self.snapshot_vector_items(lid);
+            let sel_ids: Vec<u64> = if self.select_shape_tool.active_layer_id == Some(lid)
+                && !self.select_shape_tool.selected_ids.is_empty()
+            {
+                self.select_shape_tool.selected_ids.clone()
+            } else {
+                before
+                    .iter()
+                    .filter(|it| it.is_editable())
+                    .map(|it| it.id)
+                    .collect()
+            };
+            let target_ids: Vec<u64> = before
+                .iter()
+                .filter(|it| it.is_editable() && sel_ids.contains(&it.id))
+                .map(|it| it.id)
+                .collect();
+            if let Some(bounds) = combined_vector_bounds(&before, &target_ids)
+                && let Some(sess) = FloatingTransformSession::begin_bounds(
+                    doc.id, lid, doc.width, doc.height, bounds,
+                )
+            {
+                let mut ft = FreeTransformState::new_vector(sess, before, target_ids);
+                if mode != TransformMode::Free {
+                    ft.set_mode(mode);
+                }
+                self.free_transform = Some(ft);
+                self.status_notice = Some(s.menu_free_transform.to_owned());
+            } else {
+                self.status_notice = Some("Active layer has no shapes to transform".to_owned());
+            }
+            return;
+        }
         let has_sel = self.has_active_selection(doc.id);
         let opts = ApplyOptions {
             target: ApplyTarget::ActiveLayer,
@@ -606,6 +674,22 @@ impl PainterGuiApp {
         };
         let doc_id = ft.session.doc_id();
         let lid = ft.session.layer_id();
+        if let Some((before, target_ids)) = ft.vector_target.as_ref() {
+            let cw = ft.session.canvas_w();
+            let ch = ft.session.canvas_h();
+            let mut preview = before.clone();
+            for item in &mut preview {
+                if target_ids.contains(&item.id) {
+                    transform_vector_item_with_session(item, &ft.session);
+                }
+            }
+            self.vector_layers.insert(lid, preview.clone());
+            let rendered =
+                render_vector_layer_rgba_with_text(&preview, cw, ch, rasterize_vector_text_item);
+            self.layer_pixels.insert(lid, (cw, ch, rendered));
+            self.reupload_layer_texture_full(lid);
+            return;
+        }
         let has_sel = ft.session.has_selection();
         let dirty = if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid) {
             let sel = self.selections_by_doc.get_mut(&doc_id);
@@ -628,6 +712,36 @@ impl PainterGuiApp {
         ft.session.interactive_preview = false;
         let doc_id = ft.session.doc_id();
         let lid = ft.session.layer_id();
+        if let Some((before, target_ids)) = ft.vector_target {
+            let cw = ft.session.canvas_w();
+            let ch = ft.session.canvas_h();
+            let mut after = before.clone();
+            for item in &mut after {
+                if target_ids.contains(&item.id) {
+                    transform_vector_item_with_session(item, &ft.session);
+                }
+            }
+            self.vector_layers.insert(lid, after.clone());
+            let rendered =
+                render_vector_layer_rgba_with_text(&after, cw, ch, rasterize_vector_text_item);
+            self.layer_pixels.insert(lid, (cw, ch, rendered));
+            self.reupload_layer_texture_full(lid);
+            if before != after {
+                self.push_history(HistoryTransaction {
+                    doc_id,
+                    label: ft.commit_label.clone(),
+                    deltas: vec![UndoDelta::VectorLayerPatch {
+                        doc_id,
+                        layer_id: lid,
+                        before,
+                        after,
+                    }],
+                });
+                self.dispatch(AppCommand::MarkDirty { id: doc_id });
+            }
+            self.status_notice = Some(format!("{} applied", ft.commit_label));
+            return;
+        }
         if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid) {
             let sel = self.selections_by_doc.get_mut(&doc_id);
             let _ = ft.session.render_preview(buf, sel);
@@ -655,6 +769,55 @@ impl PainterGuiApp {
         let orig_lid = ft.session.layer_id();
         let cw = ft.session.canvas_w();
         let ch = ft.session.canvas_h();
+
+        if let Some((before, target_ids)) = ft.vector_target {
+            // Restore original vector layer untouched and place transformed copies on a new Vector layer.
+            self.vector_layers.insert(orig_lid, before.clone());
+            let orig_rendered =
+                render_vector_layer_rgba_with_text(&before, cw, ch, rasterize_vector_text_item);
+            self.layer_pixels.insert(orig_lid, (cw, ch, orig_rendered));
+            self.reupload_layer_texture_full(orig_lid);
+
+            let mut promoted: Vec<VectorShapeItem> = before
+                .into_iter()
+                .filter(|it| target_ids.contains(&it.id))
+                .collect();
+            for item in &mut promoted {
+                item.id = self.alloc_vector_item_id();
+                transform_vector_item_with_session(item, &ft.session);
+            }
+            self.dispatch(AppCommand::AddLayerOfKind {
+                kind: LayerNodeKind::Vector,
+                name: Some("Transformed Vector".to_owned()),
+                parent_id: None,
+            });
+            let updated = self.host.core.latest_snapshot();
+            if let Some(udoc) = updated.active_document() {
+                let new_lid = udoc.active_layer_id;
+                let rendered = render_vector_layer_rgba_with_text(
+                    &promoted,
+                    cw,
+                    ch,
+                    rasterize_vector_text_item,
+                );
+                self.vector_layers.insert(new_lid, promoted.clone());
+                self.layer_pixels.insert(new_lid, (cw, ch, rendered));
+                self.reupload_layer_texture_full(new_lid);
+                self.push_history(HistoryTransaction {
+                    doc_id,
+                    label: format!("{} to New Layer", ft.commit_label),
+                    deltas: vec![UndoDelta::VectorLayerPatch {
+                        doc_id,
+                        layer_id: new_lid,
+                        before: Vec::new(),
+                        after: promoted,
+                    }],
+                });
+                self.dispatch(AppCommand::MarkDirty { id: doc_id });
+            }
+            self.status_notice = Some(format!("{} promoted to new layer", ft.commit_label));
+            return;
+        }
 
         // Render the transformed floating content onto an isolated transparent buffer first,
         // then restore the original layer untouched.
@@ -707,6 +870,17 @@ impl PainterGuiApp {
         };
         let doc_id = ft.session.doc_id();
         let lid = ft.session.layer_id();
+        if let Some((before, _)) = ft.vector_target {
+            let cw = ft.session.canvas_w();
+            let ch = ft.session.canvas_h();
+            self.vector_layers.insert(lid, before.clone());
+            let rendered =
+                render_vector_layer_rgba_with_text(&before, cw, ch, rasterize_vector_text_item);
+            self.layer_pixels.insert(lid, (cw, ch, rendered));
+            self.reupload_layer_texture_full(lid);
+            self.status_notice = Some(format!("{} cancelled", ft.commit_label));
+            return;
+        }
         if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid) {
             let sel = self.selections_by_doc.get_mut(&doc_id);
             ft.session.restore(buf, sel);

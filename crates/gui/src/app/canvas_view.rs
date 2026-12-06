@@ -4632,9 +4632,10 @@ impl PainterGuiApp {
         }
 
         // Path Selection / Direct Selection overlay
-        if (state.active_tool == ToolId::SelectShape
-            || (state.active_tool == ToolId::Move
-                && !self.select_shape_tool.selected_ids.is_empty()))
+        if self.free_transform.is_none()
+            && (state.active_tool == ToolId::SelectShape
+                || (state.active_tool == ToolId::Move
+                    && !self.select_shape_tool.selected_ids.is_empty()))
             && let Ok(lid) = self.check_vector_edit_target(doc)
             && let Some(items) = self.vector_layers.get(&lid)
         {
