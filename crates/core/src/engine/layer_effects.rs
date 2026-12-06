@@ -993,6 +993,126 @@ pub fn composite_with_layer_effects_in_rect<'a>(
     Some(rect)
 }
 
+/// 3-Layer Split Cache (`below_rgba` + live `active_layer_id` + `above` layers) for accelerating
+/// incremental painting or live edits on deep multi-layer documents (30–50+ layers) without
+/// re-blending static layers below the active layer on every stroke dab.
+#[derive(Debug, Clone)]
+pub struct SplitLayerCache {
+    pub width: u32,
+    pub height: u32,
+    pub active_layer_id: u64,
+    pub below_rgba: Vec<u8>,
+    /// Indices into `layers` (bottom-to-top) strictly above `active_layer_id`.
+    pub above_indices: Vec<usize>,
+}
+
+impl SplitLayerCache {
+    /// Build a 3-layer split cache for a flat top-level stack (no groups/masks/spatial `fx`)
+    /// around `active_layer_id`. Returns `None` when the stack has groups, masks, or spatial `fx`
+    /// that require full tree evaluation.
+    pub fn build<'a>(
+        width: u32,
+        height: u32,
+        layers: &[LayerItem],
+        active_layer_id: u64,
+        layer_pixels: impl Fn(u64) -> Option<&'a [u8]>,
+    ) -> Option<Self> {
+        if has_live_layer_effects(layers)
+            || layers
+                .iter()
+                .any(|l| l.parent_id.is_some() || l.kind == LayerNodeKind::Group)
+        {
+            return None;
+        }
+        let active_pos = layers.iter().position(|l| l.id == active_layer_id)?;
+        // `layers` is top-to-bottom: indices > active_pos are BELOW; indices < active_pos are ABOVE.
+        let below_slice = &layers[(active_pos + 1)..];
+        let below_rgba = composite_with_layer_effects(width, height, below_slice, layer_pixels);
+        let above_indices: Vec<usize> = (0..active_pos).rev().collect();
+        Some(Self {
+            width,
+            height,
+            active_layer_id,
+            below_rgba,
+            above_indices,
+        })
+    }
+
+    /// Composite `below_rgba + active_layer + above_layers` strictly inside `dirty_rect`, writing
+    /// directly into `dst` (full-document RGBA buffer).
+    pub fn composite_dirty_rect<'a>(
+        &self,
+        layers: &[LayerItem],
+        layer_pixels: impl Fn(u64) -> Option<&'a [u8]>,
+        dirty_rect: PixelRect,
+        dst: &mut [u8],
+    ) -> Option<PixelRect> {
+        let rect = PixelRect {
+            x0: dirty_rect.x0.min(self.width),
+            y0: dirty_rect.y0.min(self.height),
+            x1: dirty_rect.x1.min(self.width),
+            y1: dirty_rect.y1.min(self.height),
+        };
+        if rect.is_empty() || dst.len() != (self.width as usize) * (self.height as usize) * 4 {
+            return None;
+        }
+        let active_layer = layers.iter().find(|l| l.id == self.active_layer_id)?;
+        let w = self.width as usize;
+        let stride = w * 4;
+        for y in rect.y0..rect.y1 {
+            let off = y as usize * stride + rect.x0 as usize * 4;
+            let len = (rect.x1 - rect.x0) as usize * 4;
+            dst[off..off + len].copy_from_slice(&self.below_rgba[off..off + len]);
+        }
+        let mut to_blend: Vec<&LayerItem> = Vec::with_capacity(1 + self.above_indices.len());
+        to_blend.push(active_layer);
+        for &idx in &self.above_indices {
+            if let Some(l) = layers.get(idx) {
+                to_blend.push(l);
+            }
+        }
+        for layer in to_blend {
+            if !layer.visible || layer.opacity_pct == 0 {
+                continue;
+            }
+            let Some(src) = layer_pixels(layer.id) else {
+                continue;
+            };
+            if src.len() != dst.len() {
+                continue;
+            }
+            let opacity_num = u32::from(layer.opacity_pct.min(100)) * 255;
+            let exact_opacity_u8 = opacity_num.is_multiple_of(100);
+            let opacity_u8 = (opacity_num / 100) as u8;
+            let opacity = f32::from(layer.opacity_pct.min(100)) / 100.0;
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    let off = (y as usize * w + x as usize) * 4;
+                    let s = [src[off], src[off + 1], src[off + 2], src[off + 3]];
+                    if s[3] == 0 {
+                        continue;
+                    }
+                    let d = [dst[off], dst[off + 1], dst[off + 2], dst[off + 3]];
+                    let out = if exact_opacity_u8 {
+                        composite_layer_pixel_u8(d, s, opacity_u8, layer.blend_mode)
+                    } else {
+                        composite_stroke_pixel(
+                            d,
+                            [s[0], s[1], s[2]],
+                            f32::from(s[3]) / 255.0 * opacity,
+                            layer.blend_mode,
+                            false,
+                            false,
+                        )
+                    };
+                    dst[off..off + 4].copy_from_slice(&out);
+                }
+            }
+        }
+        Some(rect)
+    }
+}
+
 fn interpolate_rgba(before: [u8; 4], after: [u8; 4], t: f32) -> [u8; 4] {
     if t >= 1.0 {
         return after;
@@ -1413,5 +1533,57 @@ mod tests {
             "right={:?}",
             &out[right_off..right_off + 4]
         );
+    }
+
+    #[test]
+    fn split_layer_cache_matches_full_composite_for_dirty_rect() {
+        let (w, h) = (16u32, 16u32);
+        let mut l1_px = vec![0u8; (w * h * 4) as usize];
+        let mut l2_px = vec![0u8; (w * h * 4) as usize];
+        let mut l3_px = vec![0u8; (w * h * 4) as usize];
+        for px in l1_px.as_chunks_mut::<4>().0 {
+            *px = [60, 120, 200, 255];
+        }
+        for px in l2_px.as_chunks_mut::<4>().0 {
+            *px = [220, 90, 40, 160];
+        }
+        for px in l3_px.as_chunks_mut::<4>().0 {
+            *px = [40, 200, 100, 120];
+        }
+        let l1 = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Bottom", None);
+        let mut l2 = LayerItem::new_of_kind(2, LayerNodeKind::Paint, "Middle", None);
+        l2.blend_mode = BlendMode::Multiply;
+        let mut l3 = LayerItem::new_of_kind(3, LayerNodeKind::Paint, "Top", None);
+        l3.blend_mode = BlendMode::Screen;
+        let layers = [l3, l2, l1];
+        let get = |id: u64| match id {
+            1 => Some(l1_px.as_slice()),
+            2 => Some(l2_px.as_slice()),
+            3 => Some(l3_px.as_slice()),
+            _ => None,
+        };
+        let cache = SplitLayerCache::build(w, h, &layers, 2, get).expect("split cache");
+        let full = composite_with_layer_effects(w, h, &layers, get);
+        let mut partial = vec![77u8; (w * h * 4) as usize];
+        let rect = PixelRect {
+            x0: 3,
+            y0: 3,
+            x1: 11,
+            y1: 11,
+        };
+        assert_eq!(
+            cache.composite_dirty_rect(&layers, get, rect, &mut partial),
+            Some(rect)
+        );
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                if (3..11).contains(&x) && (3..11).contains(&y) {
+                    assert_eq!(&partial[off..off + 4], &full[off..off + 4]);
+                } else {
+                    assert_eq!(&partial[off..off + 4], &[77, 77, 77, 77]);
+                }
+            }
+        }
     }
 }

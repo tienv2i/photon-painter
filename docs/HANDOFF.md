@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **171 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **173 passed**).
 
 ---
 
@@ -206,4 +206,8 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
 - [x] **Gói 4B (Hoàn tất) — Gradient Overlay, Bevel & Emboss `fx` & Built-in Style Presets**:
   - Added `GradientOverlayStyle` and `BevelEmbossStyle` to `LayerStyleConfig` (`crates/protocol/src/lib.rs`) with full CPU compositing in `crates/core/src/engine/layer_effects.rs` (tight opaque bbox directional gradient projection + Gaussian alpha heightfield normal shading for Inner/Outer bevel) + unit test `gradient_overlay_and_bevel_emboss_render_accurately`.
   - Extended `show_layer_style_dialog` (`crates/ui-components/src/layer_style_ui.rs`) with `Gradient Overlay` & `Bevel & Emboss` tabs, EN/VI i18n strings, and 5 built-in read-only Layer Style Presets (`Soft Shadow`, `Neon Glow`, `Sticker Outline`, `Sunset Gradient`, `Glossy Bevel`), wired into `app.rs` & `.ora` persistence.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**104** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **171 passed**, 0 failed).
+- [x] **Gói 6B (Hoàn tất) — Dirty-Rect Partial Composite Upload, 3-Layer Split Cache & Latest-Wins Async Preview Worker**:
+  - Wired `doc_display_composite_rgba` + `doc_dirty_rects` into `doc_display_composite_texture` (`crates/gui/src/app.rs`) so partial layer edits (`update_layer_texture_partial`) composite only the dirty rect via `composite_with_layer_effects_in_rect` + `apply_doc_background_in_rect` and upload via GPU `set_partial`.
+  - Added Tier 1 `SplitLayerCache` (`crates/core/src/engine/layer_effects.rs`) caching `below_rgba` + `above_indices` for 3-layer split dirty-rect compositing (`split_layer_cache_matches_full_composite_for_dirty_rect`).
+  - Added Tier 1 `LatestWinsWorker<Req, Res>` (`crates/core/src/engine/preview_worker.rs`) with `AtomicU64` generation token for non-blocking background preview execution (`latest_wins_worker_discards_stale_requests_and_returns_newest`).
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**106** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **173 passed**, 0 failed).

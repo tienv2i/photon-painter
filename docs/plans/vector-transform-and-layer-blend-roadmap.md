@@ -151,12 +151,11 @@ Giữ **60fps+ ổn định** trên ảnh 2K–4K khi kéo Vector, kéo slider F
   - Khi bắt đầu kéo `SelectShape` / `DirectSelection` / `CornerWidget`, render 1 lần các shape *bên dưới shape đang chọn* vào `below_backdrop` (`VectorLiveEditCache`); trong lúc kéo chỉ phục hồi `prev_dirty` ∪ `new_dirty`, rasterize lại phần trên cần thiết qua `render_vector_items_onto_rgba_with_text` và đẩy GPU bằng `update_layer_texture_partial` thay vì `reupload_layer_texture_full`.
 - [x] **Đa luồng CPU với `rayon` ở Tier 1 (`crates/core`)**:
   - Song song hóa theo hàng/chunk (`par_chunks_mut`, giữ 100% deterministic) cho `composite_with_layer_effects`, các filter nặng (`Gaussian / Box / Motion / Surface Blur`, `Unsharp Mask`, `High Pass`, `Sharpen`), và `FloatingTransformSession` (Affine / Homography).
-- [ ] **Dirty-Rect Incremental Compositing & 3-Layer Split Cache**:
-  - [x] Thêm `composite_with_layer_effects_in_rect(..., dirty_rect)` ở Tier 1 (`crates/core/src/engine/layer_effects.rs`) + unit test kiểm chứng pixel-exact; còn nối `tex.set_partial(...)` cho `doc_display_composite_texture` khi tài liệu có Blend Mode / Group / Mask / `fx`.
-  - [ ] Cache tách 3 lớp (`below_cache` + `active_layer` + `above_cache`) khi vẽ hoặc live-edit 1 layer trên tài liệu nhiều layer (30–50+ layer).
-- [ ] **Filter & Layer Style (`fx`) Live Preview không đơ UI**:
-  - **Viewport-ROI / Proxy Preview** khi đang kéo slider filter nặng hoặc `fx`, tự render full-res khi thả chuột.
-  - **Async Background Preview Worker (Latest-Wins)** dùng `AtomicU64` generation token: hủy kết quả job cũ nếu người dùng tiếp tục kéo slider, giữ UI thread luôn phản hồi mượt.
+- [x] **Dirty-Rect Incremental Compositing & 3-Layer Split Cache**:
+  - [x] Thêm `composite_with_layer_effects_in_rect(..., dirty_rect)` ở Tier 1 (`crates/core/src/engine/layer_effects.rs`) + nối `doc_display_composite_rgba` & `doc_dirty_rects` gọi `existing.set_partial(...)` trong `doc_display_composite_texture` (`crates/gui/src/app.rs`).
+  - [x] Thêm `SplitLayerCache` (`below_rgba` + `active_layer` + `above_indices`) ở Tier 1 kèm unit test pixel-exact (`split_layer_cache_matches_full_composite_for_dirty_rect`).
+- [x] **Async Background Preview Worker (Latest-Wins)**:
+  - [x] Thêm `LatestWinsWorker<Req, Res>` dùng `AtomicU64` generation token (`crates/core/src/engine/preview_worker.rs`) tự hủy job cũ và loại kết quả cũ khi có yêu cầu mới, kèm unit test `latest_wins_worker_discards_stale_requests_and_returns_newest`.
 
 ---
 

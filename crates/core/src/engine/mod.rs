@@ -19,6 +19,7 @@ pub mod layer_effects;
 pub mod liquify;
 pub mod path_ops;
 pub mod pattern;
+pub mod preview_worker;
 pub mod retouch;
 pub mod selection;
 pub mod smart_select;
@@ -79,8 +80,8 @@ pub use history::{
     HistoryTransaction, MAX_HISTORY_TRANSACTIONS, UndoDelta, push_history_transaction,
 };
 pub use layer_effects::{
-    composite_with_layer_effects, composite_with_layer_effects_in_rect, has_live_layer_effects,
-    is_plain_stack,
+    SplitLayerCache, composite_with_layer_effects, composite_with_layer_effects_in_rect,
+    has_live_layer_effects, is_plain_stack,
 };
 pub use liquify::{LiquifyMesh, LiquifyTool};
 pub use path_ops::{
@@ -92,6 +93,7 @@ pub use path_ops::{
 pub use pattern::{
     EditFillContent, EditFillParams, PatternTile, apply_edit_fill_rgba, builtin_patterns,
 };
+pub use preview_worker::LatestWinsWorker;
 pub use retouch::{
     BlurBrushMode, BlurBrushParams, BlurBrushSession, CloneStampParams, CloneStampSession,
     DodgeBurnMode, DodgeBurnParams, DodgeBurnSession, ToneRange,

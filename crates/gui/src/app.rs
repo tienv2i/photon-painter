@@ -496,6 +496,11 @@ pub struct PainterGuiApp {
     canvas_tex_filter: egui::TextureFilter,
     /// Cached flattened document texture: `((doc_id, pixel revision, style, filter), texture)`.
     doc_display_composite: Option<(DisplayKey, TextureHandle)>,
+    /// CPU backing buffer of `doc_display_composite` enabling dirty-rect incremental compositing.
+    doc_display_composite_rgba: Option<(u64, u32, u32, Vec<u8>)>,
+    /// Pending dirty-rect union per document (`Some(rect)` = incremental update possible,
+    /// `None` = full recomposite required).
+    doc_dirty_rects: HashMap<u64, Option<PixelRect>>,
     /// Cached downscaled display proxy for mipmap-free anti-shimmer minification at zoom < 50%.
     doc_display_proxy: Option<((u64, u64, u64, u32), TextureHandle)>,
     /// Cached Channel View texture: `((doc_id, pixel revision, style, filter, channels), texture)`.
@@ -592,6 +597,20 @@ impl PainterGuiApp {
     fn note_doc_pixels_changed(&mut self, doc_id: u64) {
         let entry = self.doc_pixel_revisions.entry(doc_id).or_insert(0);
         *entry = entry.wrapping_add(1);
+        self.doc_dirty_rects.insert(doc_id, None);
+    }
+
+    fn note_doc_pixels_changed_in_rect(&mut self, doc_id: u64, dirty: PixelRect) {
+        let entry = self.doc_pixel_revisions.entry(doc_id).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        self.doc_dirty_rects
+            .entry(doc_id)
+            .and_modify(|slot| {
+                if let Some(prev) = slot {
+                    *prev = prev.union(dirty);
+                }
+            })
+            .or_insert(Some(dirty));
     }
 
     fn doc_pixel_revision(&self, doc_id: u64) -> u64 {
@@ -640,7 +659,9 @@ impl PainterGuiApp {
             .is_some_and(|(k, _)| k.0 == doc_id)
         {
             self.doc_display_composite = None;
+            self.doc_display_composite_rgba = None;
         }
+        self.doc_dirty_rects.remove(&doc_id);
         if self
             .doc_display_proxy
             .as_ref()
@@ -873,6 +894,8 @@ impl PainterGuiApp {
             quick_mask_texture_filters: HashMap::new(),
             canvas_tex_filter: egui::TextureFilter::Linear,
             doc_display_composite: None,
+            doc_display_composite_rgba: None,
+            doc_dirty_rects: HashMap::new(),
             doc_display_proxy: None,
             channel_view_cache: None,
             max_texture_side: DEFAULT_MAX_TEXTURE_SIDE,
@@ -1621,10 +1644,49 @@ impl PainterGuiApp {
         {
             return texture.clone();
         }
+        let options = Self::canvas_texture_options(self.canvas_tex_filter);
+        // Fast path: dirty-rect incremental compositing + GPU `set_partial` upload when only a
+        // sub-rect changed (e.g. brush stroke or vector live edit) and document style/size/filter
+        // are unchanged.
+        let pending_dirty = self.doc_dirty_rects.remove(&doc.id).flatten();
+        if let Some(dirty) = pending_dirty
+            && let Some((cached, existing)) = self.doc_display_composite.as_mut()
+            && cached.0 == doc.id
+            && cached.2 == key.2
+            && cached.3 == key.3
+            && let Some((buf_doc, bw, bh, ref mut buf)) = self.doc_display_composite_rgba
+            && buf_doc == doc.id
+            && bw == doc.width
+            && bh == doc.height
+            && let Some(applied) =
+                painter_core::engine::layer_effects::composite_with_layer_effects_in_rect(
+                    doc.width,
+                    doc.height,
+                    &doc.layers,
+                    |id| {
+                        self.layer_pixels
+                            .get(&id)
+                            .filter(|(w, h, _)| (*w, *h) == (doc.width, doc.height))
+                            .map(|(_, _, pixels)| pixels.as_slice())
+                    },
+                    dirty,
+                    buf,
+                )
+        {
+            Self::apply_doc_background_in_rect(buf, doc.width, doc.background_rgba, applied);
+            let patch = extract_rgba_patch(buf, doc.width, applied);
+            let img = ColorImage::from_rgba_unmultiplied(
+                [applied.width() as usize, applied.height() as usize],
+                &patch,
+            );
+            existing.set_partial([applied.x0 as usize, applied.y0 as usize], img, options);
+            *cached = key;
+            return existing.clone();
+        }
         let pixels = self.composite_doc_buffer(doc);
         let image =
             ColorImage::from_rgba_unmultiplied([doc.width as usize, doc.height as usize], &pixels);
-        let options = Self::canvas_texture_options(self.canvas_tex_filter);
+        self.doc_display_composite_rgba = Some((doc.id, doc.width, doc.height, pixels));
         match self.doc_display_composite.as_mut() {
             Some((cached, existing)) if cached.0 == doc.id => {
                 existing.set(image, options);
@@ -1836,6 +1898,51 @@ impl PainterGuiApp {
         let id = self.next_vector_item_id;
         self.next_vector_item_id = self.next_vector_item_id.saturating_add(1);
         id
+    }
+
+    fn apply_doc_background_in_rect(
+        rgba: &mut [u8],
+        width: u32,
+        background_rgba: [u8; 4],
+        rect: PixelRect,
+    ) {
+        let [br, bg, bb, ba] = background_rgba;
+        if ba == 0 {
+            return;
+        }
+        let bg_a = f32::from(ba) / 255.0;
+        let bg_rgb = [
+            f32::from(br) / 255.0,
+            f32::from(bg) / 255.0,
+            f32::from(bb) / 255.0,
+        ];
+        let w = width as usize;
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                let off = (y as usize * w + x as usize) * 4;
+                let px = [rgba[off], rgba[off + 1], rgba[off + 2], rgba[off + 3]];
+                if px[3] == 255 {
+                    continue;
+                }
+                if px[3] == 0 {
+                    rgba[off..off + 4].copy_from_slice(&[br, bg, bb, ba]);
+                    continue;
+                }
+                let fa = f32::from(px[3]) / 255.0;
+                let inv_fa = 1.0 - fa;
+                let out_a = fa + bg_a * inv_fa;
+                if out_a <= 1e-5 {
+                    rgba[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                    continue;
+                }
+                for (c, &bg_c) in bg_rgb.iter().enumerate() {
+                    let fg_c = f32::from(px[c]) / 255.0;
+                    let out_c = (fg_c * fa + bg_c * bg_a * inv_fa) / out_a;
+                    rgba[off + c] = (out_c * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+                rgba[off + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
     }
 
     fn composite_doc_buffer(&self, doc: &DocumentTab) -> Vec<u8> {
@@ -7747,9 +7854,9 @@ impl PainterGuiApp {
     }
 
     fn update_layer_texture_partial(&mut self, layer_id: u64, dirty: PixelRect) {
-        // The CPU buffer changed, so any cached composite that reads it is stale.
+        // The CPU buffer changed inside `dirty`, so record an incremental dirty-rect update.
         if let Some(doc_id) = self.doc_id_for_layer(layer_id) {
-            self.note_doc_pixels_changed(doc_id);
+            self.note_doc_pixels_changed_in_rect(doc_id, dirty);
         }
         if let Some(tex) = self.layer_textures.get_mut(&layer_id)
             && let Some((w, _h, rgba)) = self.layer_pixels.get(&layer_id)
