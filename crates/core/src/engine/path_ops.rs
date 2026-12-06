@@ -1044,6 +1044,135 @@ pub fn offset_vector_path(
     out
 }
 
+/// Join two open vector paths by connecting their closest endpoints into one continuous path.
+/// Automatically reverses `b` (or `a`) so the closest endpoints meet cleanly.
+pub fn join_vector_paths(
+    a: &VectorShapeItem,
+    b: &VectorShapeItem,
+    new_id: u64,
+) -> Option<VectorShapeItem> {
+    if a.closed || b.closed || a.nodes.is_empty() || b.nodes.is_empty() {
+        return None;
+    }
+    let d_sq = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2);
+    let a0 = a.nodes.first()?.pos;
+    let a1 = a.nodes.last()?.pos;
+    let b0 = b.nodes.first()?.pos;
+    let b1 = b.nodes.last()?.pos;
+
+    let candidates = [
+        (d_sq(a1, b0), false, false),
+        (d_sq(a1, b1), false, true),
+        (d_sq(a0, b0), true, false),
+        (d_sq(a0, b1), true, true),
+    ];
+    let (_, rev_a, rev_b) = candidates
+        .into_iter()
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .unwrap();
+
+    let mut a_copy = a.clone();
+    let mut b_copy = b.clone();
+    if rev_a {
+        reverse_vector_path(&mut a_copy);
+    }
+    if rev_b {
+        reverse_vector_path(&mut b_copy);
+    }
+    let mut nodes = a_copy.nodes;
+    // Merge coincident junction node if within 1px
+    if let (Some(last), Some(first)) = (nodes.last_mut(), b_copy.nodes.first())
+        && d_sq(last.pos, first.pos) <= 1.0
+    {
+        last.handle_out = first.handle_out;
+        nodes.extend(b_copy.nodes.into_iter().skip(1));
+    } else {
+        nodes.extend(b_copy.nodes);
+    }
+
+    Some(VectorShapeItem {
+        id: new_id,
+        name: format!("Joined Path {new_id}"),
+        shape_kind: None,
+        visible: a.visible,
+        locked: false,
+        opacity_pct: a.opacity_pct,
+        blend_mode: a.blend_mode,
+        closed: false,
+        nodes,
+        fill: a.fill,
+        fill_rule: a.fill_rule,
+        stroke: a.stroke.or(b.stroke),
+        stroke_width: a.stroke_width.max(b.stroke_width),
+        stroke_dash: a.stroke_dash.clone(),
+        stroke_cap: a.stroke_cap,
+        stroke_join: a.stroke_join,
+        stroke_align: a.stroke_align,
+        angle_rad: 0.0,
+        live_shape: None,
+        text: None,
+    })
+}
+
+/// Cut (split) a vector path at `node_idx`:
+/// - For a closed path: opens the loop at `node_idx` (duplicating the split anchor at both ends).
+/// - For an open path with `0 < node_idx < len - 1`: splits into two separate open paths.
+pub fn cut_vector_path_at_node(
+    item: &VectorShapeItem,
+    node_idx: usize,
+    next_id: &mut u64,
+) -> Vec<VectorShapeItem> {
+    let n = item.nodes.len();
+    if n < 2 || node_idx >= n {
+        return Vec::new();
+    }
+    if item.closed {
+        let mut nodes = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            let mut nd = item.nodes[(node_idx + i) % n].clone();
+            if i == 0 {
+                nd.handle_in = nd.pos;
+            }
+            if i == n {
+                nd.handle_out = nd.pos;
+            }
+            nodes.push(nd);
+        }
+        let id = *next_id;
+        *next_id += 1;
+        let mut out = item.clone();
+        out.id = id;
+        out.closed = false;
+        out.live_shape = None;
+        out.nodes = nodes;
+        return vec![out];
+    }
+    if node_idx == 0 || node_idx >= n - 1 {
+        return Vec::new();
+    }
+    let mut left_nodes = item.nodes[..=node_idx].to_vec();
+    if let Some(last) = left_nodes.last_mut() {
+        last.handle_out = last.pos;
+    }
+    let mut right_nodes = item.nodes[node_idx..].to_vec();
+    if let Some(first) = right_nodes.first_mut() {
+        first.handle_in = first.pos;
+    }
+    let id1 = *next_id;
+    *next_id += 1;
+    let id2 = *next_id;
+    *next_id += 1;
+    let mut left = item.clone();
+    left.id = id1;
+    left.live_shape = None;
+    left.nodes = left_nodes;
+    let mut right = item.clone();
+    right.id = id2;
+    right.live_shape = None;
+    right.nodes = right_nodes;
+    vec![left, right]
+}
+
 #[cfg(test)]
 mod tests {
     use painter_protocol::{
@@ -1521,5 +1650,21 @@ mod tests {
             &offset_in[0],
             [32.0, 32.0]
         ));
+    }
+
+    #[test]
+    fn join_and_cut_vector_paths_round_trip() {
+        let a = VectorShapeItem::from_line(1, [0.0, 0.0], [10.0, 0.0], [255, 0, 0, 255], 2.0);
+        let b = VectorShapeItem::from_line(2, [20.0, 0.0], [10.0, 0.0], [255, 0, 0, 255], 2.0);
+        let joined = join_vector_paths(&a, &b, 3).expect("joined");
+        assert!(!joined.closed);
+        assert_eq!(joined.nodes.len(), 3);
+        assert_eq!(joined.nodes[2].pos, [20.0, 0.0]);
+
+        let mut next_id = 10;
+        let parts = cut_vector_path_at_node(&joined, 1, &mut next_id);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].nodes.len(), 2);
+        assert_eq!(parts[1].nodes.len(), 2);
     }
 }

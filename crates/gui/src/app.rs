@@ -482,6 +482,7 @@ pub struct PainterGuiApp {
     // Native OS File Dialogs & Layer Pixel Buffers
     open_dialog: PendingDialog<Vec<PathBuf>>,
     place_image_dialog: PendingDialog<Vec<PathBuf>>,
+    import_svg_dialog: PendingDialog<Vec<PathBuf>>,
     save_ora_dialog: PendingDialog<Option<PathBuf>>,
     export_dialog: PendingDialog<Option<PathBuf>>,
     vector_export_dialog: PendingDialog<Option<PathBuf>>,
@@ -882,6 +883,7 @@ impl PainterGuiApp {
             screen_color_pick: PendingScreenColorPick::new(),
             open_dialog: PendingDialog::new(),
             place_image_dialog: PendingDialog::new(),
+            import_svg_dialog: PendingDialog::new(),
             save_ora_dialog: PendingDialog::new(),
             export_dialog: PendingDialog::new(),
             vector_export_dialog: PendingDialog::new(),
@@ -1382,6 +1384,92 @@ impl PainterGuiApp {
         )];
         self.place_image_dialog
             .open_files(ctx, "Place Image as Layer", None, filters);
+    }
+
+    fn trigger_import_svg_dialog(&self, ctx: &Context) {
+        let filters = vec![FileFilterSpec::new("SVG Vector", &["svg"])];
+        self.import_svg_dialog
+            .open_files(ctx, "Import SVG as Vector", None, filters);
+    }
+
+    fn import_svg_as_vector_layer(&mut self, path: &Path, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(err) => {
+                self.status_notice = Some(format!("Import SVG failed: {err}"));
+                return;
+            }
+        };
+        let mut next_id = self.next_vector_item_id;
+        let (_sw, _sh, imported) = match crate::io::import_svg_to_vector_items(&bytes, &mut next_id)
+        {
+            Ok(res) => res,
+            Err(err) => {
+                self.status_notice = Some(err);
+                return;
+            }
+        };
+        if imported.is_empty() {
+            self.status_notice = Some("SVG contains no vector paths".to_owned());
+            return;
+        }
+        self.next_vector_item_id = next_id;
+        // Reuse active Vector layer if editable; otherwise create a new Vector layer.
+        let target_lid = if let Ok(lid) = self.check_vector_edit_target(doc) {
+            lid
+        } else {
+            let layer_name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("SVG Vector")
+                .to_owned();
+            self.dispatch(AppCommand::AddLayerOfKind {
+                kind: LayerNodeKind::Vector,
+                name: Some(layer_name),
+                parent_id: None,
+            });
+            let snap = self.host.core.latest_snapshot();
+            let Some(new_doc) = snap.active_document() else {
+                return;
+            };
+            let lid = new_doc.active_layer_id;
+            self.layer_pixels.entry(lid).or_insert_with(|| {
+                (
+                    new_doc.width,
+                    new_doc.height,
+                    vec![0u8; (new_doc.width as usize) * (new_doc.height as usize) * 4],
+                )
+            });
+            lid
+        };
+        let snap = self.host.core.latest_snapshot();
+        let Some(cur_doc) = snap.active_document() else {
+            return;
+        };
+        let before = self.snapshot_vector_items(target_lid);
+        let mut after = before.clone();
+        let new_ids: Vec<u64> = imported.iter().map(|it| it.id).collect();
+        let count = imported.len();
+        after.extend(imported);
+        self.vector_layers.insert(target_lid, after.clone());
+        self.select_shape_tool.selected_ids = new_ids;
+        self.rerender_vector_layer(cur_doc, target_lid, None, None);
+        self.push_history(HistoryTransaction {
+            doc_id: cur_doc.id,
+            label: format!("Import SVG ({count} paths)"),
+            deltas: vec![UndoDelta::VectorLayerPatch {
+                doc_id: cur_doc.id,
+                layer_id: target_lid,
+                before,
+                after,
+            }],
+        });
+        self.dispatch(AppCommand::MarkDirty { id: cur_doc.id });
+        self.status_notice = Some(format!("Imported {count} SVG vector path(s)"));
     }
 
     fn place_image_as_layer(&mut self, path: &Path, state: &AppState) {
@@ -5112,6 +5200,113 @@ impl PainterGuiApp {
         }
     }
 
+    fn apply_join_selected_vector_paths(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Some((lid, target_ids)) = self.active_vector_target_items(doc) else {
+            return;
+        };
+        if target_ids.len() < 2 {
+            self.status_notice = Some("Select 2 open paths to join".to_owned());
+            return;
+        }
+        let before = self.snapshot_vector_items(lid);
+        let open_selected: Vec<&VectorShapeItem> = before
+            .iter()
+            .filter(|it| target_ids.contains(&it.id) && !it.closed && !it.is_text())
+            .collect();
+        if open_selected.len() < 2 {
+            self.status_notice = Some("Select at least 2 open paths to join".to_owned());
+            return;
+        }
+        let mut merged = open_selected[0].clone();
+        let consumed: Vec<u64> = open_selected.iter().map(|it| it.id).collect();
+        for next in &open_selected[1..] {
+            let id = self.alloc_vector_item_id();
+            if let Some(j) = painter_core::engine::join_vector_paths(&merged, next, id) {
+                merged = j;
+            }
+        }
+        let new_id = merged.id;
+        let mut after: Vec<VectorShapeItem> = before
+            .iter()
+            .filter(|it| !consumed.contains(&it.id))
+            .cloned()
+            .collect();
+        after.push(merged);
+        self.vector_layers.insert(lid, after.clone());
+        self.select_shape_tool.selected_ids = vec![new_id];
+        self.rerender_vector_layer(doc, lid, None, None);
+        self.push_history(HistoryTransaction {
+            doc_id: doc.id,
+            label: "Join Open Paths".to_owned(),
+            deltas: vec![UndoDelta::VectorLayerPatch {
+                doc_id: doc.id,
+                layer_id: lid,
+                before,
+                after,
+            }],
+        });
+        self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        self.status_notice = Some("Joined open paths".to_owned());
+    }
+
+    fn apply_cut_selected_vector_node(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let Some(&(item_id, node_idx)) = self.select_shape_tool.selected_nodes.first() else {
+            self.status_notice =
+                Some("Select an anchor node in Direct Selection to cut".to_owned());
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let mut after = Vec::with_capacity(before.len() + 1);
+        let mut new_ids = Vec::new();
+        let mut next_id = self.next_vector_item_id;
+        let mut changed = false;
+        for it in &before {
+            if it.id == item_id && !it.is_text() {
+                let parts =
+                    painter_core::engine::cut_vector_path_at_node(it, node_idx, &mut next_id);
+                if parts.is_empty() {
+                    after.push(it.clone());
+                } else {
+                    changed = true;
+                    for p in parts {
+                        new_ids.push(p.id);
+                        after.push(p);
+                    }
+                }
+            } else {
+                after.push(it.clone());
+            }
+        }
+        if changed {
+            self.next_vector_item_id = next_id;
+            self.vector_layers.insert(lid, after.clone());
+            self.select_shape_tool.selected_ids = new_ids;
+            self.select_shape_tool.selected_nodes.clear();
+            self.rerender_vector_layer(doc, lid, None, None);
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: "Cut Path at Node".to_owned(),
+                deltas: vec![UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                }],
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+            self.status_notice = Some("Cut path at selected node".to_owned());
+        }
+    }
+
     fn apply_boolean_vector_paths(&mut self, state: &AppState, op: BooleanPathOp, label: &str) {
         let Some(doc) = state.active_document() else {
             return;
@@ -7612,6 +7807,11 @@ impl PainterGuiApp {
             && let Some(path) = paths.into_iter().next()
         {
             self.place_image_as_layer(&path, state);
+        }
+        if let Some(paths) = self.import_svg_dialog.poll()
+            && let Some(path) = paths.into_iter().next()
+        {
+            self.import_svg_as_vector_layer(&path, state);
         }
         if let Some(path_opt) = self.save_ora_dialog.poll() {
             let pending_close_id = self.pending_save_then_close_doc_id.take();
@@ -11368,6 +11568,10 @@ impl PainterGuiApp {
                         self.trigger_place_image_dialog(&ctx);
                         ui.close();
                     }
+                    if sharp_menu_item(ui, s.menu_file_import_svg, None) {
+                        self.trigger_import_svg_dialog(&ctx);
+                        ui.close();
+                    }
                 });
                 sharp_menu(ui, s.menu_open_recent, |ui| {
                     if self.recent_files.is_empty() {
@@ -12128,6 +12332,14 @@ impl PainterGuiApp {
                             Some(-8),
                             "Offset Path (-8 px)",
                         );
+                        ui.close();
+                    }
+                    if sharp_menu_item(ui, s.menu_path_join, None) {
+                        self.apply_join_selected_vector_paths(state);
+                        ui.close();
+                    }
+                    if sharp_menu_item(ui, s.menu_path_cut_node, None) {
+                        self.apply_cut_selected_vector_node(state);
                         ui.close();
                     }
                     sharp_menu_separator(ui);

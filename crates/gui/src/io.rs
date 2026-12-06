@@ -588,8 +588,29 @@ pub fn export_vector_svg_atomic(
             let (fill, fill_alpha) = paint(item.fill.filter(|_| item.closed));
             let (stroke, stroke_alpha) = paint(item.stroke);
             let stroke_width = item.stroke_width.max(0.0);
+            let fill_rule = match item.fill_rule {
+                painter_core::engine::VectorFillRule::NonZero => "nonzero",
+                painter_core::engine::VectorFillRule::EvenOdd => "evenodd",
+            };
+            let linecap = match item.stroke_cap {
+                painter_core::engine::VectorLineCap::Round => "round",
+                painter_core::engine::VectorLineCap::Butt => "butt",
+                painter_core::engine::VectorLineCap::Square => "square",
+            };
+            let linejoin = match item.stroke_join {
+                painter_core::engine::VectorLineJoin::Round => "round",
+                painter_core::engine::VectorLineJoin::Miter => "miter",
+                painter_core::engine::VectorLineJoin::Bevel => "bevel",
+            };
+            let dash_attr = if item.stroke_dash.is_empty() {
+                String::new()
+            } else {
+                let list: Vec<String> =
+                    item.stroke_dash.iter().map(|v| format!("{v:.2}")).collect();
+                format!(r#" stroke-dasharray="{}""#, list.join(","))
+            };
             format!(
-                r#"<path d="{d}" fill="{fill}" fill-rule="evenodd" fill-opacity="{fill_alpha}" stroke="{stroke}" stroke-opacity="{stroke_alpha}" stroke-width="{stroke_width}" stroke-linecap="round" stroke-linejoin="round"/>"#
+                r#"<path d="{d}" fill="{fill}" fill-rule="{fill_rule}" fill-opacity="{fill_alpha}" stroke="{stroke}" stroke-opacity="{stroke_alpha}" stroke-width="{stroke_width}" stroke-linecap="{linecap}" stroke-linejoin="{linejoin}"{dash_attr}/>"#
             )
         } else {
             continue;
@@ -600,6 +621,206 @@ pub fn export_vector_svg_atomic(
     let tmp_path = temp_sibling_path(path);
     fs::write(&tmp_path, xml).map_err(|err| err.to_string())?;
     fs::rename(&tmp_path, path).map_err(|err| err.to_string())
+}
+
+/// Import an SVG byte buffer into native editable [`painter_core::engine::VectorShapeItem`]s
+/// via `usvg`, preserving solid fill/stroke colors, opacity, fill rule, dash array, line cap & join.
+pub fn import_svg_to_vector_items(
+    svg_bytes: &[u8],
+    next_id: &mut u64,
+) -> Result<(u32, u32, Vec<painter_core::engine::VectorShapeItem>), String> {
+    use painter_core::engine::{
+        BezierNode, VectorFillRule, VectorLineCap, VectorLineJoin, VectorShapeItem,
+        VectorStrokeAlign,
+    };
+    use resvg::usvg;
+
+    let tree = usvg::Tree::from_data(svg_bytes, &usvg::Options::default())
+        .map_err(|e| format!("SVG parse failed: {e}"))?;
+    let sz = tree.size();
+    let doc_w = sz.width().round().max(1.0) as u32;
+    let doc_h = sz.height().round().max(1.0) as u32;
+    let mut items = Vec::new();
+
+    fn map_pt(tf: usvg::Transform, x: f32, y: f32) -> [f32; 2] {
+        [tf.sx * x + tf.kx * y + tf.tx, tf.ky * x + tf.sy * y + tf.ty]
+    }
+
+    fn walk_group(
+        group: &usvg::Group,
+        parent_tf: usvg::Transform,
+        parent_opacity: f32,
+        next_id: &mut u64,
+        out: &mut Vec<VectorShapeItem>,
+    ) {
+        let tf = parent_tf.pre_concat(group.transform());
+        let group_op = parent_opacity * group.opacity().get();
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(g) => walk_group(g, tf, group_op, next_id, out),
+                usvg::Node::Path(p) => {
+                    if !p.is_visible() {
+                        continue;
+                    }
+                    let fill = p.fill().and_then(|f| match f.paint() {
+                        usvg::Paint::Color(c) => Some([
+                            c.red,
+                            c.green,
+                            c.blue,
+                            (f.opacity().get() * 255.0).round().clamp(0.0, 255.0) as u8,
+                        ]),
+                        _ => None,
+                    });
+                    let fill_rule = p
+                        .fill()
+                        .map_or(VectorFillRule::NonZero, |f| match f.rule() {
+                            usvg::FillRule::EvenOdd => VectorFillRule::EvenOdd,
+                            usvg::FillRule::NonZero => VectorFillRule::NonZero,
+                        });
+                    let (stroke, stroke_width, stroke_dash, stroke_cap, stroke_join) =
+                        if let Some(st) = p.stroke() {
+                            let col = match st.paint() {
+                                usvg::Paint::Color(c) => Some([
+                                    c.red,
+                                    c.green,
+                                    c.blue,
+                                    (st.opacity().get() * 255.0).round().clamp(0.0, 255.0) as u8,
+                                ]),
+                                _ => None,
+                            };
+                            let scale = ((tf.sx.hypot(tf.ky) + tf.kx.hypot(tf.sy)) * 0.5).max(0.01);
+                            let dash = st
+                                .dasharray()
+                                .map(|arr| arr.iter().map(|&v| v * scale).collect())
+                                .unwrap_or_default();
+                            let cap = match st.linecap() {
+                                usvg::LineCap::Butt => VectorLineCap::Butt,
+                                usvg::LineCap::Square => VectorLineCap::Square,
+                                usvg::LineCap::Round => VectorLineCap::Round,
+                            };
+                            let join = match st.linejoin() {
+                                usvg::LineJoin::Miter | usvg::LineJoin::MiterClip => {
+                                    VectorLineJoin::Miter
+                                }
+                                usvg::LineJoin::Bevel => VectorLineJoin::Bevel,
+                                usvg::LineJoin::Round => VectorLineJoin::Round,
+                            };
+                            (col, st.width().get() * scale, dash, cap, join)
+                        } else {
+                            (
+                                None,
+                                0.0,
+                                Vec::new(),
+                                VectorLineCap::Round,
+                                VectorLineJoin::Round,
+                            )
+                        };
+
+                    let mut cur_nodes: Vec<BezierNode> = Vec::new();
+                    let mut flush = |nodes: &mut Vec<BezierNode>, closed: bool| {
+                        if nodes.len() < 2 {
+                            nodes.clear();
+                            return;
+                        }
+                        if closed && nodes.len() >= 3 {
+                            let first_pos = nodes[0].pos;
+                            let last = nodes.last().cloned().unwrap();
+                            if (first_pos[0] - last.pos[0]).hypot(first_pos[1] - last.pos[1]) < 0.25
+                            {
+                                nodes[0].handle_in = last.handle_in;
+                                nodes.pop();
+                            }
+                        }
+                        let id = *next_id;
+                        *next_id += 1;
+                        out.push(VectorShapeItem {
+                            id,
+                            name: format!("SVG Path {id}"),
+                            shape_kind: None,
+                            visible: true,
+                            locked: false,
+                            opacity_pct: (group_op * 100.0).round().clamp(0.0, 100.0) as u8,
+                            blend_mode: BlendMode::Normal,
+                            closed,
+                            nodes: std::mem::take(nodes),
+                            fill: if closed { fill } else { None },
+                            fill_rule,
+                            stroke,
+                            stroke_width,
+                            stroke_dash: stroke_dash.clone(),
+                            stroke_cap,
+                            stroke_join,
+                            stroke_align: VectorStrokeAlign::Center,
+                            angle_rad: 0.0,
+                            live_shape: None,
+                            text: None,
+                        });
+                    };
+
+                    for seg in p.data().segments() {
+                        match seg {
+                            usvg::tiny_skia_path::PathSegment::MoveTo(pt) => {
+                                flush(&mut cur_nodes, false);
+                                cur_nodes.push(BezierNode::corner(map_pt(tf, pt.x, pt.y)));
+                            }
+                            usvg::tiny_skia_path::PathSegment::LineTo(pt) => {
+                                cur_nodes.push(BezierNode::corner(map_pt(tf, pt.x, pt.y)));
+                            }
+                            usvg::tiny_skia_path::PathSegment::QuadTo(q, pt) => {
+                                let p1 = map_pt(tf, q.x, q.y);
+                                let p2 = map_pt(tf, pt.x, pt.y);
+                                if let Some(prev) = cur_nodes.last_mut() {
+                                    let p0 = prev.pos;
+                                    prev.handle_out = [
+                                        p0[0] + (p1[0] - p0[0]) * (2.0 / 3.0),
+                                        p0[1] + (p1[1] - p0[1]) * (2.0 / 3.0),
+                                    ];
+                                    let h_in = [
+                                        p2[0] + (p1[0] - p2[0]) * (2.0 / 3.0),
+                                        p2[1] + (p1[1] - p2[1]) * (2.0 / 3.0),
+                                    ];
+                                    cur_nodes.push(BezierNode {
+                                        pos: p2,
+                                        handle_in: h_in,
+                                        handle_out: p2,
+                                        smooth: false,
+                                    });
+                                }
+                            }
+                            usvg::tiny_skia_path::PathSegment::CubicTo(c1, c2, pt) => {
+                                let h1 = map_pt(tf, c1.x, c1.y);
+                                let h2 = map_pt(tf, c2.x, c2.y);
+                                let p2 = map_pt(tf, pt.x, pt.y);
+                                if let Some(prev) = cur_nodes.last_mut() {
+                                    prev.handle_out = h1;
+                                }
+                                cur_nodes.push(BezierNode {
+                                    pos: p2,
+                                    handle_in: h2,
+                                    handle_out: p2,
+                                    smooth: false,
+                                });
+                            }
+                            usvg::tiny_skia_path::PathSegment::Close => {
+                                flush(&mut cur_nodes, true);
+                            }
+                        }
+                    }
+                    flush(&mut cur_nodes, false);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    walk_group(
+        tree.root(),
+        usvg::Transform::identity(),
+        1.0,
+        next_id,
+        &mut items,
+    );
+    Ok((doc_w, doc_h, items))
 }
 
 pub fn export_raster_atomic(
@@ -846,5 +1067,26 @@ mod tests {
         assert_eq!(loaded_trans.layers.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_svg_to_vector_items_parses_paths_styles_and_dashes() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+            <path d="M 10 10 L 90 10 L 90 60 L 10 60 Z" fill="#ff3366" fill-rule="evenodd" stroke="#112233" stroke-width="4" stroke-dasharray="8,4" stroke-linecap="butt" stroke-linejoin="bevel"/>
+        </svg>"##;
+        let mut next_id = 1;
+        let (w, h, items) = import_svg_to_vector_items(svg, &mut next_id).expect("import svg");
+        assert_eq!((w, h), (120, 80));
+        assert_eq!(items.len(), 1);
+        let it = &items[0];
+        assert!(it.closed);
+        assert_eq!(it.nodes.len(), 4);
+        assert_eq!(it.fill, Some([0xff, 0x33, 0x66, 255]));
+        assert_eq!(it.fill_rule, painter_core::engine::VectorFillRule::EvenOdd);
+        assert_eq!(it.stroke, Some([0x11, 0x22, 0x33, 255]));
+        assert!((it.stroke_width - 4.0).abs() < 1e-3);
+        assert_eq!(it.stroke_dash.len(), 2);
+        assert_eq!(it.stroke_cap, painter_core::engine::VectorLineCap::Butt);
+        assert_eq!(it.stroke_join, painter_core::engine::VectorLineJoin::Bevel);
     }
 }

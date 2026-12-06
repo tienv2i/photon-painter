@@ -85,11 +85,11 @@ pub use layer_effects::{
 };
 pub use liquify::{LiquifyMesh, LiquifyTool};
 pub use path_ops::{
-    BooleanPathOp, PathOrderOp, boolean_vector_paths, expand_vector_stroke,
-    fill_vector_paths_onto_rgba, offset_vector_path, rasterized_text_to_vector_paths,
-    reorder_vector_items, reverse_vector_path, selection_to_vector_paths, set_vector_path_closed,
-    set_vector_path_nodes_smooth, simplify_vector_path, stroke_vector_paths_onto_rgba,
-    subdivide_vector_path,
+    BooleanPathOp, PathOrderOp, boolean_vector_paths, cut_vector_path_at_node,
+    expand_vector_stroke, fill_vector_paths_onto_rgba, join_vector_paths, offset_vector_path,
+    rasterized_text_to_vector_paths, reorder_vector_items, reverse_vector_path,
+    selection_to_vector_paths, set_vector_path_closed, set_vector_path_nodes_smooth,
+    simplify_vector_path, stroke_vector_paths_onto_rgba, subdivide_vector_path,
 };
 pub use pattern::{
     EditFillContent, EditFillParams, PatternTile, apply_edit_fill_rgba, builtin_patterns,

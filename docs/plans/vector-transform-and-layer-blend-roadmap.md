@@ -135,8 +135,8 @@ Bổ sung hộp thoại chỉnh hòa trộn nâng cao và hiệu ứng layer kh�
 - [x] **Thuộc tính Stroke vector**: `Line Cap` (`Round`/`Butt`/`Square`), `Line Join` (`Round`/`Miter`/`Bevel`), `Stroke Align` (`Center`/`Inside`/`Outside` kèm dropdown `Ctr`/`In`/`Out`), `Dash Pattern` (`Solid`/`Dash`/`Dot` kèm dropdown). (Tùy chọn sau: `Arrowheads`).
 - [ ] **Chế độ Handle Bézier (`NodeKind`: `Corner` / `Smooth` / `Symmetric`)** + [x] **kéo uốn cong trực tiếp đoạn (`Direct Curve Drag`)** trong `DirectSelection`.
 - [ ] **Gradient Fill / Gradient Stroke** trực tiếp trên `VectorShapeItem`.
-- [x] **Expand Stroke (Outline Stroke)** & **Offset Path (`+8 px` / `-8 px`)** (Tier 1 `expand_vector_stroke` / `offset_vector_path` + menu `Path` + 1 bước Undo). (Tùy chọn sau: Join / Cut Path Scissors).
-- [ ] **Vector Group & Isolation Mode**, **Smart Snapping cho Vector**, **Import SVG thành Vector chỉnh sửa được**, và **Text on Path**.
+- [x] **Expand Stroke (Outline Stroke)**, **Offset Path (`+8 px` / `-8 px`)**, **Join Open Paths** & **Cut Path at Selected Node** (Tier 1 `expand_vector_stroke` / `offset_vector_path` / `join_vector_paths` / `cut_vector_path_at_node` + menu `Path` + 1 bước Undo).
+- [x] **Import SVG thành Vector chỉnh sửa được** (`File → Import SVG as Vector...` qua `usvg`, giữ nguyên Fill/Stroke/Dash/Cap/Join/FillRule + đồng bộ SVG Export 1:1). (Tùy chọn sau: Vector Group & Isolation Mode, Text on Path).
 - [ ] **Stroke Path Dialog** (`Simulate Pressure`, chọn công cụ `Brush`/`Eraser`/`Blur`/`Dodge`, Live Preview) & **Non-destructive Vector Brush** (`brush_stroke: Option<BrushPresetRef>`).
 
 ---
