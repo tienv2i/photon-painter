@@ -118,8 +118,8 @@ Bổ sung hộp thoại chỉnh hòa trộn nâng cao và hiệu ứng layer kh�
     - 4 hiệu ứng `fx` cốt lõi: **Drop Shadow**, **Outer Glow**, **Stroke** (`Outside`/`Inside`/`Center` bằng 2D EDT), **Color Overlay**.
   - Tier 2 (`crates/ui-components/src/layer_style_ui.rs`): Studio 2-Column dialog (cột trái `176px` danh sách mục có checkbox `fx`, cột phải scrollable form + thanh trượt đôi **Blend If** hỗ trợ `Alt+Drag` tách nút + `dim_backdrop: false`).
   - Tier 3 (`crates/gui/src/app.rs`): Badge `fx` bấm trực tiếp trên Layers Panel, menu `Layer → Blending Options` & chuột phải layer row, Live Preview + 1 bước Undo, lưu/mở nguyên vẹn trong `.ora` metadata.
-- [x] **Giai đoạn 4B — Hiệu ứng mở rộng (Inner Shadow & Inner Glow)**:
-  - Đã bổ sung **Inner Shadow** và **Inner Glow** (Tier 1 + Tier 2 + Tier 3 + `.ora` persistence). (Còn lại: Gradient Overlay, Bevel & Emboss, preset Layer Style).
+- [x] **Giai đoạn 4B — Hiệu ứng mở rộng (Hoàn tất 100%)**:
+  - Đã bổ sung đầy đủ **Inner Shadow**, **Inner Glow**, **Gradient Overlay**, **Bevel & Emboss** (`Inner`/`Outer` bevel từ heightfield alpha + hướng sáng), và **5 Built-in Style Presets** (`Soft Shadow`, `Neon Glow`, `Sticker Outline`, `Sunset Gradient`, `Glossy Bevel`) trên cả Tier 1 + Tier 2 + Tier 3 + `.ora` persistence.
 
 ---
 

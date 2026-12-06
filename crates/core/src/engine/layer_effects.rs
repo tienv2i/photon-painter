@@ -1,7 +1,8 @@
 //! Non-destructive mask evaluation on temporary layer buffers.
 
 use painter_protocol::{
-    BlendIfRange, LayerItem, LayerMaskEffect, LayerNodeKind, LayerStyleConfig, StrokeStylePosition,
+    BlendIfRange, BlendMode, LayerItem, LayerMaskEffect, LayerNodeKind, LayerStyleConfig,
+    StrokeStylePosition,
 };
 use rayon::prelude::*;
 
@@ -370,6 +371,135 @@ fn composite_styled_layer(
             let cov = (f32::from(ga) / 255.0) * (f32::from(oa) / 255.0) * eff_op;
             if cov > 1e-4 {
                 *dst = composite_stroke_pixel(*dst, ig.color, cov, ig.blend_mode, false, false);
+            }
+        }
+    }
+
+    // 3d. Gradient Overlay (clipped to original layer alpha)
+    if style.gradient_overlay.enabled && style.gradient_overlay.opacity_pct > 0 {
+        let go = style.gradient_overlay;
+        let mut min_x = w;
+        let mut max_x = 0usize;
+        let mut min_y = h;
+        let mut max_y = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                if alpha_buf[y * w + x] > 0 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        if min_x <= max_x && min_y <= max_y {
+            let cx = (min_x + max_x) as f32 * 0.5;
+            let cy = (min_y + max_y) as f32 * 0.5;
+            let half_w = ((max_x - min_x) as f32 * 0.5).max(0.5);
+            let half_h = ((max_y - min_y) as f32 * 0.5).max(0.5);
+            let rad = f32::from(go.angle_deg).to_radians();
+            let dir_x = rad.cos();
+            let dir_y = rad.sin();
+            let scale = (f32::from(go.scale_pct.clamp(10, 200)) / 100.0).max(0.1);
+            let proj_half = (half_w * dir_x.abs() + half_h * dir_y.abs()).max(0.5) * scale;
+            let eff_op = (f32::from(go.opacity_pct.min(100)) / 100.0) * layer_op;
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    let idx = y * w + x;
+                    let oa = alpha_buf[idx];
+                    if oa == 0 {
+                        continue;
+                    }
+                    let proj = (x as f32 - cx) * dir_x + (y as f32 - cy) * dir_y;
+                    let mut t = (0.5 + proj / (2.0 * proj_half)).clamp(0.0, 1.0);
+                    if go.reverse {
+                        t = 1.0 - t;
+                    }
+                    let rgb = [
+                        (f32::from(go.start_color[0]) * (1.0 - t) + f32::from(go.end_color[0]) * t)
+                            .round()
+                            .clamp(0.0, 255.0) as u8,
+                        (f32::from(go.start_color[1]) * (1.0 - t) + f32::from(go.end_color[1]) * t)
+                            .round()
+                            .clamp(0.0, 255.0) as u8,
+                        (f32::from(go.start_color[2]) * (1.0 - t) + f32::from(go.end_color[2]) * t)
+                            .round()
+                            .clamp(0.0, 255.0) as u8,
+                    ];
+                    let cov = (f32::from(oa) / 255.0) * eff_op;
+                    if cov > 1e-4 {
+                        destination[idx] = composite_stroke_pixel(
+                            destination[idx],
+                            rgb,
+                            cov,
+                            go.blend_mode,
+                            false,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 3e. Bevel & Emboss (directional highlight/shadow from smoothed alpha heightfield)
+    if style.bevel_emboss.enabled
+        && style.bevel_emboss.size_px > 0
+        && (style.bevel_emboss.highlight_opacity_pct > 0
+            || style.bevel_emboss.shadow_opacity_pct > 0)
+    {
+        let be = style.bevel_emboss;
+        let mut heightfield = vec![0u8; n];
+        let r = (f32::from(be.size_px) * 0.5).clamp(0.5, 32.0);
+        let blur = GaussianBlurFilter {
+            radius_x: r,
+            radius_y: r,
+        };
+        blur.apply_mask(&alpha_buf, &mut heightfield, width, height, full_roi);
+        let rad = f32::from(be.angle_deg).to_radians();
+        let lx = rad.cos();
+        let ly = rad.sin();
+        let depth = f32::from(be.depth_pct.clamp(1, 500)) / 100.0;
+        let hi_op = (f32::from(be.highlight_opacity_pct.min(100)) / 100.0) * layer_op;
+        let sh_op = (f32::from(be.shadow_opacity_pct.min(100)) / 100.0) * layer_op;
+        for y in 0..h {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            for x in 0..w {
+                let idx = y * w + x;
+                let oa = f32::from(alpha_buf[idx]) / 255.0;
+                let mask_w = if be.inner { oa } else { 1.0 - oa };
+                if mask_w <= 1e-4 {
+                    continue;
+                }
+                let xm = x.saturating_sub(1);
+                let xp = (x + 1).min(w - 1);
+                let gx = (f32::from(heightfield[y * w + xp]) - f32::from(heightfield[y * w + xm]))
+                    / 255.0;
+                let gy = (f32::from(heightfield[yp * w + x]) - f32::from(heightfield[ym * w + x]))
+                    / 255.0;
+                let dot = (gx * lx + gy * ly) * depth * 3.0;
+                if dot > 1e-4 && hi_op > 1e-4 {
+                    let cov = dot.min(1.0) * mask_w * hi_op;
+                    destination[idx] = composite_stroke_pixel(
+                        destination[idx],
+                        be.highlight_color,
+                        cov,
+                        BlendMode::Screen,
+                        false,
+                        false,
+                    );
+                } else if dot < -1e-4 && sh_op > 1e-4 {
+                    let cov = (-dot).min(1.0) * mask_w * sh_op;
+                    destination[idx] = composite_stroke_pixel(
+                        destination[idx],
+                        be.shadow_color,
+                        cov,
+                        BlendMode::Multiply,
+                        false,
+                        false,
+                    );
+                }
             }
         }
     }
@@ -1246,5 +1376,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gradient_overlay_and_bevel_emboss_render_accurately() {
+        let (w, h) = (32u32, 32u32);
+        let mut style = LayerStyleConfig::default();
+        style.gradient_overlay.enabled = true;
+        style.gradient_overlay.start_color = [255, 0, 0];
+        style.gradient_overlay.end_color = [0, 0, 255];
+        style.gradient_overlay.angle_deg = 0; // left -> right
+        style.bevel_emboss.enabled = true;
+        style.bevel_emboss.size_px = 4;
+        style.bevel_emboss.angle_deg = 0;
+
+        let mut layer = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "L1", None);
+        layer.style = Some(style);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 6..26 {
+            for x in 6..26 {
+                let off = ((y * w + x) * 4) as usize;
+                px[off..off + 4].copy_from_slice(&[128, 128, 128, 255]);
+            }
+        }
+        let out = composite_with_layer_effects(w, h, &[layer], |_| Some(px.as_slice()));
+        // Left side of square (x=8, y=16) should be predominantly red; right side (x=23, y=16) blue.
+        let left_off = ((16 * w + 8) * 4) as usize;
+        let right_off = ((16 * w + 23) * 4) as usize;
+        assert!(
+            out[left_off] > out[left_off + 2],
+            "left={:?}",
+            &out[left_off..left_off + 4]
+        );
+        assert!(
+            out[right_off + 2] > out[right_off],
+            "right={:?}",
+            &out[right_off..right_off + 4]
+        );
     }
 }

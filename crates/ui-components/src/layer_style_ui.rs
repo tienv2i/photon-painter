@@ -25,6 +25,8 @@ pub enum LayerStyleTab {
     InnerGlow,
     Stroke,
     ColorOverlay,
+    GradientOverlay,
+    BevelEmboss,
 }
 
 /// Pure UI BlendMode mirror (matches `painter_protocol::BlendMode::ALL` by index 0..18).
@@ -125,6 +127,27 @@ pub struct LayerStyleDialogState {
     pub co_color: [u8; 3],
     pub co_opacity_pct: f32,
     pub co_blend_idx: usize,
+    // Gradient Overlay
+    pub go_enabled: bool,
+    pub go_start_color: [u8; 3],
+    pub go_end_color: [u8; 3],
+    pub go_opacity_pct: f32,
+    pub go_angle_deg: f32,
+    pub go_scale_pct: f32,
+    pub go_reverse: bool,
+    pub go_blend_idx: usize,
+    // Bevel & Emboss
+    pub be_enabled: bool,
+    pub be_depth_pct: f32,
+    pub be_size_px: f32,
+    pub be_angle_deg: f32,
+    pub be_highlight_color: [u8; 3],
+    pub be_highlight_opacity_pct: f32,
+    pub be_shadow_color: [u8; 3],
+    pub be_shadow_opacity_pct: f32,
+    pub be_inner: bool,
+    /// Selected built-in style preset index (`0` = Custom / none).
+    pub preset_idx: usize,
 }
 
 impl Default for LayerStyleDialogState {
@@ -176,11 +199,96 @@ impl Default for LayerStyleDialogState {
             co_color: [230, 57, 70],
             co_opacity_pct: 100.0,
             co_blend_idx: 0,
+            go_enabled: false,
+            go_start_color: [30, 120, 240],
+            go_end_color: [235, 65, 130],
+            go_opacity_pct: 100.0,
+            go_angle_deg: 90.0,
+            go_scale_pct: 100.0,
+            go_reverse: false,
+            go_blend_idx: 0,
+            be_enabled: false,
+            be_depth_pct: 100.0,
+            be_size_px: 6.0,
+            be_angle_deg: 120.0,
+            be_highlight_color: [255, 255, 255],
+            be_highlight_opacity_pct: 75.0,
+            be_shadow_color: [0, 0, 0],
+            be_shadow_opacity_pct: 65.0,
+            be_inner: true,
+            preset_idx: 0,
         }
     }
 }
 
 impl LayerStyleDialogState {
+    pub fn apply_builtin_preset(&mut self, idx: usize) {
+        self.reset_values();
+        self.preset_idx = idx;
+        match idx {
+            1 => {
+                // Soft Drop Shadow
+                self.ds_enabled = true;
+                self.ds_color = [0, 0, 0];
+                self.ds_opacity_pct = 55.0;
+                self.ds_angle_deg = 120.0;
+                self.ds_distance_px = 8.0;
+                self.ds_size_px = 14.0;
+                self.tab = LayerStyleTab::DropShadow;
+            }
+            2 => {
+                // Neon Glow
+                self.og_enabled = true;
+                self.og_color = [64, 224, 255];
+                self.og_opacity_pct = 90.0;
+                self.og_size_px = 18.0;
+                self.og_blend_idx = 6; // Screen
+                self.ig_enabled = true;
+                self.ig_color = [220, 250, 255];
+                self.ig_opacity_pct = 75.0;
+                self.ig_size_px = 6.0;
+                self.tab = LayerStyleTab::OuterGlow;
+            }
+            3 => {
+                // Sticker Outline
+                self.st_enabled = true;
+                self.st_color = [255, 255, 255];
+                self.st_opacity_pct = 100.0;
+                self.st_size_px = 6.0;
+                self.st_position_idx = 0; // Outside
+                self.ds_enabled = true;
+                self.ds_opacity_pct = 45.0;
+                self.ds_distance_px = 4.0;
+                self.ds_size_px = 8.0;
+                self.tab = LayerStyleTab::Stroke;
+            }
+            4 => {
+                // Sunset Gradient
+                self.go_enabled = true;
+                self.go_start_color = [255, 136, 48];
+                self.go_end_color = [214, 48, 128];
+                self.go_angle_deg = 45.0;
+                self.go_opacity_pct = 100.0;
+                self.tab = LayerStyleTab::GradientOverlay;
+            }
+            5 => {
+                // Glossy Bevel
+                self.be_enabled = true;
+                self.be_depth_pct = 140.0;
+                self.be_size_px = 8.0;
+                self.be_angle_deg = 120.0;
+                self.be_highlight_opacity_pct = 85.0;
+                self.be_shadow_opacity_pct = 65.0;
+                self.ds_enabled = true;
+                self.ds_opacity_pct = 40.0;
+                self.ds_distance_px = 5.0;
+                self.ds_size_px = 8.0;
+                self.tab = LayerStyleTab::BevelEmboss;
+            }
+            _ => {}
+        }
+    }
+
     pub fn reset_values(&mut self) {
         let open = self.open;
         let dialog = self.dialog.clone();
@@ -422,6 +530,7 @@ pub fn show_layer_style_dialog(
     let mut changed = false;
     let mut footer_changed = false;
     let mut reset_clicked = false;
+    let mut apply_preset_idx: Option<usize> = None;
 
     let dlg_out = sharp_modal_dialog_with_left_footer(
         ctx,
@@ -440,7 +549,7 @@ pub fn show_layer_style_dialog(
                     Vec2::new(left_w, 0.0),
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
-                        let rows: [(LayerStyleTab, &str, Option<bool>); 7] = [
+                        let rows: [(LayerStyleTab, &str, Option<bool>); 9] = [
                             (LayerStyleTab::BlendingOptions, s.ls_blending_options, None),
                             (
                                 LayerStyleTab::DropShadow,
@@ -467,6 +576,16 @@ pub fn show_layer_style_dialog(
                                 LayerStyleTab::ColorOverlay,
                                 s.ls_color_overlay,
                                 Some(state.co_enabled),
+                            ),
+                            (
+                                LayerStyleTab::GradientOverlay,
+                                s.ls_gradient_overlay,
+                                Some(state.go_enabled),
+                            ),
+                            (
+                                LayerStyleTab::BevelEmboss,
+                                s.ls_bevel_emboss,
+                                Some(state.be_enabled),
                             ),
                         ];
                         for (tab, label, chk) in rows {
@@ -513,6 +632,8 @@ pub fn show_layer_style_dialog(
                                         LayerStyleTab::InnerGlow => state.ig_enabled = val,
                                         LayerStyleTab::Stroke => state.st_enabled = val,
                                         LayerStyleTab::ColorOverlay => state.co_enabled = val,
+                                        LayerStyleTab::GradientOverlay => state.go_enabled = val,
+                                        LayerStyleTab::BevelEmboss => state.be_enabled = val,
                                         LayerStyleTab::BlendingOptions => {}
                                     }
                                     state.tab = tab;
@@ -1077,6 +1198,204 @@ pub fn show_layer_style_dialog(
                                         },
                                     );
                                 }
+                                LayerStyleTab::GradientOverlay => {
+                                    sharp_titled_section(
+                                        ui,
+                                        s.ls_gradient_overlay,
+                                        Some(PainterIcon::Gradient),
+                                        |ui| {
+                                            if sharp_checkbox(
+                                                ui,
+                                                &mut state.go_enabled,
+                                                s.ls_enabled,
+                                            )
+                                            .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            setting_row(ui, s.layer_blend_mode, |ui| {
+                                                if blend_mode_dropdown(
+                                                    ui,
+                                                    "ls_go_blend",
+                                                    &mut state.go_blend_idx,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.layer_opacity, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.go_opacity_pct,
+                                                    0.0..=100.0,
+                                                    "%",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.te_angle, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.go_angle_deg,
+                                                    -180.0..=180.0,
+                                                    "°",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.ls_scale, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.go_scale_pct,
+                                                    10.0..=200.0,
+                                                    "%",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            if sharp_checkbox(
+                                                ui,
+                                                &mut state.go_reverse,
+                                                s.ls_reverse,
+                                            )
+                                            .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                egui::RichText::new(s.ls_start_color)
+                                                    .size(11.0)
+                                                    .color(p.text_secondary),
+                                            );
+                                            if inline_color_picker(ui, &mut state.go_start_color) {
+                                                state.go_enabled = true;
+                                                changed = true;
+                                            }
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                egui::RichText::new(s.ls_end_color)
+                                                    .size(11.0)
+                                                    .color(p.text_secondary),
+                                            );
+                                            if inline_color_picker(ui, &mut state.go_end_color) {
+                                                state.go_enabled = true;
+                                                changed = true;
+                                            }
+                                        },
+                                    );
+                                }
+                                LayerStyleTab::BevelEmboss => {
+                                    sharp_titled_section(
+                                        ui,
+                                        s.ls_bevel_emboss,
+                                        Some(PainterIcon::Layers),
+                                        |ui| {
+                                            if sharp_checkbox(
+                                                ui,
+                                                &mut state.be_enabled,
+                                                s.ls_enabled,
+                                            )
+                                            .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            setting_row(ui, s.ls_position, |ui| {
+                                                let mut mode_idx = usize::from(!state.be_inner);
+                                                let opts = [
+                                                    (0usize, s.ls_inner_bevel),
+                                                    (1usize, s.ls_outer_bevel),
+                                                ];
+                                                let w = ui.available_width().max(120.0);
+                                                sharp_dropdown(
+                                                    ui,
+                                                    "ls_be_mode",
+                                                    &mut mode_idx,
+                                                    &opts,
+                                                    w,
+                                                );
+                                                let next_inner = mode_idx == 0;
+                                                if next_inner != state.be_inner {
+                                                    state.be_inner = next_inner;
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.ls_depth, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.be_depth_pct,
+                                                    1.0..=500.0,
+                                                    "%",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.ls_size, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.be_size_px,
+                                                    1.0..=64.0,
+                                                    " px",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.te_angle, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.be_angle_deg,
+                                                    -180.0..=180.0,
+                                                    "°",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.ls_highlight, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.be_highlight_opacity_pct,
+                                                    0.0..=100.0,
+                                                    "%",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.ls_shadow, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.be_shadow_opacity_pct,
+                                                    0.0..=100.0,
+                                                    "%",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                        },
+                                    );
+                                }
                             });
                     },
                 );
@@ -1098,10 +1417,29 @@ pub fn show_layer_style_dialog(
             {
                 reset_clicked = true;
             }
+            ui.add_space(6.0);
+            let prev_preset = state.preset_idx;
+            let presets = [
+                (0usize, s.ls_presets),
+                (1usize, "Soft Shadow"),
+                (2usize, "Neon Glow"),
+                (3usize, "Sticker Outline"),
+                (4usize, "Sunset Gradient"),
+                (5usize, "Glossy Bevel"),
+            ];
+            sharp_dropdown(ui, "ls_presets_dd", &mut state.preset_idx, &presets, 132.0);
+            if state.preset_idx != prev_preset && state.preset_idx > 0 {
+                apply_preset_idx = Some(state.preset_idx);
+                footer_changed = true;
+            }
         },
     );
 
     changed |= footer_changed;
+    if let Some(pidx) = apply_preset_idx {
+        state.apply_builtin_preset(pidx);
+        changed = true;
+    }
     if dlg_out.reset || reset_clicked {
         state.reset_values();
         changed = true;
@@ -1135,6 +1473,8 @@ mod tests {
             LayerStyleTab::InnerGlow,
             LayerStyleTab::Stroke,
             LayerStyleTab::ColorOverlay,
+            LayerStyleTab::GradientOverlay,
+            LayerStyleTab::BevelEmboss,
         ] {
             st.tab = tab;
             let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {

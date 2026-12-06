@@ -721,6 +721,62 @@ impl Default for ColorOverlayStyle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct GradientOverlayStyle {
+    pub enabled: bool,
+    pub start_color: [u8; 3],
+    pub end_color: [u8; 3],
+    pub opacity_pct: u8,
+    pub angle_deg: i16,
+    pub scale_pct: u16,
+    pub reverse: bool,
+    pub blend_mode: BlendMode,
+}
+
+impl Default for GradientOverlayStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_color: [30, 120, 240],
+            end_color: [235, 65, 130],
+            opacity_pct: 100,
+            angle_deg: 90,
+            scale_pct: 100,
+            reverse: false,
+            blend_mode: BlendMode::Normal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct BevelEmbossStyle {
+    pub enabled: bool,
+    pub depth_pct: u16,
+    pub size_px: u16,
+    pub angle_deg: i16,
+    pub highlight_color: [u8; 3],
+    pub highlight_opacity_pct: u8,
+    pub shadow_color: [u8; 3],
+    pub shadow_opacity_pct: u8,
+    pub inner: bool,
+}
+
+impl Default for BevelEmbossStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            depth_pct: 100,
+            size_px: 6,
+            angle_deg: 120,
+            highlight_color: [255, 255, 255],
+            highlight_opacity_pct: 75,
+            shadow_color: [0, 0, 0],
+            shadow_opacity_pct: 65,
+            inner: true,
+        }
+    }
+}
+
 /// Non-destructive Layer Blending Options & Layer Style (`fx`) configuration persisted per layer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -736,6 +792,8 @@ pub struct LayerStyleConfig {
     pub inner_glow: InnerGlowStyle,
     pub stroke: StrokeStyle,
     pub color_overlay: ColorOverlayStyle,
+    pub gradient_overlay: GradientOverlayStyle,
+    pub bevel_emboss: BevelEmbossStyle,
 }
 
 impl Default for LayerStyleConfig {
@@ -752,6 +810,8 @@ impl Default for LayerStyleConfig {
             inner_glow: InnerGlowStyle::default(),
             stroke: StrokeStyle::default(),
             color_overlay: ColorOverlayStyle::default(),
+            gradient_overlay: GradientOverlayStyle::default(),
+            bevel_emboss: BevelEmbossStyle::default(),
         }
     }
 }
@@ -765,6 +825,8 @@ impl LayerStyleConfig {
             || self.inner_glow.enabled
             || self.stroke.enabled
             || self.color_overlay.enabled
+            || self.gradient_overlay.enabled
+            || self.bevel_emboss.enabled
     }
 
     /// True when any `fx`, channel mask, or `Blend If` range deviates from default normal blending.

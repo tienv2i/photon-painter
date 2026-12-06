@@ -53,13 +53,13 @@ use painter_core::engine::{
 };
 use painter_host::StartedHost;
 use painter_protocol::{
-    AntiAliasingPref, AppCommand, AppState, BackgroundMode, BitDepth, BlendIfRange, BlendMode,
-    BrushSmoothingMode, BrushStyleConfig, BrushTipShape, ColorModel, ColorOverlayStyle,
-    ColorProfile, DocumentTab, DropShadowStyle, FontPreset, GridConfig, GridStyle, GuideLine,
-    GuideOrientation, InnerGlowStyle, InnerShadowStyle, LayerColorLabel, LayerItem, LayerNodeKind,
-    LayerStyleConfig, Locale, MeasurementUnit, OuterGlowStyle, PreferencesState, ResampleFilter,
-    SelectionOp, ShapeKind, ShortcutPreset, SnapConfig, StrokeStyle, StrokeStylePosition,
-    ThemePref, ToolId,
+    AntiAliasingPref, AppCommand, AppState, BackgroundMode, BevelEmbossStyle, BitDepth,
+    BlendIfRange, BlendMode, BrushSmoothingMode, BrushStyleConfig, BrushTipShape, ColorModel,
+    ColorOverlayStyle, ColorProfile, DocumentTab, DropShadowStyle, FontPreset,
+    GradientOverlayStyle, GridConfig, GridStyle, GuideLine, GuideOrientation, InnerGlowStyle,
+    InnerShadowStyle, LayerColorLabel, LayerItem, LayerNodeKind, LayerStyleConfig, Locale,
+    MeasurementUnit, OuterGlowStyle, PreferencesState, ResampleFilter, SelectionOp, ShapeKind,
+    ShortcutPreset, SnapConfig, StrokeStyle, StrokeStylePosition, ThemePref, ToolId,
 };
 
 use crate::brush_bridge::{
@@ -21520,6 +21520,24 @@ impl PainterGuiApp {
         d.co_color = st.color_overlay.color;
         d.co_opacity_pct = f32::from(st.color_overlay.opacity_pct);
         d.co_blend_idx = Self::blend_mode_to_idx(st.color_overlay.blend_mode);
+        d.go_enabled = st.gradient_overlay.enabled;
+        d.go_start_color = st.gradient_overlay.start_color;
+        d.go_end_color = st.gradient_overlay.end_color;
+        d.go_opacity_pct = f32::from(st.gradient_overlay.opacity_pct);
+        d.go_angle_deg = f32::from(st.gradient_overlay.angle_deg);
+        d.go_scale_pct = f32::from(st.gradient_overlay.scale_pct);
+        d.go_reverse = st.gradient_overlay.reverse;
+        d.go_blend_idx = Self::blend_mode_to_idx(st.gradient_overlay.blend_mode);
+        d.be_enabled = st.bevel_emboss.enabled;
+        d.be_depth_pct = f32::from(st.bevel_emboss.depth_pct);
+        d.be_size_px = f32::from(st.bevel_emboss.size_px);
+        d.be_angle_deg = f32::from(st.bevel_emboss.angle_deg);
+        d.be_highlight_color = st.bevel_emboss.highlight_color;
+        d.be_highlight_opacity_pct = f32::from(st.bevel_emboss.highlight_opacity_pct);
+        d.be_shadow_color = st.bevel_emboss.shadow_color;
+        d.be_shadow_opacity_pct = f32::from(st.bevel_emboss.shadow_opacity_pct);
+        d.be_inner = st.bevel_emboss.inner;
+        d.preset_idx = 0;
         d.open = true;
         d.dialog.request_auto_fit();
     }
@@ -21591,6 +21609,27 @@ impl PainterGuiApp {
                 color: d.co_color,
                 opacity_pct: d.co_opacity_pct.round().clamp(0.0, 100.0) as u8,
                 blend_mode: Self::blend_mode_from_idx(d.co_blend_idx),
+            },
+            gradient_overlay: GradientOverlayStyle {
+                enabled: d.go_enabled,
+                start_color: d.go_start_color,
+                end_color: d.go_end_color,
+                opacity_pct: d.go_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                angle_deg: d.go_angle_deg.round().clamp(-180.0, 180.0) as i16,
+                scale_pct: d.go_scale_pct.round().clamp(10.0, 200.0) as u16,
+                reverse: d.go_reverse,
+                blend_mode: Self::blend_mode_from_idx(d.go_blend_idx),
+            },
+            bevel_emboss: BevelEmbossStyle {
+                enabled: d.be_enabled,
+                depth_pct: d.be_depth_pct.round().clamp(1.0, 500.0) as u16,
+                size_px: d.be_size_px.round().clamp(1.0, 64.0) as u16,
+                angle_deg: d.be_angle_deg.round().clamp(-180.0, 180.0) as i16,
+                highlight_color: d.be_highlight_color,
+                highlight_opacity_pct: d.be_highlight_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                shadow_color: d.be_shadow_color,
+                shadow_opacity_pct: d.be_shadow_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                inner: d.be_inner,
             },
         };
         let opt = style.has_any_effect().then_some(style);

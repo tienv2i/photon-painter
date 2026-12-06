@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **170 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **171 passed**).
 
 ---
 
@@ -203,4 +203,7 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
   - Added `composite_with_layer_effects_in_rect` (`crates/core/src/engine/layer_effects.rs`) + unit test `dirty_rect_compositor_matches_full_composite_and_preserves_outside` for ROI-scoped multi-layer/fx compositing.
   - Added `VectorFillRule` (`NonZero` / `EvenOdd`) and `stroke_dash: Vec<f32>` (with `dash_polyline_segments` + unit test `dashed_vector_stroke_leaves_transparent_gaps`) on `VectorShapeItem` (`crates/core/src/engine/vector.rs`).
   - Added **Direct Curve Drag** (`DirectSelectDragMode::BendSegment`) in `DirectSelection` (`crates/gui/src/drawing_tools.rs`, `crates/gui/src/app.rs`): dragging a Bézier segment bends its handles 1:1 (`4/3` midpoint pull factor) with `preview_vector_items_fast` and 1-step Undo `"Bend Curve Segment"`, while `Shift+Drag` retains rigid endpoint translation.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**103** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **170 passed**, 0 failed).
+- [x] **Gói 4B (Hoàn tất) — Gradient Overlay, Bevel & Emboss `fx` & Built-in Style Presets**:
+  - Added `GradientOverlayStyle` and `BevelEmbossStyle` to `LayerStyleConfig` (`crates/protocol/src/lib.rs`) with full CPU compositing in `crates/core/src/engine/layer_effects.rs` (tight opaque bbox directional gradient projection + Gaussian alpha heightfield normal shading for Inner/Outer bevel) + unit test `gradient_overlay_and_bevel_emboss_render_accurately`.
+  - Extended `show_layer_style_dialog` (`crates/ui-components/src/layer_style_ui.rs`) with `Gradient Overlay` & `Bevel & Emboss` tabs, EN/VI i18n strings, and 5 built-in read-only Layer Style Presets (`Soft Shadow`, `Neon Glow`, `Sticker Outline`, `Sunset Gradient`, `Glossy Bevel`), wired into `app.rs` & `.ora` persistence.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**104** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **171 passed**, 0 failed).
