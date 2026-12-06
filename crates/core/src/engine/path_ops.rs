@@ -23,6 +23,7 @@ use crate::engine::vector::{
     BezierNode, RasterizedTextBitmap, VectorFillRule, VectorLineCap, VectorLineJoin,
     VectorShapeItem, VectorStrokeAlign, flatten_bezier_path,
     rasterize_vector_items_to_selection_mask, render_vector_layer_rgba, split_segment_at_midpoint,
+    split_segment_at_t,
 };
 
 /// Z-order arrangement operation for [`VectorShapeItem`]s on a vector layer.
@@ -1126,6 +1127,80 @@ pub fn join_vector_paths(
     })
 }
 
+/// Tangent mode for a single Bézier anchor node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VectorNodeKind {
+    /// Sharp corner: both tangent handles collapsed onto the anchor position (`smooth = false`).
+    Corner,
+    /// Broken corner / Cusp: two independent tangent handles that can bend at any angle (`smooth = false`).
+    Cusp,
+    /// Smooth curve: collinear mirrored tangent handles (`smooth = true`).
+    Smooth,
+}
+
+/// Convert anchor node `idx` to [`VectorNodeKind`] (`Corner`, `Cusp`, or `Smooth`).
+pub fn set_vector_node_kind(item: &mut VectorShapeItem, idx: usize, kind: VectorNodeKind) -> bool {
+    let n = item.nodes.len();
+    if idx >= n {
+        return false;
+    }
+    item.live_shape = None;
+    let cur = item.nodes[idx].pos;
+    let hin_dist =
+        (item.nodes[idx].handle_in[0] - cur[0]).hypot(item.nodes[idx].handle_in[1] - cur[1]);
+    let hout_dist =
+        (item.nodes[idx].handle_out[0] - cur[0]).hypot(item.nodes[idx].handle_out[1] - cur[1]);
+
+    let synthesize_handles = |item: &mut VectorShapeItem| {
+        if n < 2 {
+            return;
+        }
+        let prev_idx = if idx == 0 {
+            if item.closed { n - 1 } else { 0 }
+        } else {
+            idx - 1
+        };
+        let next_idx = if idx + 1 >= n {
+            if item.closed { 0 } else { n - 1 }
+        } else {
+            idx + 1
+        };
+        let prev = item.nodes[prev_idx].pos;
+        let next = item.nodes[next_idx].pos;
+        let tx = (next[0] - prev[0]) * 0.2;
+        let ty = (next[1] - prev[1]) * 0.2;
+        item.nodes[idx].handle_in = [cur[0] - tx, cur[1] - ty];
+        item.nodes[idx].handle_out = [cur[0] + tx, cur[1] + ty];
+    };
+
+    match kind {
+        VectorNodeKind::Corner => {
+            item.nodes[idx].smooth = false;
+            item.nodes[idx].handle_in = cur;
+            item.nodes[idx].handle_out = cur;
+        }
+        VectorNodeKind::Cusp => {
+            item.nodes[idx].smooth = false;
+            if hin_dist < 1.0 && hout_dist < 1.0 {
+                synthesize_handles(item);
+            }
+        }
+        VectorNodeKind::Smooth => {
+            item.nodes[idx].smooth = true;
+            if hin_dist < 1.0 && hout_dist < 1.0 {
+                synthesize_handles(item);
+            } else if hout_dist >= hin_dist {
+                let hout = item.nodes[idx].handle_out;
+                item.nodes[idx].handle_in = [2.0 * cur[0] - hout[0], 2.0 * cur[1] - hout[1]];
+            } else {
+                let hin = item.nodes[idx].handle_in;
+                item.nodes[idx].handle_out = [2.0 * cur[0] - hin[0], 2.0 * cur[1] - hin[1]];
+            }
+        }
+    }
+    true
+}
+
 /// Cut (split) a vector path at `node_idx`:
 /// - For a closed path: opens the loop at `node_idx` (duplicating the split anchor at both ends).
 /// - For an open path with `0 < node_idx < len - 1`: splits into two separate open paths.
@@ -1144,9 +1219,11 @@ pub fn cut_vector_path_at_node(
             let mut nd = item.nodes[(node_idx + i) % n].clone();
             if i == 0 {
                 nd.handle_in = nd.pos;
+                nd.smooth = false;
             }
             if i == n {
                 nd.handle_out = nd.pos;
+                nd.smooth = false;
             }
             nodes.push(nd);
         }
@@ -1165,10 +1242,12 @@ pub fn cut_vector_path_at_node(
     let mut left_nodes = item.nodes[..=node_idx].to_vec();
     if let Some(last) = left_nodes.last_mut() {
         last.handle_out = last.pos;
+        last.smooth = false;
     }
     let mut right_nodes = item.nodes[node_idx..].to_vec();
     if let Some(first) = right_nodes.first_mut() {
         first.handle_in = first.pos;
+        first.smooth = false;
     }
     let id1 = *next_id;
     *next_id += 1;
@@ -1183,6 +1262,22 @@ pub fn cut_vector_path_at_node(
     right.live_shape = None;
     right.nodes = right_nodes;
     vec![left, right]
+}
+
+/// Slice a vector path directly on segment `seg_idx` at parameter `t ∈ (0.01, 0.99)`:
+/// inserts an exact de Casteljau split node at `t` and immediately cuts the path into two
+/// coincident disconnected endpoints (opening a closed path or splitting an open path in two).
+pub fn slice_vector_path_at_segment(
+    item: &VectorShapeItem,
+    seg_idx: usize,
+    t: f32,
+    next_id: &mut u64,
+) -> Vec<VectorShapeItem> {
+    let mut tmp = item.clone();
+    if !split_segment_at_t(&mut tmp, seg_idx, t) {
+        return Vec::new();
+    }
+    cut_vector_path_at_node(&tmp, seg_idx + 1, next_id)
 }
 
 /// Break / delete the segment connecting `seg_idx -> (seg_idx + 1) % n` while keeping both
@@ -1883,5 +1978,61 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].nodes.len(), 2);
         assert_eq!(parts[1].nodes.len(), 2);
+    }
+
+    #[test]
+    fn slice_segment_and_node_kinds_work_for_closed_and_open_paths() {
+        let rect = VectorShapeItem::from_rect(
+            1,
+            10.0,
+            10.0,
+            50.0,
+            50.0,
+            0.0,
+            Some([200, 50, 50, 255]),
+            Some([0, 0, 0, 255]),
+            2.0,
+        );
+        let mut next_id = 100;
+        // Slicing a closed rect at segment 0 midpoint opens it into 1 open path with 2 coincident endpoints
+        let sliced_closed = slice_vector_path_at_segment(&rect, 0, 0.5, &mut next_id);
+        assert_eq!(sliced_closed.len(), 1);
+        let opened = &sliced_closed[0];
+        assert!(!opened.closed);
+        assert_eq!(opened.fill, rect.fill);
+        assert_eq!(opened.stroke, rect.stroke);
+        assert_eq!(opened.nodes.len(), rect.nodes.len() + 2);
+        assert_eq!(
+            opened.nodes.first().unwrap().pos,
+            opened.nodes.last().unwrap().pos
+        );
+        assert!(!opened.nodes.first().unwrap().smooth);
+        assert!(!opened.nodes.last().unwrap().smooth);
+
+        // Slicing the resulting open path on another segment splits into 2 independent paths
+        let sliced_open = slice_vector_path_at_segment(opened, 2, 0.5, &mut next_id);
+        assert_eq!(sliced_open.len(), 2);
+        assert_eq!(
+            sliced_open[0].nodes.last().unwrap().pos,
+            sliced_open[1].nodes.first().unwrap().pos
+        );
+
+        // Node kinds: Smooth -> Cusp (keeps handles, unlocks symmetry) -> Corner (collapses handles)
+        let mut path = rect.clone();
+        assert!(set_vector_node_kind(&mut path, 0, VectorNodeKind::Smooth));
+        assert!(path.nodes[0].smooth);
+        let h_in = path.nodes[0].handle_in;
+        let h_out = path.nodes[0].handle_out;
+        assert_ne!(h_in, path.nodes[0].pos);
+
+        assert!(set_vector_node_kind(&mut path, 0, VectorNodeKind::Cusp));
+        assert!(!path.nodes[0].smooth);
+        assert_eq!(path.nodes[0].handle_in, h_in);
+        assert_eq!(path.nodes[0].handle_out, h_out);
+
+        assert!(set_vector_node_kind(&mut path, 0, VectorNodeKind::Corner));
+        assert!(!path.nodes[0].smooth);
+        assert_eq!(path.nodes[0].handle_in, path.nodes[0].pos);
+        assert_eq!(path.nodes[0].handle_out, path.nodes[0].pos);
     }
 }

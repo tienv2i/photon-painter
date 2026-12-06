@@ -1852,6 +1852,19 @@ impl PainterGuiApp {
                                         self.update_layer_texture_partial(lid, undo.rect);
                                     }
                                     u
+                                } else if !self.brush_symmetry.is_active()
+                                    && params.style.shape_dynamics_enabled
+                                    && params.style.end_taper_pct > 0
+                                {
+                                    let poly = [(prev_pt.x, prev_pt.y), (doc_pt.x, doc_pt.y)];
+                                    let u = stroke_polyline_with_brush(
+                                        doc.id, lid, doc.width, doc.height, buf, sel_ref, params,
+                                        &poly,
+                                    );
+                                    if let Some(ref undo) = u {
+                                        self.update_layer_texture_partial(lid, undo.rect);
+                                    }
+                                    u
                                 } else {
                                     let (mut sess, d0) = BrushStrokeSession::begin(
                                         doc.id, lid, doc.width, doc.height, buf, sel_ref, params,
@@ -3007,6 +3020,7 @@ impl PainterGuiApp {
                                 };
                                 self.select_shape_tool.direct_hover_target = live_hit;
 
+                                let sub_mode = self.select_shape_tool.edit_path_sub_mode;
                                 if resp.hovered() || primary_down {
                                     ctx.set_cursor_icon(
                                         if self.select_shape_tool.direct_drag_mode
@@ -3019,15 +3033,75 @@ impl PainterGuiApp {
                                             } else {
                                                 egui::CursorIcon::Grabbing
                                             }
-                                        } else if live_hit != DirectSelectHoverTarget::None {
-                                            egui::CursorIcon::Grab
                                         } else {
-                                            egui::CursorIcon::Default
+                                            match sub_mode {
+                                                EditPathSubMode::AddNode => {
+                                                    if matches!(
+                                                        live_hit,
+                                                        DirectSelectHoverTarget::Segment(_, _, _)
+                                                    ) {
+                                                        egui::CursorIcon::Crosshair
+                                                    } else {
+                                                        egui::CursorIcon::Default
+                                                    }
+                                                }
+                                                EditPathSubMode::DeleteNode => {
+                                                    if matches!(
+                                                        live_hit,
+                                                        DirectSelectHoverTarget::Anchor(_, _)
+                                                    ) {
+                                                        egui::CursorIcon::PointingHand
+                                                    } else {
+                                                        egui::CursorIcon::Default
+                                                    }
+                                                }
+                                                EditPathSubMode::SlicePath => {
+                                                    if matches!(
+                                                        live_hit,
+                                                        DirectSelectHoverTarget::Anchor(_, _)
+                                                            | DirectSelectHoverTarget::Segment(
+                                                                _,
+                                                                _,
+                                                                _
+                                                            )
+                                                    ) {
+                                                        egui::CursorIcon::Crosshair
+                                                    } else {
+                                                        egui::CursorIcon::Default
+                                                    }
+                                                }
+                                                EditPathSubMode::ConvertPoint => {
+                                                    if matches!(
+                                                        live_hit,
+                                                        DirectSelectHoverTarget::Anchor(_, _)
+                                                            | DirectSelectHoverTarget::HandleIn(
+                                                                _,
+                                                                _
+                                                            )
+                                                            | DirectSelectHoverTarget::HandleOut(
+                                                                _,
+                                                                _
+                                                            )
+                                                    ) {
+                                                        egui::CursorIcon::Grab
+                                                    } else {
+                                                        egui::CursorIcon::Default
+                                                    }
+                                                }
+                                                EditPathSubMode::Select => {
+                                                    if live_hit != DirectSelectHoverTarget::None {
+                                                        egui::CursorIcon::Grab
+                                                    } else {
+                                                        egui::CursorIcon::Default
+                                                    }
+                                                }
+                                            }
                                         },
                                     );
                                 }
 
-                                if resp.double_clicked()
+                                if sub_mode == EditPathSubMode::Select
+                                    && resp.double_clicked()
                                     && let DirectSelectHoverTarget::CornerWidget(iid, cidx) =
                                         live_hit
                                 {
@@ -3061,7 +3135,8 @@ impl PainterGuiApp {
                                             );
                                         }
                                     }
-                                } else if resp.double_clicked()
+                                } else if sub_mode == EditPathSubMode::Select
+                                    && resp.double_clicked()
                                     && let DirectSelectHoverTarget::Anchor(iid, nidx) = live_hit
                                 {
                                     // Double-click anchor node -> toggle Smooth <-> Corner
@@ -3072,7 +3147,8 @@ impl PainterGuiApp {
                                         state,
                                         DirectSelectInspectorAction::ToggleSmooth,
                                     );
-                                } else if resp.double_clicked()
+                                } else if sub_mode == EditPathSubMode::Select
+                                    && resp.double_clicked()
                                     && let DirectSelectHoverTarget::Segment(iid, seg_idx, _) =
                                         live_hit
                                 {
@@ -3101,128 +3177,331 @@ impl PainterGuiApp {
                                     && self.select_shape_tool.direct_drag_mode
                                         == DirectSelectDragMode::None
                                 {
-                                    // Immediate press-to-grab (zero drag-slop miss!)
                                     let before = self.snapshot_vector_items(lid);
-                                    match live_hit {
-                                        DirectSelectHoverTarget::HandleIn(iid, nidx) => {
-                                            self.select_shape_tool.direct_drag_mode =
-                                                DirectSelectDragMode::HandleIn;
-                                            self.select_shape_tool.direct_active_handle =
-                                                Some((iid, nidx));
-                                            self.select_shape_tool.direct_drag_before =
-                                                Some(before);
-                                            self.select_shape_tool.direct_drag_start_doc =
-                                                [doc_pt.x, doc_pt.y];
-                                        }
-                                        DirectSelectHoverTarget::HandleOut(iid, nidx) => {
-                                            self.select_shape_tool.direct_drag_mode =
-                                                DirectSelectDragMode::HandleOut;
-                                            self.select_shape_tool.direct_active_handle =
-                                                Some((iid, nidx));
-                                            self.select_shape_tool.direct_drag_before =
-                                                Some(before);
-                                            self.select_shape_tool.direct_drag_start_doc =
-                                                [doc_pt.x, doc_pt.y];
-                                        }
-                                        DirectSelectHoverTarget::Anchor(iid, nidx) => {
-                                            self.select_shape_tool.selected_segment = None;
-                                            let key = (iid, nidx);
-                                            if shift_down {
-                                                if let Some(pos) = self
-                                                    .select_shape_tool
-                                                    .selected_nodes
-                                                    .iter()
-                                                    .position(|&k| k == key)
-                                                {
-                                                    self.select_shape_tool
-                                                        .selected_nodes
-                                                        .remove(pos);
-                                                } else {
-                                                    self.select_shape_tool.selected_nodes.push(key);
-                                                }
-                                            } else if !self
-                                                .select_shape_tool
-                                                .selected_nodes
-                                                .contains(&key)
+                                    match sub_mode {
+                                        EditPathSubMode::AddNode => {
+                                            if let DirectSelectHoverTarget::Segment(
+                                                iid,
+                                                seg_idx,
+                                                _,
+                                            ) = live_hit
                                             {
-                                                self.select_shape_tool.selected_nodes = vec![key];
+                                                let mut next = before.clone();
+                                                if let Some(it) =
+                                                    next.iter_mut().find(|it| it.id == iid)
+                                                {
+                                                    let t = closest_t_on_segment(
+                                                        it,
+                                                        seg_idx,
+                                                        [doc_pt.x, doc_pt.y],
+                                                    );
+                                                    if split_segment_at_t(it, seg_idx, t) {
+                                                        self.select_shape_tool.selected_segment =
+                                                            None;
+                                                        self.select_shape_tool.selected_nodes =
+                                                            vec![(iid, seg_idx + 1)];
+                                                        self.vector_layers.insert(lid, next);
+                                                        self.rerender_vector_layer(
+                                                            doc,
+                                                            lid,
+                                                            Some(before),
+                                                            Some("Add Anchor Node"),
+                                                        );
+                                                    }
+                                                }
+                                            } else if let DirectSelectHoverTarget::Anchor(
+                                                iid,
+                                                nidx,
+                                            ) = live_hit
+                                            {
+                                                self.select_shape_tool.selected_segment = None;
+                                                self.select_shape_tool.selected_nodes =
+                                                    vec![(iid, nidx)];
                                             }
-                                            if !self.select_shape_tool.selected_nodes.is_empty() {
+                                        }
+                                        EditPathSubMode::DeleteNode => {
+                                            if let DirectSelectHoverTarget::Anchor(iid, nidx) =
+                                                live_hit
+                                            {
+                                                let mut next = before.clone();
+                                                let mut removed = false;
+                                                if let Some(it) =
+                                                    next.iter_mut().find(|it| it.id == iid)
+                                                    && nidx < it.nodes.len()
+                                                {
+                                                    it.nodes.remove(nidx);
+                                                    it.live_shape = None;
+                                                    removed = true;
+                                                }
+                                                if removed {
+                                                    next.retain(|it| {
+                                                        it.is_text() || it.nodes.len() >= 2
+                                                    });
+                                                    self.select_shape_tool.selected_segment = None;
+                                                    self.select_shape_tool.selected_nodes.clear();
+                                                    self.vector_layers.insert(lid, next);
+                                                    self.rerender_vector_layer(
+                                                        doc,
+                                                        lid,
+                                                        Some(before),
+                                                        Some("Delete Anchor Node"),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        EditPathSubMode::SlicePath => {
+                                            let mut next = before.clone();
+                                            let mut next_id = self.next_vector_item_id;
+                                            let sliced = match live_hit {
+                                                DirectSelectHoverTarget::Anchor(iid, nidx) => next
+                                                    .iter()
+                                                    .position(|it| it.id == iid)
+                                                    .map(|pos| {
+                                                        let pieces = cut_vector_path_at_node(
+                                                            &next[pos],
+                                                            nidx,
+                                                            &mut next_id,
+                                                        );
+                                                        (pos, pieces, "Cut Path at Node")
+                                                    }),
+                                                DirectSelectHoverTarget::Segment(
+                                                    iid,
+                                                    seg_idx,
+                                                    _,
+                                                ) => next.iter().position(|it| it.id == iid).map(
+                                                    |pos| {
+                                                        let t = closest_t_on_segment(
+                                                            &next[pos],
+                                                            seg_idx,
+                                                            [doc_pt.x, doc_pt.y],
+                                                        );
+                                                        let pieces = slice_vector_path_at_segment(
+                                                            &next[pos],
+                                                            seg_idx,
+                                                            t,
+                                                            &mut next_id,
+                                                        );
+                                                        (pos, pieces, "Slice Path Segment")
+                                                    },
+                                                ),
+                                                _ => None,
+                                            };
+                                            if let Some((pos, pieces, label)) = sliced
+                                                && !pieces.is_empty()
+                                            {
+                                                self.next_vector_item_id = next_id;
+                                                let focus_id = pieces
+                                                    .last()
+                                                    .map(|p| p.id)
+                                                    .unwrap_or(pieces[0].id);
+                                                next.splice(pos..=pos, pieces);
+                                                self.select_shape_tool.selected_segment = None;
+                                                self.select_shape_tool.selected_nodes =
+                                                    vec![(focus_id, 0)];
+                                                self.vector_layers.insert(lid, next);
+                                                self.rerender_vector_layer(
+                                                    doc,
+                                                    lid,
+                                                    Some(before),
+                                                    Some(label),
+                                                );
+                                            }
+                                        }
+                                        EditPathSubMode::ConvertPoint => match live_hit {
+                                            DirectSelectHoverTarget::HandleIn(iid, nidx) => {
                                                 self.select_shape_tool.direct_drag_mode =
-                                                    DirectSelectDragMode::MoveNodes;
+                                                    DirectSelectDragMode::HandleIn;
+                                                self.select_shape_tool.direct_active_handle =
+                                                    Some((iid, nidx));
                                                 self.select_shape_tool.direct_drag_before =
                                                     Some(before);
                                                 self.select_shape_tool.direct_drag_start_doc =
                                                     [doc_pt.x, doc_pt.y];
                                             }
-                                        }
-                                        DirectSelectHoverTarget::CornerWidget(iid, cidx) => {
-                                            let start_r = before
-                                                .iter()
-                                                .find(|it| it.id == iid)
-                                                .and_then(|it| {
-                                                    it.live_corner_widgets()
-                                                        .into_iter()
-                                                        .find(|w| w.corner_idx == cidx)
-                                                })
-                                                .map_or(0.0, |w| w.current_radius);
-                                            self.select_shape_tool.direct_drag_mode =
-                                                DirectSelectDragMode::CornerRadius;
-                                            self.select_shape_tool.direct_active_corner =
-                                                Some((iid, cidx));
-                                            self.select_shape_tool.direct_corner_start_radius =
-                                                start_r;
-                                            self.select_shape_tool.direct_corner_single = alt_down;
-                                            self.select_shape_tool.direct_corner_live_radius =
-                                                Some(start_r);
-                                            self.select_shape_tool.direct_drag_before =
-                                                Some(before);
-                                            self.select_shape_tool.direct_drag_start_doc =
-                                                [doc_pt.x, doc_pt.y];
-                                        }
-                                        DirectSelectHoverTarget::Segment(iid, a_idx, b_idx) => {
-                                            let ka = (iid, a_idx);
-                                            let kb = (iid, b_idx);
-                                            if shift_down {
+                                            DirectSelectHoverTarget::HandleOut(iid, nidx) => {
+                                                self.select_shape_tool.direct_drag_mode =
+                                                    DirectSelectDragMode::HandleOut;
+                                                self.select_shape_tool.direct_active_handle =
+                                                    Some((iid, nidx));
+                                                self.select_shape_tool.direct_drag_before =
+                                                    Some(before);
+                                                self.select_shape_tool.direct_drag_start_doc =
+                                                    [doc_pt.x, doc_pt.y];
+                                            }
+                                            DirectSelectHoverTarget::Anchor(iid, nidx) => {
                                                 self.select_shape_tool.selected_segment = None;
-                                                for k in [ka, kb] {
+                                                self.select_shape_tool.selected_nodes =
+                                                    vec![(iid, nidx)];
+                                                let mut next = before.clone();
+                                                if let Some(it) =
+                                                    next.iter_mut().find(|it| it.id == iid)
+                                                {
+                                                    set_vector_node_kind(
+                                                        it,
+                                                        nidx,
+                                                        VectorNodeKind::Corner,
+                                                    );
+                                                }
+                                                self.select_shape_tool.direct_drag_mode =
+                                                    DirectSelectDragMode::ConvertPullHandles;
+                                                self.select_shape_tool.direct_active_handle =
+                                                    Some((iid, nidx));
+                                                self.select_shape_tool.direct_drag_before =
+                                                    Some(before);
+                                                self.select_shape_tool.direct_drag_start_doc =
+                                                    [doc_pt.x, doc_pt.y];
+                                                self.preview_vector_items_fast(
+                                                    doc,
+                                                    lid,
+                                                    next,
+                                                    &[iid],
+                                                );
+                                            }
+                                            _ => {}
+                                        },
+                                        EditPathSubMode::Select => {
+                                            // Immediate press-to-grab (zero drag-slop miss!)
+                                            match live_hit {
+                                                DirectSelectHoverTarget::HandleIn(iid, nidx) => {
+                                                    self.select_shape_tool.direct_drag_mode =
+                                                        DirectSelectDragMode::HandleIn;
+                                                    self.select_shape_tool.direct_active_handle =
+                                                        Some((iid, nidx));
+                                                    self.select_shape_tool.direct_drag_before =
+                                                        Some(before);
+                                                    self.select_shape_tool.direct_drag_start_doc =
+                                                        [doc_pt.x, doc_pt.y];
+                                                }
+                                                DirectSelectHoverTarget::HandleOut(iid, nidx) => {
+                                                    self.select_shape_tool.direct_drag_mode =
+                                                        DirectSelectDragMode::HandleOut;
+                                                    self.select_shape_tool.direct_active_handle =
+                                                        Some((iid, nidx));
+                                                    self.select_shape_tool.direct_drag_before =
+                                                        Some(before);
+                                                    self.select_shape_tool.direct_drag_start_doc =
+                                                        [doc_pt.x, doc_pt.y];
+                                                }
+                                                DirectSelectHoverTarget::Anchor(iid, nidx) => {
+                                                    self.select_shape_tool.selected_segment = None;
+                                                    let key = (iid, nidx);
+                                                    if shift_down {
+                                                        if let Some(pos) = self
+                                                            .select_shape_tool
+                                                            .selected_nodes
+                                                            .iter()
+                                                            .position(|&k| k == key)
+                                                        {
+                                                            self.select_shape_tool
+                                                                .selected_nodes
+                                                                .remove(pos);
+                                                        } else {
+                                                            self.select_shape_tool
+                                                                .selected_nodes
+                                                                .push(key);
+                                                        }
+                                                    } else if !self
+                                                        .select_shape_tool
+                                                        .selected_nodes
+                                                        .contains(&key)
+                                                    {
+                                                        self.select_shape_tool.selected_nodes =
+                                                            vec![key];
+                                                    }
                                                     if !self
                                                         .select_shape_tool
                                                         .selected_nodes
-                                                        .contains(&k)
+                                                        .is_empty()
                                                     {
+                                                        self.select_shape_tool.direct_drag_mode =
+                                                            DirectSelectDragMode::MoveNodes;
+                                                        self.select_shape_tool.direct_drag_before =
+                                                            Some(before);
                                                         self.select_shape_tool
-                                                            .selected_nodes
-                                                            .push(k);
+                                                            .direct_drag_start_doc =
+                                                            [doc_pt.x, doc_pt.y];
                                                     }
                                                 }
-                                                self.select_shape_tool.direct_drag_mode =
-                                                    DirectSelectDragMode::MoveNodes;
-                                            } else {
-                                                self.select_shape_tool.selected_segment =
-                                                    Some((iid, a_idx, b_idx));
-                                                self.select_shape_tool.selected_nodes =
-                                                    vec![ka, kb];
-                                                self.select_shape_tool.direct_active_segment =
-                                                    Some((iid, a_idx, b_idx));
-                                                self.select_shape_tool.direct_drag_mode =
-                                                    DirectSelectDragMode::BendSegment;
+                                                DirectSelectHoverTarget::CornerWidget(
+                                                    iid,
+                                                    cidx,
+                                                ) => {
+                                                    let start_r = before
+                                                        .iter()
+                                                        .find(|it| it.id == iid)
+                                                        .and_then(|it| {
+                                                            it.live_corner_widgets()
+                                                                .into_iter()
+                                                                .find(|w| w.corner_idx == cidx)
+                                                        })
+                                                        .map_or(0.0, |w| w.current_radius);
+                                                    self.select_shape_tool.direct_drag_mode =
+                                                        DirectSelectDragMode::CornerRadius;
+                                                    self.select_shape_tool.direct_active_corner =
+                                                        Some((iid, cidx));
+                                                    self.select_shape_tool
+                                                        .direct_corner_start_radius = start_r;
+                                                    self.select_shape_tool.direct_corner_single =
+                                                        alt_down;
+                                                    self.select_shape_tool
+                                                        .direct_corner_live_radius = Some(start_r);
+                                                    self.select_shape_tool.direct_drag_before =
+                                                        Some(before);
+                                                    self.select_shape_tool.direct_drag_start_doc =
+                                                        [doc_pt.x, doc_pt.y];
+                                                }
+                                                DirectSelectHoverTarget::Segment(
+                                                    iid,
+                                                    a_idx,
+                                                    b_idx,
+                                                ) => {
+                                                    let ka = (iid, a_idx);
+                                                    let kb = (iid, b_idx);
+                                                    if shift_down {
+                                                        self.select_shape_tool.selected_segment =
+                                                            None;
+                                                        for k in [ka, kb] {
+                                                            if !self
+                                                                .select_shape_tool
+                                                                .selected_nodes
+                                                                .contains(&k)
+                                                            {
+                                                                self.select_shape_tool
+                                                                    .selected_nodes
+                                                                    .push(k);
+                                                            }
+                                                        }
+                                                        self.select_shape_tool.direct_drag_mode =
+                                                            DirectSelectDragMode::MoveNodes;
+                                                    } else {
+                                                        self.select_shape_tool.selected_segment =
+                                                            Some((iid, a_idx, b_idx));
+                                                        self.select_shape_tool.selected_nodes =
+                                                            vec![ka, kb];
+                                                        self.select_shape_tool
+                                                            .direct_active_segment =
+                                                            Some((iid, a_idx, b_idx));
+                                                        self.select_shape_tool.direct_drag_mode =
+                                                            DirectSelectDragMode::BendSegment;
+                                                    }
+                                                    self.select_shape_tool.direct_drag_before =
+                                                        Some(before);
+                                                    self.select_shape_tool.direct_drag_start_doc =
+                                                        [doc_pt.x, doc_pt.y];
+                                                }
+                                                DirectSelectHoverTarget::None => {
+                                                    self.select_shape_tool.selected_segment = None;
+                                                    self.select_shape_tool.direct_drag_mode =
+                                                        DirectSelectDragMode::MarqueeNodes;
+                                                    self.select_shape_tool.direct_drag_start_doc =
+                                                        [doc_pt.x, doc_pt.y];
+                                                    self.select_shape_tool.direct_marquee = Some([
+                                                        doc_pt.x, doc_pt.y, doc_pt.x, doc_pt.y,
+                                                    ]);
+                                                    self.select_shape_tool
+                                                        .direct_marquee_additive = shift_down;
+                                                }
                                             }
-                                            self.select_shape_tool.direct_drag_before =
-                                                Some(before);
-                                            self.select_shape_tool.direct_drag_start_doc =
-                                                [doc_pt.x, doc_pt.y];
-                                        }
-                                        DirectSelectHoverTarget::None => {
-                                            self.select_shape_tool.selected_segment = None;
-                                            self.select_shape_tool.direct_drag_mode =
-                                                DirectSelectDragMode::MarqueeNodes;
-                                            self.select_shape_tool.direct_drag_start_doc =
-                                                [doc_pt.x, doc_pt.y];
-                                            self.select_shape_tool.direct_marquee =
-                                                Some([doc_pt.x, doc_pt.y, doc_pt.x, doc_pt.y]);
-                                            self.select_shape_tool.direct_marquee_additive =
-                                                shift_down;
                                         }
                                     }
                                 } else if primary_down || resp.dragged() {
@@ -3307,7 +3586,9 @@ impl PainterGuiApp {
                                                         it,
                                                         target,
                                                         [doc_pt.x, doc_pt.y],
-                                                        alt_down,
+                                                        alt_down
+                                                            || sub_mode
+                                                                == EditPathSubMode::ConvertPoint,
                                                     );
                                                 }
                                                 self.preview_vector_items_fast(
@@ -3398,6 +3679,44 @@ impl PainterGuiApp {
                                                         &[iid],
                                                     );
                                                 }
+                                            }
+                                        }
+                                        DirectSelectDragMode::ConvertPullHandles => {
+                                            if let Some(before) =
+                                                self.select_shape_tool.direct_drag_before.clone()
+                                                && let Some((iid, nidx)) =
+                                                    self.select_shape_tool.direct_active_handle
+                                            {
+                                                let s0 =
+                                                    self.select_shape_tool.direct_drag_start_doc;
+                                                let dist =
+                                                    (doc_pt.x - s0[0]).hypot(doc_pt.y - s0[1]);
+                                                let mut next = before;
+                                                if let Some(it) =
+                                                    next.iter_mut().find(|it| it.id == iid)
+                                                    && let Some(node) = it.nodes.get_mut(nidx)
+                                                {
+                                                    it.live_shape = None;
+                                                    let pos = node.pos;
+                                                    if dist > 2.0 {
+                                                        node.handle_out = [doc_pt.x, doc_pt.y];
+                                                        node.handle_in = [
+                                                            2.0 * pos[0] - doc_pt.x,
+                                                            2.0 * pos[1] - doc_pt.y,
+                                                        ];
+                                                        node.smooth = true;
+                                                    } else {
+                                                        node.handle_in = pos;
+                                                        node.handle_out = pos;
+                                                        node.smooth = false;
+                                                    }
+                                                }
+                                                self.preview_vector_items_fast(
+                                                    doc,
+                                                    lid,
+                                                    next,
+                                                    &[iid],
+                                                );
                                             }
                                         }
                                         DirectSelectDragMode::None => {}
@@ -3803,16 +4122,23 @@ impl PainterGuiApp {
                     });
                 }
             }
-            // Finalize live BrushStrokeSession -> lightweight PixelPatchUndo
+            // Finalize live BrushStrokeSession -> lightweight PixelPatchUndo (with exact End Taper replay)
             if let Some(sess) = self.active_brush_session.take() {
                 self.last_sym_brush_pt = None;
                 let lid = sess.layer_id();
                 let doc_id = sess.doc_id();
                 let (lx, ly) = sess.last_point();
                 self.last_brush_end_pt = Some((doc_id, Pos2::new(lx, ly)));
-                if let Some((_, _, buf)) = self.layer_pixels.get(&lid)
-                    && let Some(undo) = sess.finish(buf)
-                {
+                let sel_ref = self.selections_by_doc.get(&doc_id);
+                let finished = if let Some((_, _, buf)) = self.layer_pixels.get_mut(&lid) {
+                    sess.finish_with_taper(buf, sel_ref)
+                } else {
+                    (None, None)
+                };
+                if let Some(d) = finished.1 {
+                    self.update_layer_texture_partial(lid, d);
+                }
+                if let Some(undo) = finished.0 {
                     self.push_pixel_undo(
                         if is_eraser_active {
                             "Eraser Stroke"
@@ -4688,6 +5014,35 @@ impl PainterGuiApp {
                     self.select_shape_tool.direct_marquee,
                     p.accent,
                 );
+                if matches!(
+                    self.select_shape_tool.edit_path_sub_mode,
+                    EditPathSubMode::AddNode | EditPathSubMode::SlicePath
+                ) && let DirectSelectHoverTarget::Segment(iid, seg_idx, next_idx) =
+                    self.select_shape_tool.direct_hover_target
+                    && let Some(cpos) = self.cursor_canvas_pos
+                    && let Some(it) = items.iter().find(|it| it.id == iid)
+                    && seg_idx < it.nodes.len()
+                    && next_idx < it.nodes.len()
+                {
+                    let t = closest_t_on_segment(it, seg_idx, [cpos.x, cpos.y]);
+                    let pt = painter_core::engine::eval_cubic_segment(
+                        it.nodes[seg_idx].pos,
+                        it.nodes[seg_idx].handle_out,
+                        it.nodes[next_idx].handle_in,
+                        it.nodes[next_idx].pos,
+                        t,
+                    );
+                    let sp = tf.map_to_widget(Pos2::new(pt[0], pt[1]));
+                    let fill = if self.select_shape_tool.edit_path_sub_mode
+                        == EditPathSubMode::SlicePath
+                    {
+                        Color32::from_rgb(235, 92, 72)
+                    } else {
+                        p.accent
+                    };
+                    painter.circle_filled(sp, 4.5, fill);
+                    painter.circle_stroke(sp, 4.5, Stroke::new(1.5, Color32::WHITE));
+                }
             } else {
                 let marquee = self
                     .select_shape_drag

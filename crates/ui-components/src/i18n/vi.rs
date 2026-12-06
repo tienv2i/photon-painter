@@ -727,5 +727,11 @@ impl Strings {
         ctx_delete_node: "Xóa điểm neo",
         ctx_toggle_smooth_node: "Đổi điểm Trơn / Nhọn",
         ctx_toggle_closed_path: "Đóng / Mở đường dẫn",
+        ctx_cut_at_node: "Cắt đường dẫn tại điểm neo",
+        ctx_cusp_node: "Bẻ góc bo (Tiếp tuyến gãy)",
+        tool_edit_path_add: "Thêm điểm neo (+)",
+        tool_edit_path_delete: "Xóa điểm neo (-)",
+        tool_edit_path_slice: "Cắt / Tách đường dẫn",
+        tool_edit_path_convert: "Bẻ góc bo / Đổi loại điểm",
     };
 }

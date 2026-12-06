@@ -1155,7 +1155,11 @@ impl VectorShapeItem {
             max_ly = max_ly.max(ly);
         }
         let pad = if self.stroke.is_some() && self.stroke_width > 0.0 {
-            self.stroke_width * 0.5
+            if self.closed && self.stroke_align == VectorStrokeAlign::Outside {
+                self.stroke_width
+            } else {
+                self.stroke_width * 0.5
+            }
         } else {
             0.0
         };
@@ -1229,7 +1233,11 @@ impl VectorShapeItem {
             return None;
         }
         let pad = if self.stroke.is_some() && self.stroke_width > 0.0 {
-            self.stroke_width * 0.5
+            if self.closed && self.stroke_align == VectorStrokeAlign::Outside {
+                self.stroke_width
+            } else {
+                self.stroke_width * 0.5
+            }
         } else {
             0.0
         };
@@ -1427,7 +1435,7 @@ fn rasterize_vector_item_into(
         return None;
     }
 
-    let do_fill = item.closed
+    let do_fill = (item.closed || item.nodes.len() >= 3)
         && (item.fill.is_some_and(|c| c[3] > 0)
             || item
                 .fill_gradient
@@ -1456,7 +1464,12 @@ fn rasterize_vector_item_into(
         return None;
     }
 
-    let pad = (item.stroke_width.max(0.0) * 0.5 + 2.0).ceil();
+    let stroke_extent = if item.closed && item.stroke_align == VectorStrokeAlign::Outside {
+        item.stroke_width.max(0.0)
+    } else {
+        item.stroke_width.max(0.0) * 0.5
+    };
+    let pad = (stroke_extent + 2.0).ceil();
     let mut rect = PixelRect::from_clamped(
         (min_x - pad).floor() as i32,
         (min_y - pad).floor() as i32,
@@ -1508,6 +1521,17 @@ fn rasterize_vector_item_into(
                 for seg in pts.windows(2) {
                     let p0 = seg[0];
                     let p1 = seg[1];
+                    let (y0, y1) = (p0[1], p1[1]);
+                    if (y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy) {
+                        let t = (sy - y0) / (y1 - y0);
+                        let ix = p0[0] + t * (p1[0] - p0[0]);
+                        let dir = if y1 > y0 { 1 } else { -1 };
+                        crossings.push((ix, dir));
+                    }
+                }
+                if !item.closed && pts.len() >= 3 {
+                    let p0 = pts[pts.len() - 1];
+                    let p1 = pts[0];
                     let (y0, y1) = (p0[1], p1[1]);
                     if (y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy) {
                         let t = (sy - y0) / (y1 - y0);
@@ -1752,7 +1776,7 @@ pub fn rasterize_vector_item_rgba(
     }
 
     // Pre-compute tight AABB to snapshot `before` before mutating `dst_rgba`.
-    let do_fill = item.closed
+    let do_fill = (item.closed || item.nodes.len() >= 3)
         && (item.fill.is_some_and(|c| c[3] > 0)
             || item
                 .fill_gradient
@@ -1780,7 +1804,12 @@ pub fn rasterize_vector_item_rgba(
         return None;
     }
 
-    let pad = (item.stroke_width.max(0.0) * 0.5 + 2.0).ceil();
+    let stroke_extent = if item.closed && item.stroke_align == VectorStrokeAlign::Outside {
+        item.stroke_width.max(0.0)
+    } else {
+        item.stroke_width.max(0.0) * 0.5
+    };
+    let pad = (stroke_extent + 2.0).ceil();
     let mut rect = PixelRect::from_clamped(
         (min_x - pad).floor() as i32,
         (min_y - pad).floor() as i32,
@@ -2010,7 +2039,7 @@ pub fn combined_vector_obb(
 /// immediately for open paths or items without a fill (stroke-only shapes are hit-tested via
 /// `item_intersects_rect` / a stroke-distance check in the GUI).
 pub fn point_in_vector_item_fill(item: &VectorShapeItem, doc_pt: [f32; 2]) -> bool {
-    if !item.closed || item.fill.is_none() {
+    if item.fill.is_none() && item.fill_gradient.is_none() {
         return false;
     }
     let pts = flatten_bezier_path(item, 24);
@@ -2023,6 +2052,17 @@ pub fn point_in_vector_item_fill(item: &VectorShapeItem, doc_pt: [f32; 2]) -> bo
         let (y0, y1) = (seg[0][1], seg[1][1]);
         if (y0 > py) != (y1 > py) {
             let ix = seg[0][0] + (py - y0) * (seg[1][0] - seg[0][0]) / (y1 - y0);
+            if px < ix {
+                inside = !inside;
+            }
+        }
+    }
+    if !item.closed {
+        let p0 = pts[pts.len() - 1];
+        let p1 = pts[0];
+        let (y0, y1) = (p0[1], p1[1]);
+        if (y0 > py) != (y1 > py) {
+            let ix = p0[0] + (py - y0) * (p1[0] - p0[0]) / (y1 - y0);
             if px < ix {
                 inside = !inside;
             }
@@ -2760,5 +2800,31 @@ mod layer_item_tests {
         let right = (12 * 40 + 33) * 4;
         assert!(rgba[left] > rgba[left + 2]);
         assert!(rgba[right + 2] > rgba[right]);
+    }
+
+    #[test]
+    fn thick_outside_stroke_is_not_clipped_and_open_path_preserves_fill() {
+        let mut rect = VectorShapeItem::from_rect(
+            34,
+            20.0,
+            20.0,
+            40.0,
+            40.0,
+            0.0,
+            Some([0, 0, 255, 255]),
+            Some([255, 0, 0, 255]),
+            10.0,
+        );
+        rect.stroke_align = VectorStrokeAlign::Outside;
+        let rgba = render_vector_layer_rgba(&[rect.clone()], 60, 60);
+        // Full 10px outside border extends down to x=11 (well beyond half_w=5 -> x=15)
+        assert!(rgba[(30 * 60 + 12) * 4 + 3] > 200);
+        assert_eq!(rgba[(30 * 60 + 12) * 4], 255);
+
+        // Opening the path keeps interior fill visible (SVG semantics)
+        rect.closed = false;
+        let rgba_open = render_vector_layer_rgba(&[rect], 60, 60);
+        assert!(rgba_open[(30 * 60 + 30) * 4 + 3] > 200);
+        assert_eq!(rgba_open[(30 * 60 + 30) * 4 + 2], 255);
     }
 }

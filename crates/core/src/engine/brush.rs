@@ -783,6 +783,9 @@ pub struct BrushStrokeSession {
     expected_total_length: Option<f32>,
     last_tangent_rad: f32,
     rng_state: u64,
+    initial_rng_state: u64,
+    recorded_points: Vec<(f32, f32)>,
+    has_external_stamp_lines: bool,
     cos_a: f32,
     sin_a: f32,
 }
@@ -831,6 +834,10 @@ impl BrushStrokeSession {
     ) -> (Self, Option<PixelRect>) {
         let rad = (-params.angle_deg).to_radians();
         let seed = ((x.to_bits() as u64) << 32) ^ (y.to_bits() as u64) ^ 0x9E37_79B9_7F4A_7C15;
+        let rng_init = if seed == 0 { 0xCAFE_BABE } else { seed };
+        let record_for_end_taper = expected_total_length.is_none()
+            && params.style.shape_dynamics_enabled
+            && params.style.end_taper_pct > 0;
         let mut session = Self {
             doc_id,
             layer_id,
@@ -846,7 +853,14 @@ impl BrushStrokeSession {
             arc_length: 0.0,
             expected_total_length,
             last_tangent_rad: 0.0,
-            rng_state: if seed == 0 { 0xCAFE_BABE } else { seed },
+            rng_state: rng_init,
+            initial_rng_state: rng_init,
+            recorded_points: if record_for_end_taper {
+                vec![(x, y)]
+            } else {
+                Vec::new()
+            },
+            has_external_stamp_lines: false,
             cos_a: rad.cos(),
             sin_a: rad.sin(),
         };
@@ -911,6 +925,12 @@ impl BrushStrokeSession {
         self.last_raw = (x, y);
         let dirty = self.stroke_segment(target_rgba, selection, self.last_smooth, (sx, sy));
         self.last_smooth = (sx, sy);
+        if !self.recorded_points.is_empty()
+            && let Some(&(px, py)) = self.recorded_points.last()
+            && (sx - px).hypot(sy - py) > 0.01
+        {
+            self.recorded_points.push((sx, sy));
+        }
         self.total_dirty = PixelRect::union_opt(self.total_dirty, dirty);
         dirty
     }
@@ -923,11 +943,76 @@ impl BrushStrokeSession {
         from: (f32, f32),
         to: (f32, f32),
     ) -> Option<PixelRect> {
+        self.has_external_stamp_lines = true;
         self.spacing_carry = 0.0;
         let dirty = self.stroke_segment(target_rgba, selection, from, to);
         self.last_smooth = to;
         self.total_dirty = PixelRect::union_opt(self.total_dirty, dirty);
         dirty
+    }
+
+    /// Finalize a live freehand stroke with exact post-stroke End Taper replay when
+    /// `shape_dynamics_enabled && end_taper_pct > 0`. Restores touched snapshot tiles and
+    /// replays the recorded polyline with exact `expected_total_length` so both Start Taper
+    /// and End Taper taper smoothly to sharp ends.
+    ///
+    /// Returns `(undo_patch, replayed_dirty_rect)` where `replayed_dirty_rect` is `Some` when
+    /// the layer texture should be re-uploaded after tail taper finalization.
+    pub fn finish_with_taper(
+        mut self,
+        target_rgba: &mut [u8],
+        selection: Option<&SelectionMask>,
+    ) -> (Option<PixelPatchUndo>, Option<PixelRect>) {
+        let mut replayed_dirty = None;
+        if self.expected_total_length.is_none()
+            && self.params.style.shape_dynamics_enabled
+            && self.params.style.end_taper_pct > 0
+            && !self.has_external_stamp_lines
+            && self.recorded_points.len() >= 2
+        {
+            let mut total_len = 0.0_f32;
+            for w in self.recorded_points.windows(2) {
+                total_len += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            }
+            if total_len > 1.0 {
+                // 1. Restore pre-stroke pixels for every touched tile
+                let stride = self.width as usize;
+                for (&(tx, ty), tile) in &self.snapshot_tiles {
+                    let x0 = tx * STROKE_TILE_SIZE;
+                    let y0 = ty * STROKE_TILE_SIZE;
+                    let x1 = (x0 + STROKE_TILE_SIZE).min(self.width);
+                    let y1 = (y0 + STROKE_TILE_SIZE).min(self.height);
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    let row_bytes = (x1 - x0) as usize * 4;
+                    for py in y0..y1 {
+                        let local_y = (py - y0) as usize;
+                        let src_off = local_y * (STROKE_TILE_SIZE as usize) * 4;
+                        let dst_off = (py as usize * stride + x0 as usize) * 4;
+                        target_rgba[dst_off..dst_off + row_bytes]
+                            .copy_from_slice(&tile[src_off..src_off + row_bytes]);
+                    }
+                }
+                // 2. Reset transient stroke accumulators and replay with exact total arc length
+                let pts = std::mem::take(&mut self.recorded_points);
+                self.coverage_tiles.clear();
+                self.spacing_carry = 0.0;
+                self.arc_length = 0.0;
+                self.expected_total_length = Some(total_len);
+                self.last_tangent_rad = 0.0;
+                self.rng_state = self.initial_rng_state;
+
+                let d0 = self.stamp_dab(target_rgba, selection, pts[0].0, pts[0].1);
+                self.total_dirty = PixelRect::union_opt(self.total_dirty, d0);
+                for w in pts.windows(2) {
+                    let d = self.stroke_segment(target_rgba, selection, w[0], w[1]);
+                    self.total_dirty = PixelRect::union_opt(self.total_dirty, d);
+                }
+                replayed_dirty = self.total_dirty;
+            }
+        }
+        (self.finish(target_rgba), replayed_dirty)
     }
 
     /// Finish the stroke and produce a lightweight `PixelPatchUndo` containing only `total_dirty`.
@@ -2171,6 +2256,46 @@ mod tests {
 
         let undo = sess.finish(&buf).expect("expected dirty PixelPatchUndo");
         assert_ne!(buf, original);
+        apply_rgba_patch(&mut buf, w, undo.rect, &undo.before);
+        assert_eq!(buf, original);
+    }
+
+    #[test]
+    fn freehand_end_taper_replays_tail_and_preserves_exact_undo() {
+        let (w, h) = (180u32, 64u32);
+        let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+        let original = buf.clone();
+
+        let mut params = test_brush_params(20.0, 1.0, 1.0);
+        params.spacing = 0.1;
+        params.style.shape_dynamics_enabled = true;
+        params.style.start_taper_pct = 0;
+        params.style.end_taper_pct = 35;
+
+        let (mut sess, _) =
+            BrushStrokeSession::begin(1, 1, w, h, &mut buf, None, params, 20.0, 32.0);
+        for x in (30..=160).step_by(10) {
+            sess.move_to(&mut buf, None, x as f32, 32.0);
+        }
+        let (undo_opt, replayed_dirty) = sess.finish_with_taper(&mut buf, None);
+        assert!(replayed_dirty.is_some(), "end taper should replay tail");
+        let undo = undo_opt.expect("expected undo patch");
+
+        // Measure vertical opaque thickness at middle (x=70) vs near end (x=156)
+        let col_thickness = |x: u32| -> u32 {
+            (0..h)
+                .filter(|&y| buf[((y * w + x) * 4 + 3) as usize] > 128)
+                .count() as u32
+        };
+        let mid_thick = col_thickness(70);
+        let end_thick = col_thickness(156);
+        assert!(mid_thick >= 16, "middle should be full width: {mid_thick}");
+        assert!(
+            end_thick < mid_thick / 2,
+            "end ({end_thick}) must taper narrower than middle ({mid_thick})"
+        );
+
+        // Undo must still restore exact pre-stroke canvas
         apply_rgba_patch(&mut buf, w, undo.rect, &undo.before);
         assert_eq!(buf, original);
     }

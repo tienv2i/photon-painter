@@ -1300,6 +1300,23 @@ impl PainterGuiApp {
             }
             *close = true;
         }
+        if sharp_menu_item(ui, s.ctx_cusp_node, None) {
+            if let Ok(lid) = self.check_vector_edit_target(doc) {
+                let before = self.snapshot_vector_items(lid);
+                if let Some(items) = self.vector_layers.get_mut(&lid)
+                    && let Some(item) = items.get_mut(item_idx)
+                {
+                    set_vector_node_kind(item, node_idx, VectorNodeKind::Cusp);
+                }
+                self.rerender_vector_layer(
+                    doc,
+                    lid,
+                    Some(before),
+                    Some("Break Node Corner (Cusp)"),
+                );
+            }
+            *close = true;
+        }
         if sharp_menu_item(ui, s.ctx_split_segment, None) {
             if let Ok(lid) = self.check_vector_edit_target(doc) {
                 let before = self.snapshot_vector_items(lid);

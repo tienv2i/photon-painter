@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **189 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **194 passed**).
 
 ---
 
@@ -255,3 +255,19 @@ Roadmap (archived): [archive/unbounded-krita-layers-roadmap.md](plans/archive/un
   - Extracted `crates/core/src/engine/tests.rs` (2,441L) out of `crates/core/src/engine/mod.rs` (now 139L).
   - Split `crates/ui-components/src/i18n.rs` (2,244L) into `crates/ui-components/src/i18n/{mod.rs, en.rs, vi.rs}` (~730–795L each).
 - **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**112** `painter-core`, **39** `painter-ui-components`, **32** `painter-gui`, **6** `painter-plugin-runtime` = **189 passed**, 0 failed).
+
+---
+
+## Upgrade Wave 13 — Edit Path 5-Mode Flyout, Vector Fill/Stroke Swatch Upgrade & Freehand Brush End Taper (Completed)
+
+- [x] **Edit Path (`Shift+A`) 5-Mode Flyout & Tier 1 Cut/Cusp Engine**:
+  - Added `VectorNodeKind` (`Corner` / `Cusp` / `Smooth`), `set_vector_node_kind`, `slice_vector_path_at_segment`, and updated `cut_vector_path_at_node` in `crates/core/src/engine/path_ops.rs` (unit test `slice_segment_and_node_kinds_work_for_closed_and_open_paths`).
+  - Added 5 SVG icons (`NodeCorner`, `NodeCusp`, `NodeAdd`, `NodeDelete`, `PathSlice`) in `crates/ui-components/src/icons.rs` and EN/VI i18n strings.
+  - Upgraded `Edit Path` on the Tool Rail & Options Bar into a 5-mode flyout (`Select`, `+ Node`, `- Node`, `Slice / Cut Path`, `Convert / Break Corner`) with live segment hover preview dots, persistent `Alt+Drag` handle break (`smooth = false`), `Corner`/`Cusp`/`Smooth` + `Cut at Node` controls, and node context menu `Break Corner (Cusp)`.
+- [x] **Vector Fill / Stroke / Border Standardization & Bugfixes**:
+  - Fixed `VectorStrokeAlign::Outside` bounding-box clipping in `VectorShapeItem::bounds` and `rasterize_vector_item_into`, and enabled SVG-consistent open-path fill rendering & hit-testing (`thick_outside_stroke_is_not_clipped_and_open_path_preserves_fill`).
+  - Added Tier 2 `vector_style_swatch_popup` (`crates/ui-components/src/chrome.rs`) displaying actual solid/gradient/none colors with native `color_cube_picker` + `None` / `Solid` / `Grad` + quick FG/BG swatches, synced Fill ↔ Gradient checkbox state, and wired compact Fill/Stroke/Width controls into both `Select Shape` and `Edit Path` Options Bars.
+- [x] **Freehand Brush End Taper (`end_taper_pct`)**:
+  - Added `BrushStrokeSession::finish_with_taper` (`crates/core/src/engine/brush.rs`) recording the smoothed polyline when `shape_dynamics_enabled && end_taper_pct > 0`, restoring touched snapshot tiles on release, and replaying with exact `expected_total_length` & initial RNG seed while preserving exact `PixelPatchUndo` (`freehand_end_taper_replays_tail_and_preserves_exact_undo`).
+  - Wired `finish_with_taper` for freehand strokes and `stroke_polyline_with_brush` for `Shift+Click` straight lines in `crates/gui/src/app/canvas_view.rs`.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**116** `painter-core`, **40** `painter-ui-components`, **32** `painter-gui`, **6** `painter-plugin-runtime` = **194 passed**, 0 failed).

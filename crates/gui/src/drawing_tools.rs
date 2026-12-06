@@ -1,9 +1,7 @@
 //! Tier 3 Drawing & Vector Tools: Eyedropper, Flood Fill, Gradient, Parametric Shapes,
 //! Cubic Bézier Pen & Vector Node Editing, plus Krita Quick Brush Resize & Color Sampler helpers.
 
-use egui::{
-    Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
-};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2};
 use painter_core::engine::{
     BezierNode, LiveCornerWidget, SymmetryMode, VectorFillRule, VectorLineCap, VectorLineJoin,
     VectorShapeItem, VectorStrokeAlign, combined_vector_obb, flatten_bezier_path,
@@ -14,9 +12,10 @@ use painter_protocol::{
 };
 use painter_ui_components::{
     ButtonVariant, CanvasViewTransform, GradientPresetEntry, GradientPresetRef, PainterIcon,
-    Strings, TransformRotateHud, UiGradientStop, UserGradientPreset, gradient_preset_dropdown,
-    paint_transform_overlay_ex, paint_vector_nodes_overlay, sharp_button, sharp_checkbox,
-    sharp_dropdown_tipped, sharp_icon_button, sharp_palette, sharp_scrubber, toolbar_divider,
+    Strings, TransformRotateHud, UiGradientStop, UserGradientPreset, VectorSwatchOutcome,
+    gradient_preset_dropdown, paint_transform_overlay_ex, paint_vector_nodes_overlay, sharp_button,
+    sharp_checkbox, sharp_dropdown_tipped, sharp_icon_button, sharp_palette, sharp_scrubber,
+    toolbar_divider, vector_style_swatch_popup,
 };
 
 /// Tools that support Krita `Shift + Left-Drag` quick brush size resize.
@@ -940,6 +939,22 @@ pub enum PathSelectMode {
     DirectSelection,
 }
 
+/// Interactive sub-mode inside the `Edit Path` (`Shift+A`) flyout group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditPathSubMode {
+    /// Select & drag anchor nodes, Bézier handles, segments, and live corners.
+    #[default]
+    Select,
+    /// 1-click on any segment to insert a new anchor node at the exact click point (`+`).
+    AddNode,
+    /// 1-click on any anchor node to delete it immediately (`-`).
+    DeleteNode,
+    /// 1-click on an anchor node or segment to slice/cut into two disconnected endpoints.
+    SlicePath,
+    /// Click anchor = sharp corner; drag anchor = pull mirrored smooth handles; drag handle = break corner (cusp).
+    ConvertPoint,
+}
+
 /// Live hover / hit target for `Direct Selection` (`A` / `Shift+A`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DirectSelectHoverTarget {
@@ -965,12 +980,18 @@ pub enum DirectSelectDragMode {
     BendSegment,
     CornerRadius,
     MarqueeNodes,
+    /// Pulling fresh mirrored tangent handles out of an anchor in `ConvertPoint` mode.
+    ConvertPullHandles,
 }
 
 /// Inspector actions emitted by the `Direct Selection` options bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectSelectInspectorAction {
     ToggleSmooth,
+    SetNodeCorner,
+    SetNodeCusp,
+    SetNodeSmooth,
+    CutAtNode,
     SplitSegment,
     SegmentToLine,
     SegmentToCurve,
@@ -999,6 +1020,8 @@ pub enum SelectShapeDragMode {
 pub struct SelectShapeToolState {
     /// Active flyout sub-tool (`PathSelection` or `DirectSelection`).
     pub mode: PathSelectMode,
+    /// Active sub-mode inside `Edit Path` (`DirectSelection`) flyout.
+    pub edit_path_sub_mode: EditPathSubMode,
     /// Shape/path ids selected on `active_layer_id` (Path Selection).
     pub selected_ids: Vec<u64>,
     /// Multi-node selection `(item_id, node_idx)` (Direct Selection).
@@ -1100,32 +1123,177 @@ pub enum SelectShapeInspectorAction {
     TransformEach,
 }
 
-/// Small zero-radius color chip used for the Inspector's quick FG/BG color buttons.
-fn vector_quick_color_button(ui: &mut Ui, rgb: [u8; 3], tooltip: &str) -> egui::Response {
-    let p = sharp_palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let chip = rect.shrink(2.0);
-        ui.painter().rect_filled(
-            chip,
-            CornerRadius::ZERO,
-            Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-        );
-        ui.painter().rect_stroke(
-            chip,
-            CornerRadius::ZERO,
-            Stroke::new(
-                if response.hovered() { 2.0 } else { 1.0 },
-                if response.hovered() {
-                    p.accent
-                } else {
-                    p.border_strong
-                },
-            ),
-            StrokeKind::Outside,
-        );
+/// Compact Fill / Stroke / Width / Align controls shared by `Select Shape` and `Edit Path`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_vector_style_controls(
+    ui: &mut Ui,
+    id_prefix: &str,
+    selected: &[&VectorShapeItem],
+    fg_color: [u8; 3],
+    bg_color: [u8; 3],
+    compact: bool,
+    s: &Strings,
+) -> Option<SelectShapeInspectorAction> {
+    let fg_rgba = [fg_color[0], fg_color[1], fg_color[2], 255];
+    let mut action = None;
+
+    // --- Style: Fill (Checkbox synced with both solid fill and gradient fill + real color swatch popup) ---
+    let fill_on = selected
+        .iter()
+        .all(|item| item.fill.is_some() || item.fill_gradient.is_some());
+    let current_fill = selected.iter().find_map(|item| item.fill);
+    let current_grad = selected
+        .iter()
+        .find_map(|item| item.fill_gradient.map(|g| (g.start_color, g.end_color)));
+    let fallback_fill = current_fill
+        .or_else(|| current_grad.map(|(st, _)| st))
+        .unwrap_or(fg_rgba);
+    let mut next_fill_on = fill_on;
+    if sharp_checkbox(ui, &mut next_fill_on, s.vector_fill).changed() {
+        action = Some(SelectShapeInspectorAction::SetFill(if next_fill_on {
+            Some(fallback_fill)
+        } else {
+            None
+        }));
     }
-    response.on_hover_text(tooltip)
+    if let Some(out) = vector_style_swatch_popup(
+        ui,
+        &format!("{id_prefix}_fill_swatch"),
+        s.vector_fill,
+        current_fill,
+        current_grad,
+        true,
+        fg_color,
+        bg_color,
+        s.vector_fill,
+    ) {
+        action = Some(match out {
+            VectorSwatchOutcome::SetNone => SelectShapeInspectorAction::SetFill(None),
+            VectorSwatchOutcome::SetSolid(rgba) => SelectShapeInspectorAction::SetFill(Some(rgba)),
+            VectorSwatchOutcome::ToggleGradient(st, en) => {
+                SelectShapeInspectorAction::ToggleGradientFill(st, en)
+            }
+        });
+    }
+
+    toolbar_divider(ui);
+
+    // --- Style: Stroke + Width ---
+    let stroke_on = selected.iter().all(|item| item.stroke.is_some());
+    let current_stroke = selected.iter().find_map(|item| item.stroke);
+    let fallback_stroke = current_stroke.unwrap_or(fg_rgba);
+    let mut next_stroke_on = stroke_on;
+    if sharp_checkbox(ui, &mut next_stroke_on, s.vector_stroke).changed() {
+        action = Some(SelectShapeInspectorAction::SetStroke(if next_stroke_on {
+            Some(fallback_stroke)
+        } else {
+            None
+        }));
+    }
+    if let Some(out) = vector_style_swatch_popup(
+        ui,
+        &format!("{id_prefix}_stroke_swatch"),
+        s.vector_stroke,
+        current_stroke,
+        None,
+        false,
+        fg_color,
+        bg_color,
+        s.vector_stroke,
+    ) {
+        action = Some(match out {
+            VectorSwatchOutcome::SetNone => SelectShapeInspectorAction::SetStroke(None),
+            VectorSwatchOutcome::SetSolid(rgba) => {
+                SelectShapeInspectorAction::SetStroke(Some(rgba))
+            }
+            VectorSwatchOutcome::ToggleGradient(st, _) => {
+                SelectShapeInspectorAction::SetStroke(Some(st))
+            }
+        });
+    }
+    let mut stroke_width = selected
+        .first()
+        .map(|item| item.stroke_width)
+        .unwrap_or(1.0)
+        .clamp(1.0, 64.0);
+    if sharp_scrubber(
+        ui,
+        s.vector_stroke_width,
+        &mut stroke_width,
+        1.0..=64.0,
+        " px",
+        if compact { 82.0 } else { 96.0 },
+    ) {
+        action = Some(SelectShapeInspectorAction::SetStrokeWidth(stroke_width));
+    }
+
+    if !compact {
+        let mut dash_preset: u8 = selected
+            .first()
+            .map(|it| {
+                if it.stroke_dash.is_empty() {
+                    0
+                } else if it.stroke_dash[0] <= 3.5 {
+                    2
+                } else {
+                    1
+                }
+            })
+            .unwrap_or(0);
+        let prev_dash = dash_preset;
+        sharp_dropdown_tipped(
+            ui,
+            format!("{id_prefix}_dash_dd"),
+            &mut dash_preset,
+            &[(0u8, "Solid"), (1u8, "Dash"), (2u8, "Dot")],
+            56.0,
+            s.vector_tip_dash,
+        );
+        if dash_preset != prev_dash {
+            action = Some(SelectShapeInspectorAction::SetStrokeDashPreset(dash_preset));
+        }
+        let mut align = selected
+            .first()
+            .map(|it| it.stroke_align)
+            .unwrap_or(VectorStrokeAlign::Center);
+        let prev_align = align;
+        sharp_dropdown_tipped(
+            ui,
+            format!("{id_prefix}_align_dd"),
+            &mut align,
+            &[
+                (VectorStrokeAlign::Center, "Ctr"),
+                (VectorStrokeAlign::Inside, "In"),
+                (VectorStrokeAlign::Outside, "Out"),
+            ],
+            48.0,
+            s.vector_tip_stroke_align,
+        );
+        if align != prev_align {
+            action = Some(SelectShapeInspectorAction::SetStrokeAlign(align));
+        }
+        let mut fill_rule = selected
+            .first()
+            .map(|it| it.fill_rule)
+            .unwrap_or(VectorFillRule::NonZero);
+        let prev_rule = fill_rule;
+        sharp_dropdown_tipped(
+            ui,
+            format!("{id_prefix}_rule_dd"),
+            &mut fill_rule,
+            &[
+                (VectorFillRule::NonZero, "NZ"),
+                (VectorFillRule::EvenOdd, "EO"),
+            ],
+            42.0,
+            s.vector_tip_fill_rule,
+        );
+        if fill_rule != prev_rule {
+            action = Some(SelectShapeInspectorAction::SetFillRule(fill_rule));
+        }
+    }
+
+    action
 }
 
 /// Options bar Inspector for `ToolId::SelectShape` (Krita "Select Shapes" tool).
@@ -1151,142 +1319,8 @@ pub fn render_select_shape_options(
         return None;
     }
 
-    let fg_rgba = [fg_color[0], fg_color[1], fg_color[2], 255];
-    let bg_rgba = [bg_color[0], bg_color[1], bg_color[2], 255];
-    let mut action = None;
-
-    // --- Style: Fill ---
-    let fill_on = selected.iter().all(|item| item.fill.is_some());
-    let current_fill = selected
-        .iter()
-        .find_map(|item| item.fill)
-        .unwrap_or(fg_rgba);
-    let mut next_fill_on = fill_on;
-    if sharp_checkbox(ui, &mut next_fill_on, s.vector_fill).changed() {
-        action = Some(SelectShapeInspectorAction::SetFill(if next_fill_on {
-            Some(current_fill)
-        } else {
-            None
-        }));
-    }
-    if vector_quick_color_button(ui, fg_color, s.fill_fg).clicked() {
-        action = Some(SelectShapeInspectorAction::SetFill(Some(fg_rgba)));
-    }
-    let grad_on = selected.iter().any(|item| item.fill_gradient.is_some());
-    if sharp_icon_button(
-        ui,
-        PainterIcon::Gradient,
-        Vec2::splat(22.0),
-        grad_on,
-        s.vector_tip_grad_fill,
-    )
-    .clicked()
-    {
-        action = Some(SelectShapeInspectorAction::ToggleGradientFill(
-            fg_rgba, bg_rgba,
-        ));
-    }
-
-    toolbar_divider(ui);
-
-    // --- Style: Stroke + Width ---
-    let stroke_on = selected.iter().all(|item| item.stroke.is_some());
-    let current_stroke = selected
-        .iter()
-        .find_map(|item| item.stroke)
-        .unwrap_or(fg_rgba);
-    let mut next_stroke_on = stroke_on;
-    if sharp_checkbox(ui, &mut next_stroke_on, s.vector_stroke).changed() {
-        action = Some(SelectShapeInspectorAction::SetStroke(if next_stroke_on {
-            Some(current_stroke)
-        } else {
-            None
-        }));
-    }
-    if vector_quick_color_button(ui, fg_color, s.fill_fg).clicked() {
-        action = Some(SelectShapeInspectorAction::SetStroke(Some(fg_rgba)));
-    }
-    if vector_quick_color_button(ui, bg_color, s.fill_bg).clicked() {
-        action = Some(SelectShapeInspectorAction::SetStroke(Some(bg_rgba)));
-    }
-    let mut stroke_width = selected
-        .first()
-        .map(|item| item.stroke_width)
-        .unwrap_or(1.0)
-        .clamp(1.0, 64.0);
-    if sharp_scrubber(
-        ui,
-        s.vector_stroke_width,
-        &mut stroke_width,
-        1.0..=64.0,
-        " px",
-        104.0,
-    ) {
-        action = Some(SelectShapeInspectorAction::SetStrokeWidth(stroke_width));
-    }
-    let mut dash_preset: u8 = selected
-        .first()
-        .map(|it| {
-            if it.stroke_dash.is_empty() {
-                0
-            } else if it.stroke_dash[0] <= 3.5 {
-                2
-            } else {
-                1
-            }
-        })
-        .unwrap_or(0);
-    let prev_dash = dash_preset;
-    sharp_dropdown_tipped(
-        ui,
-        "vec_dash_dd",
-        &mut dash_preset,
-        &[(0u8, "Solid"), (1u8, "Dash"), (2u8, "Dot")],
-        56.0,
-        s.vector_tip_dash,
-    );
-    if dash_preset != prev_dash {
-        action = Some(SelectShapeInspectorAction::SetStrokeDashPreset(dash_preset));
-    }
-    let mut align = selected
-        .first()
-        .map(|it| it.stroke_align)
-        .unwrap_or(VectorStrokeAlign::Center);
-    let prev_align = align;
-    sharp_dropdown_tipped(
-        ui,
-        "vec_align_dd",
-        &mut align,
-        &[
-            (VectorStrokeAlign::Center, "Ctr"),
-            (VectorStrokeAlign::Inside, "In"),
-            (VectorStrokeAlign::Outside, "Out"),
-        ],
-        48.0,
-        s.vector_tip_stroke_align,
-    );
-    if align != prev_align {
-        action = Some(SelectShapeInspectorAction::SetStrokeAlign(align));
-    }
-    let mut fill_rule = selected
-        .first()
-        .map(|it| it.fill_rule)
-        .unwrap_or(VectorFillRule::NonZero);
-    let prev_rule = fill_rule;
-    sharp_dropdown_tipped(
-        ui,
-        "vec_rule_dd",
-        &mut fill_rule,
-        &[
-            (VectorFillRule::NonZero, "NZ"),
-            (VectorFillRule::EvenOdd, "EO"),
-        ],
-        42.0,
-        s.vector_tip_fill_rule,
-    );
-    if fill_rule != prev_rule {
-        action = Some(SelectShapeInspectorAction::SetFillRule(fill_rule));
-    }
+    let mut action =
+        render_vector_style_controls(ui, "sel_shape", &selected, fg_color, bg_color, false, s);
 
     toolbar_divider(ui);
 
@@ -2118,17 +2152,55 @@ pub fn paint_vector_edit_overlay(
 
 /// Options bar Inspector for `Direct Selection` (`A` flyout sub-tool):
 /// node count badge, Corner/Smooth toggle, Add Node (Split), Delete Node(s), and Close/Open Path.
+/// Options bar Inspector for `Edit Path` (`DirectSelection`), including the 5-mode switcher,
+/// node-type controls (`Corner` / `Cusp` / `Smooth`), `Cut at Node`, segment ops, and path close/delete.
 pub fn render_direct_select_options(
     ui: &mut Ui,
+    sub_mode: &mut EditPathSubMode,
     items: &[VectorShapeItem],
     selected_nodes: &[(u64, usize)],
     selected_segment: Option<(u64, usize, usize)>,
+    s: &Strings,
 ) -> Option<DirectSelectInspectorAction> {
     let mut action = None;
     let p = sharp_palette(ui.ctx());
     let has_nodes = !selected_nodes.is_empty();
     let has_seg = selected_segment.is_some();
     let ib = Vec2::new(24.0, 22.0);
+
+    // 5-mode Edit Path switcher
+    for (mode, icon, tip) in [
+        (
+            EditPathSubMode::Select,
+            PainterIcon::DirectSelect,
+            s.tool_edit_path,
+        ),
+        (
+            EditPathSubMode::AddNode,
+            PainterIcon::NodeAdd,
+            s.tool_edit_path_add,
+        ),
+        (
+            EditPathSubMode::DeleteNode,
+            PainterIcon::NodeDelete,
+            s.tool_edit_path_delete,
+        ),
+        (
+            EditPathSubMode::SlicePath,
+            PainterIcon::PathSlice,
+            s.tool_edit_path_slice,
+        ),
+        (
+            EditPathSubMode::ConvertPoint,
+            PainterIcon::NodeCusp,
+            s.tool_edit_path_convert,
+        ),
+    ] {
+        if sharp_icon_button(ui, icon, ib, *sub_mode == mode, tip).clicked() {
+            *sub_mode = mode;
+        }
+    }
+    toolbar_divider(ui);
 
     // Compact numeric readout only (zero prose clutter — all hints live in tooltips)
     if let Some((iid, nidx)) = selected_nodes.first().copied()
@@ -2221,14 +2293,32 @@ pub fn render_direct_select_options(
         ui.add_enabled_ui(has_nodes, |ui| {
             if sharp_icon_button(
                 ui,
-                PainterIcon::NodeSmooth,
+                PainterIcon::NodeCorner,
                 ib,
                 false,
-                "Toggle selected anchor node(s) Smooth / Corner (double-click node)",
+                "Convert selected anchor node(s) to sharp corner (collapse handles)",
             )
             .clicked()
             {
-                action = Some(DirectSelectInspectorAction::ToggleSmooth);
+                action = Some(DirectSelectInspectorAction::SetNodeCorner);
+            }
+            if sharp_icon_button(ui, PainterIcon::NodeCusp, ib, false, s.ctx_cusp_node).clicked() {
+                action = Some(DirectSelectInspectorAction::SetNodeCusp);
+            }
+            if sharp_icon_button(
+                ui,
+                PainterIcon::NodeSmooth,
+                ib,
+                false,
+                "Convert selected anchor node(s) to smooth mirrored tangents",
+            )
+            .clicked()
+            {
+                action = Some(DirectSelectInspectorAction::SetNodeSmooth);
+            }
+            if sharp_icon_button(ui, PainterIcon::PathSlice, ib, false, s.ctx_cut_at_node).clicked()
+            {
+                action = Some(DirectSelectInspectorAction::CutAtNode);
             }
             if sharp_icon_button(
                 ui,
@@ -2933,7 +3023,9 @@ pub fn move_vector_node_or_handle(
         PenNodeDragTarget::HandleIn(idx) => {
             if let Some(n) = item.nodes.get_mut(idx) {
                 n.handle_in = doc_pt;
-                if n.smooth && !alt_down {
+                if alt_down {
+                    n.smooth = false;
+                } else if n.smooth {
                     n.handle_out = [2.0 * n.pos[0] - doc_pt[0], 2.0 * n.pos[1] - doc_pt[1]];
                 }
             }
@@ -2941,7 +3033,9 @@ pub fn move_vector_node_or_handle(
         PenNodeDragTarget::HandleOut(idx) => {
             if let Some(n) = item.nodes.get_mut(idx) {
                 n.handle_out = doc_pt;
-                if n.smooth && !alt_down {
+                if alt_down {
+                    n.smooth = false;
+                } else if n.smooth {
                     n.handle_in = [2.0 * n.pos[0] - doc_pt[0], 2.0 * n.pos[1] - doc_pt[1]];
                 }
             }

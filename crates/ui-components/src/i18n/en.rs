@@ -727,5 +727,11 @@ impl Strings {
         ctx_delete_node: "Delete Node",
         ctx_toggle_smooth_node: "Toggle Smooth / Corner",
         ctx_toggle_closed_path: "Toggle Closed / Open Path",
+        ctx_cut_at_node: "Cut Path at Node",
+        ctx_cusp_node: "Break Corner (Cusp)",
+        tool_edit_path_add: "Add Anchor Node (+)",
+        tool_edit_path_delete: "Delete Anchor Node (-)",
+        tool_edit_path_slice: "Slice / Cut Path",
+        tool_edit_path_convert: "Convert / Break Corner",
     };
 }

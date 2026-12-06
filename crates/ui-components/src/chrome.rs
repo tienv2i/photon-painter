@@ -2388,3 +2388,207 @@ pub fn show_quick_brush_popover_contents(
     });
     out
 }
+
+/// Outcome returned by [`vector_style_swatch_popup`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorSwatchOutcome {
+    /// Disable Fill or Stroke (`None`).
+    SetNone,
+    /// Enable / update solid RGBA color.
+    SetSolid([u8; 4]),
+    /// Toggle / enable gradient fill between `(start_rgba, end_rgba)`.
+    ToggleGradient([u8; 4], [u8; 4]),
+}
+
+/// Compact Tier 2 Vector Fill/Stroke swatch button showing the actual active color (solid,
+/// gradient, or diagonal red slash when `None`). Clicking opens a padded `sharp_popup_frame`
+/// with `None` / `Solid` / optional `Gradient` mode buttons, native [`color_cube_picker`],
+/// and quick FG/BG swatches.
+#[allow(clippy::too_many_arguments)]
+pub fn vector_style_swatch_popup(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    current_color: Option<[u8; 4]>,
+    gradient_preview: Option<([u8; 4], [u8; 4])>,
+    allow_gradient: bool,
+    fg_color: [u8; 3],
+    bg_color: [u8; 3],
+    tooltip: &str,
+) -> Option<VectorSwatchOutcome> {
+    let p = sharp_palette(ui.ctx());
+    let mut outcome = None;
+    let is_grad = gradient_preview.is_some();
+    let is_none = current_color.is_none() && !is_grad;
+    let active_rgb = current_color
+        .map(|c| [c[0], c[1], c[2]])
+        .or_else(|| gradient_preview.map(|(s, _)| [s[0], s[1], s[2]]))
+        .unwrap_or(fg_color);
+    let fg_rgba = [fg_color[0], fg_color[1], fg_color[2], 255];
+    let bg_rgba = [bg_color[0], bg_color[1], bg_color[2], 255];
+
+    let resp = ui
+        .push_id(id_salt, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+            if ui.is_rect_visible(rect) {
+                let chip = rect.shrink(1.0);
+                let painter = ui.painter();
+                if let Some((s, e)) = gradient_preview {
+                    let left = Rect::from_min_max(chip.min, Pos2::new(chip.center().x, chip.max.y));
+                    let right =
+                        Rect::from_min_max(Pos2::new(chip.center().x, chip.min.y), chip.max);
+                    painter.rect_filled(
+                        left,
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(s[0], s[1], s[2]),
+                    );
+                    painter.rect_filled(
+                        right,
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(e[0], e[1], e[2]),
+                    );
+                } else if let Some(c) = current_color {
+                    painter.rect_filled(
+                        chip,
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(c[0], c[1], c[2]),
+                    );
+                } else {
+                    painter.rect_filled(chip, CornerRadius::ZERO, p.bg_elevated);
+                    painter.line_segment(
+                        [
+                            Pos2::new(chip.min.x + 2.0, chip.max.y - 2.0),
+                            Pos2::new(chip.max.x - 2.0, chip.min.y + 2.0),
+                        ],
+                        Stroke::new(1.5, Color32::from_rgb(215, 68, 68)),
+                    );
+                }
+                painter.rect_stroke(
+                    chip,
+                    CornerRadius::ZERO,
+                    Stroke::new(
+                        if resp.hovered() { 1.5 } else { 1.0 },
+                        if resp.hovered() {
+                            p.accent
+                        } else {
+                            p.border_strong
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+            }
+            resp.on_hover_text(tooltip)
+        })
+        .inner;
+
+    egui::Popup::menu(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(sharp_popup_frame(ui.ctx()))
+        .show(|ui| {
+            let w = 204.0;
+            ui.set_width(w);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 5.0);
+                ui.label(
+                    egui::RichText::new(label)
+                        .size(11.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                ui.horizontal(|ui| {
+                    let cols = if allow_gradient { 3.0 } else { 2.0 };
+                    let bw = ((w - (cols - 1.0) * 4.0) / cols).floor();
+                    let none_var = if is_none {
+                        crate::button::ButtonVariant::Primary
+                    } else {
+                        crate::button::ButtonVariant::Secondary
+                    };
+                    if crate::button::sharp_button(ui, "None", None, none_var, Vec2::new(bw, 22.0))
+                        .clicked()
+                    {
+                        outcome = Some(VectorSwatchOutcome::SetNone);
+                    }
+                    let solid_var = if !is_none && !is_grad {
+                        crate::button::ButtonVariant::Primary
+                    } else {
+                        crate::button::ButtonVariant::Secondary
+                    };
+                    if crate::button::sharp_button(
+                        ui,
+                        "Solid",
+                        None,
+                        solid_var,
+                        Vec2::new(bw, 22.0),
+                    )
+                    .clicked()
+                    {
+                        outcome = Some(VectorSwatchOutcome::SetSolid([
+                            active_rgb[0],
+                            active_rgb[1],
+                            active_rgb[2],
+                            255,
+                        ]));
+                    }
+                    if allow_gradient {
+                        let grad_var = if is_grad {
+                            crate::button::ButtonVariant::Primary
+                        } else {
+                            crate::button::ButtonVariant::Secondary
+                        };
+                        if crate::button::sharp_button(
+                            ui,
+                            "Grad",
+                            None,
+                            grad_var,
+                            Vec2::new(bw, 22.0),
+                        )
+                        .clicked()
+                        {
+                            outcome = Some(VectorSwatchOutcome::ToggleGradient(fg_rgba, bg_rgba));
+                        }
+                    }
+                });
+
+                if let Some(pick) = color_cube_picker(ui, active_rgb, 108.0) {
+                    let rgb = pick.rgb;
+                    outcome = Some(VectorSwatchOutcome::SetSolid([rgb[0], rgb[1], rgb[2], 255]));
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("FG / BG").small().color(p.text_muted));
+                    let (fg_r, fg_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                    ui.painter().rect_filled(
+                        fg_r.shrink(1.0),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(fg_color[0], fg_color[1], fg_color[2]),
+                    );
+                    ui.painter().rect_stroke(
+                        fg_r.shrink(1.0),
+                        CornerRadius::ZERO,
+                        Stroke::new(1.0, p.border_strong),
+                        StrokeKind::Inside,
+                    );
+                    if fg_resp.on_hover_text("Use Foreground Color").clicked() {
+                        outcome = Some(VectorSwatchOutcome::SetSolid(fg_rgba));
+                    }
+                    let (bg_r, bg_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                    ui.painter().rect_filled(
+                        bg_r.shrink(1.0),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(bg_color[0], bg_color[1], bg_color[2]),
+                    );
+                    ui.painter().rect_stroke(
+                        bg_r.shrink(1.0),
+                        CornerRadius::ZERO,
+                        Stroke::new(1.0, p.border_strong),
+                        StrokeKind::Inside,
+                    );
+                    if bg_resp.on_hover_text("Use Background Color").clicked() {
+                        outcome = Some(VectorSwatchOutcome::SetSolid(bg_rgba));
+                    }
+                });
+            });
+        });
+
+    outcome
+}

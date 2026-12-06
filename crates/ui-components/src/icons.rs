@@ -123,6 +123,11 @@ pub enum PainterIcon {
 
     // Vector Node, Segment, Boolean, Z-Order & Blend Icons (18x18 crisp SVG)
     NodeSmooth,
+    NodeCorner,
+    NodeCusp,
+    NodeAdd,
+    NodeDelete,
+    PathSlice,
     SegmentToLine,
     SegmentToCurve,
     SegmentSplit,
@@ -507,6 +512,21 @@ impl PainterIcon {
             Self::VectorBlend => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.4"><rect x="2" y="2" width="6" height="6" fill="#ffffff" stroke="none"/><rect x="6" y="6" width="6" height="6" rx="1.5"/><circle cx="13" cy="13" r="3.2"/></svg>"##
             }
+            Self::NodeCorner => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="miter"><polyline points="2.5 14 9 5.5 15.5 14"/><rect x="7" y="3.5" width="4" height="4" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::NodeCusp => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round"><path d="M2 14.5 Q4.5 9 9 9 Q13.5 9 16 14.5"/><line x1="9" y1="9" x2="4" y2="4"/><line x1="9" y1="9" x2="14" y2="4"/><circle cx="4" cy="4" r="1.5" fill="#ffffff" stroke="none"/><circle cx="14" cy="4" r="1.5" fill="#ffffff" stroke="none"/><rect x="7.2" y="7.2" width="3.6" height="3.6" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::NodeAdd => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"><path d="M2 13 Q9 4 16 13"/><rect x="7.2" y="6.8" width="3.6" height="3.6" fill="#ffffff" stroke="none"/><line x1="13.5" y1="2.5" x2="13.5" y2="6.5"/><line x1="11.5" y1="4.5" x2="15.5" y2="4.5"/></svg>"##
+            }
+            Self::NodeDelete => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"><path d="M2 13 Q9 4 16 13"/><rect x="7.2" y="6.8" width="3.6" height="3.6" fill="#ffffff" stroke="none"/><line x1="11.5" y1="4.5" x2="15.5" y2="4.5"/></svg>"##
+            }
+            Self::PathSlice => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5.5" r="2.2"/><circle cx="5" cy="12.5" r="2.2"/><line x1="6.8" y1="6.8" x2="15.5" y2="13"/><line x1="6.8" y1="11.2" x2="15.5" y2="5"/></svg>"##
+            }
         }
     }
 }
@@ -696,6 +716,11 @@ mod tests {
             PainterIcon::DistributeSpacingH,
             PainterIcon::DistributeSpacingV,
             PainterIcon::NodeSmooth,
+            PainterIcon::NodeCorner,
+            PainterIcon::NodeCusp,
+            PainterIcon::NodeAdd,
+            PainterIcon::NodeDelete,
+            PainterIcon::PathSlice,
             PainterIcon::SegmentToLine,
             PainterIcon::SegmentToCurve,
             PainterIcon::SegmentSplit,

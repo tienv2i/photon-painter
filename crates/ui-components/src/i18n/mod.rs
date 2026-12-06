@@ -785,6 +785,12 @@ pub struct Strings {
     pub ctx_delete_node: &'static str,
     pub ctx_toggle_smooth_node: &'static str,
     pub ctx_toggle_closed_path: &'static str,
+    pub ctx_cut_at_node: &'static str,
+    pub ctx_cusp_node: &'static str,
+    pub tool_edit_path_add: &'static str,
+    pub tool_edit_path_delete: &'static str,
+    pub tool_edit_path_slice: &'static str,
+    pub tool_edit_path_convert: &'static str,
 }
 
 impl Strings {

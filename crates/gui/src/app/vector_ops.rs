@@ -899,6 +899,51 @@ impl PainterGuiApp {
                 }
                 "Toggle Node Smooth"
             }
+            DirectSelectInspectorAction::SetNodeCorner => {
+                for (iid, nidx) in &selected {
+                    if let Some(item) = items.iter_mut().find(|it| it.id == *iid) {
+                        changed |= set_vector_node_kind(item, *nidx, VectorNodeKind::Corner);
+                    }
+                }
+                "Convert Node to Corner"
+            }
+            DirectSelectInspectorAction::SetNodeCusp => {
+                for (iid, nidx) in &selected {
+                    if let Some(item) = items.iter_mut().find(|it| it.id == *iid) {
+                        changed |= set_vector_node_kind(item, *nidx, VectorNodeKind::Cusp);
+                    }
+                }
+                "Break Node Corner (Cusp)"
+            }
+            DirectSelectInspectorAction::SetNodeSmooth => {
+                for (iid, nidx) in &selected {
+                    if let Some(item) = items.iter_mut().find(|it| it.id == *iid) {
+                        changed |= set_vector_node_kind(item, *nidx, VectorNodeKind::Smooth);
+                    }
+                }
+                "Convert Node to Smooth"
+            }
+            DirectSelectInspectorAction::CutAtNode => {
+                if let Some(&(iid, nidx)) = selected.first()
+                    && let Some(pos) = items.iter().position(|it| it.id == iid)
+                {
+                    let mut next_id = self.next_vector_item_id;
+                    let pieces = cut_vector_path_at_node(&items[pos], nidx, &mut next_id);
+                    if !pieces.is_empty() {
+                        self.next_vector_item_id = next_id;
+                        let new_sel = if pieces.len() == 2 {
+                            vec![(pieces[1].id, 0)]
+                        } else {
+                            vec![(pieces[0].id, 0)]
+                        };
+                        items.splice(pos..=pos, pieces);
+                        self.select_shape_tool.selected_segment = None;
+                        self.select_shape_tool.selected_nodes = new_sel;
+                        changed = true;
+                    }
+                }
+                "Cut Path at Node"
+            }
             DirectSelectInspectorAction::SplitSegment => {
                 let target = selected_seg
                     .map(|(iid, seg_idx, _)| (iid, seg_idx))
@@ -1087,7 +1132,8 @@ impl PainterGuiApp {
             | DirectSelectDragMode::HandleIn
             | DirectSelectDragMode::HandleOut
             | DirectSelectDragMode::BendSegment
-            | DirectSelectDragMode::CornerRadius => {
+            | DirectSelectDragMode::CornerRadius
+            | DirectSelectDragMode::ConvertPullHandles => {
                 if let Some(before) = before_opt
                     && let Ok(lid) = self.check_vector_edit_target(doc)
                 {
@@ -1096,6 +1142,7 @@ impl PainterGuiApp {
                         let label = match mode {
                             DirectSelectDragMode::CornerRadius => "Edit Corner Radius",
                             DirectSelectDragMode::BendSegment => "Bend Curve Segment",
+                            DirectSelectDragMode::ConvertPullHandles => "Convert Anchor Point",
                             _ => "Edit Path Nodes",
                         };
                         self.rerender_vector_layer(doc, lid, Some(before), Some(label));
@@ -1166,9 +1213,7 @@ impl PainterGuiApp {
             SelectShapeInspectorAction::SetFill(fill) => {
                 self.apply_selected_vector_style(doc, lid, "Vector Fill", |item| {
                     item.fill = fill;
-                    if fill.is_none() {
-                        item.fill_gradient = None;
-                    }
+                    item.fill_gradient = None;
                 });
             }
             SelectShapeInspectorAction::ToggleGradientFill(start, end) => {

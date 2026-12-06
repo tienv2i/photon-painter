@@ -1013,10 +1013,54 @@ impl PainterGuiApp {
                         self.select_shape_tool.prune_nodes(&items);
                         let sel_nodes = self.select_shape_tool.selected_nodes.clone();
                         let sel_seg = self.select_shape_tool.selected_segment;
-                        if let Some(action) =
-                            render_direct_select_options(ui, &items, &sel_nodes, sel_seg)
-                        {
+                        if let Some(action) = render_direct_select_options(
+                            ui,
+                            &mut self.select_shape_tool.edit_path_sub_mode,
+                            &items,
+                            &sel_nodes,
+                            sel_seg,
+                            s,
+                        ) {
                             self.apply_direct_select_inspector_action(state, action);
+                        }
+                        // Compact Fill / Stroke / Width editing right inside Edit Path
+                        let mut style_ids: Vec<u64> = Vec::new();
+                        if let Some((sid, _, _)) = sel_seg {
+                            style_ids.push(sid);
+                        }
+                        for &(iid, _) in &sel_nodes {
+                            if !style_ids.contains(&iid) {
+                                style_ids.push(iid);
+                            }
+                        }
+                        if style_ids.is_empty() {
+                            style_ids = selected_ids.clone();
+                        }
+                        if style_ids.is_empty() && items.len() == 1 {
+                            style_ids.push(items[0].id);
+                        }
+                        let style_targets: Vec<&VectorShapeItem> = items
+                            .iter()
+                            .filter(|it| !it.is_text() && style_ids.contains(&it.id))
+                            .collect();
+                        if !style_targets.is_empty() {
+                            toolbar_divider(ui);
+                            if let Some(style_action) = render_vector_style_controls(
+                                ui,
+                                "edit_path",
+                                &style_targets,
+                                state.fg_color,
+                                state.bg_color,
+                                true,
+                                s,
+                            ) {
+                                let prev_sel = self.select_shape_tool.selected_ids.clone();
+                                self.select_shape_tool.selected_ids = style_ids;
+                                self.apply_select_shape_inspector_action(state, s, style_action);
+                                if !prev_sel.is_empty() {
+                                    self.select_shape_tool.selected_ids = prev_sel;
+                                }
+                            }
                         }
                     } else if let Some(action) = render_select_shape_options(
                         ui,
@@ -1272,6 +1316,7 @@ impl PainterGuiApp {
         let mut next_dodge_mode = self.dodge_tool.mode;
         let mut next_shape_kind = self.shape_tool.kind;
         let mut next_path_mode = self.select_shape_tool.mode;
+        let mut next_edit_path_sub_mode = self.select_shape_tool.edit_path_sub_mode;
         let mut next_eyedropper_sub_mode = self.eyedropper_tool.sub_mode;
 
         let toggled_cols = dock_tool_rail_left_with_toggle(
@@ -1358,22 +1403,56 @@ impl PainterGuiApp {
                         return;
                     }
                     if entry == ToolRailEntry::EditPath {
-                        let tip = format!("{} (Shift+A)", s.tool_edit_path);
+                        let (ep_icon, ep_label) = match next_edit_path_sub_mode {
+                            EditPathSubMode::Select => {
+                                (PainterIcon::DirectSelect, s.tool_edit_path)
+                            }
+                            EditPathSubMode::AddNode => {
+                                (PainterIcon::NodeAdd, s.tool_edit_path_add)
+                            }
+                            EditPathSubMode::DeleteNode => {
+                                (PainterIcon::NodeDelete, s.tool_edit_path_delete)
+                            }
+                            EditPathSubMode::SlicePath => {
+                                (PainterIcon::PathSlice, s.tool_edit_path_slice)
+                            }
+                            EditPathSubMode::ConvertPoint => {
+                                (PainterIcon::NodeCusp, s.tool_edit_path_convert)
+                            }
+                        };
+                        let tip = format!("{ep_label} (Shift+A)");
                         let active = !is_free_transform
                             && state.active_tool == ToolId::SelectShape
                             && next_path_mode == PathSelectMode::DirectSelection;
-                        let r = sharp_tool_button_flyout(
-                            ui,
-                            PainterIcon::DirectSelect,
-                            btn_size,
-                            active,
-                            false,
-                            &tip,
-                        );
+                        let r = sharp_tool_button_flyout(ui, ep_icon, btn_size, active, true, &tip);
                         if r.clicked() {
                             next_path_mode = PathSelectMode::DirectSelection;
                             selected_tool = Some(ToolId::SelectShape);
                         }
+                        r.context_menu(|ui| {
+                            ui.set_width(216.0);
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            ui.add_space(4.0);
+                            for (sub, lbl) in [
+                                (EditPathSubMode::Select, s.tool_edit_path),
+                                (EditPathSubMode::AddNode, s.tool_edit_path_add),
+                                (EditPathSubMode::DeleteNode, s.tool_edit_path_delete),
+                                (EditPathSubMode::SlicePath, s.tool_edit_path_slice),
+                                (EditPathSubMode::ConvertPoint, s.tool_edit_path_convert),
+                            ] {
+                                if sharp_menu_selectable_item(
+                                    ui,
+                                    lbl,
+                                    next_edit_path_sub_mode == sub,
+                                ) {
+                                    next_edit_path_sub_mode = sub;
+                                    next_path_mode = PathSelectMode::DirectSelection;
+                                    selected_tool = Some(ToolId::SelectShape);
+                                    ui.close();
+                                }
+                            }
+                            ui.add_space(4.0);
+                        });
                         return;
                     }
                     let ToolRailEntry::Tool(tool) = entry else {
@@ -1756,6 +1835,7 @@ impl PainterGuiApp {
         self.dodge_tool.mode = next_dodge_mode;
         self.shape_tool.kind = next_shape_kind;
         self.select_shape_tool.mode = next_path_mode;
+        self.select_shape_tool.edit_path_sub_mode = next_edit_path_sub_mode;
         self.eyedropper_tool.sub_mode = next_eyedropper_sub_mode;
         if flyout_changed {
             self.save_tool_flyouts();
