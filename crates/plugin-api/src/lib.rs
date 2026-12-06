@@ -95,6 +95,41 @@ pub struct Dialog {
     pub fields: Vec<String>,
     #[serde(default)]
     pub layout: DialogLayout,
+    /// Optional plugin-declared left sidebar for [`DialogLayout::CanvasStudio`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_sidebar: Option<DialogSidebar>,
+    /// Optional extra action/toggle buttons rendered on the [`DialogLayout::CanvasStudio`] top bar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toolbar_actions: Vec<DialogToolbarAction>,
+}
+
+/// Optional plugin-declared left sidebar for [`DialogLayout::CanvasStudio`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DialogSidebar {
+    /// Optional header title for the left sidebar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Text>,
+    /// Preferred width in logical pixels (host clamps to `140..=260`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+    /// Setting field IDs to render in the left sidebar (automatically omitted from the right sidebar).
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+/// Optional plugin-declared button on the [`DialogLayout::CanvasStudio`] top canvas bar.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DialogToolbarAction {
+    /// Stable action identifier returned to the host/worker when clicked.
+    pub id: String,
+    /// Localized button / tooltip label.
+    pub label: Text,
+    /// Optional host icon key (e.g. `"wand"`, `"brush"`, `"eye"`, `"sliders"`, `"crop"`, `"layers"`, `"reset"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Optional boolean setting ID toggled directly in place when clicked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_field: Option<String>,
 }
 
 /// Plugin-declared settings dialog (`Manifest::settings_dialog`).
@@ -151,6 +186,8 @@ pub const MODEL_STATUS_PATH_SETTING: &str = "__photon_status_path";
 pub const MODEL_OPERATION_SETTING: &str = "__photon_model_op";
 /// Value of [`MODEL_OPERATION_SETTING`] for deletion.
 pub const MODEL_OPERATION_DELETE: &str = "delete";
+/// Optional transient setting key passed when the user clicks a non-toggle [`DialogToolbarAction`].
+pub const TOOLBAR_ACTION_SETTING: &str = "__photon_toolbar_action";
 
 /// How the host renders an action's dialog.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

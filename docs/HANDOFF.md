@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **179 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **181 passed**).
 
 ---
 
@@ -233,7 +233,7 @@ Roadmap (archived): [archive/vector-transform-and-layer-blend-roadmap.md](plans/
 
 Active Roadmap: [ui-polish-context-menu-and-plugin-engine-v2.md](plans/ui-polish-context-menu-and-plugin-engine-v2.md)
 - [x] **Gói A (P0)**: Unified `p.bg_elevated` dialog surface, zero phantom scrollbars on `with_viewport_height()` dialogs, thin scrollbars (`ScrollStyle::thin()`), recessed `p.bg_surface` section cards, clean `Unsaved Changes`/`About`, and `Liquify...` layout & `Twirl (C)` polish.
-- [ ] **Gói B (P0)**: Standardized `CanvasStudio` (Canvas top Brush Bar, `Reset`/`Show Preview` footer, `MaskTool::Rect` bugfix, Before/After) + `Dialog::left_sidebar` & `Dialog::toolbar_actions` mechanisms.
+- [x] **Gói B (P0)**: Standardized `CanvasStudio` (Canvas top `22px` Brush Bar with `Size`/`Soft`/EN-VI tooltips, `Reset`/`Show Preview`/`Preview` left footer, fixed `MaskTool::Rect` release bug + `press_origin()` with regression test, Host-owned Before/After `\` hold & draggable Split-View) + backward-compatible `Dialog::left_sidebar` (3-column studio) & `Dialog::toolbar_actions` mechanisms wired through `plugin-api`, `plugin_ui`, `plugin_canvas`, and `plugin_bridge`.
 - [ ] **Gói C (P1)**: Unified 5-tier Canvas Context Menu (Modal → Guide & Ruler → Paint/Retouch Quick Brush Popover → Selection → Move/Vector/View).
 - [ ] **Gói D (P2)**: Plugin Engine v2 Level 2 (Interactive Real-Time Canvas Session: `BeginSession`, `mmap` dirty-rect, `CanvasEvent`, `OverlayPrimitive`, `SessionUndo`).
 - [ ] **Gói E (P3)**: Plugin Engine v2 Level 3 (Camera Raw / HDR Studio: `RgbaF32`, `RawFile`, bidirectional `SettingsPatch`, Live `Histogram`, `Float`/`Accordion`/`Curve`/`ColorWheel`, Presets & Smart Filter `.ora`).

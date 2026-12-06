@@ -4,7 +4,7 @@ use painter_core::engine::history::AddedLayerContent;
 use painter_plugin_api::{
     Action, DialogLayout, InputKind, JobProgress, MODEL_CACHE_DIR_SETTING, MODEL_OPERATION_DELETE,
     MODEL_OPERATION_SETTING, OutputKind, SettingKind, Settings, SettingsDialog, SettingsLayout,
-    pixel_count,
+    TOOLBAR_ACTION_SETTING, pixel_count,
 };
 use painter_plugin_runtime::{
     CachedModel, RasterInput, RasterOutput, Registry, Runtime, StagedPackage,
@@ -13,7 +13,8 @@ use painter_ui_components::plugin_canvas::{PluginCanvasState, show_plugin_canvas
 use painter_ui_components::plugin_ui::{
     ManagerOutcome, ModelAction, ModelRow, PluginDialogOutcome, PluginDialogState,
     PluginDialogView, PluginLabels, PluginManagerState, PluginRow, PluginSettingsState,
-    PluginSettingsView, show_plugin_dialog, show_plugin_manager, show_plugin_settings,
+    PluginSettingsView, PluginSidebarView, show_plugin_dialog, show_plugin_manager,
+    show_plugin_settings,
 };
 use std::{
     future::Future,
@@ -349,6 +350,16 @@ impl PainterGuiApp {
     }
 
     fn start_plugin_job(&mut self, ctx: &Context, session: &mut Session, apply: bool) {
+        self.start_plugin_job_with_action(ctx, session, apply, None);
+    }
+
+    fn start_plugin_job_with_action(
+        &mut self,
+        ctx: &Context,
+        session: &mut Session,
+        apply: bool,
+        toolbar_action: Option<String>,
+    ) {
         let Some(invocation) = session.invocation.as_mut() else {
             return;
         };
@@ -371,6 +382,9 @@ impl PainterGuiApp {
                 .into_owned()
                 .into(),
         );
+        if let Some(action_id) = toolbar_action {
+            settings.insert(TOOLBAR_ACTION_SETTING.into(), action_id.into());
+        }
         let action = invocation.action.id.clone();
         let output_kind = invocation.action.output;
         let mask = invocation
@@ -755,37 +769,86 @@ impl PainterGuiApp {
         let Some(invocation) = invocation else {
             return false;
         };
-        let (title, fields): (String, Vec<_>) = match &invocation.action.dialog {
-            Some(dialog) => (
-                dialog.title.localized(vi).to_owned(),
-                dialog
-                    .fields
-                    .iter()
-                    .filter_map(|id| {
-                        package
-                            .manifest
-                            .settings
-                            .iter()
-                            .find(|field| field.id == *id)
-                    })
-                    .cloned()
-                    .collect(),
-            ),
-            None => (invocation.action.label.localized(vi).to_owned(), Vec::new()),
-        };
+        let (title, fields, left_title, left_width, left_fields, toolbar_actions) =
+            match &invocation.action.dialog {
+                Some(dialog) => {
+                    let left_ids: Vec<&str> = dialog
+                        .left_sidebar
+                        .as_ref()
+                        .map(|ls| ls.fields.iter().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    let left_fields: Vec<_> = left_ids
+                        .iter()
+                        .filter_map(|id| {
+                            package
+                                .manifest
+                                .settings
+                                .iter()
+                                .find(|field| field.id == *id)
+                        })
+                        .cloned()
+                        .collect();
+                    let right_fields: Vec<_> = dialog
+                        .fields
+                        .iter()
+                        .filter(|id| !left_ids.contains(&id.as_str()))
+                        .filter_map(|id| {
+                            package
+                                .manifest
+                                .settings
+                                .iter()
+                                .find(|field| field.id == *id)
+                        })
+                        .cloned()
+                        .collect();
+                    let left_title = dialog
+                        .left_sidebar
+                        .as_ref()
+                        .and_then(|ls| ls.title.as_ref().map(|t| t.localized(vi).to_owned()));
+                    let left_width = dialog
+                        .left_sidebar
+                        .as_ref()
+                        .map(|ls| ls.width.unwrap_or(180) as f32);
+                    (
+                        dialog.title.localized(vi).to_owned(),
+                        right_fields,
+                        left_title,
+                        left_width,
+                        left_fields,
+                        dialog.toolbar_actions.clone(),
+                    )
+                }
+                None => (
+                    invocation.action.label.localized(vi).to_owned(),
+                    Vec::new(),
+                    None,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            };
+        let defaults = package.manifest.normalize(&Settings::new());
         let busy = invocation.job.is_some();
         let status = if busy { Some(l.running) } else { None };
+        let left_sidebar = left_width.map(|width| PluginSidebarView {
+            title: left_title.as_deref(),
+            width,
+            fields: &left_fields,
+        });
         let view = PluginDialogView {
             title: &title,
             width: invocation.source.width,
             height: invocation.source.height,
             fields: &fields,
+            left_sidebar,
+            toolbar_actions: &toolbar_actions,
             action: true,
             busy,
             status,
             progress: invocation.job.as_ref().and_then(Job::progress),
             vi,
         };
+        let mut toolbar_action = None;
         let outcome = if studio {
             let Some(mut canvas) = invocation.canvas.take() else {
                 return false;
@@ -804,6 +867,11 @@ impl PainterGuiApp {
                 result_pixels,
                 l,
             );
+            if outcome.reset {
+                canvas.content.values = defaults;
+            }
+            session.ui.values = canvas.content.values.clone();
+            toolbar_action = outcome.toolbar_action;
             invocation.canvas = Some(canvas);
             PluginDialogOutcome {
                 accept: outcome.accept,
@@ -835,8 +903,8 @@ impl PainterGuiApp {
                 Ok(()) => return false,
                 Err(error) => session.error = Some(error),
             }
-        } else if outcome.preview || outcome.accept {
-            self.start_plugin_job(ctx, session, outcome.accept);
+        } else if outcome.preview || outcome.accept || toolbar_action.is_some() {
+            self.start_plugin_job_with_action(ctx, session, outcome.accept, toolbar_action);
         }
         true
     }

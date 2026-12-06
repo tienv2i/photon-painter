@@ -7,19 +7,19 @@
 use crate::{
     button::{ButtonVariant, sharp_button, sharp_icon_button},
     canvas_view::CanvasViewState,
-    chrome::{sharp_scrubber, sharp_section_frame},
+    chrome::{sharp_scrubber, sharp_section_frame, sharp_titled_section},
     dialog::{SharpDialogSpec, SharpDialogState, sharp_checkbox, sharp_modal_dialog_with_controls},
     icons::PainterIcon,
-    plugin_ui::{PluginDialogView, fields},
+    plugin_ui::{PluginDialogView, PluginLabels, render_fields_slice},
     theme::sharp_palette,
 };
 use std::cell::Cell;
 
 use egui::{
-    Color32, ColorImage, Context, CornerRadius, Pos2, Rect, Sense, Stroke as StrokeStyle,
-    StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+    Color32, ColorImage, Context, CornerRadius, Pos2, Rect, ScrollArea, Sense,
+    Stroke as StrokeStyle, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
-use painter_plugin_api::JobProgress;
+use painter_plugin_api::{DialogToolbarAction, JobProgress};
 
 /// Minimum delay between an edit and the debounced live preview request.
 pub const PREVIEW_MIN_INTERVAL: f64 = 0.3;
@@ -51,6 +51,9 @@ pub struct CanvasContent {
     pub brush_radius: f32,
     pub brush_soft: bool,
     pub show_result: bool,
+    pub split_view: bool,
+    pub split_ratio: f32,
+    split_dragging: bool,
     texture: Option<TextureHandle>,
     texture_key: Option<(u32, u32, u64, usize)>,
     image_width: u32,
@@ -113,6 +116,9 @@ impl CanvasContent {
             brush_radius: 24.0,
             brush_soft: true,
             show_result: true,
+            split_view: false,
+            split_ratio: 0.5,
+            split_dragging: false,
             texture: None,
             texture_key: None,
             image_width: width,
@@ -187,6 +193,8 @@ struct CanvasInput {
     undo: bool,
     redo: bool,
     clear: bool,
+    settings_changed: bool,
+    toolbar_action: Option<String>,
 }
 
 pub struct PluginCanvasOutcome {
@@ -194,6 +202,8 @@ pub struct PluginCanvasOutcome {
     pub cancel: bool,
     pub preview: bool,
     pub changed: bool,
+    pub reset: bool,
+    pub toolbar_action: Option<String>,
 }
 
 /// Render the studio dialog and return what the shell should do next.
@@ -214,7 +224,7 @@ fn show_studio(
     view: PluginDialogView<'_>,
     image: &[u8],
     result: Option<&[u8]>,
-    l: &crate::plugin_ui::PluginLabels,
+    l: &PluginLabels,
 ) -> PluginCanvasOutcome {
     let now = ctx.input(|i| i.time);
     let shortcut = |key: egui::Key, shift: bool| {
@@ -222,11 +232,32 @@ fn show_studio(
     };
     let undo_key = shortcut(egui::Key::Z, false);
     let redo_key = shortcut(egui::Key::Z, true) || shortcut(egui::Key::Y, false);
+    if !ctx.egui_wants_keyboard_input() {
+        ctx.input(|i| {
+            if !i.modifiers.command && !i.modifiers.alt {
+                if i.key_pressed(egui::Key::B) {
+                    state.content.tool = MaskTool::Brush;
+                } else if i.key_pressed(egui::Key::E) {
+                    state.content.tool = MaskTool::Eraser;
+                } else if i.key_pressed(egui::Key::R) {
+                    state.content.tool = MaskTool::Rect;
+                } else if i.key_pressed(egui::Key::OpenBracket) {
+                    state.content.brush_radius =
+                        (state.content.brush_radius * 0.85).clamp(1.0, 200.0);
+                } else if i.key_pressed(egui::Key::CloseBracket) {
+                    state.content.brush_radius =
+                        (state.content.brush_radius * 1.18 + 1.0).clamp(1.0, 200.0);
+                }
+            }
+        });
+    }
     let mut outcome = PluginCanvasOutcome {
         accept: false,
         cancel: false,
         preview: false,
         changed: false,
+        reset: false,
+        toolbar_action: None,
     };
     let spec = SharpDialogSpec {
         id: "plugin_canvas_studio",
@@ -237,79 +268,183 @@ fn show_studio(
         live_preview_label: None,
         dim_backdrop: false,
     };
-    let mut requested = false;
-    let canvas_input = Cell::new(CanvasInput {
-        strokes: Vec::new(),
-        rect: None,
-        undo: false,
-        redo: false,
-        clear: false,
-    });
-    let clear = Cell::new(false);
+    let requested = Cell::new(false);
+    let reset_clicked = Cell::new(false);
+    let settings_changed = Cell::new(false);
+    let show_result_cell = Cell::new(state.content.show_result);
+    let canvas_input = Cell::new(CanvasInput::default());
     let window = &mut state.window;
     let state = &mut state.content;
     let accepted = {
-        let result = sharp_modal_dialog_with_controls(
+        let dialog_res = sharp_modal_dialog_with_controls(
             ctx,
             window,
             &spec,
             view.busy,
             |ui| {
                 let full = Vec2::new(ui.available_width(), ui.available_height());
-                let sidebar_w = (full.x * 0.4).min(264.0);
+                let gap = 8.0;
+                let right_w = (full.x * 0.30).clamp(210.0, 264.0);
+                let left_w = view
+                    .left_sidebar
+                    .as_ref()
+                    .map_or(0.0, |ls| ls.width.clamp(140.0, 260.0));
+                let total_gaps = if left_w > 0.0 { gap * 2.0 } else { gap };
+                let center_w = (full.x - right_w - left_w - total_gaps).max(200.0);
+
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let left_w = (full.x - sidebar_w - 10.0).max(0.0);
+                    ui.spacing_mut().item_spacing.x = gap;
+                    if let Some(left) = &view.left_sidebar {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, full.y),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_width(left_w);
+                                ui.set_max_width(left_w);
+                                ScrollArea::vertical()
+                                    .id_salt("plugin_canvas_left_sidebar")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        let mut changed = false;
+                                        if let Some(title) = left.title {
+                                            sharp_titled_section(ui, title, None, |ui| {
+                                                changed = render_fields_slice(
+                                                    ui,
+                                                    &mut state.values,
+                                                    left.fields,
+                                                    view.busy,
+                                                    view.vi,
+                                                );
+                                            });
+                                        } else {
+                                            sharp_section_frame(ui, |ui| {
+                                                changed = render_fields_slice(
+                                                    ui,
+                                                    &mut state.values,
+                                                    left.fields,
+                                                    view.busy,
+                                                    view.vi,
+                                                );
+                                            });
+                                        }
+                                        if changed {
+                                            state.invalidate_result();
+                                            settings_changed.set(true);
+                                        }
+                                    });
+                            },
+                        );
+                    }
+
                     ui.allocate_ui_with_layout(
-                        Vec2::new(left_w, full.y),
+                        Vec2::new(center_w, full.y),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.set_min_width(left_w);
-                            let mut input = canvas(ui, state, image, result, view.busy);
+                            ui.set_min_width(center_w);
+                            ui.set_max_width(center_w);
+                            let mut input = canvas(ui, state, image, result, &view, l);
                             let previous = canvas_input.take();
                             input.undo |= previous.undo;
                             input.redo |= previous.redo;
+                            input.clear |= previous.clear;
+                            input.settings_changed |= previous.settings_changed;
+                            if input.toolbar_action.is_none() {
+                                input.toolbar_action = previous.toolbar_action;
+                            }
                             canvas_input.set(input);
                         },
                     );
+
                     ui.allocate_ui_with_layout(
-                        Vec2::new(sidebar_w, full.y),
+                        Vec2::new(right_w, full.y),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.set_min_width(sidebar_w);
-                            sidebar(ui, state, &view, l, &mut requested);
+                            ui.set_min_width(right_w);
+                            ui.set_max_width(right_w);
+                            ScrollArea::vertical()
+                                .id_salt("plugin_canvas_right_sidebar")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    if sidebar(ui, state, &view, l) {
+                                        settings_changed.set(true);
+                                    }
+                                });
                         },
                     );
                 });
             },
             |ui| {
-                if sharp_button(
-                    ui,
-                    l.mask_clear,
-                    Some(PainterIcon::Trash),
-                    ButtonVariant::Secondary,
-                    Vec2::new(96.0, 26.0),
-                )
-                .on_hover_text(l.mask_clear)
-                .clicked()
+                if ui
+                    .add_enabled_ui(!view.busy, |ui| {
+                        sharp_button(
+                            ui,
+                            l.reset,
+                            None,
+                            ButtonVariant::Secondary,
+                            Vec2::new(68.0, 26.0),
+                        )
+                        .on_hover_text(l.reset)
+                        .clicked()
+                    })
+                    .inner
                 {
-                    clear.set(true);
+                    reset_clicked.set(true);
+                }
+                ui.add_space(4.0);
+                let mut show = show_result_cell.get();
+                if sharp_checkbox(ui, &mut show, l.toggle_preview)
+                    .on_hover_text(l.toggle_preview)
+                    .changed()
+                {
+                    show_result_cell.set(show);
+                }
+                ui.add_space(4.0);
+                if ui
+                    .add_enabled_ui(!view.busy, |ui| {
+                        sharp_button(
+                            ui,
+                            l.preview,
+                            None,
+                            ButtonVariant::Secondary,
+                            Vec2::new(76.0, 26.0),
+                        )
+                        .on_hover_text(l.preview)
+                        .clicked()
+                    })
+                    .inner
+                {
+                    requested.set(true);
                 }
             },
         );
         state.window_rect = ctx
             .memory(|memory| memory.area_rect(egui::Id::unique((spec.id, "window"))))
             .unwrap_or(Rect::NOTHING);
-        if result.cancel {
+        if dialog_res.cancel {
             outcome.cancel = true;
             return outcome;
         }
-        result.ok
+        dialog_res.ok
     };
-    let clear_requested = clear.get();
+    state.show_result = show_result_cell.get();
     let mut canvas_input = canvas_input.into_inner();
+    let clear_requested = canvas_input.clear;
     canvas_input.undo |= undo_key;
     canvas_input.redo |= redo_key;
+    if canvas_input.settings_changed || settings_changed.get() {
+        outcome.changed = true;
+    }
+    if reset_clicked.get() {
+        outcome.reset = true;
+        outcome.changed = true;
+        state.invalidate_result();
+    }
+    if let Some(action_id) = canvas_input.toolbar_action.take() {
+        outcome.toolbar_action = Some(action_id);
+        requested.set(true);
+    }
     if !canvas_input.strokes.is_empty() || canvas_input.rect.is_some() {
         state.push_undo();
     } else if canvas_input.undo {
@@ -364,13 +499,14 @@ fn show_studio(
         outcome.changed = true;
     }
     // Debounced live preview: at most one request per PREVIEW_MIN_INTERVAL, never mid-job.
+    let mut preview_now = requested.get();
     if !view.busy
         && let Some(dirty_at) = state.dirty_at
     {
         let since_edit = now - dirty_at;
         let since_request = state.last_request.map_or(f64::INFINITY, |last| now - last);
         if since_edit >= PREVIEW_MIN_INTERVAL && since_request >= PREVIEW_MIN_INTERVAL {
-            requested = true;
+            preview_now = true;
             state.dirty_at = None;
             state.last_request = Some(now);
         } else {
@@ -379,7 +515,7 @@ fn show_studio(
             ));
         }
     }
-    outcome.preview = requested;
+    outcome.preview = preview_now;
     outcome.accept = accepted;
     if accepted {
         state.last_request = Some(now);
@@ -391,10 +527,10 @@ fn sidebar(
     ui: &mut Ui,
     state: &mut CanvasContent,
     view: &PluginDialogView<'_>,
-    l: &crate::plugin_ui::PluginLabels,
-    requested: &mut bool,
-) {
+    l: &PluginLabels,
+) -> bool {
     let palette = sharp_palette(ui.ctx());
+    let mut changed = false;
     if let Some(status) = view.status {
         ui.colored_label(
             if view.busy {
@@ -414,56 +550,15 @@ fn sidebar(
         }
     });
     if !view.fields.is_empty() {
+        ui.add_space(4.0);
         sharp_section_frame(ui, |ui| {
-            if fields(ui, &mut state.values, view) {
+            if render_fields_slice(ui, &mut state.values, view.fields, view.busy, view.vi) {
                 state.invalidate_result();
+                changed = true;
             }
         });
     }
-    sharp_section_frame(ui, |ui| {
-        let mut show = state.show_result;
-        if sharp_checkbox(ui, &mut show, l.toggle_preview)
-            .on_hover_text(l.toggle_preview)
-            .changed()
-        {
-            state.show_result = show;
-        }
-        let mut soft = state.brush_soft;
-        if sharp_checkbox(ui, &mut soft, l.mask_soft)
-            .on_hover_text(l.mask_soft)
-            .changed()
-        {
-            state.brush_soft = soft;
-        }
-        let mut radius = state.brush_radius;
-        if sharp_scrubber(
-            ui,
-            l.mask_brush_size,
-            &mut radius,
-            1.0..=256.0,
-            "px",
-            ui.available_width(),
-        ) {
-            state.brush_radius = radius;
-        }
-        let enabled = !view.busy;
-        let pressed = ui
-            .add_enabled_ui(enabled, |ui| {
-                sharp_button(
-                    ui,
-                    l.preview,
-                    None,
-                    ButtonVariant::Secondary,
-                    Vec2::new(ui.available_width(), 26.0),
-                )
-                .on_hover_text(l.preview)
-                .clicked()
-            })
-            .inner;
-        if pressed {
-            *requested = true;
-        }
-    });
+    changed
 }
 
 fn show_progress(ui: &mut Ui, progress: JobProgress, l: &crate::plugin_ui::PluginLabels) {
@@ -479,30 +574,99 @@ fn show_progress(ui: &mut Ui, progress: JobProgress, l: &crate::plugin_ui::Plugi
     });
 }
 
+fn resolve_plugin_toolbar_icon(name: &str) -> Option<PainterIcon> {
+    match name {
+        "wand" | "magic_wand" => Some(PainterIcon::MagicWand),
+        "brush" => Some(PainterIcon::Brush),
+        "eraser" => Some(PainterIcon::Eraser),
+        "rect" | "marquee" => Some(PainterIcon::MarqueeRect),
+        "crop" => Some(PainterIcon::Crop),
+        "layers" => Some(PainterIcon::Layers),
+        "sliders" | "adjust" => Some(PainterIcon::Sliders),
+        "eye" | "preview" => Some(PainterIcon::Eye),
+        "eye_off" => Some(PainterIcon::EyeOff),
+        "refresh" | "reset" => Some(PainterIcon::RotateClockwise),
+        "split" | "compare" | "mirror" => Some(PainterIcon::FlipHorizontal),
+        "trash" | "clear" => Some(PainterIcon::Trash),
+        "search" => Some(PainterIcon::Search),
+        "check" => Some(PainterIcon::Check),
+        "mask" => Some(PainterIcon::Mask),
+        "palette" => Some(PainterIcon::Palette),
+        "settings" => Some(PainterIcon::Settings),
+        "info" => Some(PainterIcon::Info),
+        _ => None,
+    }
+}
+
+fn render_plugin_toolbar_actions(
+    ui: &mut Ui,
+    state: &mut CanvasContent,
+    actions: &[DialogToolbarAction],
+    busy: bool,
+    vi: bool,
+    input: &mut CanvasInput,
+) {
+    if actions.is_empty() {
+        return;
+    }
+    crate::chrome::toolbar_divider(ui);
+    let icon_size = Vec2::new(24.0, 22.0);
+    ui.add_enabled_ui(!busy, |ui| {
+        for action in actions {
+            let label = action.label.localized(vi);
+            let active = action
+                .toggle_field
+                .as_deref()
+                .and_then(|id| state.values.get(id))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let clicked =
+                if let Some(icon) = action.icon.as_deref().and_then(resolve_plugin_toolbar_icon) {
+                    sharp_icon_button(ui, icon, icon_size, active, label).clicked()
+                } else {
+                    let variant = if active {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    };
+                    sharp_button(ui, label, None, variant, Vec2::new(0.0, 22.0))
+                        .on_hover_text(label)
+                        .clicked()
+                };
+            if clicked {
+                if let Some(field_id) = &action.toggle_field {
+                    state.values.insert(field_id.clone(), (!active).into());
+                    state.invalidate_result();
+                    input.settings_changed = true;
+                } else {
+                    input.toolbar_action = Some(action.id.clone());
+                }
+            }
+        }
+    });
+}
+
 fn canvas(
     ui: &mut Ui,
     state: &mut CanvasContent,
     image: &[u8],
     result: Option<&[u8]>,
-    busy: bool,
+    view: &PluginDialogView<'_>,
+    l: &PluginLabels,
 ) -> CanvasInput {
+    let busy = view.busy;
     let palette = sharp_palette(ui.ctx());
     let (width, height) = (state.image_width, state.image_height);
-    let mut input = CanvasInput {
-        strokes: Vec::new(),
-        rect: None,
-        undo: false,
-        redo: false,
-        clear: false,
-    };
+    let mut input = CanvasInput::default();
     ui.horizontal(|ui| {
-        let size = Vec2::splat(24.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let size = Vec2::new(24.0, 22.0);
         if sharp_icon_button(
             ui,
             PainterIcon::Brush,
             size,
             state.tool == MaskTool::Brush,
-            "B",
+            l.mask_brush_tip,
         )
         .clicked()
         {
@@ -513,7 +677,7 @@ fn canvas(
             PainterIcon::Eraser,
             size,
             state.tool == MaskTool::Eraser,
-            "E",
+            l.mask_eraser_tip,
         )
         .clicked()
         {
@@ -524,11 +688,33 @@ fn canvas(
             PainterIcon::MarqueeRect,
             size,
             state.tool == MaskTool::Rect,
-            "R",
+            l.mask_rect_tip,
         )
         .clicked()
         {
             state.tool = MaskTool::Rect;
+        }
+        crate::chrome::toolbar_divider(ui);
+        let mut radius = state.brush_radius;
+        if sharp_scrubber(ui, l.mask_brush_size, &mut radius, 1.0..=200.0, "px", 92.0) {
+            state.brush_radius = radius;
+        }
+        let soft_variant = if state.brush_soft {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        };
+        if sharp_button(
+            ui,
+            l.mask_soft_short,
+            None,
+            soft_variant,
+            Vec2::new(44.0, 22.0),
+        )
+        .on_hover_text(l.mask_soft)
+        .clicked()
+        {
+            state.brush_soft = !state.brush_soft;
         }
         crate::chrome::toolbar_divider(ui);
         if sharp_icon_button(ui, PainterIcon::Undo, size, false, "Ctrl+Z").clicked() {
@@ -537,11 +723,14 @@ fn canvas(
         if sharp_icon_button(ui, PainterIcon::Redo, size, false, "Ctrl+Shift+Z").clicked() {
             input.redo = true;
         }
-        if sharp_icon_button(ui, PainterIcon::Trash, size, false, "Clear mask").clicked() {
+        if sharp_icon_button(ui, PainterIcon::Trash, size, false, l.mask_clear).clicked() {
             input.clear = true;
         }
+        render_plugin_toolbar_actions(ui, state, view.toolbar_actions, busy, view.vi, &mut input);
+
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if sharp_icon_button(ui, PainterIcon::FitView, size, false, "Fit").clicked() {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if sharp_icon_button(ui, PainterIcon::FitView, size, false, l.fit_view).clicked() {
                 let view_rect = state.view_rect;
                 if view_rect.is_positive() {
                     state.view.fit_to_view(
@@ -551,10 +740,10 @@ fn canvas(
                     );
                 }
             }
-            if sharp_icon_button(ui, PainterIcon::ZoomIn, size, false, "Zoom in").clicked() {
+            if sharp_icon_button(ui, PainterIcon::ZoomIn, size, false, l.zoom_in).clicked() {
                 zoom_step(ui, state, width, height, true);
             }
-            if sharp_icon_button(ui, PainterIcon::ZoomOut, size, false, "Zoom out").clicked() {
+            if sharp_icon_button(ui, PainterIcon::ZoomOut, size, false, l.zoom_out).clicked() {
                 zoom_step(ui, state, width, height, false);
             }
             ui.colored_label(
@@ -563,6 +752,18 @@ fn canvas(
                     state.view.view_zoom_pct(ui.ctx().pixels_per_point()),
                 ),
             );
+            crate::chrome::toolbar_divider(ui);
+            if sharp_icon_button(
+                ui,
+                PainterIcon::FlipHorizontal,
+                size,
+                state.split_view,
+                l.before_after_tip,
+            )
+            .clicked()
+            {
+                state.split_view = !state.split_view;
+            }
         });
     });
 
@@ -612,6 +813,40 @@ fn canvas(
     let corners = tf.map_document_rect(Rect::from_min_size(Pos2::ZERO, doc_size));
     let painter = ui.painter_at(rect);
     let screen = Rect::from_points(&corners);
+    let hold_original = !ui.ctx().egui_wants_keyboard_input()
+        && ui.ctx().input(|i| i.key_down(egui::Key::Backslash));
+
+    // Handle draggable Split-View divider before mask painting so dragging it does not paint.
+    let split_active = !hold_original && state.show_result && state.split_view && result.is_some();
+    let split_x = screen.left() + screen.width() * state.split_ratio;
+    if split_active {
+        if response.drag_started()
+            && let Some(pos) = response.interact_pointer_pos()
+            && (pos.x - split_x).abs() <= 10.0
+            && screen.y_range().contains(pos.y)
+        {
+            state.split_dragging = true;
+        }
+        if state.split_dragging {
+            if let Some(pos) = response.interact_pointer_pos().or(pointer)
+                && screen.width() > 1.0
+            {
+                state.split_ratio = ((pos.x - screen.left()) / screen.width()).clamp(0.05, 0.95);
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            if response.drag_stopped() || !response.is_pointer_button_down_on() {
+                state.split_dragging = false;
+            }
+        } else if let Some(pos) = pointer
+            && (pos.x - split_x).abs() <= 8.0
+            && screen.y_range().contains(pos.y)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+    } else {
+        state.split_dragging = false;
+    }
+
     if let Some(texture) = image_texture(ui.ctx(), state, image, width, height) {
         painter.add(egui::Shape::image(
             texture.id(),
@@ -620,18 +855,48 @@ fn canvas(
             Color32::WHITE,
         ));
     }
-    if state.show_result
+    let split_view = state.split_view;
+    let split_ratio = state.split_ratio;
+    if !hold_original
+        && state.show_result
         && let Some(result) = result
         && let Some(texture) = result_texture(ui.ctx(), state, result, width, height)
     {
-        painter.add(egui::Shape::image(
-            texture.id(),
-            screen,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        ));
+        if split_view {
+            let cur_split_x = screen.left() + screen.width() * split_ratio;
+            let right_clip = rect.intersect(Rect::from_min_max(
+                Pos2::new(cur_split_x, screen.top()),
+                screen.right_bottom(),
+            ));
+            let split_painter = painter.with_clip_rect(right_clip);
+            split_painter.add(egui::Shape::image(
+                texture.id(),
+                screen,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            ));
+            painter.line_segment(
+                [
+                    Pos2::new(cur_split_x, screen.top()),
+                    Pos2::new(cur_split_x, screen.bottom()),
+                ],
+                StrokeStyle::new(2.0, palette.accent),
+            );
+            let handle = Rect::from_center_size(
+                Pos2::new(cur_split_x, screen.center().y),
+                Vec2::new(10.0, 28.0),
+            );
+            painter.rect_filled(handle, CornerRadius::same(2), palette.accent);
+        } else {
+            painter.add(egui::Shape::image(
+                texture.id(),
+                screen,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            ));
+        }
     }
-    if let Some(texture) = mask_texture(ui.ctx(), state, width, height) {
+    if !hold_original && let Some(texture) = mask_texture(ui.ctx(), state, width, height) {
         painter.add(egui::Shape::image(
             texture.id(),
             screen,
@@ -645,50 +910,83 @@ fn canvas(
         StrokeStyle::new(1.0, palette.border_strong),
         StrokeKind::Outside,
     );
+    if hold_original {
+        let badge_pos = Pos2::new(rect.left() + 8.0, rect.top() + 8.0);
+        let galley = painter.layout_no_wrap(
+            l.original_badge.to_owned(),
+            egui::TextStyle::Small.resolve(ui.style()),
+            palette.text_primary,
+        );
+        let badge_rect = Rect::from_min_size(badge_pos, galley.size() + Vec2::new(12.0, 6.0));
+        painter.rect_filled(badge_rect, CornerRadius::ZERO, palette.bg_elevated);
+        painter.rect_stroke(
+            badge_rect,
+            CornerRadius::ZERO,
+            StrokeStyle::new(1.0, palette.border_strong),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            badge_pos + Vec2::new(6.0, 3.0),
+            galley,
+            palette.text_primary,
+        );
+    }
 
     // Mask painting. Strokes are recorded in document coordinates and rasterized after the frame.
     let space_down = ui.ctx().input(|i| i.key_down(egui::Key::Space));
-    if !busy
-        && !space_down
-        && !pan_drag
-        && let Some(pos) = response.interact_pointer_pos()
-        && response.hovered()
-    {
-        let doc_pt = tf.map_to_document(pos);
+    if !busy && !space_down && !pan_drag && !state.split_dragging {
         match state.tool {
             MaskTool::Rect => {
-                if response.drag_started() || response.clicked() {
-                    state.rect_drag = Some(doc_pt);
+                if state.rect_drag.is_none()
+                    && (response.drag_started()
+                        || response.clicked()
+                        || response.is_pointer_button_down_on())
+                {
+                    let origin = ui
+                        .ctx()
+                        .input(|i| i.pointer.press_origin())
+                        .or_else(|| response.interact_pointer_pos());
+                    if let Some(pos) = origin
+                        && rect.contains(pos)
+                    {
+                        state.rect_drag = Some(tf.map_to_document(pos));
+                    }
                 }
                 if let Some(start) = state.rect_drag {
-                    let current = if response.dragged() || response.clicked() {
-                        Some(doc_pt)
-                    } else {
-                        None
-                    };
-                    if let Some(end) = current {
-                        let rect = Rect::from_two_pos(start, end);
-                        let preview = Rect::from_points(&tf.map_document_rect(rect));
-                        painter.rect_filled(
-                            preview,
-                            CornerRadius::ZERO,
-                            palette.accent.gamma_multiply(0.25),
-                        );
-                        painter.rect_stroke(
-                            preview,
-                            CornerRadius::ZERO,
-                            StrokeStyle::new(1.0, palette.accent),
-                            StrokeKind::Inside,
-                        );
-                        if response.drag_stopped() || response.clicked() {
-                            input.rect = Some(rect);
+                    if response.dragged() || response.drag_stopped() || response.clicked() {
+                        if let Some(pos) = response.interact_pointer_pos().or(pointer) {
+                            let end = tf.map_to_document(pos);
+                            let mask_rect = Rect::from_two_pos(start, end);
+                            let preview = Rect::from_points(&tf.map_document_rect(mask_rect));
+                            painter.rect_filled(
+                                preview,
+                                CornerRadius::ZERO,
+                                palette.accent.gamma_multiply(0.25),
+                            );
+                            painter.rect_stroke(
+                                preview,
+                                CornerRadius::ZERO,
+                                StrokeStyle::new(1.0, palette.accent),
+                                StrokeKind::Inside,
+                            );
+                            if response.drag_stopped() || response.clicked() {
+                                input.rect = Some(mask_rect);
+                                state.rect_drag = None;
+                            }
+                        } else if response.drag_stopped() {
                             state.rect_drag = None;
                         }
+                    } else if !response.is_pointer_button_down_on() {
+                        state.rect_drag = None;
                     }
                 }
             }
             MaskTool::Brush | MaskTool::Eraser => {
-                if response.dragged() || response.clicked() {
+                if let Some(pos) = response.interact_pointer_pos()
+                    && response.hovered()
+                    && (response.dragged() || response.clicked())
+                {
+                    let doc_pt = tf.map_to_document(pos);
                     let last = state.stroke_last.unwrap_or(doc_pt);
                     input.strokes.push(MaskStroke {
                         from: last,
@@ -710,9 +1008,11 @@ fn canvas(
         }
     } else {
         state.stroke_last = None;
+        state.rect_drag = None;
     }
     if let Some(hover) = pointer.filter(|p| rect.contains(*p))
         && (state.tool != MaskTool::Rect)
+        && !state.split_dragging
     {
         let radius = state.brush_radius * tf.zoom() as f32;
         ui.painter().circle_stroke(
@@ -905,6 +1205,20 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = CanvasContent::new(Default::default(), 4, 4);
         let image = [255; 4 * 4 * 4];
+        let l = PluginLabels::for_locale(false);
+        let view = PluginDialogView {
+            title: "Test",
+            width: 4,
+            height: 4,
+            fields: &[],
+            left_sidebar: None,
+            toolbar_actions: &[],
+            action: true,
+            busy: false,
+            status: None,
+            progress: None,
+            vi: false,
+        };
         let render = |state: &mut CanvasContent, inset| {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
@@ -913,7 +1227,7 @@ mod tests {
             let mut output = ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.add_space(inset);
-                    canvas(ui, state, &image, None, false);
+                    canvas(ui, state, &image, None, &view, &l);
                 });
             });
             output.textures_delta.clear();
@@ -930,6 +1244,138 @@ mod tests {
             previous_pan - previous_rect.center()
         );
         assert_eq!(state.view.zoom, 2.0);
+    }
+
+    #[test]
+    fn rect_tool_drag_and_release_commits_mask() {
+        let ctx = egui::Context::default();
+        let mut state = CanvasContent::new(Default::default(), 64, 64);
+        state.tool = MaskTool::Rect;
+        let image = vec![255u8; 64 * 64 * 4];
+        let l = PluginLabels::for_locale(false);
+        let view = PluginDialogView {
+            title: "Rect Test",
+            width: 64,
+            height: 64,
+            fields: &[],
+            left_sidebar: None,
+            toolbar_actions: &[],
+            action: true,
+            busy: false,
+            status: None,
+            progress: None,
+            vi: false,
+        };
+        let run_frame = |state: &mut CanvasContent, events: Vec<egui::Event>| -> CanvasInput {
+            let mut out_input = CanvasInput::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    out_input = canvas(ui, state, &image, None, &view, &l);
+                });
+            });
+            output.textures_delta.clear();
+            out_input
+        };
+
+        // Frame 1: initialize view_rect
+        let _ = run_frame(&mut state, vec![]);
+        let center = state.view_rect.center();
+        let p0 = center - Vec2::new(12.0, 12.0);
+        let p1 = center + Vec2::new(12.0, 12.0);
+
+        // Frame 2: press at p0
+        let _ = run_frame(
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(p0),
+                egui::Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        // Frame 3: drag to p1
+        let mid = run_frame(&mut state, vec![egui::Event::PointerMoved(p1)]);
+        assert!(mid.rect.is_none());
+        // Frame 4: release at p1 — must commit the dragged rectangle
+        let released = run_frame(
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(p1),
+                egui::Event::PointerButton {
+                    pos: p1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let committed = released
+            .rect
+            .expect("MaskTool::Rect release must commit rectangle");
+        assert!(committed.width() > 4.0 && committed.height() > 4.0);
+    }
+
+    #[test]
+    fn canvas_studio_renders_left_sidebar_and_toolbar_actions() {
+        use painter_plugin_api::{DialogToolbarAction, Setting, SettingKind, Text};
+
+        let ctx = egui::Context::default();
+        let mut state = PluginCanvasState::new(Default::default(), 32, 32);
+        let image = vec![128u8; 32 * 32 * 4];
+        let l = PluginLabels::for_locale(false);
+        let left_fields = vec![Setting {
+            id: "auto_detect".into(),
+            label: Text {
+                en: "Auto Detect".into(),
+                vi: None,
+            },
+            tooltip: None,
+            kind: SettingKind::Bool { default: true },
+        }];
+        let actions = vec![DialogToolbarAction {
+            id: "invert_mask".into(),
+            label: Text {
+                en: "Invert".into(),
+                vi: None,
+            },
+            icon: Some("wand".into()),
+            toggle_field: None,
+        }];
+        let view = PluginDialogView {
+            title: "Studio 3-Col",
+            width: 32,
+            height: 32,
+            fields: &[],
+            left_sidebar: Some(crate::plugin_ui::PluginSidebarView {
+                title: Some("Presets"),
+                width: 180.0,
+                fields: &left_fields,
+            }),
+            toolbar_actions: &actions,
+            action: true,
+            busy: false,
+            status: None,
+            progress: None,
+            vi: false,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 720.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |_| {
+            let outcome =
+                show_plugin_canvas_dialog(&ctx, &mut state, view, &image, Some(&image), &l);
+            assert!(!outcome.cancel);
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

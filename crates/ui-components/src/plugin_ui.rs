@@ -36,9 +36,19 @@ pub struct PluginLabels {
     pub cancel: &'static str,
     pub remove: &'static str,
     pub toggle_preview: &'static str,
+    pub reset: &'static str,
     pub mask_clear: &'static str,
     pub mask_soft: &'static str,
+    pub mask_soft_short: &'static str,
     pub mask_brush_size: &'static str,
+    pub mask_brush_tip: &'static str,
+    pub mask_eraser_tip: &'static str,
+    pub mask_rect_tip: &'static str,
+    pub before_after_tip: &'static str,
+    pub original_badge: &'static str,
+    pub zoom_in: &'static str,
+    pub zoom_out: &'static str,
+    pub fit_view: &'static str,
     pub download: &'static str,
     pub delete: &'static str,
     pub installed: &'static str,
@@ -70,9 +80,19 @@ impl PluginLabels {
                 cancel: "Hủy",
                 remove: "Gỡ",
                 toggle_preview: "Hiện xem trước",
+                reset: "Đặt lại",
                 mask_clear: "Xóa mask",
                 mask_soft: "Cọ mềm",
+                mask_soft_short: "Mềm",
                 mask_brush_size: "Cỡ cọ",
+                mask_brush_tip: "Cọ vẽ vùng chọn (B)",
+                mask_eraser_tip: "Tẩy vùng chọn (E)",
+                mask_rect_tip: "Tô vùng chọn chữ nhật (R)",
+                before_after_tip: "So sánh Trước / Sau (Giữ \\ xem ảnh gốc)",
+                original_badge: "Ảnh gốc",
+                zoom_in: "Phóng to",
+                zoom_out: "Thu nhỏ",
+                fit_view: "Vừa khung hình",
                 download: "Tải",
                 delete: "Xóa",
                 installed: "Đã tải",
@@ -101,9 +121,19 @@ impl PluginLabels {
                 cancel: "Cancel",
                 remove: "Remove",
                 toggle_preview: "Show Preview",
+                reset: "Reset",
                 mask_clear: "Clear mask",
                 mask_soft: "Soft brush",
-                mask_brush_size: "Brush size",
+                mask_soft_short: "Soft",
+                mask_brush_size: "Size",
+                mask_brush_tip: "Mask Brush (B)",
+                mask_eraser_tip: "Mask Eraser (E)",
+                mask_rect_tip: "Rectangle Mask Fill (R)",
+                before_after_tip: "Split-View Before / After (Hold \\ for Original)",
+                original_badge: "Original",
+                zoom_in: "Zoom in",
+                zoom_out: "Zoom out",
+                fit_view: "Fit on screen",
                 download: "Download",
                 delete: "Delete",
                 installed: "Installed",
@@ -390,6 +420,8 @@ pub fn show_plugin_settings(
                             width: 0,
                             height: 0,
                             fields: view.fields,
+                            left_sidebar: None,
+                            toolbar_actions: &[],
                             action: false,
                             busy: false,
                             status: None,
@@ -495,11 +527,21 @@ impl PluginDialogState {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct PluginSidebarView<'a> {
+    pub title: Option<&'a str>,
+    pub width: f32,
+    pub fields: &'a [Setting],
+}
+
+#[derive(Clone, Copy)]
 pub struct PluginDialogView<'a> {
     pub title: &'a str,
     pub width: u32,
     pub height: u32,
     pub fields: &'a [Setting],
+    pub left_sidebar: Option<PluginSidebarView<'a>>,
+    pub toolbar_actions: &'a [painter_plugin_api::DialogToolbarAction],
     pub action: bool,
     pub busy: bool,
     pub status: Option<&'a str>,
@@ -617,17 +659,27 @@ pub(crate) fn fields(ui: &mut Ui, values: &mut Settings, view: &PluginDialogView
     if let Some(status) = view.status {
         ui.label(status);
     }
+    render_fields_slice(ui, values, view.fields, view.busy, view.vi)
+}
+
+pub(crate) fn render_fields_slice(
+    ui: &mut Ui,
+    values: &mut Settings,
+    fields_slice: &[Setting],
+    busy: bool,
+    vi: bool,
+) -> bool {
     let mut changed = false;
-    ui.add_enabled_ui(!view.busy, |ui| {
-        for field in view.fields {
+    ui.add_enabled_ui(!busy, |ui| {
+        for field in fields_slice {
             let value = values
                 .entry(field.id.clone())
                 .or_insert_with(|| field.kind.default_value());
-            let label = field.label.localized(view.vi);
+            let label = field.label.localized(vi);
             let tip = field
                 .tooltip
                 .as_ref()
-                .map_or(label, |tip| tip.localized(view.vi));
+                .map_or(label, |tip| tip.localized(vi));
             ui.push_id(&field.id, |ui| {
                 setting_row(ui, label, |ui| {
                     let width = ui.available_width();
@@ -666,7 +718,7 @@ pub(crate) fn fields(ui: &mut Ui, values: &mut Settings, view: &PluginDialogView
                             let options: Vec<_> = values
                                 .iter()
                                 .enumerate()
-                                .map(|(index, item)| (index, item.label.localized(view.vi)))
+                                .map(|(index, item)| (index, item.label.localized(vi)))
                                 .collect();
                             if sharp_dropdown_tipped(
                                 ui,

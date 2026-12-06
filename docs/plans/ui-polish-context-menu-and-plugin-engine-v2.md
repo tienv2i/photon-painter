@@ -1,7 +1,7 @@
 # Kế hoạch Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2
 
 - **Ngày lập**: 2026-12-06
-- **Trạng thái**: Đang triển khai (Gói A hoàn tất)
+- **Trạng thái**: Đang triển khai (Gói A & Gói B hoàn tất)
 - **Tiền đề**: Hoàn tất Wave 10 ([archive/vector-transform-and-layer-blend-roadmap.md](archive/vector-transform-and-layer-blend-roadmap.md)) với **179/179 tests PASS**, 0 cảnh báo `clippy -D warnings`.
 - **Ràng buộc bắt buộc**: Tuân thủ nghiêm [AGENTS.md](../../AGENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md) (ranh giới 3 tầng tuyệt đối), và [UI_GUIDELINES.md](../UI_GUIDELINES.md) (gọn gàng, tinh tế, đồng nhất, 100% `PainterIcon` SVG, 100% EN/VI).
 
@@ -50,21 +50,21 @@
 3. Plugin chưa có cơ chế khai báo **Left Sidebar** hoặc **nút hành động bổ sung phía trên Canvas** qua `manifest.json`.
 
 ### Hạng mục triển khai
-- [ ] **Sửa bug `MaskTool::Rect` & nâng cấp tooltip** (`crates/ui-components/src/plugin_canvas.rs`):
-  - Sửa điều kiện nhận điểm kết thúc thành `response.dragged() || response.drag_stopped() || response.clicked()`, kèm unit test kiểm chứng kéo thả `Rect` tô mask thành công.
-  - Đổi tooltip rõ nghĩa (EN/VI): `Brush (B)`, `Eraser (E)`, `Rectangle Mask Fill (R)`.
-- [ ] **Chuẩn hóa bố cục `CanvasStudio`** (`crates/ui-components/src/plugin_canvas.rs`):
+- [x] **Sửa bug `MaskTool::Rect` & nâng cấp tooltip** (`crates/ui-components/src/plugin_canvas.rs`):
+  - Sửa điều kiện nhận điểm đầu (`press_origin()`) và điểm kết thúc thành `response.dragged() || response.drag_stopped() || response.clicked()`, kèm unit test `rect_tool_drag_and_release_commits_mask` kiểm chứng kéo thả `Rect` tô mask thành công.
+  - Đổi tooltip rõ nghĩa (EN/VI): `Mask Brush (B)`, `Mask Eraser (E)`, `Rectangle Mask Fill (R)`.
+- [x] **Chuẩn hóa bố cục `CanvasStudio`** (`crates/ui-components/src/plugin_canvas.rs`):
   - **Thanh trên Canvas (Unified `22px` Toolbar)**:
     - Trái: `[Brush]` `[Eraser]` `[Rect]` `|` `Size scrubber (1..200px)` + nút toggle `Soft` `|` `[Undo]` `[Redo]` `[Clear Mask]` `|` *(nút plugin đăng ký nếu có)*.
     - Phải: `[Before/After]` `|` `Zoom %` `[Zoom Out]` `[Zoom In]` `[Fit]`.
   - **Cột phải (Right Sidebar)**: 100% chỉ chứa trạng thái (`Ready`/progress) và các `fields` nghiệp vụ của plugin, bọc trong `ScrollArea::vertical()` độc lập.
   - **Footer trái**: chuẩn hóa theo toàn bộ app gồm **`Reset`** (khôi phục settings mặc định), **`☑ Show Preview`**, và nút **`Preview`** (bỏ `Clear mask` trùng lặp).
-- [ ] **Chế độ so sánh Before / After (Host-owned)** trên `CanvasStudio`:
+- [x] **Chế độ so sánh Before / After (Host-owned)** trên `CanvasStudio`:
   - Giữ phím `\` để xem ảnh gốc tức thì; nút chuyển nhanh `Split-View` (kéo thanh chia dọc trực tiếp trên canvas preview).
-- [ ] **Cơ chế mở rộng khai báo trong `crates/plugin-api/src/lib.rs`** (100% tương thích ngược):
+- [x] **Cơ chế mở rộng khai báo trong `crates/plugin-api/src/lib.rs`** (100% tương thích ngược):
   - `Dialog::left_sidebar: Option<DialogSidebar>` (`title`, `width` kẹp `140..=260`, `fields: Vec<String>`): khi `Some`, `CanvasStudio` dựng layout **3 cột** (`Left Sidebar` | `Canvas + Top Bar` | `Right Sidebar`) và tự loại các field bên trái khỏi cột phải.
   - `Dialog::toolbar_actions: Vec<DialogToolbarAction>` (`id`, `label`, `icon: Option<String>`, `toggle_field: Option<String>`): cho phép plugin đăng ký thêm nút toggle boolean setting hoặc nút kích hoạt action riêng ngay trên thanh Canvas.
-  - Trả `PluginCanvasOutcome::toolbar_action: Option<String>` về `plugin_bridge.rs`.
+  - Trả `PluginCanvasOutcome::toolbar_action: Option<String>` & `reset: bool` về `plugin_bridge.rs` (kèm sửa lỗi đồng bộ `canvas.content.values` về `session.ui.values`).
 
 ---
 
