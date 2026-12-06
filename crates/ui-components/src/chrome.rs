@@ -438,21 +438,38 @@ pub fn document_tab_bar(
     );
     x = home_rect.right();
 
-    // Document Tabs
+    // Document Tabs (strictly budgeted to `bar_rect` width, ellipsized & clipped so long names never overflow)
+    let plus_w = 28.0;
+    let tabs_right_limit = (bar_rect.right() - plus_w).max(x);
+    let avail_tabs_w = (tabs_right_limit - x).max(0.0);
+    let max_tab_w = if tabs.is_empty() {
+        220.0
+    } else {
+        (avail_tabs_w / tabs.len() as f32).clamp(64.0, 220.0)
+    };
+    let min_tab_w = 110.0_f32.min(max_tab_w);
+
     for tab in tabs {
+        let remaining = tabs_right_limit - x;
+        if remaining < 32.0 {
+            break;
+        }
         let is_active = active_doc_id == Some(tab.id);
+        let text_color = if is_active {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
         let suffix = if tab.dirty { " *" } else { "" };
-        let label = format!("{}{} ({}%)", tab.title, suffix, tab.zoom_pct);
-        let galley = ui.painter().layout_no_wrap(
-            label,
-            font_id.clone(),
-            if is_active {
-                p.text_primary
-            } else {
-                p.text_secondary
-            },
-        );
-        let tab_w = (galley.size().x + 36.0).clamp(110.0, 220.0);
+        let full_label = format!("{}{} ({}%)", tab.title, suffix, tab.zoom_pct);
+        let natural_w = ui
+            .painter()
+            .layout_no_wrap(full_label.clone(), font_id.clone(), text_color)
+            .size()
+            .x;
+        let tab_w = (natural_w + 36.0)
+            .clamp(min_tab_w, max_tab_w)
+            .min(remaining);
         let tab_rect = Rect::from_min_size(Pos2::new(x, bar_rect.top()), Vec2::new(tab_w, bar_h));
         let close_rect = Rect::from_center_size(
             Pos2::new(tab_rect.right() - 13.0, tab_rect.center().y),
@@ -467,13 +484,18 @@ pub fn document_tab_bar(
             .on_hover_text(close_tooltip);
         let tab_click_rect = Rect::from_min_max(
             tab_rect.left_top(),
-            Pos2::new(close_rect.left() - 2.0, tab_rect.bottom()),
+            Pos2::new(
+                (close_rect.left() - 2.0).max(tab_rect.left()),
+                tab_rect.bottom(),
+            ),
         );
-        let tab_resp = ui.interact(
-            tab_click_rect,
-            ui.scope_id().with(("tab_sel", tab.id)),
-            Sense::click(),
-        );
+        let tab_resp = ui
+            .interact(
+                tab_click_rect,
+                ui.scope_id().with(("tab_sel", tab.id)),
+                Sense::click(),
+            )
+            .on_hover_text(&full_label);
 
         if close_resp.clicked() {
             out.close_doc = Some(tab.id);
@@ -512,17 +534,29 @@ pub fn document_tab_bar(
                 p.accent,
             );
         }
-        ui.painter().galley(
-            Pos2::new(
-                tab_rect.left() + 8.0,
-                tab_rect.center().y - galley.size().y * 0.5,
-            ),
+
+        let text_left = tab_rect.left() + 8.0;
+        let text_right = (close_rect.left() - 4.0).max(text_left);
+        let text_max_w = (text_right - text_left).max(0.0);
+        let mut job = egui::text::LayoutJob::single_section(
+            full_label,
+            egui::TextFormat::simple(font_id.clone(), text_color),
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: text_max_w,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let galley = ui.painter().layout_job(job);
+        let text_clip = Rect::from_min_max(
+            Pos2::new(text_left, tab_rect.top()),
+            Pos2::new(text_right, tab_rect.bottom()),
+        );
+        ui.painter().with_clip_rect(text_clip).galley(
+            Pos2::new(text_left, tab_rect.center().y - galley.size().y * 0.5),
             galley,
-            if is_active {
-                p.text_primary
-            } else {
-                p.text_secondary
-            },
+            text_color,
         );
         if close_resp.hovered() {
             ui.painter()
@@ -546,7 +580,10 @@ pub fn document_tab_bar(
     }
 
     // Add Document (+) button
-    let plus_rect = Rect::from_min_size(Pos2::new(x, bar_rect.top()), Vec2::new(28.0, bar_h));
+    let plus_rect = Rect::from_min_size(
+        Pos2::new(x.min(bar_rect.right() - plus_w), bar_rect.top()),
+        Vec2::new(plus_w, bar_h),
+    );
     let plus_resp = ui
         .interact(plus_rect, ui.scope_id().with("tab_add"), Sense::click())
         .on_hover_text(new_doc_tooltip);

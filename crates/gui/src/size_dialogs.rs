@@ -648,6 +648,9 @@ pub struct CropToolState {
     pub doc_id: Option<u64>,
     pub rect: Option<PixelRect>,
     pub aspect_mode: CropAspectMode,
+    /// When `false` (default, Krita/Photoshop non-destructive mode), Crop shrinks the canvas
+    /// viewport and shifts unbounded Paint layer offsets instead of discarding cropped pixels.
+    pub delete_cropped_pixels: bool,
     pub drag_handle: CropHandle,
     pub drag_start_doc: Pos2,
     pub drag_start_rect: Option<PixelRect>,

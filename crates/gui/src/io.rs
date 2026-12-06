@@ -31,6 +31,9 @@ pub struct LoadedLayerPixels {
     pub width: u32,
     pub height: u32,
     pub rgba8: Vec<u8>,
+    /// Optional unbounded layer surface `(offset_x, offset_y, surf_w, surf_h, rgba8)` for
+    /// Krita-compatible `.ora` layers that extend outside `[0..doc_w, 0..doc_h]`.
+    pub surface_pixels: Option<(i32, i32, u32, u32, Vec<u8>)>,
     /// True when the layer was saved by Photon Painter as a `LayerNodeKind::Vector` layer.
     pub is_vector: bool,
     /// Optional serialized `Vec<VectorShapeItem>` JSON (including editable Text Objects).
@@ -64,12 +67,17 @@ pub struct OraLayerExport<'a> {
 struct NativeLayer {
     metadata: LayerItem,
     raster: Option<String>,
+    #[serde(default)]
+    offset_x: i32,
+    #[serde(default)]
+    offset_y: i32,
     vector_json: Option<String>,
 }
 
 pub struct NativeLayerExport<'a> {
     pub metadata: &'a LayerItem,
-    pub pixels: Option<&'a [u8]>,
+    /// Optional `(rgba8, raster_width, raster_height, offset_x, offset_y)` for unbounded Paint layers.
+    pub pixels: Option<(&'a [u8], u32, u32, i32, i32)>,
     pub vector_json: Option<String>,
 }
 
@@ -86,16 +94,22 @@ fn load_native_layers(
     metadata
         .into_iter()
         .map(|layer| {
-            let rgba8 = if let Some(path) = &layer.raster {
+            let (rgba8, surface_pixels) = if let Some(path) = &layer.raster {
                 let mut bytes = Vec::new();
                 archive.by_name(path).ok()?.read_to_end(&mut bytes).ok()?;
                 let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
-                if image.dimensions() != (width, height) {
-                    return None;
-                }
-                image.into_raw()
+                let (rw, rh) = image.dimensions();
+                let projected =
+                    blit_layer_into_canvas(&image, width, height, layer.offset_x, layer.offset_y);
+                let surf =
+                    if layer.offset_x != 0 || layer.offset_y != 0 || (rw, rh) != (width, height) {
+                        Some((layer.offset_x, layer.offset_y, rw, rh, image.into_raw()))
+                    } else {
+                        None
+                    };
+                (projected, surf)
             } else {
-                Vec::new()
+                (Vec::new(), None)
             };
             Some(LoadedLayerPixels {
                 name: layer.metadata.name.clone(),
@@ -105,6 +119,7 @@ fn load_native_layers(
                 width,
                 height,
                 rgba8,
+                surface_pixels,
                 is_vector: layer.metadata.kind == LayerNodeKind::Vector,
                 vector_json: layer.vector_json,
                 metadata: Some(layer.metadata),
@@ -153,6 +168,7 @@ fn open_raster(path: &Path) -> Result<LoadedDocument, String> {
         width: decoded.width,
         height: decoded.height,
         rgba8: (*decoded.rgba8).clone(),
+        surface_pixels: None,
         is_vector: false,
         vector_json: None,
     };
@@ -259,6 +275,12 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
                     .ok()
                     .map(|_| s)
             });
+            let (rw, rh) = (rgba.width(), rgba.height());
+            let surface_pixels = if offset_x != 0 || offset_y != 0 || (rw, rh) != (doc_w, doc_h) {
+                Some((offset_x, offset_y, rw, rh, rgba.into_raw()))
+            } else {
+                None
+            };
             layers.push(LoadedLayerPixels {
                 metadata: None,
                 name,
@@ -268,6 +290,7 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
                 width: doc_w,
                 height: doc_h,
                 rgba8: canvas_rgba,
+                surface_pixels,
                 is_vector,
                 vector_json,
             });
@@ -294,6 +317,7 @@ fn open_ora(path: &Path) -> Result<LoadedDocument, String> {
                 width: rgba.width(),
                 height: rgba.height(),
                 rgba8: rgba.into_raw(),
+                surface_pixels: None,
                 is_vector: false,
                 vector_json: None,
             });
@@ -435,19 +459,22 @@ pub fn save_ora_atomic(
     if !native.is_empty() {
         let mut metadata = Vec::with_capacity(native.len());
         for (index, layer) in native.iter().enumerate() {
-            let raster = if let Some(pixels) = layer.pixels {
+            let (raster, offset_x, offset_y) = if let Some((pixels, rw, rh, ox, oy)) = layer.pixels
+            {
                 let entry = format!("photon/source_{index}.png");
                 zip.start_file(&entry, deflated)
                     .map_err(|e| e.to_string())?;
-                zip.write_all(&encode_rgba_png(width, height, pixels)?)
+                zip.write_all(&encode_rgba_png(rw, rh, pixels)?)
                     .map_err(|e| e.to_string())?;
-                Some(entry)
+                (Some(entry), ox, oy)
             } else {
-                None
+                (None, 0, 0)
             };
             metadata.push(NativeLayer {
                 metadata: layer.metadata.clone(),
                 raster,
+                offset_x,
+                offset_y,
                 vector_json: layer.vector_json.clone(),
             });
         }
@@ -1115,5 +1142,69 @@ mod tests {
         assert_eq!(it.stroke_dash.len(), 2);
         assert_eq!(it.stroke_cap, painter_core::engine::VectorLineCap::Butt);
         assert_eq!(it.stroke_join, painter_core::engine::VectorLineJoin::Bevel);
+    }
+
+    #[test]
+    fn ora_unbounded_layer_offset_round_trips_losslessly() {
+        let dir = std::env::temp_dir().join(format!("photon_ora_unbounded_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unbounded.ora");
+
+        let doc_w = 16u32;
+        let doc_h = 16u32;
+        let surf_w = 20u32;
+        let surf_h = 20u32;
+        let mut surf_rgba = vec![0u8; (surf_w * surf_h * 4) as usize];
+        // Mark pixel (0, 0) of the surface (which sits at doc (-6, -4), outside canvas!)
+        surf_rgba[0..4].copy_from_slice(&[12, 34, 56, 255]);
+        // Mark pixel (8, 6) of the surface (which sits at doc (2, 2), inside canvas!)
+        let inside_off = ((6 * surf_w + 8) * 4) as usize;
+        surf_rgba[inside_off..inside_off + 4].copy_from_slice(&[200, 100, 50, 255]);
+
+        let meta = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Unbounded Paint", None);
+        let canvas_proj = vec![0u8; (doc_w * doc_h * 4) as usize];
+        let stack = [OraLayerExport {
+            name: "Unbounded Paint",
+            visible: true,
+            opacity_pct: 100,
+            blend_mode: BlendMode::Normal,
+            rgba8: &canvas_proj,
+            vector_json: None,
+        }];
+        let native = [NativeLayerExport {
+            metadata: &meta,
+            pixels: Some((&surf_rgba, surf_w, surf_h, -6, -4)),
+            vector_json: None,
+        }];
+
+        save_ora_atomic(
+            &path,
+            doc_w,
+            doc_h,
+            72,
+            [255, 255, 255, 255],
+            OraSaveLayers {
+                stack: &stack,
+                native: &native,
+            },
+        )
+        .expect("save unbounded ora");
+
+        let loaded = open_document_path(&path).expect("reload unbounded ora");
+        assert_eq!(loaded.layers.len(), 1);
+        let (ox, oy, rw, rh, raw) = loaded.layers[0]
+            .surface_pixels
+            .as_ref()
+            .expect("unbounded surface_pixels must be preserved");
+        assert_eq!((*ox, *oy, *rw, *rh), (-6, -4, surf_w, surf_h));
+        assert_eq!(&raw[0..4], &[12, 34, 56, 255]);
+        let doc_inside_off = ((2 * doc_w + 2) * 4) as usize;
+        assert_eq!(
+            &loaded.layers[0].rgba8[doc_inside_off..doc_inside_off + 4],
+            &[200, 100, 50, 255]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

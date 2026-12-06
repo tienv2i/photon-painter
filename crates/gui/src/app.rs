@@ -1715,6 +1715,14 @@ impl PainterGuiApp {
                             );
                             continue;
                         }
+                        if let Some((ox, oy, rw, rh, raw)) = pix.surface_pixels {
+                            self.layer_surfaces.insert(
+                                item.id,
+                                painter_core::engine::TiledSurface::from_flat_rgba_at(
+                                    ox, oy, rw, rh, &raw,
+                                ),
+                            );
+                        }
                         if !pix.rgba8.is_empty() {
                             self.layer_pixels
                                 .insert(item.id, (pix.width, pix.height, pix.rgba8));
@@ -7785,6 +7793,17 @@ impl PainterGuiApp {
                 vector_json: vjson.as_deref(),
             })
             .collect();
+        let tight_surfaces: HashMap<u64, (i32, i32, u32, u32, Vec<u8>)> = doc
+            .layers
+            .iter()
+            .filter(|l| l.kind == LayerNodeKind::Paint)
+            .filter_map(|l| {
+                self.layer_surfaces
+                    .get(&l.id)
+                    .and_then(|s| s.to_tight_flat_rgba())
+                    .map(|tight| (l.id, tight))
+            })
+            .collect();
         let native: Vec<_> = doc
             .layers
             .iter()
@@ -7794,12 +7813,14 @@ impl PainterGuiApp {
                         None,
                         serde_json::to_string(&self.snapshot_vector_items(layer.id)).ok(),
                     )
+                } else if let Some((ox, oy, rw, rh, rgba)) = tight_surfaces.get(&layer.id) {
+                    (Some((rgba.as_slice(), *rw, *rh, *ox, *oy)), None)
                 } else {
                     (
                         self.layer_pixels
                             .get(&layer.id)
                             .filter(|(w, h, _)| (*w, *h) == (doc.width, doc.height))
-                            .map(|(_, _, pixels)| pixels.as_slice()),
+                            .map(|(_, _, pixels)| (pixels.as_slice(), doc.width, doc.height, 0, 0)),
                         None,
                     )
                 };
@@ -8953,6 +8974,8 @@ impl PainterGuiApp {
         };
         let new_w = clamped.width();
         let new_h = clamped.height();
+        let preserve_unbounded = !self.crop_tool.delete_cropped_pixels;
+        let mut preserved_surfaces: Vec<(u64, painter_core::engine::TiledSurface)> = Vec::new();
         let mut layers_undo = Vec::new();
         for layer in &doc.layers {
             if layer.kind != LayerNodeKind::Paint
@@ -8961,7 +8984,23 @@ impl PainterGuiApp {
                 continue;
             }
             let before = self.read_or_zero_layer_buf(layer.id, doc.width, doc.height);
-            let (_, _, after) = crop_rgba(&before, doc.width, doc.height, clamped);
+            let after = if preserve_unbounded && layer.kind == LayerNodeKind::Paint {
+                let mut surf = self
+                    .layer_surfaces
+                    .get(&layer.id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        painter_core::engine::TiledSurface::from_flat_rgba(
+                            doc.width, doc.height, &before,
+                        )
+                    });
+                surf.translate(-(clamped.x0 as i32), -(clamped.y0 as i32));
+                let projected = surf.to_flat_rgba(new_w, new_h);
+                preserved_surfaces.push((layer.id, surf));
+                projected
+            } else {
+                crop_rgba(&before, doc.width, doc.height, clamped).2
+            };
             layers_undo.push((layer.id, before, after));
         }
         let sel_before = self
@@ -8987,6 +9026,9 @@ impl PainterGuiApp {
                 translate_vector_item(item, -(clamped.x0 as f32), -(clamped.y0 as f32))
             }),
         );
+        for (lid, surf) in preserved_surfaces {
+            self.layer_surfaces.insert(lid, surf);
+        }
     }
 
     fn crop_to_selection(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
@@ -13324,6 +13366,15 @@ impl PainterGuiApp {
                                 y1: (r.y0 + target_h).min(dh),
                             });
                         }
+                        toolbar_divider(ui);
+                        sharp_checkbox(
+                            ui,
+                            &mut self.crop_tool.delete_cropped_pixels,
+                            "Delete Cropped",
+                        )
+                        .on_hover_text(
+                            "When unchecked (default), Crop shrinks the canvas non-destructively and keeps out-of-bounds Paint layer pixels intact",
+                        );
                         toolbar_divider(ui);
                         let cur = self.crop_tool.rect.unwrap_or(PixelRect {
                             x0: 0,
