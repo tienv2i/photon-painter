@@ -99,7 +99,7 @@ def build_deb(repo_root: Path, binary: Path, version: str, out_dir: Path) -> Pat
                     "Priority: optional",
                     "Architecture: amd64",
                     f"Installed-Size: {installed_kb}",
-                    "Depends: libc6, libgcc-s1, libgl1, libegl1, libx11-6, libxcb1, libxkbcommon0, libgtk-3-0",
+                    "Depends: libc6, libgcc-s1, libgl1, libegl1, libx11-6, libxcb1, libxkbcommon0, libgtk-3-0, libdav1d7 | libdav1d6",
                     f"Maintainer: {MAINTAINER}",
                     f"Homepage: {HOMEPAGE}",
                     f"Description: {SUMMARY}",
@@ -156,6 +156,7 @@ def build_zst(repo_root: Path, binary: Path, version: str, out_dir: Path) -> Pat
                     "depend = libxcb",
                     "depend = libxkbcommon",
                     "depend = gtk3",
+                    "depend = dav1d",
                     "",
                 ]
             ),
