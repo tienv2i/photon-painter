@@ -748,4 +748,303 @@ impl PainterGuiApp {
             self.dispatch(AppCommand::MarkDirty { id: doc.id });
         }
     }
+
+    pub(super) fn blend_spacing_from_dialog(&self) -> BlendSpacingMode {
+        match self.blend_options_dialog.spacing_kind {
+            painter_ui_components::UiBlendSpacingKind::SmoothColor => BlendSpacingMode::SmoothColor,
+            painter_ui_components::UiBlendSpacingKind::SpecifiedSteps => {
+                BlendSpacingMode::SpecifiedSteps(self.blend_options_dialog.steps)
+            }
+            painter_ui_components::UiBlendSpacingKind::SpecifiedDistance => {
+                BlendSpacingMode::SpecifiedDistance(self.blend_options_dialog.distance_px)
+            }
+        }
+    }
+
+    pub(super) fn blend_orientation_from_dialog(&self) -> BlendOrientation {
+        match self.blend_options_dialog.orientation {
+            painter_ui_components::UiBlendOrientation::AlignToPage => BlendOrientation::AlignToPage,
+            painter_ui_components::UiBlendOrientation::AlignToPath => BlendOrientation::AlignToPath,
+        }
+    }
+
+    /// Create a Live Vector Blend Object from 2+ selected shapes/paths on the active Vector layer.
+    pub(super) fn make_blend_from_selection(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let sel_ids = self.selected_shape_ids_in_layer(lid, state.active_tool);
+        let target_ids: Vec<u64> = if sel_ids.len() >= 2 {
+            sel_ids
+        } else {
+            before
+                .iter()
+                .filter(|it| it.is_editable() && !it.is_text() && !it.is_blend())
+                .map(|it| it.id)
+                .collect()
+        };
+        let keyframes: Vec<VectorShapeItem> = before
+            .iter()
+            .filter(|it| {
+                target_ids.contains(&it.id) && it.is_editable() && !it.is_text() && !it.is_blend()
+            })
+            .cloned()
+            .collect();
+        if keyframes.len() < 2 {
+            self.status_notice = Some("Select 2 or more shapes/paths to make a Blend".to_owned());
+            return;
+        }
+        let blend_id = self.alloc_vector_item_id();
+        let Some(blend_item) = make_vector_blend(
+            blend_id,
+            keyframes,
+            self.blend_spacing_from_dialog(),
+            self.blend_orientation_from_dialog(),
+        ) else {
+            return;
+        };
+        let mut after: Vec<VectorShapeItem> = before
+            .iter()
+            .filter(|it| !target_ids.contains(&it.id))
+            .cloned()
+            .collect();
+        after.push(blend_item);
+        self.select_shape_tool.selected_ids = vec![blend_id];
+        self.select_shape_tool.selected_nodes.clear();
+        self.select_shape_tool.selected_segment = None;
+        self.commit_vector_items(doc, lid, after, Some(before), Some("Make Blend"));
+        self.status_notice = Some("Blend created".to_owned());
+    }
+
+    /// Open the Illustrator-style Blend Options modal dialog (with live preview when a Blend is selected).
+    pub(super) fn open_blend_options_dialog(&mut self, state: &AppState) {
+        self.blend_options_target = None;
+        if let Some(doc) = state.active_document()
+            && let Ok(lid) = self.check_vector_edit_target(doc)
+        {
+            let before = self.snapshot_vector_items(lid);
+            let sel_ids = self.selected_shape_ids_in_layer(lid, state.active_tool);
+            let blend_item = before
+                .iter()
+                .find(|it| sel_ids.contains(&it.id) && it.is_blend())
+                .or_else(|| before.iter().find(|it| it.is_blend()));
+            if let Some(item) = blend_item
+                && let Some(blend) = &item.blend
+            {
+                match blend.spacing {
+                    BlendSpacingMode::SmoothColor => {
+                        self.blend_options_dialog.spacing_kind =
+                            painter_ui_components::UiBlendSpacingKind::SmoothColor;
+                    }
+                    BlendSpacingMode::SpecifiedSteps(n) => {
+                        self.blend_options_dialog.spacing_kind =
+                            painter_ui_components::UiBlendSpacingKind::SpecifiedSteps;
+                        self.blend_options_dialog.steps = n;
+                    }
+                    BlendSpacingMode::SpecifiedDistance(d) => {
+                        self.blend_options_dialog.spacing_kind =
+                            painter_ui_components::UiBlendSpacingKind::SpecifiedDistance;
+                        self.blend_options_dialog.distance_px = d;
+                    }
+                }
+                self.blend_options_dialog.orientation = match blend.orientation {
+                    BlendOrientation::AlignToPage => {
+                        painter_ui_components::UiBlendOrientation::AlignToPage
+                    }
+                    BlendOrientation::AlignToPath => {
+                        painter_ui_components::UiBlendOrientation::AlignToPath
+                    }
+                };
+                self.blend_options_target = Some((lid, item.id, before));
+            }
+        }
+        self.blend_options_dialog.open = true;
+        self.blend_options_dialog.dialog.request_auto_fit();
+    }
+
+    pub(super) fn apply_blend_options_dialog(&mut self, state: &AppState, commit: bool) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let target = if commit {
+            self.blend_options_target.take()
+        } else {
+            self.blend_options_target.clone()
+        };
+        let Some((lid, blend_id, before)) = target else {
+            return;
+        };
+        let spacing = self.blend_spacing_from_dialog();
+        let orientation = self.blend_orientation_from_dialog();
+        let mut after = before.clone();
+        if let Some(item) = after.iter_mut().find(|it| it.id == blend_id)
+            && let Some(blend) = item.blend.as_mut()
+            && (commit || self.blend_options_dialog.preview)
+        {
+            blend.spacing = spacing;
+            blend.orientation = orientation;
+        }
+        if commit {
+            if before != after {
+                self.commit_vector_items(doc, lid, after, Some(before), Some("Blend Options"));
+            } else {
+                self.vector_layers.insert(lid, before);
+                self.rerender_vector_layer(doc, lid, None, None);
+            }
+        } else {
+            self.vector_layers.insert(lid, after);
+            self.rerender_vector_layer(doc, lid, None, None);
+        }
+    }
+
+    pub(super) fn cancel_blend_options_dialog(&mut self, state: &AppState) {
+        if let Some((lid, _, before)) = self.blend_options_target.take()
+            && let Some(doc) = state.active_document()
+        {
+            self.vector_layers.insert(lid, before);
+            self.rerender_vector_layer(doc, lid, None, None);
+        }
+    }
+
+    pub(super) fn expand_selected_blend(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let sel_ids = self.selected_shape_ids_in_layer(lid, state.active_tool);
+        let Some(pos) = before
+            .iter()
+            .position(|it| sel_ids.contains(&it.id) && it.is_blend())
+            .or_else(|| before.iter().position(|it| it.is_blend()))
+        else {
+            return;
+        };
+        let expanded = expand_vector_blend(&before[pos], &mut self.next_vector_item_id);
+        let new_ids: Vec<u64> = expanded.iter().map(|it| it.id).collect();
+        let mut after = before.clone();
+        after.splice(pos..=pos, expanded);
+        self.select_shape_tool.selected_ids = new_ids;
+        self.select_shape_tool.selected_nodes.clear();
+        self.select_shape_tool.selected_segment = None;
+        self.commit_vector_items(doc, lid, after, Some(before), Some("Expand Blend"));
+        self.status_notice = Some("Blend expanded".to_owned());
+    }
+
+    pub(super) fn release_selected_blend(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let sel_ids = self.selected_shape_ids_in_layer(lid, state.active_tool);
+        let Some(pos) = before
+            .iter()
+            .position(|it| sel_ids.contains(&it.id) && it.is_blend())
+            .or_else(|| before.iter().position(|it| it.is_blend()))
+        else {
+            return;
+        };
+        let released = release_vector_blend(&before[pos], &mut self.next_vector_item_id);
+        let new_ids: Vec<u64> = released.iter().map(|it| it.id).collect();
+        let mut after = before.clone();
+        after.splice(pos..=pos, released);
+        self.select_shape_tool.selected_ids = new_ids;
+        self.select_shape_tool.selected_nodes.clear();
+        self.select_shape_tool.selected_segment = None;
+        self.commit_vector_items(doc, lid, after, Some(before), Some("Release Blend"));
+        self.status_notice = Some("Blend released".to_owned());
+    }
+
+    pub(super) fn replace_selected_blend_spine(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let sel_ids = self.selected_shape_ids_in_layer(lid, state.active_tool);
+        let blend_pos = before
+            .iter()
+            .position(|it| sel_ids.contains(&it.id) && it.is_blend());
+        let spine_pos = before
+            .iter()
+            .position(|it| sel_ids.contains(&it.id) && !it.is_blend() && !it.is_text());
+        let (Some(b_idx), Some(s_idx)) = (blend_pos, spine_pos) else {
+            self.status_notice =
+                Some("Select 1 Blend Object and 1 Path to Replace Spine".to_owned());
+            return;
+        };
+        let spine_clone = before[s_idx].clone();
+        let blend_id = before[b_idx].id;
+        let spine_id = spine_clone.id;
+        let mut after = before.clone();
+        if replace_blend_spine(&mut after[b_idx], &spine_clone) {
+            after.retain(|it| it.id != spine_id);
+            self.select_shape_tool.selected_ids = vec![blend_id];
+            self.select_shape_tool.selected_nodes.clear();
+            self.select_shape_tool.selected_segment = None;
+            self.commit_vector_items(doc, lid, after, Some(before), Some("Replace Blend Spine"));
+            self.status_notice = Some("Blend spine replaced".to_owned());
+        }
+    }
+
+    pub(super) fn reverse_selected_blend_spine(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let sel_ids = self.selected_shape_ids_in_layer(lid, state.active_tool);
+        let Some(pos) = before
+            .iter()
+            .position(|it| sel_ids.contains(&it.id) && it.is_blend())
+            .or_else(|| before.iter().position(|it| it.is_blend()))
+        else {
+            return;
+        };
+        let mut after = before.clone();
+        if reverse_blend_spine(&mut after[pos]) {
+            self.commit_vector_items(doc, lid, after, Some(before), Some("Reverse Blend Spine"));
+        }
+    }
+
+    pub(super) fn reverse_selected_blend_stack(&mut self, state: &AppState) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Ok(lid) = self.check_vector_edit_target(doc) else {
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let sel_ids = self.selected_shape_ids_in_layer(lid, state.active_tool);
+        let Some(pos) = before
+            .iter()
+            .position(|it| sel_ids.contains(&it.id) && it.is_blend())
+            .or_else(|| before.iter().position(|it| it.is_blend()))
+        else {
+            return;
+        };
+        let mut after = before.clone();
+        if reverse_blend_stack(&mut after[pos]) {
+            self.commit_vector_items(
+                doc,
+                lid,
+                after,
+                Some(before),
+                Some("Reverse Blend Front to Back"),
+            );
+        }
+    }
 }

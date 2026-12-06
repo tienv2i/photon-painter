@@ -822,6 +822,39 @@ impl PainterGuiApp {
                         ui.close();
                     }
                     sharp_menu_separator(ui);
+                    sharp_menu(ui, "Blend", |ui| {
+                        if sharp_menu_item(ui, "Make Blend", Some("Ctrl+Alt+B")) {
+                            self.make_blend_from_selection(state);
+                            ui.close();
+                        }
+                        if sharp_menu_item(ui, "Blend Options...", None) {
+                            self.open_blend_options_dialog(state);
+                            ui.close();
+                        }
+                        sharp_menu_separator(ui);
+                        if sharp_menu_item(ui, "Replace Spine", None) {
+                            self.replace_selected_blend_spine(state);
+                            ui.close();
+                        }
+                        if sharp_menu_item(ui, "Reverse Spine", None) {
+                            self.reverse_selected_blend_spine(state);
+                            ui.close();
+                        }
+                        if sharp_menu_item(ui, "Reverse Front to Back", None) {
+                            self.reverse_selected_blend_stack(state);
+                            ui.close();
+                        }
+                        sharp_menu_separator(ui);
+                        if sharp_menu_item(ui, "Expand Blend", None) {
+                            self.expand_selected_blend(state);
+                            ui.close();
+                        }
+                        if sharp_menu_item(ui, "Release Blend", None) {
+                            self.release_selected_blend(state);
+                            ui.close();
+                        }
+                    });
+                    sharp_menu_separator(ui);
                     ui.add_enabled_ui(has_closed_pair, |ui| {
                         sharp_menu(ui, s.menu_path_boolean, |ui| {
                             if sharp_menu_item(ui, s.menu_path_union, None) {

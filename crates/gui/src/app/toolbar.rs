@@ -1005,7 +1005,10 @@ impl PainterGuiApp {
                     if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
                         self.select_shape_tool.prune_nodes(&items);
                         let sel_nodes = self.select_shape_tool.selected_nodes.clone();
-                        if let Some(action) = render_direct_select_options(ui, &items, &sel_nodes) {
+                        let sel_seg = self.select_shape_tool.selected_segment;
+                        if let Some(action) =
+                            render_direct_select_options(ui, &items, &sel_nodes, sel_seg)
+                        {
                             self.apply_direct_select_inspector_action(state, action);
                         }
                     } else if let Some(action) = render_select_shape_options(

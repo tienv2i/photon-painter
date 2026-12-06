@@ -1855,6 +1855,7 @@ fn vector_bounds_fill_hit_marquee_transforms_and_selection_mask() {
         angle_rad: 0.0,
         live_shape: None,
         text: None,
+        blend: None,
     };
     assert_eq!(empty.bounds(), None);
 

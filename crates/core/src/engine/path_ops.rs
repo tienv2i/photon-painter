@@ -304,6 +304,7 @@ pub fn selection_to_vector_paths<F: FnMut() -> u64>(
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         });
     }
     items
@@ -843,6 +844,7 @@ pub fn boolean_vector_paths(
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         });
     }
     result
@@ -921,6 +923,7 @@ pub fn rasterized_text_to_vector_paths(
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         });
     }
     result
@@ -978,6 +981,7 @@ pub fn expand_vector_stroke(
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         });
     }
     out
@@ -1044,6 +1048,7 @@ pub fn offset_vector_path(
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         });
     }
     out
@@ -1117,6 +1122,7 @@ pub fn join_vector_paths(
         angle_rad: 0.0,
         live_shape: None,
         text: None,
+        blend: None,
     })
 }
 
@@ -1177,6 +1183,207 @@ pub fn cut_vector_path_at_node(
     right.live_shape = None;
     right.nodes = right_nodes;
     vec![left, right]
+}
+
+/// Break / delete the segment connecting `seg_idx -> (seg_idx + 1) % n` while keeping both
+/// endpoint anchors intact:
+/// - Closed path: opens the loop at that gap (rotates nodes so `next_idx` is first and `seg_idx` is last).
+/// - Open path: splits into up to two open paths (`[..=seg_idx]` and `[next_idx..]`, dropping any `< 2`-node stub).
+pub fn break_vector_segment(
+    item: &VectorShapeItem,
+    seg_idx: usize,
+    next_id: &mut u64,
+) -> Option<Vec<VectorShapeItem>> {
+    let n = item.nodes.len();
+    let seg_count = if item.closed { n } else { n.saturating_sub(1) };
+    if n < 2 || seg_idx >= seg_count {
+        return None;
+    }
+    if item.closed {
+        let next_idx = (seg_idx + 1) % n;
+        let mut nodes = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut nd = item.nodes[(next_idx + i) % n].clone();
+            if i == 0 {
+                nd.handle_in = nd.pos;
+            }
+            if i + 1 == n {
+                nd.handle_out = nd.pos;
+            }
+            nodes.push(nd);
+        }
+        let mut out = item.clone();
+        out.closed = false;
+        out.live_shape = None;
+        out.nodes = nodes;
+        return Some(vec![out]);
+    }
+
+    let mut out = Vec::new();
+    if seg_idx >= 1 {
+        let mut left_nodes = item.nodes[..=seg_idx].to_vec();
+        if let Some(last) = left_nodes.last_mut() {
+            last.handle_out = last.pos;
+        }
+        let mut left = item.clone();
+        left.id = *next_id;
+        *next_id += 1;
+        left.closed = false;
+        left.live_shape = None;
+        left.nodes = left_nodes;
+        out.push(left);
+    }
+    let next_idx = seg_idx + 1;
+    if n - next_idx >= 2 {
+        let mut right_nodes = item.nodes[next_idx..].to_vec();
+        if let Some(first) = right_nodes.first_mut() {
+            first.handle_in = first.pos;
+        }
+        let mut right = item.clone();
+        right.id = *next_id;
+        *next_id += 1;
+        right.closed = false;
+        right.live_shape = None;
+        right.nodes = right_nodes;
+        out.push(right);
+    }
+    Some(out)
+}
+
+/// Extract / detach a single cubic segment `(seg_idx -> next_idx)` as a standalone 2-node open path.
+pub fn detach_vector_segment(
+    item: &VectorShapeItem,
+    seg_idx: usize,
+    new_id: u64,
+) -> Option<VectorShapeItem> {
+    let n = item.nodes.len();
+    let seg_count = if item.closed { n } else { n.saturating_sub(1) };
+    if n < 2 || seg_idx >= seg_count {
+        return None;
+    }
+    let next_idx = (seg_idx + 1) % n;
+    let mut a = item.nodes[seg_idx].clone();
+    a.handle_in = a.pos;
+    let mut b = item.nodes[next_idx].clone();
+    b.handle_out = b.pos;
+
+    let mut seg = item.clone();
+    seg.id = new_id;
+    seg.name = format!("{} Segment", item.display_name());
+    seg.closed = false;
+    seg.live_shape = None;
+    seg.shape_kind = None;
+    seg.fill = None;
+    seg.fill_gradient = None;
+    if seg.stroke.is_none() {
+        seg.stroke = item.fill.or(Some([255, 255, 255, 255]));
+        if seg.stroke_width <= 0.0 {
+            seg.stroke_width = 2.0;
+        }
+    }
+    seg.nodes = vec![a, b];
+    Some(seg)
+}
+
+/// Convert segment `seg_idx -> next_idx` into a straight line by collapsing its inner handles.
+pub fn convert_segment_to_line(item: &mut VectorShapeItem, seg_idx: usize) -> bool {
+    let n = item.nodes.len();
+    let seg_count = if item.closed { n } else { n.saturating_sub(1) };
+    if n < 2 || seg_idx >= seg_count {
+        return false;
+    }
+    let next_idx = (seg_idx + 1) % n;
+    let p0 = item.nodes[seg_idx].pos;
+    let p3 = item.nodes[next_idx].pos;
+    if item.nodes[seg_idx].handle_out == p0 && item.nodes[next_idx].handle_in == p3 {
+        return false;
+    }
+    item.nodes[seg_idx].handle_out = p0;
+    item.nodes[next_idx].handle_in = p3;
+    item.nodes[seg_idx].smooth = false;
+    item.nodes[next_idx].smooth = false;
+    item.live_shape = None;
+    true
+}
+
+/// Convert straight segment `seg_idx -> next_idx` into an editable cubic curve with 1/3 & 2/3 handles.
+pub fn convert_segment_to_curve(item: &mut VectorShapeItem, seg_idx: usize) -> bool {
+    let n = item.nodes.len();
+    let seg_count = if item.closed { n } else { n.saturating_sub(1) };
+    if n < 2 || seg_idx >= seg_count {
+        return false;
+    }
+    let next_idx = (seg_idx + 1) % n;
+    let p0 = item.nodes[seg_idx].pos;
+    let p3 = item.nodes[next_idx].pos;
+    item.nodes[seg_idx].handle_out = [p0[0] + (p3[0] - p0[0]) / 3.0, p0[1] + (p3[1] - p0[1]) / 3.0];
+    item.nodes[next_idx].handle_in = [
+        p0[0] + (p3[0] - p0[0]) * (2.0 / 3.0),
+        p0[1] + (p3[1] - p0[1]) * (2.0 / 3.0),
+    ];
+    item.live_shape = None;
+    true
+}
+
+/// Connect two endpoint nodes `(item_a, node_a)` and `(item_b, node_b)` with a new segment:
+/// - Same open path's first & last nodes → closes the path.
+/// - Two distinct open paths' endpoints → merges them into a single open path.
+pub fn join_endpoints_with_segment(
+    items: &mut Vec<VectorShapeItem>,
+    a: (u64, usize),
+    b: (u64, usize),
+) -> bool {
+    if a == b {
+        return false;
+    }
+    if a.0 == b.0 {
+        let Some(item) = items.iter_mut().find(|it| it.id == a.0 && it.is_editable()) else {
+            return false;
+        };
+        if item.closed || item.nodes.len() < 2 {
+            return false;
+        }
+        let last = item.nodes.len() - 1;
+        if (a.1 == 0 && b.1 == last) || (b.1 == 0 && a.1 == last) {
+            item.closed = true;
+            item.live_shape = None;
+            return true;
+        }
+        return false;
+    }
+
+    let Some(idx_a) = items.iter().position(|it| it.id == a.0 && it.is_editable()) else {
+        return false;
+    };
+    let Some(idx_b) = items.iter().position(|it| it.id == b.0 && it.is_editable()) else {
+        return false;
+    };
+    if items[idx_a].closed
+        || items[idx_b].closed
+        || items[idx_a].nodes.is_empty()
+        || items[idx_b].nodes.is_empty()
+    {
+        return false;
+    }
+    let last_a = items[idx_a].nodes.len() - 1;
+    let last_b = items[idx_b].nodes.len() - 1;
+    if (a.1 != 0 && a.1 != last_a) || (b.1 != 0 && b.1 != last_b) {
+        return false;
+    }
+
+    // Orient path A so endpoint `a.1` is at the end, and path B so endpoint `b.1` is at the start.
+    if a.1 == 0 && last_a > 0 {
+        reverse_vector_path(&mut items[idx_a]);
+    }
+    let mut b_item = items.remove(idx_b);
+    let target_idx_a = if idx_b < idx_a { idx_a - 1 } else { idx_a };
+    if b.1 == last_b && last_b > 0 {
+        reverse_vector_path(&mut b_item);
+    }
+    let target = &mut items[target_idx_a];
+    target.live_shape = None;
+    target.nodes.extend(b_item.nodes);
+    true
 }
 
 #[cfg(test)]
@@ -1269,6 +1476,7 @@ mod tests {
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         };
         assert!(simplify_vector_path(&mut item, 1.0));
         assert_eq!(item.nodes.len(), 2);
@@ -1313,6 +1521,7 @@ mod tests {
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         };
         let orig_pts = flatten_bezier_path(&item, 16);
         assert!(reverse_vector_path(&mut item));

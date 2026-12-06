@@ -212,7 +212,10 @@ impl PainterGuiApp {
                 self.sync_select_shape_scope(doc);
                 if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
                     if i.key_pressed(Key::Escape) {
-                        if !self.select_shape_tool.selected_nodes.is_empty() {
+                        if self.select_shape_tool.selected_segment.is_some()
+                            || !self.select_shape_tool.selected_nodes.is_empty()
+                        {
+                            self.select_shape_tool.selected_segment = None;
                             self.select_shape_tool.selected_nodes.clear();
                             return;
                         }
@@ -224,6 +227,13 @@ impl PainterGuiApp {
                         && !i.modifiers.alt
                         && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
                     {
+                        if self.select_shape_tool.selected_segment.is_some() {
+                            self.apply_direct_select_inspector_action(
+                                state,
+                                DirectSelectInspectorAction::BreakSegment,
+                            );
+                            return;
+                        }
                         if !self.select_shape_tool.selected_nodes.is_empty() {
                             self.apply_direct_select_inspector_action(
                                 state,
@@ -483,6 +493,10 @@ impl PainterGuiApp {
             }
             if ctrl && i.modifiers.alt && i.key_pressed(Key::I) {
                 self.open_image_size_dialog(state);
+                return;
+            }
+            if ctrl && i.modifiers.alt && i.key_pressed(Key::B) {
+                self.make_blend_from_selection(state);
                 return;
             }
             if ctrl && i.modifiers.alt && i.key_pressed(Key::C) {

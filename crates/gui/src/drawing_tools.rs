@@ -863,6 +863,7 @@ impl PenToolState {
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         })
     }
 }
@@ -971,6 +972,11 @@ pub enum DirectSelectDragMode {
 pub enum DirectSelectInspectorAction {
     ToggleSmooth,
     SplitSegment,
+    SegmentToLine,
+    SegmentToCurve,
+    BreakSegment,
+    DetachSegment,
+    JoinEndpoints,
     DeleteNodes,
     ToggleClosed,
 }
@@ -997,6 +1003,8 @@ pub struct SelectShapeToolState {
     pub selected_ids: Vec<u64>,
     /// Multi-node selection `(item_id, node_idx)` (Direct Selection).
     pub selected_nodes: Vec<(u64, usize)>,
+    /// Selected single segment `(item_id, seg_idx, next_idx)` (Direct Selection).
+    pub selected_segment: Option<(u64, usize, usize)>,
     /// Layer the selection belongs to; cleared when the active layer changes.
     pub active_layer_id: Option<u64>,
     /// Document the selection belongs to; cleared when the active document changes.
@@ -1025,6 +1033,7 @@ impl SelectShapeToolState {
     pub fn clear(&mut self) {
         self.selected_ids.clear();
         self.selected_nodes.clear();
+        self.selected_segment = None;
         self.drag_mode = SelectShapeDragMode::None;
         self.custom_pivot = None;
         self.clear_direct_drag();
@@ -1046,6 +1055,11 @@ impl SelectShapeToolState {
     pub fn prune(&mut self, live_ids: &[u64]) {
         self.selected_ids.retain(|id| live_ids.contains(id));
         self.selected_nodes.retain(|(id, _)| live_ids.contains(id));
+        if let Some((sid, _, _)) = self.selected_segment
+            && !live_ids.contains(&sid)
+        {
+            self.selected_segment = None;
+        }
         if self.selected_ids.is_empty() {
             self.drag_mode = SelectShapeDragMode::None;
         }
@@ -2089,6 +2103,7 @@ pub fn paint_pen_draft_overlay(
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         };
         paint_vector_item_preview(painter, tf, &tmp, accent);
     }
@@ -2171,13 +2186,17 @@ pub fn render_direct_select_options(
     ui: &mut Ui,
     items: &[VectorShapeItem],
     selected_nodes: &[(u64, usize)],
+    selected_segment: Option<(u64, usize, usize)>,
 ) -> Option<DirectSelectInspectorAction> {
     let mut action = None;
     let p = sharp_palette(ui.ctx());
     let has_nodes = !selected_nodes.is_empty();
+    let has_seg = selected_segment.is_some();
 
-    let status = if selected_nodes.is_empty() {
-        "Direct Selection — click or drag marquee to select nodes".to_owned()
+    let status = if selected_segment.is_some() {
+        "1 segment selected (Del = Break, Double-click = Split)".to_owned()
+    } else if selected_nodes.is_empty() {
+        "Direct Selection — click node/segment or drag marquee".to_owned()
     } else if selected_nodes.len() == 1 {
         let (iid, nidx) = selected_nodes[0];
         if let Some(node) = items
@@ -2201,57 +2220,132 @@ pub fn render_direct_select_options(
 
     toolbar_divider(ui);
 
-    ui.add_enabled_ui(has_nodes, |ui| {
+    if has_seg {
         if sharp_button(
             ui,
-            "Smooth / Corner",
+            "To Line",
             None,
             ButtonVariant::Secondary,
-            Vec2::new(104.0, 22.0),
+            Vec2::new(62.0, 22.0),
         )
-        .on_hover_text(
-            "Toggle selected anchor node(s) between Smooth and Corner (or double-click node)",
-        )
+        .on_hover_text("Convert selected segment to a straight line")
         .clicked()
         {
-            action = Some(DirectSelectInspectorAction::ToggleSmooth);
+            action = Some(DirectSelectInspectorAction::SegmentToLine);
         }
         if sharp_button(
             ui,
-            "Split Segment",
+            "To Curve",
+            None,
+            ButtonVariant::Secondary,
+            Vec2::new(70.0, 22.0),
+        )
+        .on_hover_text("Convert selected segment to an editable cubic Bézier curve")
+        .clicked()
+        {
+            action = Some(DirectSelectInspectorAction::SegmentToCurve);
+        }
+        if sharp_button(
+            ui,
+            "Split",
             Some(PainterIcon::Plus),
             ButtonVariant::Secondary,
-            Vec2::new(100.0, 22.0),
+            Vec2::new(62.0, 22.0),
         )
-        .on_hover_text("Insert a midpoint anchor node after the selected node (de Casteljau)")
+        .on_hover_text("Insert midpoint anchor node on selected segment (de Casteljau)")
         .clicked()
         {
             action = Some(DirectSelectInspectorAction::SplitSegment);
         }
         if sharp_button(
             ui,
-            "Close Path",
+            "Detach",
             None,
             ButtonVariant::Secondary,
-            Vec2::new(76.0, 22.0),
+            Vec2::new(62.0, 22.0),
         )
-        .on_hover_text("Toggle open / closed state on the path containing the selected node(s)")
+        .on_hover_text("Extract selected segment as an independent open path")
         .clicked()
         {
-            action = Some(DirectSelectInspectorAction::ToggleClosed);
+            action = Some(DirectSelectInspectorAction::DetachSegment);
         }
         if sharp_icon_button(
             ui,
             PainterIcon::Trash,
             Vec2::new(24.0, 22.0),
             false,
-            "Delete selected anchor node(s) (Del)",
+            "Break / delete selected segment while keeping both anchor nodes (Del)",
         )
         .clicked()
         {
-            action = Some(DirectSelectInspectorAction::DeleteNodes);
+            action = Some(DirectSelectInspectorAction::BreakSegment);
         }
-    });
+    } else {
+        ui.add_enabled_ui(has_nodes, |ui| {
+            if sharp_button(
+                ui,
+                "Smooth / Corner",
+                None,
+                ButtonVariant::Secondary,
+                Vec2::new(104.0, 22.0),
+            )
+            .on_hover_text(
+                "Toggle selected anchor node(s) between Smooth and Corner (or double-click node)",
+            )
+            .clicked()
+            {
+                action = Some(DirectSelectInspectorAction::ToggleSmooth);
+            }
+            if sharp_button(
+                ui,
+                "Split Segment",
+                Some(PainterIcon::Plus),
+                ButtonVariant::Secondary,
+                Vec2::new(100.0, 22.0),
+            )
+            .on_hover_text("Insert a midpoint anchor node after the selected node (de Casteljau)")
+            .clicked()
+            {
+                action = Some(DirectSelectInspectorAction::SplitSegment);
+            }
+            if selected_nodes.len() == 2
+                && sharp_button(
+                    ui,
+                    "Join",
+                    None,
+                    ButtonVariant::Secondary,
+                    Vec2::new(50.0, 22.0),
+                )
+                .on_hover_text("Connect the two selected open endpoint nodes with a segment")
+                .clicked()
+            {
+                action = Some(DirectSelectInspectorAction::JoinEndpoints);
+            }
+            if sharp_button(
+                ui,
+                "Close Path",
+                None,
+                ButtonVariant::Secondary,
+                Vec2::new(76.0, 22.0),
+            )
+            .on_hover_text("Toggle open / closed state on the path containing the selected node(s)")
+            .clicked()
+            {
+                action = Some(DirectSelectInspectorAction::ToggleClosed);
+            }
+            if sharp_icon_button(
+                ui,
+                PainterIcon::Trash,
+                Vec2::new(24.0, 22.0),
+                false,
+                "Delete selected anchor node(s) (Del)",
+            )
+            .clicked()
+            {
+                action = Some(DirectSelectInspectorAction::DeleteNodes);
+            }
+        });
+    }
 
     action
 }
@@ -2421,6 +2515,7 @@ pub fn paint_direct_select_overlay(
     tf: &CanvasViewTransform,
     items: &[VectorShapeItem],
     selected_nodes: &[(u64, usize)],
+    selected_segment: Option<(u64, usize, usize)>,
     hover_target: DirectSelectHoverTarget,
     active_corner_hud: Option<(u64, usize, f32)>,
     marquee: Option<[f32; 4]>,
@@ -2444,6 +2539,52 @@ pub fn paint_direct_select_overlay(
             let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
             let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
             painter.line_segment([a, b], path_stroke);
+        }
+        // For Live Blend objects, also sketch subtle contours of the first & last keyframe shapes
+        if item.is_blend() {
+            let steps = painter_core::engine::evaluate_vector_blend(item);
+            let kf_stroke = Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120),
+            );
+            for kf in [steps.first(), steps.last()].into_iter().flatten() {
+                let kpoly = flatten_bezier_path(kf, 12);
+                for seg in kpoly.windows(2) {
+                    let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
+                    let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
+                    painter.line_segment([a, b], kf_stroke);
+                }
+            }
+        }
+
+        // Highlight selected segment distinctly from hover
+        if let Some((sid, si, next_i)) = selected_segment
+            && sid == item.id
+            && si < item.nodes.len()
+            && next_i < item.nodes.len()
+        {
+            let a = &item.nodes[si];
+            let b = &item.nodes[next_i];
+            let steps = 20usize;
+            let sel_halo = Stroke::new(4.5, Color32::from_rgba_unmultiplied(255, 255, 255, 210));
+            let sel_stroke = Stroke::new(2.5, accent);
+            let mut prev_pt = tf.map_to_widget(Pos2::new(a.pos[0], a.pos[1]));
+            for step in 1..=steps {
+                let t = step as f32 / steps as f32;
+                let u = 1.0 - t;
+                let px = u * u * u * a.pos[0]
+                    + 3.0 * u * u * t * a.handle_out[0]
+                    + 3.0 * u * t * t * b.handle_in[0]
+                    + t * t * t * b.pos[0];
+                let py = u * u * u * a.pos[1]
+                    + 3.0 * u * u * t * a.handle_out[1]
+                    + 3.0 * u * t * t * b.handle_in[1]
+                    + t * t * t * b.pos[1];
+                let cur_pt = tf.map_to_widget(Pos2::new(px, py));
+                painter.line_segment([prev_pt, cur_pt], sel_halo);
+                painter.line_segment([prev_pt, cur_pt], sel_stroke);
+                prev_pt = cur_pt;
+            }
         }
 
         // Highlight hovered segment so user clearly sees they can drag it
@@ -2649,6 +2790,14 @@ pub fn paint_select_shape_overlay(
 
     for item in items.iter().filter(|it| selected_ids.contains(&it.id)) {
         paint_vector_item_preview(painter, tf, item, accent);
+        if item.is_blend() {
+            // Draw Spine endpoint anchors so the user immediately sees the Illustrator-style live Spine
+            for nd in &item.nodes {
+                let p = to_screen(nd.pos);
+                painter.circle_filled(p, 3.5, Color32::WHITE);
+                painter.circle_stroke(p, 3.5, Stroke::new(1.25, accent));
+            }
+        }
     }
 
     if let Some((obb_corners, _angle)) = combined_vector_obb(items, selected_ids) {
@@ -2746,6 +2895,13 @@ pub fn hit_test_single_vector_item(
 ) -> bool {
     if !item.is_editable() || item.opacity_pct == 0 {
         return false;
+    }
+    if item.is_blend() {
+        for step in painter_core::engine::evaluate_vector_blend(item) {
+            if hit_test_single_vector_item(tf, &step, pointer_screen, hit_radius_px) {
+                return true;
+            }
+        }
     }
     let doc_pt = tf.map_to_document(pointer_screen);
     let stroke_half_screen = if item.stroke.is_some() {

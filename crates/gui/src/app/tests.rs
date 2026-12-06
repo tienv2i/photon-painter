@@ -1298,3 +1298,137 @@ fn vector_free_transform_warp_and_quick_transform_preserve_vector_and_undo() {
     drop(app);
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+#[test]
+fn direct_selection_segment_break_detach_convert_and_join_work() {
+    let (mut app, tmp, _rt) = test_app("segment-ops");
+    let vlayer = LayerItem::new_of_kind(1, LayerNodeKind::Vector, "Paths", None);
+    open_test_doc(&mut app, vec![vlayer], 100, 100);
+    let state = app.host.core.latest_snapshot();
+    let doc = state.active_document().unwrap();
+    let lid = doc.active_layer_id;
+
+    let rect = VectorShapeItem::from_rect(
+        10,
+        10.0,
+        10.0,
+        50.0,
+        50.0,
+        0.0,
+        None,
+        Some([255, 255, 255, 255]),
+        2.0,
+    );
+    app.vector_layers.insert(lid, vec![rect]);
+
+    // Convert segment 0 to curve, then back to line
+    app.select_shape_tool.selected_segment = Some((10, 0, 1));
+    app.apply_direct_select_inspector_action(&state, DirectSelectInspectorAction::SegmentToCurve);
+    assert_ne!(
+        app.vector_layers[&lid][0].nodes[0].handle_out,
+        app.vector_layers[&lid][0].nodes[0].pos
+    );
+    app.apply_direct_select_inspector_action(&state, DirectSelectInspectorAction::SegmentToLine);
+    assert_eq!(
+        app.vector_layers[&lid][0].nodes[0].handle_out,
+        app.vector_layers[&lid][0].nodes[0].pos
+    );
+
+    // Detach segment 0 creates a new 2-node open path
+    app.apply_direct_select_inspector_action(&state, DirectSelectInspectorAction::DetachSegment);
+    assert_eq!(app.vector_layers[&lid].len(), 2);
+    assert_eq!(app.vector_layers[&lid][1].nodes.len(), 2);
+    assert!(!app.vector_layers[&lid][1].closed);
+
+    // Break segment 0 on the closed rect opens it while preserving all 4 anchor nodes
+    app.select_shape_tool.selected_segment = Some((10, 0, 1));
+    app.apply_direct_select_inspector_action(&state, DirectSelectInspectorAction::BreakSegment);
+    assert!(!app.vector_layers[&lid][0].closed);
+    assert_eq!(app.vector_layers[&lid][0].nodes.len(), 4);
+
+    // Join endpoints of the opened rect closes it back
+    app.select_shape_tool.selected_segment = None;
+    app.select_shape_tool.selected_nodes = vec![(10, 0), (10, 3)];
+    app.apply_direct_select_inspector_action(&state, DirectSelectInspectorAction::JoinEndpoints);
+    assert!(app.vector_layers[&lid][0].closed);
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn live_vector_blend_make_options_spine_expand_and_release_work() {
+    let (mut app, tmp, _rt) = test_app("live-vector-blend");
+    let vlayer = LayerItem::new_of_kind(1, LayerNodeKind::Vector, "BlendLayer", None);
+    open_test_doc(&mut app, vec![vlayer], 160, 80);
+    let state = app.host.core.latest_snapshot();
+    let doc = state.active_document().unwrap();
+    let lid = doc.active_layer_id;
+
+    let a = VectorShapeItem::from_rect(
+        10,
+        10.0,
+        20.0,
+        30.0,
+        40.0,
+        0.0,
+        Some([255, 0, 0, 255]),
+        None,
+        0.0,
+    );
+    let b = VectorShapeItem::from_ellipse(
+        11,
+        110.0,
+        20.0,
+        130.0,
+        40.0,
+        Some([0, 0, 255, 255]),
+        None,
+        0.0,
+    );
+    app.vector_layers.insert(lid, vec![a, b]);
+    app.select_shape_tool.active_layer_id = Some(lid);
+    app.select_shape_tool.selected_ids = vec![10, 11];
+
+    // 1. Make Blend
+    app.make_blend_from_selection(&state);
+    assert_eq!(app.vector_layers[&lid].len(), 1);
+    assert!(app.vector_layers[&lid][0].is_blend());
+
+    // 2. Blend Options live preview & commit
+    app.open_blend_options_dialog(&state);
+    app.blend_options_dialog.spacing_kind =
+        painter_ui_components::UiBlendSpacingKind::SpecifiedSteps;
+    app.blend_options_dialog.steps = 3;
+    app.blend_options_dialog.orientation = painter_ui_components::UiBlendOrientation::AlignToPath;
+    app.apply_blend_options_dialog(&state, true);
+    let blend_ref = app.vector_layers[&lid][0].blend.as_ref().unwrap();
+    assert_eq!(blend_ref.spacing, BlendSpacingMode::SpecifiedSteps(3));
+    assert_eq!(blend_ref.orientation, BlendOrientation::AlignToPath);
+
+    // 3. Reverse Spine & Reverse Front to Back
+    app.reverse_selected_blend_spine(&state);
+    app.reverse_selected_blend_stack(&state);
+    assert!(
+        app.vector_layers[&lid][0]
+            .blend
+            .as_ref()
+            .unwrap()
+            .reverse_stack
+    );
+
+    // 4. Expand Blend -> 2 keyframes + 3 intermediate steps = 5 standalone shapes
+    app.expand_selected_blend(&state);
+    assert_eq!(app.vector_layers[&lid].len(), 5);
+    assert!(app.vector_layers[&lid].iter().all(|it| !it.is_blend()));
+
+    // Undo back to Live Blend, then Release Blend -> 2 keyframes + 1 Spine = 3 items
+    app.undo_active_doc(&state);
+    assert_eq!(app.vector_layers[&lid].len(), 1);
+    assert!(app.vector_layers[&lid][0].is_blend());
+    app.release_selected_blend(&state);
+    assert_eq!(app.vector_layers[&lid].len(), 3);
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}

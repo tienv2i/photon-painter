@@ -569,10 +569,18 @@ pub fn export_vector_svg_atomic(
     let mut xml = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><g opacity="{opacity}" style="isolation:isolate">"#
     );
+    let mut export_items: Vec<painter_core::engine::VectorShapeItem> = Vec::new();
     for item in items
         .iter()
         .filter(|item| item.visible && item.opacity_pct > 0)
     {
+        if item.is_blend() {
+            export_items.extend(painter_core::engine::evaluate_vector_blend(item));
+        } else {
+            export_items.push(item.clone());
+        }
+    }
+    for item in &export_items {
         let mode = match item.blend_mode {
             BlendMode::Normal => "normal",
             BlendMode::Multiply => "multiply",
@@ -808,6 +816,7 @@ pub fn import_svg_to_vector_items(
                             angle_rad: 0.0,
                             live_shape: None,
                             text: None,
+                            blend: None,
                         });
                     };
 

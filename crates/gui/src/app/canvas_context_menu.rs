@@ -69,6 +69,7 @@ pub(crate) enum CanvasContextMenuKind {
         item_idx: usize,
         seg_idx: usize,
         is_closed: bool,
+        click_doc: [f32; 2],
     },
     DirectSelectCorner {
         item_id: u64,
@@ -230,9 +231,13 @@ impl PainterGuiApp {
                                     };
                                 }
                             }
-                            DirectSelectHoverTarget::Segment(item_id, seg_idx, _) => {
+                            DirectSelectHoverTarget::Segment(item_id, seg_idx, next_idx) => {
                                 if let Some(i_idx) = items.iter().position(|it| it.id == item_id) {
                                     let is_closed = items[i_idx].closed;
+                                    self.select_shape_tool.selected_segment =
+                                        Some((item_id, seg_idx, next_idx));
+                                    self.select_shape_tool.selected_nodes =
+                                        vec![(item_id, seg_idx), (item_id, next_idx)];
                                     if !self.select_shape_tool.selected_ids.contains(&item_id) {
                                         self.select_shape_tool.selected_ids = vec![item_id];
                                     }
@@ -240,6 +245,7 @@ impl PainterGuiApp {
                                         item_idx: i_idx,
                                         seg_idx,
                                         is_closed,
+                                        click_doc: [doc_pt.x, doc_pt.y],
                                     };
                                 }
                             }
@@ -440,6 +446,7 @@ impl PainterGuiApp {
                             item_idx,
                             seg_idx,
                             is_closed,
+                            click_doc,
                         } => {
                             self.render_ctx_direct_segment(
                                 ui,
@@ -448,6 +455,7 @@ impl PainterGuiApp {
                                 *item_idx,
                                 *seg_idx,
                                 *is_closed,
+                                *click_doc,
                                 &mut close_menu,
                             );
                         }
@@ -1220,6 +1228,38 @@ impl PainterGuiApp {
                 self.apply_join_selected_vector_paths(state);
                 *close = true;
             }
+            sharp_menu(ui, "Blend", |ui| {
+                if sharp_menu_item(ui, "Make Blend", Some("Ctrl+Alt+B")) {
+                    self.make_blend_from_selection(state);
+                    *close = true;
+                }
+                if sharp_menu_item(ui, "Blend Options...", None) {
+                    self.open_blend_options_dialog(state);
+                    *close = true;
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_item(ui, "Replace Spine", None) {
+                    self.replace_selected_blend_spine(state);
+                    *close = true;
+                }
+                if sharp_menu_item(ui, "Reverse Spine", None) {
+                    self.reverse_selected_blend_spine(state);
+                    *close = true;
+                }
+                if sharp_menu_item(ui, "Reverse Front to Back", None) {
+                    self.reverse_selected_blend_stack(state);
+                    *close = true;
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_item(ui, "Expand Blend", None) {
+                    self.expand_selected_blend(state);
+                    *close = true;
+                }
+                if sharp_menu_item(ui, "Release Blend", None) {
+                    self.release_selected_blend(state);
+                    *close = true;
+                }
+            });
             if sharp_menu_item(ui, s.menu_path_to_selection, None) {
                 self.vector_shapes_to_selection(state);
                 *close = true;
@@ -1323,21 +1363,110 @@ impl PainterGuiApp {
         item_idx: usize,
         seg_idx: usize,
         _is_closed: bool,
+        click_doc: [f32; 2],
         close: &mut bool,
     ) {
-        ui.set_width(196.0);
+        ui.set_width(210.0);
         if sharp_menu_item(ui, s.ctx_split_segment, None) {
             if let Ok(lid) = self.check_vector_edit_target(doc) {
                 let before = self.snapshot_vector_items(lid);
                 if let Some(items) = self.vector_layers.get_mut(&lid)
                     && let Some(item) = items.get_mut(item_idx)
                 {
-                    split_segment_at_midpoint(item, seg_idx);
+                    let t = closest_t_on_segment(item, seg_idx, click_doc);
+                    split_segment_at_t(item, seg_idx, t);
+                    self.select_shape_tool.selected_segment = None;
+                    self.select_shape_tool.selected_nodes = vec![(item.id, seg_idx + 1)];
                 }
                 self.rerender_vector_layer(doc, lid, Some(before), Some("Split Vector Segment"));
             }
             *close = true;
         }
+        if sharp_menu_item(ui, "Convert Segment to Line", None) {
+            if let Ok(lid) = self.check_vector_edit_target(doc) {
+                let before = self.snapshot_vector_items(lid);
+                let mut changed = false;
+                if let Some(items) = self.vector_layers.get_mut(&lid)
+                    && let Some(item) = items.get_mut(item_idx)
+                {
+                    changed = convert_segment_to_line(item, seg_idx);
+                }
+                if changed {
+                    self.rerender_vector_layer(
+                        doc,
+                        lid,
+                        Some(before),
+                        Some("Convert Segment to Line"),
+                    );
+                }
+            }
+            *close = true;
+        }
+        if sharp_menu_item(ui, "Convert Segment to Curve", None) {
+            if let Ok(lid) = self.check_vector_edit_target(doc) {
+                let before = self.snapshot_vector_items(lid);
+                let mut changed = false;
+                if let Some(items) = self.vector_layers.get_mut(&lid)
+                    && let Some(item) = items.get_mut(item_idx)
+                {
+                    changed = convert_segment_to_curve(item, seg_idx);
+                }
+                if changed {
+                    self.rerender_vector_layer(
+                        doc,
+                        lid,
+                        Some(before),
+                        Some("Convert Segment to Curve"),
+                    );
+                }
+            }
+            *close = true;
+        }
+        ui.separator();
+        if sharp_menu_item(ui, "Detach Segment", None) {
+            if let Ok(lid) = self.check_vector_edit_target(doc) {
+                let before = self.snapshot_vector_items(lid);
+                let new_id = self.alloc_vector_item_id();
+                let detached = self
+                    .vector_layers
+                    .get(&lid)
+                    .and_then(|items| items.get(item_idx))
+                    .and_then(|item| detach_vector_segment(item, seg_idx, new_id));
+                if let Some(seg) = detached {
+                    if let Some(items) = self.vector_layers.get_mut(&lid) {
+                        items.push(seg);
+                    }
+                    self.select_shape_tool.selected_segment = Some((new_id, 0, 1));
+                    self.select_shape_tool.selected_nodes = vec![(new_id, 0), (new_id, 1)];
+                    self.rerender_vector_layer(doc, lid, Some(before), Some("Detach Segment"));
+                }
+            }
+            *close = true;
+        }
+        if sharp_menu_item(ui, "Break / Delete Segment", Some("Del")) {
+            if let Ok(lid) = self.check_vector_edit_target(doc) {
+                let before = self.snapshot_vector_items(lid);
+                let pieces = self
+                    .vector_layers
+                    .get(&lid)
+                    .and_then(|items| items.get(item_idx))
+                    .and_then(|item| {
+                        break_vector_segment(item, seg_idx, &mut self.next_vector_item_id)
+                    });
+                if let Some(pieces) = pieces {
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && item_idx < items.len()
+                    {
+                        items.splice(item_idx..=item_idx, pieces);
+                    }
+                    self.select_shape_tool.selected_segment = None;
+                    self.select_shape_tool.selected_nodes.clear();
+                    self.rerender_vector_layer(doc, lid, Some(before), Some("Break Segment"));
+                }
+            }
+            *close = true;
+        }
+        ui.separator();
         if sharp_menu_item(ui, s.ctx_toggle_closed_path, None) {
             if let Ok(lid) = self.check_vector_edit_target(doc) {
                 let before = self.snapshot_vector_items(lid);

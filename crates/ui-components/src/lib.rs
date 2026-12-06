@@ -11,6 +11,7 @@
 //! - [`sidebar`]: Left Tool Rail & resizable right Dock Sidebar
 //! - [`chrome`]: Menubar, Options Toolbar, Tab Bar, Status Bar, Scrubber, Color Cube, Swatches, Layer Row
 
+pub mod blend_ui;
 pub mod brush_studio;
 pub mod brush_ui;
 pub mod button;
@@ -39,6 +40,10 @@ pub mod studio_dialogs;
 pub mod theme;
 pub mod transform_each_ui;
 
+pub use blend_ui::{
+    BlendOptionsDialogState, BlendOptionsOutcome, UiBlendOrientation, UiBlendSpacingKind,
+    show_blend_options_dialog,
+};
 pub use brush_studio::{
     BrushManagerDialogState, BrushManagerOutcome, BrushPresetEntry, BrushPresetRef,
     BrushStyleDialogState, BrushStyleModule, BrushStyleOutcome, UiArtRibbonBodyMode,

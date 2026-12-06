@@ -879,12 +879,15 @@ impl PainterGuiApp {
         let Ok(lid) = self.check_vector_edit_target(doc) else {
             return;
         };
-        if self.select_shape_tool.selected_nodes.is_empty() {
+        if self.select_shape_tool.selected_nodes.is_empty()
+            && self.select_shape_tool.selected_segment.is_none()
+        {
             return;
         }
         let before = self.snapshot_vector_items(lid);
         let mut items = before.clone();
         let selected = self.select_shape_tool.selected_nodes.clone();
+        let selected_seg = self.select_shape_tool.selected_segment;
         let mut changed = false;
         let label = match action {
             DirectSelectInspectorAction::ToggleSmooth => {
@@ -897,7 +900,10 @@ impl PainterGuiApp {
                 "Toggle Node Smooth"
             }
             DirectSelectInspectorAction::SplitSegment => {
-                if let Some(&(iid, nidx)) = selected.first()
+                let target = selected_seg
+                    .map(|(iid, seg_idx, _)| (iid, seg_idx))
+                    .or_else(|| selected.first().copied());
+                if let Some((iid, nidx)) = target
                     && let Some(item) = items.iter_mut().find(|it| it.id == iid)
                 {
                     let seg_count = if item.closed {
@@ -907,11 +913,65 @@ impl PainterGuiApp {
                     };
                     if nidx < seg_count {
                         split_segment_at_midpoint(item, nidx);
+                        self.select_shape_tool.selected_segment = None;
                         self.select_shape_tool.selected_nodes = vec![(iid, nidx + 1)];
                         changed = true;
                     }
                 }
                 "Split Path Segment"
+            }
+            DirectSelectInspectorAction::SegmentToLine => {
+                if let Some((iid, seg_idx, _)) = selected_seg
+                    && let Some(item) = items.iter_mut().find(|it| it.id == iid)
+                {
+                    changed = convert_segment_to_line(item, seg_idx);
+                }
+                "Convert Segment to Line"
+            }
+            DirectSelectInspectorAction::SegmentToCurve => {
+                if let Some((iid, seg_idx, _)) = selected_seg
+                    && let Some(item) = items.iter_mut().find(|it| it.id == iid)
+                {
+                    changed = convert_segment_to_curve(item, seg_idx);
+                }
+                "Convert Segment to Curve"
+            }
+            DirectSelectInspectorAction::BreakSegment => {
+                if let Some((iid, seg_idx, _)) = selected_seg
+                    && let Some(pos) = items.iter().position(|it| it.id == iid)
+                    && let Some(pieces) =
+                        break_vector_segment(&items[pos], seg_idx, &mut self.next_vector_item_id)
+                {
+                    items.splice(pos..=pos, pieces);
+                    self.select_shape_tool.selected_segment = None;
+                    self.select_shape_tool.selected_nodes.clear();
+                    changed = true;
+                }
+                "Break Segment"
+            }
+            DirectSelectInspectorAction::DetachSegment => {
+                if let Some((iid, seg_idx, _)) = selected_seg
+                    && let Some(item) = items.iter().find(|it| it.id == iid)
+                {
+                    let new_id = self.alloc_vector_item_id();
+                    if let Some(detached) = detach_vector_segment(item, seg_idx, new_id) {
+                        items.push(detached);
+                        self.select_shape_tool.selected_segment = Some((new_id, 0, 1));
+                        self.select_shape_tool.selected_nodes = vec![(new_id, 0), (new_id, 1)];
+                        changed = true;
+                    }
+                }
+                "Detach Segment"
+            }
+            DirectSelectInspectorAction::JoinEndpoints => {
+                if selected.len() == 2 {
+                    changed = join_endpoints_with_segment(&mut items, selected[0], selected[1]);
+                    if changed {
+                        self.select_shape_tool.selected_segment = None;
+                        self.select_shape_tool.selected_nodes.clear();
+                    }
+                }
+                "Join Endpoints"
             }
             DirectSelectInspectorAction::ToggleClosed => {
                 let mut touched_ids = Vec::new();

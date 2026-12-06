@@ -916,6 +916,20 @@ impl PainterGuiApp {
         }
     }
 
+    pub(super) fn render_blend_options_dialog(&mut self, ctx: &Context, state: &AppState) {
+        if !self.blend_options_dialog.open {
+            return;
+        }
+        let out = show_blend_options_dialog(ctx, &mut self.blend_options_dialog);
+        if out.applied {
+            self.apply_blend_options_dialog(state, true);
+        } else if out.cancelled {
+            self.cancel_blend_options_dialog(state);
+        } else if out.changed {
+            self.apply_blend_options_dialog(state, false);
+        }
+    }
+
     pub(super) fn render_shortcuts_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
         if !self.shortcuts_open {
             return;

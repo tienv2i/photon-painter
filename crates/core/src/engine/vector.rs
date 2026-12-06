@@ -268,6 +268,10 @@ pub struct VectorShapeItem {
     /// `nodes` stores the 4 oriented bounding-box corners for unified `SelectShape` hit-testing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<VectorTextData>,
+    /// When `Some`, this vector item is a Live Illustrator-style Blend Object whose Spine
+    /// is stored in `self.nodes` / `self.closed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<crate::engine::blend_vector::VectorBlendData>,
 }
 
 fn is_zero_f32(v: &f32) -> bool {
@@ -287,12 +291,22 @@ impl VectorShapeItem {
         if self.name.trim().is_empty() {
             format!(
                 "{} {}",
-                if self.is_text() { "Text" } else { "Path" },
+                if self.is_blend() {
+                    "Blend"
+                } else if self.is_text() {
+                    "Text"
+                } else {
+                    "Path"
+                },
                 self.id
             )
         } else {
             self.name.clone()
         }
+    }
+
+    pub fn is_blend(&self) -> bool {
+        self.blend.is_some()
     }
 
     pub fn is_editable(&self) -> bool {
@@ -329,6 +343,7 @@ impl VectorShapeItem {
             angle_rad: 0.0,
             live_shape: None,
             text: None,
+            blend: None,
         }
     }
 
@@ -457,6 +472,7 @@ impl VectorShapeItem {
                 radii: [r; 4],
             }),
             text: None,
+            blend: None,
         };
         let _ = nodes;
         item.rebuild_nodes_from_live_shape();
@@ -544,6 +560,7 @@ impl VectorShapeItem {
                 angle_rad: 0.0,
             }),
             text: None,
+            blend: None,
         }
     }
 
@@ -598,6 +615,7 @@ impl VectorShapeItem {
                 corner_radius: 0.0,
             }),
             text: None,
+            blend: None,
         }
     }
 
@@ -663,6 +681,7 @@ impl VectorShapeItem {
                 corner_radius: 0.0,
             }),
             text: None,
+            blend: None,
         }
     }
 
@@ -696,6 +715,7 @@ impl VectorShapeItem {
             angle_rad: text.rotation_rad,
             live_shape: None,
             text: Some(text),
+            blend: None,
         };
         item.sync_text_nodes();
         item
@@ -1161,6 +1181,36 @@ impl VectorShapeItem {
     /// Tight AABB `[min_x, min_y, max_x, max_y]` in document coordinates, computed from the
     /// flattened polyline and padded by half the `stroke_width` when a visible stroke is set.
     pub fn bounds(&self) -> Option<[f32; 4]> {
+        if self.blend.is_some() {
+            let steps = crate::engine::blend_vector::evaluate_vector_blend(self);
+            let mut acc: Option<[f32; 4]> = None;
+            for step in &steps {
+                if let Some(b) = step.bounds() {
+                    acc = Some(match acc {
+                        None => b,
+                        Some(a) => [
+                            a[0].min(b[0]),
+                            a[1].min(b[1]),
+                            a[2].max(b[2]),
+                            a[3].max(b[3]),
+                        ],
+                    });
+                }
+            }
+            for nd in &self.nodes {
+                let p = nd.pos;
+                acc = Some(match acc {
+                    None => [p[0], p[1], p[0], p[1]],
+                    Some(a) => [
+                        a[0].min(p[0]),
+                        a[1].min(p[1]),
+                        a[2].max(p[0]),
+                        a[3].max(p[1]),
+                    ],
+                });
+            }
+            return acc;
+        }
         let pts = flatten_bezier_path(self, 24);
         if pts.is_empty() {
             return None;
@@ -1235,28 +1285,33 @@ pub fn flatten_bezier_path(item: &VectorShapeItem, steps_per_segment: usize) -> 
 
 /// Split segment `seg_idx` at `t = 0.5` using exact de Casteljau subdivision, inserting a new
 /// node at `seg_idx + 1` while preserving the exact cubic Bézier curve geometry.
-pub fn split_segment_at_midpoint(item: &mut VectorShapeItem, seg_idx: usize) {
+/// Subdivide cubic Bézier segment `seg_idx` at parameter `t ∈ (0.01, 0.99)` using exact
+/// de Casteljau subdivision, preserving the curve shape identically.
+pub fn split_segment_at_t(item: &mut VectorShapeItem, seg_idx: usize, t: f32) -> bool {
     let n = item.nodes.len();
     let seg_count = if item.closed { n } else { n.saturating_sub(1) };
     if n < 2 || seg_idx >= seg_count {
-        return;
+        return false;
     }
 
+    let t = t.clamp(0.01, 0.99);
     let next_idx = (seg_idx + 1) % n;
     let p0 = item.nodes[seg_idx].pos;
     let p1 = item.nodes[seg_idx].handle_out;
     let p2 = item.nodes[next_idx].handle_in;
     let p3 = item.nodes[next_idx].pos;
 
-    let mid = |a: [f32; 2], b: [f32; 2]| -> [f32; 2] { [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5] };
+    let lerp = |a: [f32; 2], b: [f32; 2]| -> [f32; 2] {
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    };
     let is_line = p1 == p0 && p2 == p3;
 
-    let q0 = mid(p0, p1);
-    let q1 = mid(p1, p2);
-    let q2 = mid(p2, p3);
-    let r0 = mid(q0, q1);
-    let r1 = mid(q1, q2);
-    let s = mid(r0, r1);
+    let q0 = lerp(p0, p1);
+    let q1 = lerp(p1, p2);
+    let q2 = lerp(p2, p3);
+    let r0 = lerp(q0, q1);
+    let r1 = lerp(q1, q2);
+    let s = lerp(r0, r1);
 
     item.nodes[seg_idx].handle_out = if is_line { p0 } else { q0 };
     item.nodes[next_idx].handle_in = if is_line { p3 } else { q2 };
@@ -1268,6 +1323,75 @@ pub fn split_segment_at_midpoint(item: &mut VectorShapeItem, seg_idx: usize) {
         smooth: !is_line,
     };
     item.nodes.insert(seg_idx + 1, new_node);
+    item.live_shape = None;
+    true
+}
+
+/// Evaluate cubic Bézier segment `seg_idx` at parameter `t ∈ [0, 1]`.
+pub fn eval_cubic_segment(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+    t: f32,
+) -> [f32; 2] {
+    let it = 1.0 - t;
+    let it2 = it * it;
+    let t2 = t * t;
+    let b0 = it2 * it;
+    let b1 = 3.0 * it2 * t;
+    let b2 = 3.0 * it * t2;
+    let b3 = t2 * t;
+    [
+        b0 * p0[0] + b1 * p1[0] + b2 * p2[0] + b3 * p3[0],
+        b0 * p0[1] + b1 * p1[1] + b2 * p2[1] + b3 * p3[1],
+    ]
+}
+
+/// Find the closest parameter `t ∈ [0.02, 0.98]` on cubic segment `seg_idx` to document point `pt`.
+pub fn closest_t_on_segment(item: &VectorShapeItem, seg_idx: usize, pt: [f32; 2]) -> f32 {
+    let n = item.nodes.len();
+    let seg_count = if item.closed { n } else { n.saturating_sub(1) };
+    if n < 2 || seg_idx >= seg_count {
+        return 0.5;
+    }
+    let next_idx = (seg_idx + 1) % n;
+    let p0 = item.nodes[seg_idx].pos;
+    let p1 = item.nodes[seg_idx].handle_out;
+    let p2 = item.nodes[next_idx].handle_in;
+    let p3 = item.nodes[next_idx].pos;
+
+    let mut best_t = 0.5f32;
+    let mut best_d2 = f32::INFINITY;
+    const SAMPLES: usize = 32;
+    for i in 1..SAMPLES {
+        let t = i as f32 / SAMPLES as f32;
+        let q = eval_cubic_segment(p0, p1, p2, p3, t);
+        let d2 = (q[0] - pt[0]).powi(2) + (q[1] - pt[1]).powi(2);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_t = t;
+        }
+    }
+    // Two-pass local refinement around best_t
+    let mut step = 0.5 / SAMPLES as f32;
+    for _ in 0..6 {
+        for cand in [best_t - step, best_t + step] {
+            let t = cand.clamp(0.02, 0.98);
+            let q = eval_cubic_segment(p0, p1, p2, p3, t);
+            let d2 = (q[0] - pt[0]).powi(2) + (q[1] - pt[1]).powi(2);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_t = t;
+            }
+        }
+        step *= 0.5;
+    }
+    best_t.clamp(0.02, 0.98)
+}
+
+pub fn split_segment_at_midpoint(item: &mut VectorShapeItem, seg_idx: usize) {
+    let _ = split_segment_at_t(item, seg_idx, 0.5);
 }
 
 /// Distance from point `(px, py)` to line segment `a..b`.
@@ -1780,7 +1904,12 @@ pub fn render_vector_items_onto_rgba_with_text<F>(
             scratch.fill(0);
             &mut scratch[..len]
         };
-        if item.is_text() {
+        if item.is_blend() {
+            let steps = crate::engine::blend_vector::evaluate_vector_blend(item);
+            for step in &steps {
+                let _ = rasterize_vector_item_into(step, target, w, h, None, false);
+            }
+        } else if item.is_text() {
             if let Some(bmp) = rasterize_text(item) {
                 composite_bitmap_onto_buf(target, w, h, &bmp);
             }
@@ -2000,6 +2129,11 @@ pub fn translate_vector_item(item: &mut VectorShapeItem, dx: f32, dy: f32) {
         node.handle_in = [node.handle_in[0] + dx, node.handle_in[1] + dy];
         node.handle_out = [node.handle_out[0] + dx, node.handle_out[1] + dy];
     }
+    if let Some(blend) = &mut item.blend {
+        for kf in &mut blend.keyframes {
+            translate_vector_item(kf, dx, dy);
+        }
+    }
 }
 
 /// Scale all node anchors and Bézier handles around `pivot`, keeping handles aligned with the
@@ -2065,6 +2199,11 @@ pub fn scale_vector_item(item: &mut VectorShapeItem, pivot: [f32; 2], sx: f32, s
         node.pos = scale_point_around(node.pos, pivot, sx, sy);
         node.handle_in = scale_point_around(node.handle_in, pivot, sx, sy);
         node.handle_out = scale_point_around(node.handle_out, pivot, sx, sy);
+    }
+    if let Some(blend) = &mut item.blend {
+        for kf in &mut blend.keyframes {
+            scale_vector_item(kf, pivot, sx, sy);
+        }
     }
 }
 
@@ -2171,6 +2310,11 @@ pub fn rotate_vector_item(item: &mut VectorShapeItem, pivot: [f32; 2], angle_rad
         node.handle_in = rotate_point_around(node.handle_in, pivot, sin, cos);
         node.handle_out = rotate_point_around(node.handle_out, pivot, sin, cos);
     }
+    if let Some(blend) = &mut item.blend {
+        for kf in &mut blend.keyframes {
+            rotate_vector_item(kf, pivot, angle_rad);
+        }
+    }
 }
 
 #[inline]
@@ -2248,6 +2392,11 @@ pub fn transform_vector_item_with_session(
         node.pos = session.map_doc_point(node.pos);
         node.handle_in = session.map_doc_point(node.handle_in);
         node.handle_out = session.map_doc_point(node.handle_out);
+    }
+    if let Some(blend) = &mut item.blend {
+        for kf in &mut blend.keyframes {
+            transform_vector_item_with_session(kf, session);
+        }
     }
 
     if session.custom_quad.is_none() && session.warp_grid.is_none() {

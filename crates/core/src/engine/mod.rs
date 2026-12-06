@@ -5,6 +5,7 @@ pub mod adjust_extra;
 pub mod align;
 pub mod apply;
 pub mod blend;
+pub mod blend_vector;
 pub mod brush;
 pub mod channel;
 pub mod clipboard;
@@ -48,6 +49,11 @@ pub use apply::{
 pub use blend::{
     blend_channel, blend_channel_u8, composite_layer_pixel_u8, composite_stroke_pixel,
 };
+pub use blend_vector::{
+    BlendOrientation, BlendSpacingMode, VectorBlendData, evaluate_vector_blend,
+    expand_vector_blend, make_vector_blend, release_vector_blend, replace_blend_spine,
+    reverse_blend_spine, reverse_blend_stack,
+};
 pub use brush::{
     ArtRibbonImage, BUILTIN_BRUSH_PRESETS, BrushMaskStrokeSession, BrushPresetSpec,
     BrushStrokeParams, BrushStrokeSession, CustomBrushTipMask, find_builtin_preset,
@@ -85,8 +91,10 @@ pub use layer_effects::{
 };
 pub use liquify::{LiquifyMesh, LiquifyTool};
 pub use path_ops::{
-    BooleanPathOp, PathOrderOp, boolean_vector_paths, cut_vector_path_at_node,
-    expand_vector_stroke, fill_vector_paths_onto_rgba, join_vector_paths, offset_vector_path,
+    BooleanPathOp, PathOrderOp, boolean_vector_paths, break_vector_segment,
+    convert_segment_to_curve, convert_segment_to_line, cut_vector_path_at_node,
+    detach_vector_segment, expand_vector_stroke, fill_vector_paths_onto_rgba,
+    join_endpoints_with_segment, join_vector_paths, offset_vector_path,
     rasterized_text_to_vector_paths, reorder_vector_items, reverse_vector_path,
     selection_to_vector_paths, set_vector_path_closed, set_vector_path_nodes_smooth,
     simplify_vector_path, stroke_vector_paths_onto_rgba, subdivide_vector_path,
@@ -126,14 +134,14 @@ pub use transform_each::{
 pub use vector::{
     BezierNode, LiveCornerWidget, LiveShapeParams, RasterizedTextBitmap, VectorFillRule,
     VectorGradientFill, VectorLineCap, VectorLineJoin, VectorShapeItem, VectorStrokeAlign,
-    VectorTextAlign, VectorTextData, combined_vector_bounds, combined_vector_obb,
-    flatten_bezier_path, item_intersects_rect, point_in_vector_item_fill,
-    quick_transform_vector_items, rasterize_vector_item_rgba,
+    VectorTextAlign, VectorTextData, closest_t_on_segment, combined_vector_bounds,
+    combined_vector_obb, eval_cubic_segment, flatten_bezier_path, item_intersects_rect,
+    point_in_vector_item_fill, quick_transform_vector_items, rasterize_vector_item_rgba,
     rasterize_vector_items_to_selection_mask, rasterize_vector_items_to_selection_mask_with_text,
     render_vector_items_onto_rgba_with_text, render_vector_layer_rgba,
     render_vector_layer_rgba_with_text, rotate_vector_item, scale_vector_item,
-    scale_vector_item_oriented, split_segment_at_midpoint, transform_vector_item_with_session,
-    translate_vector_item,
+    scale_vector_item_oriented, split_segment_at_midpoint, split_segment_at_t,
+    transform_vector_item_with_session, translate_vector_item,
 };
 
 #[cfg(test)]

@@ -3066,11 +3066,36 @@ impl PainterGuiApp {
                                 {
                                     // Double-click anchor node -> toggle Smooth <-> Corner
                                     self.select_shape_tool.clear_direct_drag();
+                                    self.select_shape_tool.selected_segment = None;
                                     self.select_shape_tool.selected_nodes = vec![(iid, nidx)];
                                     self.apply_direct_select_inspector_action(
                                         state,
                                         DirectSelectInspectorAction::ToggleSmooth,
                                     );
+                                } else if resp.double_clicked()
+                                    && let DirectSelectHoverTarget::Segment(iid, seg_idx, _) =
+                                        live_hit
+                                {
+                                    // Double-click segment -> insert anchor node at exact click position `t`
+                                    self.select_shape_tool.clear_direct_drag();
+                                    let before = self.snapshot_vector_items(lid);
+                                    let mut next = before.clone();
+                                    if let Some(it) = next.iter_mut().find(|it| it.id == iid) {
+                                        let t =
+                                            closest_t_on_segment(it, seg_idx, [doc_pt.x, doc_pt.y]);
+                                        if split_segment_at_t(it, seg_idx, t) {
+                                            self.select_shape_tool.selected_segment = None;
+                                            self.select_shape_tool.selected_nodes =
+                                                vec![(iid, seg_idx + 1)];
+                                            self.vector_layers.insert(lid, next);
+                                            self.rerender_vector_layer(
+                                                doc,
+                                                lid,
+                                                Some(before),
+                                                Some("Split Segment"),
+                                            );
+                                        }
+                                    }
                                 } else if resp.is_pointer_button_down_on()
                                     && primary_pressed
                                     && self.select_shape_tool.direct_drag_mode
@@ -3100,6 +3125,7 @@ impl PainterGuiApp {
                                                 [doc_pt.x, doc_pt.y];
                                         }
                                         DirectSelectHoverTarget::Anchor(iid, nidx) => {
+                                            self.select_shape_tool.selected_segment = None;
                                             let key = (iid, nidx);
                                             if shift_down {
                                                 if let Some(pos) = self
@@ -3158,6 +3184,7 @@ impl PainterGuiApp {
                                             let ka = (iid, a_idx);
                                             let kb = (iid, b_idx);
                                             if shift_down {
+                                                self.select_shape_tool.selected_segment = None;
                                                 for k in [ka, kb] {
                                                     if !self
                                                         .select_shape_tool
@@ -3172,6 +3199,8 @@ impl PainterGuiApp {
                                                 self.select_shape_tool.direct_drag_mode =
                                                     DirectSelectDragMode::MoveNodes;
                                             } else {
+                                                self.select_shape_tool.selected_segment =
+                                                    Some((iid, a_idx, b_idx));
                                                 self.select_shape_tool.selected_nodes =
                                                     vec![ka, kb];
                                                 self.select_shape_tool.direct_active_segment =
@@ -3185,6 +3214,7 @@ impl PainterGuiApp {
                                                 [doc_pt.x, doc_pt.y];
                                         }
                                         DirectSelectHoverTarget::None => {
+                                            self.select_shape_tool.selected_segment = None;
                                             self.select_shape_tool.direct_drag_mode =
                                                 DirectSelectDragMode::MarqueeNodes;
                                             self.select_shape_tool.direct_drag_start_doc =
@@ -4652,6 +4682,7 @@ impl PainterGuiApp {
                     &tf,
                     items,
                     &self.select_shape_tool.selected_nodes,
+                    self.select_shape_tool.selected_segment,
                     self.select_shape_tool.direct_hover_target,
                     active_corner_hud,
                     self.select_shape_tool.direct_marquee,
