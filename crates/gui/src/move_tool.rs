@@ -7,10 +7,11 @@ use painter_core::engine::{
     AlignEdge, DistributeMode, FloatingTransformSession, RectF, TransformMode, VectorShapeItem,
 };
 use painter_ui_components::{
-    CanvasViewTransform, PainterIcon, Strings, sharp_checkbox, sharp_dropdown_tipped,
-    sharp_icon_button, sharp_menu_item, sharp_palette, sharp_popup_frame, toolbar_divider,
+    CanvasViewTransform, PainterIcon, Strings, sharp_checkbox, sharp_icon_button, sharp_menu_item,
+    sharp_palette, sharp_popup_frame, toolbar_divider,
 };
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MoveAutoSelectTarget {
     /// Select individual Vector/Text objects or whole Raster layers across layers (transparent areas pass through).
@@ -58,6 +59,9 @@ pub struct MultiLayerMoveDrag {
     pub doc_id: u64,
     pub start_doc: Pos2,
     pub paint_sessions: Vec<(FloatingTransformSession, (f32, f32))>,
+    /// Unbounded Paint layers translated losslessly via `TiledSurface` offset:
+    /// `(layer_id, start_offset, start_bounds_doc)`.
+    pub unbounded_paint_layers: Vec<(u64, (i32, i32), [f32; 4])>,
     pub vector_layers: Vec<(u64, Vec<VectorShapeItem>, Vec<u64>)>,
     /// Precomputed sibling layer bounds for Smart Guides (cached once on drag start).
     pub cached_sibling_rects: Vec<RectF>,
@@ -68,6 +72,7 @@ pub struct MultiLayerMoveDrag {
 }
 
 pub struct MoveToolState {
+    #[allow(dead_code)]
     pub auto_select: bool,
     pub auto_select_target: MoveAutoSelectTarget,
     pub align_to_canvas: bool,
@@ -97,7 +102,7 @@ pub struct MoveToolState {
 impl Default for MoveToolState {
     fn default() -> Self {
         Self {
-            auto_select: true,
+            auto_select: false,
             auto_select_target: MoveAutoSelectTarget::Object,
             align_to_canvas: false,
             active_doc_id: None,
@@ -168,8 +173,8 @@ fn toolbar_icon_btn(ui: &mut Ui, icon: PainterIcon, tooltip: &str, enabled: bool
     .inner
 }
 
-/// Render the unified Move Tool (`V`) contextual options bar in Patchy's exact layout:
-/// `[Auto-Select] [Layer/Group] | [Transform][Flip H][Flip V][Rot 90°] | [6 Align] | [6 Distribute][•••] | [Transform Controls]`
+/// Render the unified Move Tool (`V`) contextual options bar (Pure Move & Transform mode:
+/// `[Transform][Flip H][Flip V][Rot 90°] | [6 Align] | [6 Distribute][•••]`).
 pub fn render_move_toolbar(
     ui: &mut Ui,
     s: &Strings,
@@ -178,28 +183,7 @@ pub fn render_move_toolbar(
 ) -> MoveToolbarAction {
     let mut action = MoveToolbarAction::None;
 
-    // 1. Auto-Select + Target (Object / Layer / Group)
-    sharp_checkbox(ui, &mut state.auto_select, "Auto-Select").on_hover_text(
-        "Select objects or layers by clicking artwork (transparent areas pass through to layers below)",
-    );
-    ui.add_space(4.0);
-    let target_opts = [
-        (MoveAutoSelectTarget::Object, "Object"),
-        (MoveAutoSelectTarget::Layer, "Layer"),
-        (MoveAutoSelectTarget::Group, "Group"),
-    ];
-    sharp_dropdown_tipped(
-        ui,
-        "move_auto_select_target",
-        &mut state.auto_select_target,
-        &target_opts,
-        74.0,
-        "Auto-Select target: individual Vector/Raster Object, whole Layer, or outermost Group",
-    );
-
-    toolbar_divider(ui);
-
-    // 2. Patchy Transform Mode Buttons (Free Transform, Skew, Distort, Perspective, Warp)
+    // 1. Patchy Transform Mode Buttons (Free Transform, Skew, Distort, Perspective, Warp)
     let ft_tip = format!("{} (Ctrl+T)", s.menu_free_transform);
     if toolbar_icon_btn(ui, PainterIcon::Transform, &ft_tip, true) {
         action = MoveToolbarAction::StartTransform(TransformMode::Free);

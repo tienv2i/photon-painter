@@ -617,7 +617,6 @@ pub fn show_new_guide_dialog(
 
     let modal_out = sharp_modal_dialog(ctx, &mut dlg.dialog, &spec, None, |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-        let seg_w = ui.available_width();
         sharp_segmented_control(
             ui,
             &mut dlg.tab,
@@ -625,13 +624,12 @@ pub fn show_new_guide_dialog(
                 (NewGuideTab::Single, "Single Guide"),
                 (NewGuideTab::Layout, "Guide Layout"),
             ],
-            seg_w,
+            26.0,
         );
 
         sharp_section_frame(ui, |ui| match dlg.tab {
             NewGuideTab::Single => {
                 setting_row(ui, "Orientation", |ui| {
-                    let w = ui.available_width().max(120.0);
                     sharp_segmented_control(
                         ui,
                         &mut dlg.orientation,
@@ -639,17 +637,16 @@ pub fn show_new_guide_dialog(
                             (UiGuideOrientation::Vertical, "Vertical"),
                             (UiGuideOrientation::Horizontal, "Horizontal"),
                         ],
-                        w,
+                        24.0,
                     );
                 });
                 setting_row(ui, "Unit", |ui| {
                     let mut next_pct = dlg.use_percent;
-                    let w = ui.available_width().max(120.0);
                     if sharp_segmented_control(
                         ui,
                         &mut next_pct,
                         &[(true, "Percent (%)"), (false, "Pixels (px)")],
-                        w,
+                        24.0,
                     ) && next_pct != dlg.use_percent
                     {
                         let axis = if dlg.orientation == UiGuideOrientation::Vertical {

@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **184 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **186 passed**).
 
 ---
 
@@ -238,3 +238,12 @@ Roadmap (archived): [archive/ui-polish-context-menu-and-plugin-engine-v2.md](pla
 - [x] **Gói D (P2)**: Plugin Engine v2 Level 2 (Interactive Real-Time Canvas Session): `BeginSession`/`SessionEvent`/`SessionUndo`/`SessionRedo`/`CommitSession`/`CancelSession`, `CanvasEvent`, `OverlayPrimitive`, `DialogLayout::InteractiveSession`, RAM-backed `/dev/shm` dirty-rect `InteractiveSession` + `coalesce_canvas_events` (`crates/plugin-runtime/src/session.rs`), `paint_plugin_overlays` + `apply_dirty_result_patch` (`TextureHandle::set_partial`) in `plugin_canvas.rs`, verified with end-to-end worker test `interactive_session_shm_dirty_rect_and_undo_round_trip`.
 - [x] **Gói E (P3)**: Plugin Engine v2 Level 3 (Camera Raw / HDR Photo Studio): `PixelFormat` (`Rgba8`/`Rgba16`/`RgbaF32`), `InputKind::RawFile { extensions }` + `Registry::raw_file_handlers()`, `ImageMetadata`, `PluginSmartFilterRecord`, bidirectional `settings_patch` + `CanvasEvent::SamplePoint`, `HistogramData` + pinned `paint_plugin_histogram` + `paint_clipping_overlay` (`J`), `SettingKind::Float` (bipolar gradient strip), collapsible `Setting::section` Accordion, `SettingKind::Curve`, `SettingKind::ColorWheel`, and atomic JSON `PluginPreset` storage (`plugin_presets_persist_atomically_and_delete`).
 - **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**110** `painter-core`, **39** `painter-ui-components`, **29** `painter-gui`, **6** `painter-plugin-runtime` = **184 passed**, 0 failed).
+
+---
+
+## Upgrade Wave 12 — Unbounded Krita Layers (`TiledSurface`) & Pure Move Tool (In Progress)
+
+Active Roadmap: [unbounded-krita-layers-roadmap.md](plans/unbounded-krita-layers-roadmap.md)
+- [x] **Giai đoạn 1 (P0)**: Wired Krita-style unbounded `TiledSurface` (`layer_surfaces`) with O(1) lossless Move / Arrow Nudge / Align / Distribute + `UndoDelta::LayerOffset` (0% crop when dragging past canvas edges), Pure Move Tool (`V`, no cross-layer select on canvas while preserving Layers Panel multi-selection), plus bugfixes for ruler-drag guide creation (`active_guide_drag` premature clear) and `New Guide / Layout` segmented control height (`guides_ui.rs`).
+- [ ] **Giai đoạn 2 (P1)**: `.ora` unbounded `x/y` persistence, non-destructive `Crop Tool`, and unbounded `Free Transform`.
+- [ ] **Giai đoạn 3 (P2)**: Direct sparse brush painting outside canvas + `Layer → Crop Layer to Canvas`.

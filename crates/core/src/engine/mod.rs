@@ -1395,7 +1395,8 @@ mod tests {
                 | UndoDelta::LayerStack { .. }
                 | UndoDelta::RasterizedLayer { .. }
                 | UndoDelta::LayerMaskEffect { .. }
-                | UndoDelta::LayerStyle { .. } => {}
+                | UndoDelta::LayerStyle { .. }
+                | UndoDelta::LayerOffset { .. } => {}
             }
         }
         assert_eq!(layer, orig_layer);
@@ -1415,7 +1416,8 @@ mod tests {
                 | UndoDelta::LayerStack { .. }
                 | UndoDelta::RasterizedLayer { .. }
                 | UndoDelta::LayerMaskEffect { .. }
-                | UndoDelta::LayerStyle { .. } => {}
+                | UndoDelta::LayerStyle { .. }
+                | UndoDelta::LayerOffset { .. } => {}
             }
         }
         assert_eq!(layer, committed_layer);

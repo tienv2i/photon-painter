@@ -493,6 +493,9 @@ pub struct PainterGuiApp {
     vector_export_dialog: PendingDialog<Option<PathBuf>>,
     vector_export_target: Option<(u64, u64)>,
     layer_pixels: HashMap<u64, (u32, u32, Vec<u8>)>,
+    /// Krita-style unbounded sparse 64×64 tiled surfaces per Paint layer (Source of Truth for
+    /// out-of-bounds pixels; `layer_pixels` acts as the `[0..doc.width, 0..doc.height]` projection).
+    layer_surfaces: HashMap<u64, painter_core::engine::TiledSurface>,
     layer_textures: HashMap<u64, TextureHandle>,
     layer_texture_filters: HashMap<u64, egui::TextureFilter>,
     /// Bumped whenever any layer buffer of a document is mutated, for cache keys.
@@ -898,6 +901,7 @@ impl PainterGuiApp {
             vector_export_dialog: PendingDialog::new(),
             vector_export_target: None,
             layer_pixels: HashMap::new(),
+            layer_surfaces: HashMap::new(),
             layer_textures: HashMap::new(),
             layer_texture_filters: HashMap::new(),
             doc_pixel_revisions: HashMap::new(),
@@ -6711,6 +6715,7 @@ impl PainterGuiApp {
 
     /// Strict alpha/geometry-aware topmost Move target under pointer (transparent regions
     /// always pass straight through to objects/layers underneath!).
+    #[allow(dead_code)]
     fn topmost_move_target_at(
         &self,
         doc: &DocumentTab,
@@ -6908,21 +6913,22 @@ impl PainterGuiApp {
                         });
                     }
                     LayerNodeKind::Paint => {
-                        let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
-                        let buf = &mut self
-                            .layer_pixels
-                            .entry(lid)
-                            .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
-                            .2;
-                        if let Some(mut sess) = FloatingTransformSession::begin(
-                            doc.id, lid, doc.width, doc.height, buf, None,
-                        ) {
-                            sess.transform.center_x += dx.round();
-                            sess.transform.center_y += dy.round();
-                            let _ = sess.render_preview(buf, None);
-                            let tx = sess.commit_transaction(undo_label, buf, None);
-                            deltas.extend(tx.deltas);
-                            self.reupload_layer_texture_full(lid);
+                        let ix = dx.round() as i32;
+                        let iy = dy.round() as i32;
+                        if ix != 0 || iy != 0 {
+                            let surface = self.ensure_layer_surface(lid, doc.width, doc.height);
+                            if !surface.is_empty() {
+                                let before_offset = surface.offset();
+                                surface.translate(ix, iy);
+                                let after_offset = surface.offset();
+                                self.project_layer_surface_to_canvas(lid, doc.width, doc.height);
+                                deltas.push(UndoDelta::LayerOffset {
+                                    doc_id: doc.id,
+                                    layer_id: lid,
+                                    before_offset,
+                                    after_offset,
+                                });
+                            }
                         }
                     }
                     _ => {}
@@ -7090,6 +7096,48 @@ impl PainterGuiApp {
         was_modified
     }
 
+    /// Lazily ensure an unbounded [`painter_core::engine::TiledSurface`] exists for Paint layer `lid`,
+    /// seeding it from `layer_pixels` if not yet initialized.
+    fn ensure_layer_surface(
+        &mut self,
+        lid: u64,
+        doc_w: u32,
+        doc_h: u32,
+    ) -> &mut painter_core::engine::TiledSurface {
+        if !self.layer_surfaces.contains_key(&lid) {
+            let surface = if let Some((w, h, rgba)) = self.layer_pixels.get(&lid) {
+                painter_core::engine::TiledSurface::from_flat_rgba(*w, *h, rgba)
+            } else {
+                painter_core::engine::TiledSurface::new()
+            };
+            self.layer_surfaces.insert(lid, surface);
+        }
+        let _ = (doc_w, doc_h);
+        self.layer_surfaces
+            .get_mut(&lid)
+            .expect("layer_surface just inserted")
+    }
+
+    /// Re-project the unbounded `TiledSurface` of layer `lid` into its canvas viewport buffer
+    /// `layer_pixels[lid]` (`doc_w × doc_h`) and upload to GPU without ever clipping out-of-bounds tiles.
+    fn project_layer_surface_to_canvas(&mut self, lid: u64, doc_w: u32, doc_h: u32) {
+        if let Some(surface) = self.layer_surfaces.get(&lid) {
+            let projected = surface.to_flat_rgba(doc_w, doc_h);
+            self.layer_pixels.insert(lid, (doc_w, doc_h, projected));
+            self.reupload_layer_texture_full(lid);
+        }
+    }
+
+    /// Sync a modified canvas rectangle `[rect.x0..rect.x1, rect.y0..rect.y1)` from `layer_pixels[lid]`
+    /// back into `layer_surfaces[lid]` (when present) without disturbing out-of-bounds tiles.
+    fn sync_canvas_rect_to_surface(&mut self, lid: u64, rect: PixelRect) {
+        if let Some(surface) = self.layer_surfaces.get_mut(&lid)
+            && let Some((w, _h, rgba)) = self.layer_pixels.get(&lid)
+        {
+            surface.write_canvas_rect(rect.x0, rect.y0, rect.x1, rect.y1, *w, rgba);
+        }
+    }
+
     fn begin_multi_target_move_drag(
         &mut self,
         doc: &DocumentTab,
@@ -7155,10 +7203,11 @@ impl PainterGuiApp {
         }
 
         let mut paint_sessions = Vec::new();
+        let mut unbounded_paint_layers = Vec::new();
         if reuse_floating && let Some(sess) = self.move_tool.floating_selection.take() {
             let start_center = (sess.transform.center_x, sess.transform.center_y);
             paint_sessions.push((sess, start_center));
-        } else {
+        } else if clip_to_selection {
             for lid in &paint_ids {
                 let lid = *lid;
                 let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
@@ -7167,16 +7216,27 @@ impl PainterGuiApp {
                     .entry(lid)
                     .or_insert_with(|| (doc.width, doc.height, vec![0u8; byte_len]))
                     .2;
-                let sel_ref = if clip_to_selection {
-                    self.selections_by_doc.get(&doc.id)
-                } else {
-                    None
-                };
+                let sel_ref = self.selections_by_doc.get(&doc.id);
                 if let Some(sess) = FloatingTransformSession::begin(
                     doc.id, lid, doc.width, doc.height, buf, sel_ref,
                 ) {
                     let start_center = (sess.transform.center_x, sess.transform.center_y);
                     paint_sessions.push((sess, start_center));
+                }
+            }
+        } else {
+            // Unbounded Krita-style lossless Paint layer translation: move the TiledSurface
+            // offset in O(1) so pixels moved outside the canvas are NEVER cropped!
+            for lid in &paint_ids {
+                let lid = *lid;
+                let surface = self.ensure_layer_surface(lid, doc.width, doc.height);
+                if let Some((x0, y0, x1, y1)) = surface.bounds() {
+                    let start_offset = surface.offset();
+                    unbounded_paint_layers.push((
+                        lid,
+                        start_offset,
+                        [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
+                    ));
                 }
             }
         }
@@ -7187,11 +7247,15 @@ impl PainterGuiApp {
                 vector_layers.push((lid, before, item_ids_opt.unwrap_or_default()));
             }
         }
-        if !paint_sessions.is_empty() || !vector_layers.is_empty() {
+        if !paint_sessions.is_empty()
+            || !unbounded_paint_layers.is_empty()
+            || !vector_layers.is_empty()
+        {
             // Cache sibling layer bounds once at drag start so we never scan all layers per mouse-move.
             let cached_sibling_rects = if snap_to_layers {
                 let mut exclude_ids: Vec<u64> =
                     paint_sessions.iter().map(|(s, _)| s.layer_id()).collect();
+                exclude_ids.extend(unbounded_paint_layers.iter().map(|(lid, _, _)| *lid));
                 exclude_ids.extend(vector_layers.iter().map(|(lid, _, _)| *lid));
                 self.collect_sibling_layer_rects(doc, &exclude_ids)
             } else {
@@ -7201,6 +7265,7 @@ impl PainterGuiApp {
                 doc_id: doc.id,
                 start_doc,
                 paint_sessions,
+                unbounded_paint_layers,
                 vector_layers,
                 cached_sibling_rects,
                 last_paint_offset: Some((0, 0)),
@@ -7247,6 +7312,12 @@ impl PainterGuiApp {
             moving_min_y = moving_min_y.min(start_center.1 - hh);
             moving_max_x = moving_max_x.max(start_center.0 + hw);
             moving_max_y = moving_max_y.max(start_center.1 + hh);
+        }
+        for &(_, _, b) in &drag.unbounded_paint_layers {
+            moving_min_x = moving_min_x.min(b[0]);
+            moving_min_y = moving_min_y.min(b[1]);
+            moving_max_x = moving_max_x.max(b[2]);
+            moving_max_y = moving_max_y.max(b[3]);
         }
         for (_, before, sel_items) in &drag.vector_layers {
             for it in before {
@@ -7319,6 +7390,12 @@ impl PainterGuiApp {
                     }
                 }
             }
+            for &(lid, (ox, oy), _) in &drag.unbounded_paint_layers {
+                if let Some(surface) = self.layer_surfaces.get_mut(&lid) {
+                    surface.set_offset(ox.saturating_add(paint_dx), oy.saturating_add(paint_dy));
+                }
+                self.project_layer_surface_to_canvas(lid, doc.width, doc.height);
+            }
         }
         for (lid, before, sel_items) in &drag.vector_layers {
             let mut preview = before.clone();
@@ -7370,6 +7447,19 @@ impl PainterGuiApp {
                 };
                 let tx = sess.commit_transaction("Move", buf, sel_ref);
                 deltas.extend(tx.deltas);
+            }
+        }
+        for (lid, before_offset, _) in drag.unbounded_paint_layers {
+            if let Some(surface) = self.layer_surfaces.get(&lid) {
+                let after_offset = surface.offset();
+                if before_offset != after_offset {
+                    deltas.push(UndoDelta::LayerOffset {
+                        doc_id,
+                        layer_id: lid,
+                        before_offset,
+                        after_offset,
+                    });
+                }
             }
         }
         for (lid, before, _) in drag.vector_layers {
@@ -8040,6 +8130,20 @@ impl PainterGuiApp {
     }
 
     fn push_history(&mut self, tx: HistoryTransaction) {
+        // Keep unbounded TiledSurfaces synchronized with every canvas PixelPatch / Geometry commit.
+        for delta in &tx.deltas {
+            match delta {
+                UndoDelta::PixelPatch(entry) => {
+                    self.sync_canvas_rect_to_surface(entry.layer_id, entry.rect);
+                }
+                UndoDelta::DocumentGeometry { layers, .. } => {
+                    for (lid, _, _) in layers {
+                        self.layer_surfaces.remove(lid);
+                    }
+                }
+                _ => {}
+            }
+        }
         push_history_transaction(&mut self.undo_stack, &mut self.redo_stack, tx);
     }
 
@@ -8302,6 +8406,7 @@ impl PainterGuiApp {
                         });
                         for entry in content {
                             self.layer_pixels.remove(&entry.layer.id);
+                            self.layer_surfaces.remove(&entry.layer.id);
                             self.vector_layers.remove(&entry.layer.id);
                             self.layer_textures.remove(&entry.layer.id);
                         }
@@ -8311,6 +8416,7 @@ impl PainterGuiApp {
                             apply_rgba_patch(rgba, *w, entry.rect, &entry.before);
                             dirty_layers.push((entry.layer_id, entry.rect));
                         }
+                        self.sync_canvas_rect_to_surface(entry.layer_id, entry.rect);
                     }
                     UndoDelta::SelectionPatch {
                         doc_id,
@@ -8338,6 +8444,7 @@ impl PainterGuiApp {
                         for (lid, before_rgba, _) in layers {
                             self.layer_pixels
                                 .insert(*lid, (*before_width, *before_height, before_rgba.clone()));
+                            self.layer_surfaces.remove(lid);
                             self.layer_textures.remove(lid);
                         }
                         sel_restores.push((
@@ -8351,6 +8458,27 @@ impl PainterGuiApp {
                         layer_id, before, ..
                     } => {
                         vector_restores.push((*layer_id, before.clone()));
+                    }
+                    UndoDelta::LayerOffset {
+                        doc_id,
+                        layer_id,
+                        before_offset,
+                        ..
+                    } => {
+                        if let Some(surface) = self.layer_surfaces.get_mut(layer_id) {
+                            surface.set_offset(before_offset.0, before_offset.1);
+                        }
+                        if let Some((w, h)) = self
+                            .host
+                            .core
+                            .latest_snapshot()
+                            .documents
+                            .iter()
+                            .find(|d| d.id == *doc_id)
+                            .map(|d| (d.width, d.height))
+                        {
+                            self.project_layer_surface_to_canvas(*layer_id, w, h);
+                        }
                     }
                 }
             }
@@ -8452,6 +8580,7 @@ impl PainterGuiApp {
                             apply_rgba_patch(rgba, *w, entry.rect, &entry.after);
                             dirty_layers.push((entry.layer_id, entry.rect));
                         }
+                        self.sync_canvas_rect_to_surface(entry.layer_id, entry.rect);
                     }
                     UndoDelta::SelectionPatch {
                         doc_id,
@@ -8479,6 +8608,7 @@ impl PainterGuiApp {
                         for (lid, _, after_rgba) in layers {
                             self.layer_pixels
                                 .insert(*lid, (*after_width, *after_height, after_rgba.clone()));
+                            self.layer_surfaces.remove(lid);
                             self.layer_textures.remove(lid);
                         }
                         sel_restores.push((
@@ -8492,6 +8622,27 @@ impl PainterGuiApp {
                         layer_id, after, ..
                     } => {
                         vector_restores.push((*layer_id, after.clone()));
+                    }
+                    UndoDelta::LayerOffset {
+                        doc_id,
+                        layer_id,
+                        after_offset,
+                        ..
+                    } => {
+                        if let Some(surface) = self.layer_surfaces.get_mut(layer_id) {
+                            surface.set_offset(after_offset.0, after_offset.1);
+                        }
+                        if let Some((w, h)) = self
+                            .host
+                            .core
+                            .latest_snapshot()
+                            .documents
+                            .iter()
+                            .find(|d| d.id == *doc_id)
+                            .map(|d| (d.width, d.height))
+                        {
+                            self.project_layer_surface_to_canvas(*layer_id, w, h);
+                        }
                     }
                 }
             }
@@ -16877,11 +17028,11 @@ impl PainterGuiApp {
         }
 
         // Cleanly release stale drag state if all pointer buttons were released outside viewport
+        // (note: `active_guide_drag` commits on `!primary_down()` in section 5b below, so do NOT clear it here).
         if !ctx.input(|i| i.pointer.any_down()) {
             self.nav_drag_active = false;
             self.rotate_drag_active = false;
             self.brush_resize_anchor = None;
-            self.active_guide_drag = None;
         }
 
         // 3b. Hand tool / Spacebar / Middle-mouse Pan
@@ -17637,6 +17788,7 @@ impl PainterGuiApp {
                         }
                         ToolId::Move => {
                             self.sync_move_tool_scope(doc);
+                            self.move_tool.hover_outline = None;
 
                             let active_paint_has_sel = active_layer_opt
                                 .is_some_and(|l| l.kind == LayerNodeKind::Paint)
@@ -17644,58 +17796,19 @@ impl PainterGuiApp {
                                     .selections_by_doc
                                     .get(&doc.id)
                                     .is_some_and(|m| !m.is_empty());
-                            let pointer_inside_pixel_sel = active_paint_has_sel
-                                && doc_pt.x >= 0.0
-                                && doc_pt.y >= 0.0
-                                && self.selections_by_doc.get(&doc.id).is_some_and(|m| {
-                                    m.alpha_at(doc_pt.x.floor() as u32, doc_pt.y.floor() as u32)
-                                        > 0.0
-                                });
                             let snap_to_layers =
                                 state.snap_config.enabled && state.snap_config.snap_to_layers;
 
-                            // Update hover outline (hidden while dragging or over an active pixel selection)
-                            if resp.hovered()
-                                && self.move_tool.multi_drag.is_none()
-                                && self.move_tool.marquee_drag.is_none()
-                                && self.select_shape_drag.is_none()
-                                && !pointer_inside_pixel_sel
-                            {
-                                let click_selects = self.move_tool.auto_select || ctrl_down;
-                                let next_hover = if click_selects {
-                                    self.topmost_move_target_at(doc, &tf, pointer, doc_pt)
-                                        .and_then(|raw| {
-                                            let target =
-                                                self.resolve_move_target(doc, raw, !ctrl_down);
-                                            if active_paint_has_sel
-                                                && target.layer_id() == doc.active_layer_id
-                                            {
-                                                None
-                                            } else {
-                                                self.move_target_bounds(doc, target)
-                                                    .map(|b| (target, b))
-                                            }
-                                        })
-                                } else {
-                                    None
-                                };
-                                self.move_tool.hover_outline = next_hover;
-                            } else {
-                                self.move_tool.hover_outline = None;
-                            }
-
-                            // Smart cursor
+                            // Smart cursor (pure move, no canvas selection)
                             if resp.hovered() || resp.dragged() {
-                                if self.move_tool.marquee_drag.is_some() {
-                                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-                                } else if resp.dragged() {
+                                if resp.dragged() {
                                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                                 } else {
                                     ctx.set_cursor_icon(egui::CursorIcon::Grab);
                                 }
                             }
 
-                            // Double-click a Text Object on a Vector Layer -> open live Text Editor!
+                            // Double-click a Text Object on the active Vector Layer -> open live Text Editor
                             if resp.double_clicked()
                                 && let Ok(lid) = self.check_vector_edit_target(doc)
                                 && let Some(items) = self.vector_layers.get(&lid)
@@ -17711,125 +17824,81 @@ impl PainterGuiApp {
                                 self.move_tool.context_menu = None;
                                 self.move_tool.hover_outline = None;
 
-                                // Pure Move mode: Transform is entered explicitly via Transform buttons or Ctrl+T.
-                                // Priority 1: Click inside an active pixel selection (Floating Selection drag)
-                                {
-                                    let inside_pixel_sel = !alt_down && pointer_inside_pixel_sel;
+                                // Pure Move mode (selection disabled on Move Tool):
+                                // 1. Active pixel selection (Floating Selection drag)
+                                // 2. Selected vector object(s) / path(s) on active Vector layer
+                                // 3. Active layer (or Layers-Panel multi-selection) fallback
+                                if !alt_down && active_paint_has_sel {
+                                    let lid = doc.active_layer_id;
+                                    self.begin_multi_target_move_drag(
+                                        doc,
+                                        &[MoveTarget::Layer(lid)],
+                                        doc_pt,
+                                        true,
+                                        snap_to_layers,
+                                    );
+                                } else {
+                                    self.commit_move_floating_selection();
+                                    let mut drag_targets: Vec<MoveTarget> = if active_layer_opt
+                                        .is_some_and(|l| l.kind == LayerNodeKind::Vector)
+                                        && self.select_shape_tool.active_layer_id
+                                            == Some(doc.active_layer_id)
+                                        && !self.select_shape_tool.selected_ids.is_empty()
+                                    {
+                                        self.select_shape_tool
+                                            .selected_ids
+                                            .iter()
+                                            .map(|&item_id| MoveTarget::VectorObject {
+                                                layer_id: doc.active_layer_id,
+                                                item_id,
+                                            })
+                                            .collect()
+                                    } else if self.move_tool.selected_targets.len() > 1 {
+                                        self.move_tool.selected_targets.clone()
+                                    } else {
+                                        vec![MoveTarget::Layer(doc.active_layer_id)]
+                                    };
+                                    if drag_targets.is_empty() {
+                                        drag_targets.push(MoveTarget::Layer(doc.active_layer_id));
+                                    }
+                                    self.move_tool.set_targets(drag_targets.clone());
 
-                                    if inside_pixel_sel {
-                                        let lid = doc.active_layer_id;
+                                    if alt_down
+                                        && drag_targets
+                                            .iter()
+                                            .all(|t| matches!(t, MoveTarget::Layer(_)))
+                                    {
+                                        let root_ids: Vec<u64> =
+                                            drag_targets.iter().map(|t| t.layer_id()).collect();
+                                        let (work_doc, effective_roots) =
+                                            self.duplicate_layers_for_alt_drag(doc, &root_ids);
+                                        let dup_targets: Vec<MoveTarget> = effective_roots
+                                            .into_iter()
+                                            .map(MoveTarget::Layer)
+                                            .collect();
                                         self.begin_multi_target_move_drag(
-                                            doc,
-                                            &[MoveTarget::Layer(lid)],
+                                            &work_doc,
+                                            &dup_targets,
                                             doc_pt,
-                                            true,
+                                            false,
                                             snap_to_layers,
                                         );
                                     } else {
-                                        self.commit_move_floating_selection();
-                                        // Priority 3: Auto-Select (Object/Layer/Group) / Ctrl-Select / Marquee Select
-                                        let click_selects = self.move_tool.auto_select || ctrl_down;
-                                        let hit_target = if click_selects {
-                                            self.topmost_move_target_at(doc, &tf, pointer, doc_pt)
-                                                .map(|raw| {
-                                                    self.resolve_move_target(
-                                                        doc,
-                                                        raw,
-                                                        !ctrl_down && !shift_down,
-                                                    )
-                                                })
-                                        } else {
-                                            None
-                                        };
-
-                                        if click_selects && hit_target.is_none() {
-                                            // Drag on transparent/empty space -> Rubber-band Marquee cross-layer object selection!
-                                            self.move_tool.marquee_drag =
-                                                Some((doc.id, doc_pt, doc_pt, shift_down));
-                                        } else {
-                                            // Determine which MoveTarget(s) will move
-                                            let mut drag_targets =
-                                                self.move_tool.selected_targets.clone();
-                                            if let Some(target) = hit_target {
-                                                if matches!(target, MoveTarget::VectorObject { .. })
-                                                {
-                                                    self.reveal_vector_layer(
-                                                        doc,
-                                                        target.layer_id(),
-                                                    );
-                                                }
-                                                if shift_down {
-                                                    if !drag_targets.contains(&target) {
-                                                        drag_targets.push(target);
-                                                        self.move_tool
-                                                            .set_targets(drag_targets.clone());
-                                                        self.dispatch(AppCommand::SelectLayer {
-                                                            id: target.layer_id(),
-                                                        });
-                                                    }
-                                                } else if drag_targets.contains(&target) {
-                                                    if drag_targets.len() > 1 {
-                                                        self.move_tool.pending_collapse_target =
-                                                            Some(target);
-                                                    }
-                                                } else {
-                                                    drag_targets = vec![target];
-                                                    self.move_tool
-                                                        .set_targets(drag_targets.clone());
-                                                    self.dispatch(AppCommand::SelectLayer {
-                                                        id: target.layer_id(),
-                                                    });
-                                                }
-                                            } else if drag_targets.is_empty() {
-                                                drag_targets
-                                                    .push(MoveTarget::Layer(doc.active_layer_id));
-                                                self.move_tool.set_targets(drag_targets.clone());
-                                            }
-
-                                            // Priority 4: Alt + Drag duplicates target layer(s)/object(s) first!
-                                            if alt_down
-                                                && drag_targets
-                                                    .iter()
-                                                    .all(|t| matches!(t, MoveTarget::Layer(_)))
-                                            {
-                                                let root_ids: Vec<u64> = drag_targets
-                                                    .iter()
-                                                    .map(|t| t.layer_id())
-                                                    .collect();
-                                                let (work_doc, effective_roots) = self
-                                                    .duplicate_layers_for_alt_drag(doc, &root_ids);
-                                                let dup_targets: Vec<MoveTarget> = effective_roots
-                                                    .into_iter()
-                                                    .map(MoveTarget::Layer)
-                                                    .collect();
-                                                self.begin_multi_target_move_drag(
-                                                    &work_doc,
-                                                    &dup_targets,
-                                                    doc_pt,
-                                                    false,
-                                                    snap_to_layers,
-                                                );
-                                            } else {
-                                                self.begin_multi_target_move_drag(
-                                                    doc,
-                                                    &drag_targets,
-                                                    doc_pt,
-                                                    false,
-                                                    snap_to_layers,
-                                                );
-                                                if self.move_tool.multi_drag.is_none() {
-                                                    self.status_notice = Some(
-                                                        "Layer position is locked.".to_owned(),
-                                                    );
-                                                }
-                                            }
+                                        self.begin_multi_target_move_drag(
+                                            doc,
+                                            &drag_targets,
+                                            doc_pt,
+                                            false,
+                                            snap_to_layers,
+                                        );
+                                        if self.move_tool.multi_drag.is_none() {
+                                            self.status_notice =
+                                                Some("Layer position is locked.".to_owned());
                                         }
                                     }
                                 }
                             } else if resp.dragged() {
-                                if let Some((_, _, cur, _)) = self.move_tool.marquee_drag.as_mut() {
-                                    *cur = doc_pt;
-                                } else if self.select_shape_drag.is_some() {
+                                if self.select_shape_drag.is_some() {
                                     self.update_select_shape_drag(
                                         state,
                                         doc,
@@ -17846,53 +17915,6 @@ impl PainterGuiApp {
                                         doc_pt,
                                         shift_down,
                                     );
-                                }
-                            } else if resp.clicked() {
-                                self.move_tool.context_menu = None;
-                                if !pointer_inside_pixel_sel {
-                                    self.commit_move_floating_selection();
-                                    let click_selects = self.move_tool.auto_select || ctrl_down;
-                                    if click_selects {
-                                        let hit_target = self
-                                            .topmost_move_target_at(doc, &tf, pointer, doc_pt)
-                                            .map(|raw| {
-                                                self.resolve_move_target(
-                                                    doc,
-                                                    raw,
-                                                    !ctrl_down && !shift_down,
-                                                )
-                                            });
-                                        if let Some(target) = hit_target {
-                                            if shift_down {
-                                                if let Some(pos) = self
-                                                    .move_tool
-                                                    .selected_targets
-                                                    .iter()
-                                                    .position(|&t| t == target)
-                                                {
-                                                    if self.move_tool.selected_targets.len() > 1 {
-                                                        self.move_tool.selected_targets.remove(pos);
-                                                        self.move_tool
-                                                            .sync_layer_ids_from_targets();
-                                                    }
-                                                } else {
-                                                    self.move_tool.selected_targets.push(target);
-                                                    self.move_tool.sync_layer_ids_from_targets();
-                                                    self.dispatch(AppCommand::SelectLayer {
-                                                        id: target.layer_id(),
-                                                    });
-                                                }
-                                            } else {
-                                                self.move_tool.set_targets(vec![target]);
-                                                self.dispatch(AppCommand::SelectLayer {
-                                                    id: target.layer_id(),
-                                                });
-                                            }
-                                        } else if !shift_down {
-                                            // Empty click: collapse multi-selection back to active layer
-                                            self.move_tool.set_single_layer(doc.active_layer_id);
-                                        }
-                                    }
                                 }
                             }
                         }

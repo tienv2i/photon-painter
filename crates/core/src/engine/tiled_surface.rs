@@ -244,6 +244,70 @@ impl TiledSurface {
         Some((x0, y0, x1, y1))
     }
 
+    /// Builds a sparse `TiledSurface` from a flat `width × height` RGBA8 buffer placed at
+    /// document offset `(offset_x, offset_y)`, skipping fully transparent tiles.
+    pub fn from_flat_rgba_at(
+        offset_x: i32,
+        offset_y: i32,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Self {
+        let mut surface = Self::from_flat_rgba(width, height, rgba);
+        surface.offset_x = offset_x;
+        surface.offset_y = offset_y;
+        surface
+    }
+
+    /// Writes a canvas-space rectangle `[x0..x1, y0..y1)` from a flat `canvas_w`-wide RGBA8 buffer
+    /// into this surface **without modifying any out-of-bounds tiles**.
+    pub fn write_canvas_rect(
+        &mut self,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+        canvas_w: u32,
+        canvas_rgba: &[u8],
+    ) {
+        if x1 <= x0 || y1 <= y0 || canvas_w == 0 {
+            return;
+        }
+        let stride = canvas_w as usize * 4;
+        for y in y0..y1 {
+            let row_base = y as usize * stride;
+            for x in x0..x1 {
+                let off = row_base + x as usize * 4;
+                if off + 4 <= canvas_rgba.len() {
+                    let px = [
+                        canvas_rgba[off],
+                        canvas_rgba[off + 1],
+                        canvas_rgba[off + 2],
+                        canvas_rgba[off + 3],
+                    ];
+                    self.set_pixel(x as i32, y as i32, px);
+                }
+            }
+        }
+        self.prune_empty_tiles();
+    }
+
+    /// Exports the tight non-empty bounding box `(x0, y0, width, height, rgba)` in document space,
+    /// preserving all out-of-bounds pixels (e.g. for lossless OpenRaster `.ora` export).
+    pub fn to_tight_flat_rgba(&self) -> Option<(i32, i32, u32, u32, Vec<u8>)> {
+        let (x0, y0, x1, y1) = self.bounds()?;
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let w = (x1 - x0) as u32;
+        let h = (y1 - y0) as u32;
+        let mut shifted = self.clone();
+        shifted.offset_x = self.offset_x.saturating_sub(x0);
+        shifted.offset_y = self.offset_y.saturating_sub(y0);
+        let rgba = shifted.to_flat_rgba(w, h);
+        Some((x0, y0, w, h, rgba))
+    }
+
     /// Drops any allocated tile whose pixels are all transparent (`alpha == 0`).
     pub fn prune_empty_tiles(&mut self) {
         self.tiles.retain(|_, tile| !is_tile_empty(tile));
@@ -456,5 +520,42 @@ mod tests {
         assert_eq!(surface.allocated_tile_count(), 0);
         assert_eq!(surface.memory_bytes(), 0);
         assert_eq!(surface.bounds(), None);
+    }
+
+    #[test]
+    fn move_out_of_bounds_and_back_preserves_all_pixels_without_cropping() {
+        let w = 16u32;
+        let h = 16u32;
+        let mut flat = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                flat[off] = (x * 15) as u8;
+                flat[off + 1] = (y * 15) as u8;
+                flat[off + 2] = 200;
+                flat[off + 3] = 255;
+            }
+        }
+        let mut surface = TiledSurface::from_flat_rgba(w, h, &flat);
+        surface.translate(-10, -8);
+        let clipped_view = surface.to_flat_rgba(w, h);
+        assert_eq!(&clipped_view[(15usize) * 4..][..4], &[0, 0, 0, 0]);
+
+        surface.translate(10, 8);
+        let restored = surface.to_flat_rgba(w, h);
+        assert_eq!(restored, flat);
+    }
+
+    #[test]
+    fn write_canvas_rect_preserves_out_of_bounds_tiles() {
+        let mut surface = TiledSurface::new();
+        surface.set_pixel(-5, 3, [10, 20, 30, 255]);
+        surface.set_pixel(2, 2, [40, 50, 60, 255]);
+        let mut canvas = surface.to_flat_rgba(8, 8);
+        let off = (2 * 8 + 2) * 4;
+        canvas[off..off + 4].copy_from_slice(&[255, 0, 0, 255]);
+        surface.write_canvas_rect(2, 2, 3, 3, 8, &canvas);
+        assert_eq!(surface.get_pixel(2, 2), [255, 0, 0, 255]);
+        assert_eq!(surface.get_pixel(-5, 3), [10, 20, 30, 255]);
     }
 }

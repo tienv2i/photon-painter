@@ -87,6 +87,13 @@ pub enum UndoDelta {
         before: Vec<VectorShapeItem>,
         after: Vec<VectorShapeItem>,
     },
+    /// O(1) lossless translation delta for an unbounded Paint layer (`TiledSurface`).
+    LayerOffset {
+        doc_id: u64,
+        layer_id: u64,
+        before_offset: (i32, i32),
+        after_offset: (i32, i32),
+    },
 }
 
 /// Atomic group of `UndoDelta` entries committed as a single user action.
