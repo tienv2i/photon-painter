@@ -2245,3 +2245,93 @@ pub fn sharp_popup_frame(ctx: &egui::Context) -> egui::Frame {
         .inner_margin(Margin::same(6))
         .corner_radius(CornerRadius::ZERO)
 }
+
+/// Entry shown in the quick brush preset grid inside [`show_quick_brush_popover_contents`].
+pub struct QuickBrushPresetItem<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub active: bool,
+}
+
+/// Outcome returned by [`show_quick_brush_popover_contents`].
+#[derive(Default)]
+pub struct QuickBrushPopoverOutcome {
+    pub size_changed: bool,
+    pub hardness_changed: bool,
+    pub opacity_changed: bool,
+    pub flow_changed: bool,
+    pub selected_preset: Option<String>,
+}
+
+/// Compact Tier 2 Quick Brush Popover body (`Size`, `Hardness`, `Opacity`, `Flow` + 2-column preset grid)
+/// designed to be shown inside a `sharp_popup_frame` on right-click for paint/retouch tools.
+#[allow(clippy::too_many_arguments)]
+pub fn show_quick_brush_popover_contents(
+    ui: &mut Ui,
+    title: &str,
+    size_px: &mut f32,
+    hardness_pct: &mut f32,
+    opacity_pct: &mut f32,
+    flow_pct: &mut f32,
+    presets: &[QuickBrushPresetItem<'_>],
+    s: &crate::i18n::Strings,
+) -> QuickBrushPopoverOutcome {
+    let mut out = QuickBrushPopoverOutcome::default();
+    let p = sharp_palette(ui.ctx());
+    let w = 224.0;
+    ui.set_width(w);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 5.0);
+        ui.horizontal(|ui| {
+            let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+            paint_svg_icon(ui.painter(), ic_rect, PainterIcon::Brush, p.text_secondary);
+            ui.label(
+                egui::RichText::new(title)
+                    .size(11.5)
+                    .strong()
+                    .color(p.text_primary),
+            );
+        });
+        out.size_changed = sharp_scrubber(ui, s.opt_size, size_px, 1.0..=500.0, " px", w);
+        out.hardness_changed =
+            sharp_scrubber(ui, s.opt_hardness, hardness_pct, 0.0..=100.0, "%", w);
+        out.opacity_changed = sharp_scrubber(ui, s.opt_opacity, opacity_pct, 1.0..=100.0, "%", w);
+        out.flow_changed = sharp_scrubber(ui, s.opt_flow, flow_pct, 1.0..=100.0, "%", w);
+
+        if !presets.is_empty() {
+            sharp_menu_separator(ui);
+            egui::ScrollArea::vertical()
+                .id_salt("quick_brush_presets_scroll")
+                .max_height(132.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let col_w = ((w - 6.0) * 0.5).floor();
+                    for chunk in presets.chunks(2) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for item in chunk {
+                                let variant = if item.active {
+                                    crate::button::ButtonVariant::Primary
+                                } else {
+                                    crate::button::ButtonVariant::Secondary
+                                };
+                                if crate::button::sharp_button(
+                                    ui,
+                                    item.name,
+                                    None,
+                                    variant,
+                                    Vec2::new(col_w, 22.0),
+                                )
+                                .on_hover_text(item.name)
+                                .clicked()
+                                {
+                                    out.selected_preset = Some(item.id.to_owned());
+                                }
+                            }
+                        });
+                    }
+                });
+        }
+    });
+    out
+}

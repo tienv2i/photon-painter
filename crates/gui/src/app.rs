@@ -1,5 +1,9 @@
+#[path = "canvas_context_menu.rs"]
+mod canvas_context_menu;
 #[path = "plugin_bridge.rs"]
 mod plugin_bridge;
+
+use canvas_context_menu::CanvasContextMenu;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -552,6 +556,8 @@ pub struct PainterGuiApp {
     vector_width_undo: Option<(u64, u64, Vec<VectorShapeItem>)>,
     /// Right-clicked document tab `(doc_id, screen_pos)` for tab context menu popup.
     tab_context_menu: Option<(u64, Pos2)>,
+    /// Unified 5-tier Canvas & Ruler right-click context menu.
+    canvas_context_menu: Option<CanvasContextMenu>,
     /// Queue of document IDs pending close (prompts on dirty documents one by one).
     pending_close_queue: Vec<u64>,
     /// Dialog state for the unsaved-changes close confirmation.
@@ -946,6 +952,7 @@ impl PainterGuiApp {
             vector_paste_step: 0,
             vector_width_undo: None,
             tab_context_menu: None,
+            canvas_context_menu: None,
             pending_close_queue: Vec::new(),
             unsaved_dialog_state: SharpDialogState::new(
                 Vec2::new(460.0, 160.0),
@@ -16684,7 +16691,7 @@ impl PainterGuiApp {
             Some(ui.interact(
                 top_ruler_rect,
                 ui.scope_id().with("top_ruler_guide_drag"),
-                Sense::drag(),
+                Sense::click_and_drag(),
             ))
         } else {
             None
@@ -16693,7 +16700,7 @@ impl PainterGuiApp {
             Some(ui.interact(
                 left_ruler_rect,
                 ui.scope_id().with("left_ruler_guide_drag"),
-                Sense::drag(),
+                Sense::click_and_drag(),
             ))
         } else {
             None
@@ -17008,15 +17015,28 @@ impl PainterGuiApp {
             )
         };
 
-        // 5b. Interactive Ruler Drag-to-Create Guides & Existing Guide Move/Delete
+        // 5b. Interactive Ruler Drag-to-Create Guides, Ruler Right-Click & Existing Guide Move/Delete
+        let mut just_opened_canvas_ctx_menu = false;
         let mut hovered_guide_id: Option<u64> = None;
         if let Some(ref tr) = top_ruler_resp {
             if tr.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
+            if tr.secondary_clicked()
+                && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            {
+                self.open_ruler_context_menu(
+                    doc.id,
+                    state.active_tool,
+                    pos,
+                    GuideOrientation::Horizontal,
+                );
+                just_opened_canvas_ctx_menu = true;
+            }
             if tr.drag_started()
                 && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
             {
+                self.canvas_context_menu = None;
                 let dpt = tf.map_to_document(pos);
                 self.active_guide_drag = Some((None, GuideOrientation::Horizontal, dpt.y));
             }
@@ -17025,12 +17045,36 @@ impl PainterGuiApp {
             if lr.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
+            if lr.secondary_clicked()
+                && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            {
+                self.open_ruler_context_menu(
+                    doc.id,
+                    state.active_tool,
+                    pos,
+                    GuideOrientation::Vertical,
+                );
+                just_opened_canvas_ctx_menu = true;
+            }
             if lr.drag_started()
                 && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
             {
+                self.canvas_context_menu = None;
                 let dpt = tf.map_to_document(pos);
                 self.active_guide_drag = Some((None, GuideOrientation::Vertical, dpt.x));
             }
+        }
+        if resp.secondary_clicked()
+            && !nav_chord
+            && !self.nav_drag_active
+            && let Some(pointer) = resp.interact_pointer_pos().or_else(|| resp.hover_pos())
+        {
+            let doc_pt = tf.map_to_document(pointer);
+            self.open_canvas_context_menu(doc, state, &tf, pointer, doc_pt);
+            just_opened_canvas_ctx_menu = true;
+        }
+        if self.nav_drag_active || pinch_zoom != 1.0 || wheel_line_delta != Vec2::ZERO {
+            self.canvas_context_menu = None;
         }
         if self.active_guide_drag.is_none()
             && self.free_transform.is_none()
@@ -17593,16 +17637,6 @@ impl PainterGuiApp {
                         }
                         ToolId::Move => {
                             self.sync_move_tool_scope(doc);
-
-                            // Right-click: open objects/layers-under-pointer selection menu (transparent passes through)
-                            if resp.secondary_clicked() {
-                                let hits = self.hit_test_move_targets_at(doc, &tf, pointer, doc_pt);
-                                if !hits.is_empty() {
-                                    self.move_tool.context_menu = Some((pointer, hits));
-                                } else {
-                                    self.move_tool.context_menu = None;
-                                }
-                            }
 
                             let active_paint_has_sel = active_layer_opt
                                 .is_some_and(|l| l.kind == LayerNodeKind::Paint)
@@ -18961,24 +18995,7 @@ impl PainterGuiApp {
                                                     .unwrap_or(v.len() - 1)
                                             },
                                         );
-                                    if resp.secondary_clicked() {
-                                        if let Some(i_idx) = active_item_idx
-                                            && let Some(item) = self
-                                                .vector_layers
-                                                .get(&lid)
-                                                .and_then(|v| v.get(i_idx))
-                                            && let PenNodeDragTarget::Anchor(n_idx) =
-                                                hit_test_vector_node_or_handle(
-                                                    &tf, item, pointer, 9.0,
-                                                )
-                                        {
-                                            self.pen_tool.selected_item_idx = Some(i_idx);
-                                            self.pen_tool.selected_node_idx = Some(n_idx);
-                                            self.pen_tool.node_menu = Some((i_idx, n_idx, pointer));
-                                        } else {
-                                            self.pen_tool.node_menu = None;
-                                        }
-                                    } else if resp.double_clicked() {
+                                    if resp.double_clicked() {
                                         self.pen_tool.node_menu = None;
                                         if let Some(i_idx) = active_item_idx
                                             && let Some(item) = self
@@ -21173,70 +21190,6 @@ impl PainterGuiApp {
             } else if let Some((_, hover_bounds)) = self.move_tool.hover_outline {
                 paint_move_hover_outline(&painter, &tf, hover_bounds, p.accent);
             }
-
-            if let Some((menu_pos, entries)) = self.move_tool.context_menu.clone() {
-                let mut close_menu = false;
-                let area_resp = egui::Area::new(ui.scope_id().with("move_layers_context_menu"))
-                    .fixed_pos(menu_pos)
-                    .order(egui::Order::Foreground)
-                    .show(&ctx, |ui| {
-                        Frame::NONE
-                            .fill(p.bg_surface)
-                            .stroke(Stroke::new(1.0, p.border_strong))
-                            .inner_margin(Margin::same(4))
-                            .show(ui, |ui| {
-                                ui.set_min_width(176.0);
-                                for (target, label) in &entries {
-                                    let selected = self.move_tool.selected_targets.contains(target);
-                                    let icon = selected.then_some(PainterIcon::Check);
-                                    if sharp_button(
-                                        ui,
-                                        label,
-                                        icon,
-                                        ButtonVariant::Ghost,
-                                        Vec2::new(168.0, 22.0),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.move_tool.set_targets(vec![*target]);
-                                        self.dispatch(AppCommand::SelectLayer {
-                                            id: target.layer_id(),
-                                        });
-                                        close_menu = true;
-                                    }
-                                }
-                                if entries.len() >= 2 {
-                                    ui.add_space(2.0);
-                                    if sharp_button(
-                                        ui,
-                                        "Select All Objects Here",
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        Vec2::new(168.0, 22.0),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.move_tool
-                                            .set_targets(entries.iter().map(|(t, _)| *t).collect());
-                                        self.dispatch(AppCommand::SelectLayer {
-                                            id: entries[0].0.layer_id(),
-                                        });
-                                        close_menu = true;
-                                    }
-                                }
-                            });
-                    });
-                if close_menu
-                    || ctx.input(|i| i.key_pressed(Key::Escape))
-                    || (ctx.input(|i| i.pointer.any_click())
-                        && !area_resp.response.rect.contains(
-                            ctx.input(|i| i.pointer.interact_pos().unwrap_or(Pos2::ZERO)),
-                        )
-                        && !resp.secondary_clicked())
-                {
-                    self.move_tool.context_menu = None;
-                }
-            }
         }
 
         // Path Selection / Direct Selection overlay
@@ -21296,68 +21249,8 @@ impl PainterGuiApp {
             }
         }
 
-        // Right-click context menu for Vector Node Edit (Split Segment / Delete Node)
-        if let Some((menu_item_idx, menu_node_idx, menu_pos)) = self.pen_tool.node_menu {
-            let mut close_menu = false;
-            let mut do_split = false;
-            let mut do_delete = false;
-            let can_delete = self
-                .check_vector_edit_target(doc)
-                .ok()
-                .and_then(|lid| self.vector_layers.get(&lid))
-                .and_then(|items| items.get(menu_item_idx))
-                .is_some_and(|it| it.nodes.len() > 2);
-            egui::Area::new(ui.scope_id().with("pen_node_ctx_menu"))
-                .fixed_pos(menu_pos)
-                .order(egui::Order::Foreground)
-                .show(&ctx, |ui| {
-                    Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_width(148.0);
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        if sharp_menu_item(ui, "Split Segment", None) {
-                            do_split = true;
-                            close_menu = true;
-                        }
-                        ui.add_enabled_ui(can_delete, |ui| {
-                            if sharp_menu_item(ui, "Delete Node", Some("Del")) {
-                                do_delete = true;
-                                close_menu = true;
-                            }
-                        });
-                    });
-                });
-            if (do_split || do_delete)
-                && let Ok(lid) = self.check_vector_edit_target(doc)
-            {
-                let before = self.snapshot_vector_items(lid);
-                if do_split {
-                    if let Some(items) = self.vector_layers.get_mut(&lid)
-                        && let Some(item) = items.get_mut(menu_item_idx)
-                    {
-                        split_segment_at_midpoint(item, menu_node_idx);
-                    }
-                    self.rerender_vector_layer(
-                        doc,
-                        lid,
-                        Some(before),
-                        Some("Split Vector Segment"),
-                    );
-                } else if do_delete && can_delete {
-                    if let Some(items) = self.vector_layers.get_mut(&lid)
-                        && let Some(item) = items.get_mut(menu_item_idx)
-                        && menu_node_idx < item.nodes.len()
-                    {
-                        item.nodes.remove(menu_node_idx);
-                        let next_sel = menu_node_idx.min(item.nodes.len().saturating_sub(1));
-                        self.pen_tool.selected_node_idx = Some(next_sel);
-                    }
-                    self.rerender_vector_layer(doc, lid, Some(before), Some("Delete Vector Node"));
-                }
-            }
-            if close_menu {
-                self.pen_tool.node_menu = None;
-            }
-        }
+        // Unified 5-Tier Canvas & Ruler Context Menu
+        self.render_canvas_context_menu(&ctx, doc, state, s, just_opened_canvas_ctx_menu);
 
         // Krita Quick Color Sampler / Eyedropper live comparison ring HUD
         if let Some((center, sampled_rgb)) = self.eyedropper_tool.active_sample {

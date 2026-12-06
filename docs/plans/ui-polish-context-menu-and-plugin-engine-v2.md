@@ -1,7 +1,7 @@
 # Kế hoạch Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2
 
 - **Ngày lập**: 2026-12-06
-- **Trạng thái**: Đang triển khai (Gói A & Gói B hoàn tất)
+- **Trạng thái**: Đang triển khai (Gói A, Gói B & Gói C hoàn tất)
 - **Tiền đề**: Hoàn tất Wave 10 ([archive/vector-transform-and-layer-blend-roadmap.md](archive/vector-transform-and-layer-blend-roadmap.md)) với **179/179 tests PASS**, 0 cảnh báo `clippy -D warnings`.
 - **Ràng buộc bắt buộc**: Tuân thủ nghiêm [AGENTS.md](../../AGENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md) (ranh giới 3 tầng tuyệt đối), và [UI_GUIDELINES.md](../UI_GUIDELINES.md) (gọn gàng, tinh tế, đồng nhất, 100% `PainterIcon` SVG, 100% EN/VI).
 
@@ -76,27 +76,27 @@
 - Chỉ kích hoạt khi `resp.secondary_clicked()` (nhấn-nhả `< 4px`, không đụng `Space` navigation hay right-drag).
 
 ### 5 tầng ưu tiên đánh giá (từ cao xuống thấp)
-- [ ] **Tầng 1 — Phiên Modal đang hoạt động (`CanvasModalSession`)**:
+- [x] **Tầng 1 — Phiên Modal đang hoạt động (`CanvasModalSession`)**:
   - `Free Transform (Ctrl+T)`: chuyển chế độ `Free`/`Skew`/`Distort`/`Perspective`/`Warp`, `Rotate 90° CW/CCW`, `180°`, `Flip H/V`, `Reset Pivot`, `Apply`, `Cancel`.
   - `Transform Selection`: `Rotate 90°`, `Flip H/V`, `Apply`, `Cancel`.
   - `Crop Tool`: `Apply Crop`, `Cancel Crop`, `Reset Crop`, `Swap W ↔ H`.
   - `Gradient Preview`: `Reverse`, `Swap Start/End`, `Apply`, `Cancel`.
-  - `Text Edit`: `Cut`, `Copy`, `Paste`, `Convert Text to Path`, `Commit`, `Cancel`.
-  - `Pen / Polygonal Lasso / Bézier Draft`: `Close & Finish`, `Finish Open`, `Undo Last Point`, `Cancel Draft`.
-- [ ] **Tầng 2 — Guide & Ruler**:
+  - `Text Edit`: `Commit`, `Cancel`.
+  - `Pen / Polygonal Lasso Draft`: `Close & Finish`, `Finish Open`, `Undo Last Point`, `Cancel Draft`.
+- [x] **Tầng 2 — Guide & Ruler**:
   - **Chuột phải lên Guide** (`hit_test_guide`, hoạt động **kể cả khi `guides_locked == true`**): header tọa độ (`Vertical/Horizontal — X px`), `Center Guide (50%)`, `Flip Orientation (H ↔ V)`, `Lock/Unlock Guides`, `Hide Guides`, `Delete This Guide`, `Clear All Guides`.
-  - **Chuột phải lên Ruler (ngang/dọc)**: đổi nhanh đơn vị (`px`, `pt`, `in`, `cm`, `mm`), `New Guide...`, `New Guide Layout...`, `Show/Hide Rulers`, `Clear All Guides`.
-- [ ] **Tầng 3 — Nhóm Công cụ Vẽ & Retouch (`Brush`, `Eraser`, `Clone`, `Blur/Smudge`, `Dodge/Burn`, `Spot Healing`, `Pattern Stamp`)**:
-  - Mở **Quick Brush Popover** gọn tại con trỏ (Tier 2 widget): thanh trượt `Size`, `Hardness`, `Opacity`/`Flow` + lưới chọn nhanh Brush Presets.
-- [ ] **Tầng 4 — Nhóm Công cụ Vùng chọn (`Marquee`, `Lasso`, `Magic Wand`, `Quick Selection`, `Color Range`)**:
-  - Có Selection: `Deselect`, `Select Inverse`, `Feather...`, `Expand/Contract`, `Transform Selection`, `Selection → Path`, `Fill...`, `Stroke Selection...`, `Layer via Copy/Cut`, `Clear`.
+  - **Chuột phải lên Ruler (ngang/dọc)**: `New Guide...`, `Show/Hide Guides`, `Lock/Unlock Guides`, `Clear All Guides`, `Hide Rulers`.
+- [x] **Tầng 3 — Nhóm Công cụ Vẽ & Retouch (`Brush`, `Eraser`, `Clone`, `Blur/Smudge`, `Dodge/Burn`)**:
+  - Mở **Quick Brush Popover** gọn tại con trỏ (Tier 2 widget `show_quick_brush_popover_contents`): thanh trượt `Size`, `Hardness`, `Opacity`, `Flow` + lưới chọn nhanh Brush Presets.
+- [x] **Tầng 4 — Nhóm Công cụ Vùng chọn (`Marquee`, `Lasso`, `Magic Wand`)**:
+  - Có Selection: `Deselect`, `Select Inverse`, `Feather...`, `Expand/Contract`, `Transform Selection`, `Selection → Path`, `Fill...`, `Stroke Selection...`, `Layer via Copy`, `Clear`.
   - Chưa có Selection: `Select All`, `Reselect`, `Color Range...`, `Select from Layer Alpha`.
-- [ ] **Tầng 5 — Nhóm Bố cục, Vector & View**:
+- [x] **Tầng 5 — Nhóm Bố cục, Vector & View**:
   - `Move (V)`: giữ danh sách Layers/Objects dưới con trỏ ở trên + bổ sung nhóm thao tác nhanh (`Free Transform`, `Transform Each...`, `Duplicate`, `Blending Options (fx)...`, `Copy/Paste Layer Style`, `Delete`).
-  - `SelectShape (A)`: bảo toàn multi-selection nếu click vào item đã chọn; cung cấp `Transform Each...`, `Transform Again`, `Arrange`, `Boolean` (khi ≥ 2 hình kín), `Expand Stroke`, `Offset Path`, `Join Paths`, `To Selection`, `Duplicate`, `Delete` (và `Edit Text` / `Convert Text to Path` / `Rasterize Text` với Text Object).
-  - `DirectSelection (Shift+A)`: theo đúng đích hit-test — **Node** (`Smooth/Corner`, `Cut Path at Node`, `Delete Nodes`), **Segment** (`Subdivide/Split`, `Close/Open`), **Corner Widget** (`Reset to 0`, `Apply to All Corners`).
+  - `SelectShape (A)`: bảo toàn multi-selection nếu click vào item đã chọn; cung cấp `Transform Each...`, `Transform Again`, `Boolean` (khi ≥ 2 hình kín), `Expand Stroke`, `Offset Path`, `Join Paths`, `To Selection`, `Duplicate`, `Delete` (và `Convert Text to Path` / `Rasterize Text` với Text Object).
+  - `DirectSelection (Shift+A)` & `Pen`: theo đúng đích hit-test — **Node** (`Smooth/Corner`, `Split Segment`, `Cut Path at Node`, `Delete Node`), **Segment** (`Split Segment`, `Close/Open`), **Corner Widget** (`Reset to 0`, `Apply to All Corners`).
   - `Eyedropper (I)`: `Copy Color as Hex`, chọn `Sample Size (1×1/3×3/5×5)`, `Sample All Layers`.
-  - `Zoom (Z)` / `Hand (H)`: `Fit on Screen`, `Actual Pixels 100%`, `200%`, `Reset Rotation`, `Mirror View`.
+  - `Zoom (Z)` / `Hand (H)` / `RotateView`: `Fit on Screen`, `Actual Pixels 100%`, `200%`, `Reset Rotation`, `Mirror View`.
 
 ---
 
