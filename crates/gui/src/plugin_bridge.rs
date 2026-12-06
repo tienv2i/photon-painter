@@ -240,8 +240,9 @@ impl PainterGuiApp {
                     }
                 }
                 let mut add_action = |ui: &mut Ui, action: &Action| {
-                    let enabled = match action.input {
+                    let enabled = match &action.input {
                         InputKind::ActiveRasterLayer => target.is_some(),
+                        InputKind::RawFile { .. } => true,
                     };
                     let clicked = ui
                         .add_enabled_ui(enabled, |ui| {
@@ -843,6 +844,7 @@ impl PainterGuiApp {
             left_sidebar,
             toolbar_actions: &toolbar_actions,
             overlays: &[],
+            histogram: None,
             action: true,
             busy,
             status,
@@ -1198,6 +1200,8 @@ mod tests {
             },
             input: InputKind::ActiveRasterLayer,
             output: OutputKind::AlphaMask,
+            pixel_format: Default::default(),
+            supports_presets: false,
             dialog: None,
             group: None,
         };

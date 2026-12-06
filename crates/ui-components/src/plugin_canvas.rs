@@ -19,7 +19,7 @@ use egui::{
     Color32, ColorImage, Context, CornerRadius, Pos2, Rect, ScrollArea, Sense,
     Stroke as StrokeStyle, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
-use painter_plugin_api::{DialogToolbarAction, JobProgress, OverlayPrimitive};
+use painter_plugin_api::{DialogToolbarAction, HistogramData, JobProgress, OverlayPrimitive};
 
 /// Minimum delay between an edit and the debounced live preview request.
 pub const PREVIEW_MIN_INTERVAL: f64 = 0.3;
@@ -53,6 +53,7 @@ pub struct CanvasContent {
     pub show_result: bool,
     pub split_view: bool,
     pub split_ratio: f32,
+    pub show_clipping: bool,
     split_dragging: bool,
     texture: Option<TextureHandle>,
     texture_key: Option<(u32, u32, u64, usize)>,
@@ -118,6 +119,7 @@ impl CanvasContent {
             show_result: true,
             split_view: false,
             split_ratio: 0.5,
+            show_clipping: false,
             split_dragging: false,
             texture: None,
             texture_key: None,
@@ -288,6 +290,8 @@ fn show_studio(
                     state.content.tool = MaskTool::Eraser;
                 } else if i.key_pressed(egui::Key::R) {
                     state.content.tool = MaskTool::Rect;
+                } else if i.key_pressed(egui::Key::J) {
+                    state.content.show_clipping = !state.content.show_clipping;
                 } else if i.key_pressed(egui::Key::OpenBracket) {
                     state.content.brush_radius =
                         (state.content.brush_radius * 0.85).clamp(1.0, 200.0);
@@ -588,6 +592,12 @@ fn sidebar(
             status,
         );
     }
+    if let Some(hist) = view.histogram {
+        sharp_section_frame(ui, |ui| {
+            paint_plugin_histogram(ui, hist);
+        });
+        ui.add_space(4.0);
+    }
     sharp_section_frame(ui, |ui| {
         if let Some(progress) = view.progress {
             show_progress(ui, progress, l);
@@ -802,6 +812,17 @@ fn canvas(
             crate::chrome::toolbar_divider(ui);
             if sharp_icon_button(
                 ui,
+                PainterIcon::Eye,
+                size,
+                state.show_clipping,
+                l.clipping_tip,
+            )
+            .clicked()
+            {
+                state.show_clipping = !state.show_clipping;
+            }
+            if sharp_icon_button(
+                ui,
                 PainterIcon::FlipHorizontal,
                 size,
                 state.split_view,
@@ -951,6 +972,12 @@ fn canvas(
             Color32::WHITE,
         ));
     }
+    if !hold_original
+        && state.show_clipping
+        && let Some(active_rgba) = result.filter(|_| state.show_result).or(Some(image))
+    {
+        paint_clipping_overlay(&painter, screen, active_rgba, width, height);
+    }
     if !hold_original && !view.overlays.is_empty() {
         paint_plugin_overlays(&painter, &tf, view.overlays, ui.style(), &palette);
     }
@@ -1078,6 +1105,107 @@ fn canvas(
         StrokeKind::Inside,
     );
     input
+}
+
+/// Paint a compact 256-bin R/G/B/Luma live histogram (Level 3 Camera Raw / HDR studio).
+fn paint_plugin_histogram(ui: &mut Ui, hist: &HistogramData) {
+    let p = sharp_palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::ZERO, p.bg_app);
+
+    let max_bin = hist
+        .luma
+        .iter()
+        .chain(hist.r.iter())
+        .chain(hist.g.iter())
+        .chain(hist.b.iter())
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+
+    let draw_channel = |bins: &[u32], color: Color32| {
+        if bins.is_empty() {
+            return;
+        }
+        let n = bins.len().min(256);
+        let step_x = rect.width() / n as f32;
+        for (i, &count) in bins.iter().take(n).enumerate() {
+            let norm = (count as f32 / max_bin).clamp(0.0, 1.0);
+            let h = norm * (rect.height() - 4.0);
+            if h <= 0.5 {
+                continue;
+            }
+            let x = rect.left() + i as f32 * step_x;
+            painter.line_segment(
+                [
+                    Pos2::new(x, rect.bottom() - 1.0),
+                    Pos2::new(x, rect.bottom() - 1.0 - h),
+                ],
+                StrokeStyle::new(step_x.max(1.0), color),
+            );
+        }
+    };
+
+    draw_channel(&hist.r, Color32::from_rgba_unmultiplied(235, 75, 75, 110));
+    draw_channel(&hist.g, Color32::from_rgba_unmultiplied(75, 220, 110, 110));
+    draw_channel(&hist.b, Color32::from_rgba_unmultiplied(80, 145, 245, 110));
+    draw_channel(
+        &hist.luma,
+        Color32::from_rgba_unmultiplied(220, 220, 220, 150),
+    );
+
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        StrokeStyle::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+}
+
+/// Highlight clipped highlights (`>= 253`, red) and crushed shadows (`<= 2`, blue) on preview.
+fn paint_clipping_overlay(
+    painter: &egui::Painter,
+    screen: Rect,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) {
+    if width == 0 || height == 0 || rgba.len() < width as usize * height as usize * 4 {
+        return;
+    }
+    let step_x = (width / 96).max(1);
+    let step_y = (height / 96).max(1);
+    let cell_w = (screen.width() / (width as f32 / step_x as f32)).max(1.5);
+    let cell_h = (screen.height() / (height as f32 / step_y as f32)).max(1.5);
+    let hi_col = Color32::from_rgba_unmultiplied(255, 48, 48, 170);
+    let lo_col = Color32::from_rgba_unmultiplied(48, 120, 255, 170);
+    for y in (0..height).step_by(step_y as usize) {
+        for x in (0..width).step_by(step_x as usize) {
+            let off = (y as usize * width as usize + x as usize) * 4;
+            let (r, g, b, a) = (rgba[off], rgba[off + 1], rgba[off + 2], rgba[off + 3]);
+            if a < 16 {
+                continue;
+            }
+            let col = if r >= 253 && g >= 253 && b >= 253 {
+                Some(hi_col)
+            } else if r <= 2 && g <= 2 && b <= 2 {
+                Some(lo_col)
+            } else {
+                None
+            };
+            if let Some(c) = col {
+                let sx = screen.left() + (x as f32 / width as f32) * screen.width();
+                let sy = screen.top() + (y as f32 / height as f32) * screen.height();
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(sx, sy), Vec2::new(cell_w, cell_h)),
+                    CornerRadius::ZERO,
+                    c,
+                );
+            }
+        }
+    }
 }
 
 /// Render Level 2 declarative [`OverlayPrimitive`]s projected through [`CanvasViewTransform`].
@@ -1370,6 +1498,7 @@ mod tests {
             left_sidebar: None,
             toolbar_actions: &[],
             overlays: &[],
+            histogram: None,
             action: true,
             busy: false,
             status: None,
@@ -1418,6 +1547,7 @@ mod tests {
             left_sidebar: None,
             toolbar_actions: &[],
             overlays: &[],
+            histogram: None,
             action: true,
             busy: false,
             status: None,
@@ -1489,15 +1619,65 @@ mod tests {
         let mut state = PluginCanvasState::new(Default::default(), 32, 32);
         let image = vec![128u8; 32 * 32 * 4];
         let l = PluginLabels::for_locale(false);
-        let left_fields = vec![Setting {
-            id: "auto_detect".into(),
-            label: Text {
-                en: "Auto Detect".into(),
-                vi: None,
+        let left_fields = vec![
+            Setting {
+                id: "auto_detect".into(),
+                label: Text {
+                    en: "Auto Detect".into(),
+                    vi: None,
+                },
+                tooltip: None,
+                section: Some("Basic".into()),
+                kind: SettingKind::Bool { default: true },
             },
-            tooltip: None,
-            kind: SettingKind::Bool { default: true },
-        }];
+            Setting {
+                id: "temp".into(),
+                label: Text {
+                    en: "Temp".into(),
+                    vi: None,
+                },
+                tooltip: None,
+                section: Some("Basic".into()),
+                kind: SettingKind::Float {
+                    min: -100.0,
+                    max: 100.0,
+                    default: 0.0,
+                    step: Some(1.0),
+                    unit: Some("K".into()),
+                    gradient: Some([[64, 140, 255], [255, 196, 64]]),
+                },
+            },
+            Setting {
+                id: "tone_curve".into(),
+                label: Text {
+                    en: "Tone Curve".into(),
+                    vi: None,
+                },
+                tooltip: None,
+                section: Some("Tone".into()),
+                kind: SettingKind::Curve {
+                    default: vec![[0.0, 0.0], [0.5, 0.55], [1.0, 1.0]],
+                },
+            },
+            Setting {
+                id: "shadows_wheel".into(),
+                label: Text {
+                    en: "Shadows".into(),
+                    vi: None,
+                },
+                tooltip: None,
+                section: Some("Color Grading".into()),
+                kind: SettingKind::ColorWheel {
+                    default: [210.0, 0.25, 0.0],
+                },
+            },
+        ];
+        let hist = HistogramData {
+            r: vec![10, 40, 80, 20],
+            g: vec![15, 50, 70, 25],
+            b: vec![20, 30, 60, 35],
+            luma: vec![15, 45, 75, 25],
+        };
         let actions = vec![DialogToolbarAction {
             id: "invert_mask".into(),
             label: Text {
@@ -1540,6 +1720,7 @@ mod tests {
                     text: "Pin 1".into(),
                 },
             ],
+            histogram: Some(&hist),
             action: true,
             busy: false,
             status: None,

@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **183 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **184 passed**).
 
 ---
 
@@ -229,11 +229,12 @@ Roadmap (archived): [archive/vector-transform-and-layer-blend-roadmap.md](plans/
 
 ---
 
-## Upgrade Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2 (In Progress)
+## Upgrade Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2 (Completed)
 
-Active Roadmap: [ui-polish-context-menu-and-plugin-engine-v2.md](plans/ui-polish-context-menu-and-plugin-engine-v2.md)
+Roadmap (archived): [archive/ui-polish-context-menu-and-plugin-engine-v2.md](plans/archive/ui-polish-context-menu-and-plugin-engine-v2.md)
 - [x] **Gói A (P0)**: Unified `p.bg_elevated` dialog surface, zero phantom scrollbars on `with_viewport_height()` dialogs, thin scrollbars (`ScrollStyle::thin()`), recessed `p.bg_surface` section cards, clean `Unsaved Changes`/`About`, and `Liquify...` layout & `Twirl (C)` polish.
 - [x] **Gói B (P0)**: Standardized `CanvasStudio` (Canvas top `22px` Brush Bar with `Size`/`Soft`/EN-VI tooltips, `Reset`/`Show Preview`/`Preview` left footer, fixed `MaskTool::Rect` release bug + `press_origin()` with regression test, Host-owned Before/After `\` hold & draggable Split-View) + backward-compatible `Dialog::left_sidebar` (3-column studio) & `Dialog::toolbar_actions` mechanisms wired through `plugin-api`, `plugin_ui`, `plugin_canvas`, and `plugin_bridge`.
 - [x] **Gói C (P1)**: Unified 5-tier Canvas & Ruler Context Menu (`crates/gui/src/canvas_context_menu.rs`, Tier 2 `show_quick_brush_popover_contents` in `chrome.rs`, full EN/VI i18n): Modal Sessions → Guide (even when locked) & Ruler → Paint/Retouch Quick Brush Popover → Selection → Move / SelectShape / DirectSelection (Node/Segment/Corner) / Eyedropper / ViewNav; replaced legacy ad-hoc `move_tool.context_menu` & `pen_tool.node_menu` popups.
 - [x] **Gói D (P2)**: Plugin Engine v2 Level 2 (Interactive Real-Time Canvas Session): `BeginSession`/`SessionEvent`/`SessionUndo`/`SessionRedo`/`CommitSession`/`CancelSession`, `CanvasEvent`, `OverlayPrimitive`, `DialogLayout::InteractiveSession`, RAM-backed `/dev/shm` dirty-rect `InteractiveSession` + `coalesce_canvas_events` (`crates/plugin-runtime/src/session.rs`), `paint_plugin_overlays` + `apply_dirty_result_patch` (`TextureHandle::set_partial`) in `plugin_canvas.rs`, verified with end-to-end worker test `interactive_session_shm_dirty_rect_and_undo_round_trip`.
-- [ ] **Gói E (P3)**: Plugin Engine v2 Level 3 (Camera Raw / HDR Studio: `RgbaF32`, `RawFile`, bidirectional `SettingsPatch`, Live `Histogram`, `Float`/`Accordion`/`Curve`/`ColorWheel`, Presets & Smart Filter `.ora`).
+- [x] **Gói E (P3)**: Plugin Engine v2 Level 3 (Camera Raw / HDR Photo Studio): `PixelFormat` (`Rgba8`/`Rgba16`/`RgbaF32`), `InputKind::RawFile { extensions }` + `Registry::raw_file_handlers()`, `ImageMetadata`, `PluginSmartFilterRecord`, bidirectional `settings_patch` + `CanvasEvent::SamplePoint`, `HistogramData` + pinned `paint_plugin_histogram` + `paint_clipping_overlay` (`J`), `SettingKind::Float` (bipolar gradient strip), collapsible `Setting::section` Accordion, `SettingKind::Curve`, `SettingKind::ColorWheel`, and atomic JSON `PluginPreset` storage (`plugin_presets_persist_atomically_and_delete`).
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**110** `painter-core`, **39** `painter-ui-components`, **29** `painter-gui`, **6** `painter-plugin-runtime` = **184 passed**, 0 failed).

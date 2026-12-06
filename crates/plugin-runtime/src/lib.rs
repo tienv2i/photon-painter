@@ -1,8 +1,18 @@
 //! Package registry and asynchronous supervision for trusted external plugin executables.
 mod session;
 pub use session::{
-    DirtyFramePatch, InteractiveSession, SessionFrameUpdate, coalesce_canvas_events,
+    DirtyFramePatch, InteractiveSession, SessionFrameUpdate, apply_settings_patch,
+    coalesce_canvas_events,
 };
+
+/// User-saved preset for a Level 3 plugin action (`supports_presets: true`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginPreset {
+    pub name: String,
+    pub action_id: String,
+    #[serde(default)]
+    pub settings: Settings,
+}
 
 use painter_plugin_api::{
     API_VERSION, JobProgress, MANIFEST_FILE, MAX_MESSAGE, MODEL_CACHE_DIR_SETTING,
@@ -124,6 +134,79 @@ impl Registry {
     /// Absolute directory shared by all plugin workers of this profile for large assets.
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")
+    }
+
+    /// Return all enabled plugins & actions registered to open RAW files (`InputKind::RawFile`).
+    /// Each tuple is `(plugin_id, action_id, lowercase_extensions)`.
+    pub fn raw_file_handlers(&self) -> Vec<(String, String, Vec<String>)> {
+        let mut out = Vec::new();
+        for package in self.packages.values() {
+            if !self.is_enabled(&package.manifest.id) {
+                continue;
+            }
+            for action in &package.manifest.actions {
+                if let painter_plugin_api::InputKind::RawFile { extensions } = &action.input {
+                    let exts: Vec<String> = extensions
+                        .iter()
+                        .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                        .filter(|e| !e.is_empty())
+                        .collect();
+                    if !exts.is_empty() {
+                        out.push((package.manifest.id.clone(), action.id.clone(), exts));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn presets_file_path(&self, plugin_id: &str) -> PathBuf {
+        self.root.join("presets").join(format!("{plugin_id}.json"))
+    }
+
+    /// Load host-managed user presets for `plugin_id` (`supports_presets: true`).
+    pub fn presets(&self, plugin_id: &str) -> Vec<PluginPreset> {
+        match fs::read(self.presets_file_path(plugin_id)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Atomically save or overwrite a named preset for `plugin_id`.
+    pub fn save_preset(&self, plugin_id: &str, preset: PluginPreset) -> Result<()> {
+        let dir = self.root.join("presets");
+        fs::create_dir_all(&dir)?;
+        let mut list = self.presets(plugin_id);
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|p| p.action_id == preset.action_id && p.name == preset.name)
+        {
+            *existing = preset;
+        } else {
+            list.push(preset);
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer_pretty(&mut tmp, &list)?;
+        tmp.flush()?;
+        tmp.persist(self.presets_file_path(plugin_id))?;
+        Ok(())
+    }
+
+    /// Atomically delete a named preset for `plugin_id`.
+    pub fn delete_preset(&self, plugin_id: &str, action_id: &str, name: &str) -> Result<bool> {
+        let dir = self.root.join("presets");
+        let mut list = self.presets(plugin_id);
+        let before = list.len();
+        list.retain(|p| !(p.action_id == action_id && p.name == name));
+        if list.len() == before {
+            return Ok(false);
+        }
+        fs::create_dir_all(&dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer_pretty(&mut tmp, &list)?;
+        tmp.flush()?;
+        tmp.persist(self.presets_file_path(plugin_id))?;
+        Ok(true)
     }
 
     pub fn settings(&self, id: &str) -> Option<Settings> {
@@ -872,5 +955,34 @@ done
         };
         assert_eq!(mask.len(), 320 * 320);
         assert!(mask.iter().any(|&alpha| alpha > 240) && mask.iter().any(|&alpha| alpha < 10));
+    }
+
+    #[test]
+    fn plugin_presets_persist_atomically_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(dir.path().join("profile"));
+        let mut settings = Settings::new();
+        settings.insert("exposure".into(), 1.25.into());
+        registry
+            .save_preset(
+                "com.example.raw",
+                PluginPreset {
+                    name: "Golden Hour".into(),
+                    action_id: "develop".into(),
+                    settings: settings.clone(),
+                },
+            )
+            .unwrap();
+        let loaded = registry.presets("com.example.raw");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "Golden Hour");
+        assert_eq!(loaded[0].settings, settings);
+
+        assert!(
+            registry
+                .delete_preset("com.example.raw", "develop", "Golden Hour")
+                .unwrap()
+        );
+        assert!(registry.presets("com.example.raw").is_empty());
     }
 }

@@ -1,7 +1,7 @@
 # Kế hoạch Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2
 
 - **Ngày lập**: 2026-12-06
-- **Trạng thái**: Đang triển khai (Gói A, B, C & D hoàn tất)
+- **Trạng thái**: Hoàn tất 100% (Gói A, B, C, D & E — 184/184 tests PASS, đã lưu trữ)
 - **Tiền đề**: Hoàn tất Wave 10 ([archive/vector-transform-and-layer-blend-roadmap.md](archive/vector-transform-and-layer-blend-roadmap.md)) với **179/179 tests PASS**, 0 cảnh báo `clippy -D warnings`.
 - **Ràng buộc bắt buộc**: Tuân thủ nghiêm [AGENTS.md](../../AGENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md) (ranh giới 3 tầng tuyệt đối), và [UI_GUIDELINES.md](../UI_GUIDELINES.md) (gọn gàng, tinh tế, đồng nhất, 100% `PainterIcon` SVG, 100% EN/VI).
 
@@ -116,11 +116,11 @@ Mở rộng `painter-plugin-api` & `painter-plugin-runtime` để plugin chạy 
 
 Xây chồng trực tiếp lên Gói B + Gói D để hỗ trợ plugin phát triển ảnh RAW / Color Grading chuẩn studio:
 
-- [ ] **Pipeline bit-depth cao & RAW Input**: thêm `PixelFormat` (`Rgba8`, `Rgba16`, `RgbaF32` linear) + `InputKind::RawFile` (đăng ký mở `.DNG`/`.CR2`/`.NEF`/`.ARW` qua `File → Open`) kèm metadata EXIF / ICC Profile.
-- [ ] **Phản hồi 2 chiều `SettingsPatch` (Worker → Host)**: cho phép `Auto Tone`, White Balance Eyedropper (`SamplePoint { x, y }`), hoặc AI Auto-Detect cập nhật ngược lại vị trí các slider trên UI.
-- [ ] **Live Histogram & Clipping Overlay**: `FrameReady::histogram: Option<[[u32; 256]; 4]>` vẽ cố định trên đỉnh cột phải + cảnh báo cháy sáng / bết tối (`J`/`O`) do Host render.
-- [ ] **Mở rộng `SettingKind`**: `Float` (hỗ trợ dải màu nền bipolar cho Temp/Tint), `Section`/`Accordion` thu gọn nhóm, `Curve` (dùng lại `curves_editor_widget`), và `ColorWheel` 3 vùng (Shadows/Midtones/Highlights).
-- [ ] **Plugin Presets & Non-Destructive Smart Filter**: Host quản lý preset JSON chung (`supports_presets: true`) và lưu `{ plugin_id, action, settings }` vào `.ora` để double-click chỉnh lại không phá hủy.
+- [x] **Pipeline bit-depth cao & RAW Input**: thêm `PixelFormat` (`Rgba8`, `Rgba16`, `RgbaF32` linear), `InputKind::RawFile { extensions }`, `ImageMetadata` EXIF/ICC, và `Registry::raw_file_handlers()`.
+- [x] **Phản hồi 2 chiều `SettingsPatch` (Worker → Host)**: thêm `SessionStarted`/`FrameReady::settings_patch`, `CanvasEvent::SamplePoint { x, y }`, và `apply_settings_patch` (kiểm chứng trong `interactive_session_shm_dirty_rect_and_undo_round_trip`).
+- [x] **Live Histogram & Clipping Overlay**: `HistogramData` (`r/g/b/luma`), `paint_plugin_histogram` cố định trên đỉnh cột phải + `paint_clipping_overlay` cảnh báo cháy sáng / bết tối (phím `J` + nút toolbar).
+- [x] **Mở rộng `SettingKind`**: `Float` (hỗ trợ dải màu nền bipolar cho Temp/Tint), `Setting::section` (`Accordion` thu gọn nhóm), `Curve` (dùng lại `curves_editor_widget`), và `ColorWheel` 2D Hue/Sat + Luminance.
+- [x] **Plugin Presets & Non-Destructive Smart Filter**: `Action::supports_presets`, `PluginPreset` lưu/xóa atomic JSON trong `Registry` (`plugin_presets_persist_atomically_and_delete`), và `PluginSmartFilterRecord`.
 
 ---
 

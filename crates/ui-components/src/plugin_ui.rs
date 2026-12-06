@@ -45,6 +45,7 @@ pub struct PluginLabels {
     pub mask_eraser_tip: &'static str,
     pub mask_rect_tip: &'static str,
     pub before_after_tip: &'static str,
+    pub clipping_tip: &'static str,
     pub original_badge: &'static str,
     pub zoom_in: &'static str,
     pub zoom_out: &'static str,
@@ -89,6 +90,7 @@ impl PluginLabels {
                 mask_eraser_tip: "Tẩy vùng chọn (E)",
                 mask_rect_tip: "Tô vùng chọn chữ nhật (R)",
                 before_after_tip: "So sánh Trước / Sau (Giữ \\ xem ảnh gốc)",
+                clipping_tip: "Cảnh báo cháy sáng / bết tối (J)",
                 original_badge: "Ảnh gốc",
                 zoom_in: "Phóng to",
                 zoom_out: "Thu nhỏ",
@@ -130,6 +132,7 @@ impl PluginLabels {
                 mask_eraser_tip: "Mask Eraser (E)",
                 mask_rect_tip: "Rectangle Mask Fill (R)",
                 before_after_tip: "Split-View Before / After (Hold \\ for Original)",
+                clipping_tip: "Highlight / Shadow Clipping Warning (J)",
                 original_badge: "Original",
                 zoom_in: "Zoom in",
                 zoom_out: "Zoom out",
@@ -423,6 +426,7 @@ pub fn show_plugin_settings(
                             left_sidebar: None,
                             toolbar_actions: &[],
                             overlays: &[],
+                            histogram: None,
                             action: false,
                             busy: false,
                             status: None,
@@ -544,6 +548,7 @@ pub struct PluginDialogView<'a> {
     pub left_sidebar: Option<PluginSidebarView<'a>>,
     pub toolbar_actions: &'a [painter_plugin_api::DialogToolbarAction],
     pub overlays: &'a [painter_plugin_api::OverlayPrimitive],
+    pub histogram: Option<&'a painter_plugin_api::HistogramData>,
     pub action: bool,
     pub busy: bool,
     pub status: Option<&'a str>,
@@ -673,72 +678,241 @@ pub(crate) fn render_fields_slice(
 ) -> bool {
     let mut changed = false;
     ui.add_enabled_ui(!busy, |ui| {
-        for field in fields_slice {
-            let value = values
-                .entry(field.id.clone())
-                .or_insert_with(|| field.kind.default_value());
-            let label = field.label.localized(vi);
-            let tip = field
-                .tooltip
-                .as_ref()
-                .map_or(label, |tip| tip.localized(vi));
-            ui.push_id(&field.id, |ui| {
-                setting_row(ui, label, |ui| {
-                    let width = ui.available_width();
-                    match &field.kind {
-                        SettingKind::Bool { default } => {
-                            let mut checked = value.as_bool().unwrap_or(*default);
-                            if sharp_checkbox(ui, &mut checked, "")
-                                .on_hover_text(tip)
-                                .changed()
-                            {
-                                *value = checked.into();
+        let mut idx = 0usize;
+        while idx < fields_slice.len() {
+            if let Some(section_name) = fields_slice[idx].section.as_deref() {
+                let start = idx;
+                while idx < fields_slice.len()
+                    && fields_slice[idx].section.as_deref() == Some(section_name)
+                {
+                    idx += 1;
+                }
+                egui::CollapsingHeader::new(section_name)
+                    .id_salt(("plugin_section", section_name))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for field in &fields_slice[start..idx] {
+                            if render_single_field(ui, values, field, vi) {
                                 changed = true;
                             }
                         }
-                        SettingKind::Integer { min, max, default } => {
-                            let mut numeric = value.as_i64().unwrap_or(i64::from(*default)) as f32;
-                            if sharp_scrubber(
-                                ui,
-                                label,
-                                &mut numeric,
-                                *min as f32..=*max as f32,
-                                "",
-                                width,
-                            ) {
-                                *value = (numeric.round() as i32).into();
-                                changed = true;
-                            }
-                        }
-                        SettingKind::Choice { values, default } => {
-                            let mut selected = values
-                                .iter()
-                                .position(|item| {
-                                    Some(item.value.as_str()) == value.as_str().or(Some(default))
-                                })
-                                .unwrap_or(0);
-                            let options: Vec<_> = values
-                                .iter()
-                                .enumerate()
-                                .map(|(index, item)| (index, item.label.localized(vi)))
-                                .collect();
-                            if sharp_dropdown_tipped(
-                                ui,
-                                "choice",
-                                &mut selected,
-                                &options,
-                                width,
-                                tip,
-                            ) && let Some(item) = values.get(selected)
-                            {
-                                *value = item.value.clone().into();
-                                changed = true;
-                            }
-                        }
-                    }
-                })
-            });
+                    });
+            } else {
+                if render_single_field(ui, values, &fields_slice[idx], vi) {
+                    changed = true;
+                }
+                idx += 1;
+            }
         }
     });
     changed
+}
+
+fn render_single_field(ui: &mut Ui, values: &mut Settings, field: &Setting, vi: bool) -> bool {
+    let mut changed = false;
+    let value = values
+        .entry(field.id.clone())
+        .or_insert_with(|| field.kind.default_value());
+    let label = field.label.localized(vi);
+    let tip = field
+        .tooltip
+        .as_ref()
+        .map_or(label, |tip| tip.localized(vi));
+    ui.push_id(&field.id, |ui| match &field.kind {
+        SettingKind::Bool { default } => {
+            setting_row(ui, label, |ui| {
+                let mut checked = value.as_bool().unwrap_or(*default);
+                if sharp_checkbox(ui, &mut checked, "")
+                    .on_hover_text(tip)
+                    .changed()
+                {
+                    *value = checked.into();
+                    changed = true;
+                }
+            });
+        }
+        SettingKind::Integer { min, max, default } => {
+            setting_row(ui, label, |ui| {
+                let width = ui.available_width();
+                let mut numeric = value.as_i64().unwrap_or(i64::from(*default)) as f32;
+                if sharp_scrubber(
+                    ui,
+                    label,
+                    &mut numeric,
+                    *min as f32..=*max as f32,
+                    "",
+                    width,
+                ) {
+                    *value = (numeric.round() as i32).into();
+                    changed = true;
+                }
+            });
+        }
+        SettingKind::Float {
+            min,
+            max,
+            default,
+            unit,
+            gradient,
+            ..
+        } => {
+            let mut numeric = value.as_f64().unwrap_or(*default) as f32;
+            let suffix = unit.as_deref().unwrap_or("");
+            setting_row(ui, label, |ui| {
+                let width = ui.available_width();
+                if sharp_scrubber(
+                    ui,
+                    label,
+                    &mut numeric,
+                    *min as f32..=*max as f32,
+                    suffix,
+                    width,
+                ) {
+                    *value = f64::from(numeric).into();
+                    changed = true;
+                }
+            });
+            if let Some([left_rgb, right_rgb]) = gradient {
+                let (bar_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 3.0),
+                    egui::Sense::hover(),
+                );
+                let steps = 16usize;
+                let step_w = bar_rect.width() / steps as f32;
+                for i in 0..steps {
+                    let t = i as f32 / (steps - 1) as f32;
+                    let c = egui::Color32::from_rgb(
+                        (left_rgb[0] as f32 * (1.0 - t) + right_rgb[0] as f32 * t).round() as u8,
+                        (left_rgb[1] as f32 * (1.0 - t) + right_rgb[1] as f32 * t).round() as u8,
+                        (left_rgb[2] as f32 * (1.0 - t) + right_rgb[2] as f32 * t).round() as u8,
+                    );
+                    let seg = egui::Rect::from_min_size(
+                        egui::Pos2::new(bar_rect.left() + i as f32 * step_w, bar_rect.top()),
+                        Vec2::new(step_w + 0.5, bar_rect.height()),
+                    );
+                    ui.painter().rect_filled(seg, egui::CornerRadius::ZERO, c);
+                }
+            }
+        }
+        SettingKind::Choice { values, default } => {
+            setting_row(ui, label, |ui| {
+                let width = ui.available_width();
+                let mut selected = values
+                    .iter()
+                    .position(|item| Some(item.value.as_str()) == value.as_str().or(Some(default)))
+                    .unwrap_or(0);
+                let options: Vec<_> = values
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| (index, item.label.localized(vi)))
+                    .collect();
+                if sharp_dropdown_tipped(ui, "choice", &mut selected, &options, width, tip)
+                    && let Some(item) = values.get(selected)
+                {
+                    *value = item.value.clone().into();
+                    changed = true;
+                }
+            });
+        }
+        SettingKind::Curve { default } => {
+            let mut pts: Vec<(f32, f32)> = value
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            let pair = p.as_array()?;
+                            Some((
+                                pair.first()?.as_f64()? as f32,
+                                pair.get(1)?.as_f64()? as f32,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_else(|| default.iter().map(|p| (p[0], p[1])).collect());
+            if pts.len() < 2 {
+                pts = vec![(0.0, 0.0), (1.0, 1.0)];
+            }
+            let p = sharp_palette(ui.ctx());
+            ui.label(egui::RichText::new(label).small().color(p.text_secondary))
+                .on_hover_text(tip);
+            let hist_bins = [0u32; 256];
+            let mut lut = [0u8; 256];
+            for (i, slot) in lut.iter_mut().enumerate() {
+                let x = i as f32 / 255.0;
+                let y = eval_curve_linear(&pts, x);
+                *slot = (y * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            if crate::filter_ui::curves_editor_widget(ui, &hist_bins, &mut pts, &lut) {
+                let arr: Vec<[f32; 2]> = pts.iter().map(|&(x, y)| [x, y]).collect();
+                *value = SettingKind::Curve { default: arr }.default_value();
+                changed = true;
+            }
+        }
+        SettingKind::ColorWheel { default } => {
+            let mut hsl = value
+                .as_array()
+                .and_then(|arr| {
+                    Some([
+                        arr.first()?.as_f64()? as f32,
+                        arr.get(1)?.as_f64()? as f32,
+                        arr.get(2)?.as_f64()? as f32,
+                    ])
+                })
+                .unwrap_or(*default);
+            let p = sharp_palette(ui.ctx());
+            ui.label(egui::RichText::new(label).small().color(p.text_secondary))
+                .on_hover_text(tip);
+            let side = 80.0;
+            let (wheel_rect, resp) =
+                ui.allocate_exact_size(Vec2::new(side, side), egui::Sense::click_and_drag());
+            let center = wheel_rect.center();
+            let radius = side * 0.46;
+            let painter = ui.painter();
+            painter.circle_filled(center, radius, p.bg_app);
+            painter.circle_stroke(center, radius, egui::Stroke::new(1.0, p.border_strong));
+            if (resp.clicked() || resp.dragged())
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let d = pos - center;
+                let dist = (d.length() / radius).clamp(0.0, 1.0);
+                let mut deg = d.y.atan2(d.x).to_degrees();
+                if deg < 0.0 {
+                    deg += 360.0;
+                }
+                hsl[0] = deg;
+                hsl[1] = dist;
+                changed = true;
+            }
+            let rad_ang = hsl[0].to_radians();
+            let dot = center
+                + Vec2::new(rad_ang.cos(), rad_ang.sin()) * (hsl[1].clamp(0.0, 1.0) * radius);
+            let [r, g, b] = crate::chrome::hsv_to_rgb(hsl[0], hsl[1].clamp(0.0, 1.0), 1.0);
+            painter.circle_filled(dot, 4.5, egui::Color32::from_rgb(r, g, b));
+            painter.circle_stroke(dot, 4.5, egui::Stroke::new(1.2, egui::Color32::WHITE));
+            if sharp_scrubber(ui, "L", &mut hsl[2], -1.0..=1.0, "", ui.available_width()) {
+                changed = true;
+            }
+            if changed {
+                *value = SettingKind::ColorWheel { default: hsl }.default_value();
+            }
+        }
+    });
+    changed
+}
+
+fn eval_curve_linear(pts: &[(f32, f32)], x: f32) -> f32 {
+    if pts.is_empty() {
+        return x;
+    }
+    if x <= pts[0].0 {
+        return pts[0].1;
+    }
+    for pair in pts.windows(2) {
+        if x <= pair[1].0 {
+            let span = (pair[1].0 - pair[0].0).max(1e-5);
+            let t = ((x - pair[0].0) / span).clamp(0.0, 1.0);
+            return pair[0].1 + (pair[1].1 - pair[0].1) * t;
+        }
+    }
+    pts.last().map_or(x, |p| p.1)
 }

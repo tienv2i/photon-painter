@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use painter_plugin_api::{
-    CanvasEvent, OutputKind, OverlayPrimitive, Request, Response, Settings, pixel_count,
+    CanvasEvent, HistogramData, OutputKind, OverlayPrimitive, Request, Response, Settings,
+    pixel_count,
 };
 
 use crate::{Package, ProgressCallback, RasterInput, RasterOutput, Result, Runtime, Worker};
@@ -30,6 +31,17 @@ pub struct SessionFrameUpdate {
     pub overlays: Vec<OverlayPrimitive>,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Level 3 bidirectional settings update emitted by Worker (e.g. Auto Tone / WB Eyedropper).
+    pub settings_patch: Option<Settings>,
+    /// Level 3 live 256-bin R/G/B/Luma histogram emitted by Worker.
+    pub histogram: Option<HistogramData>,
+}
+
+/// Apply a Worker-emitted `settings_patch` onto the Host's active settings map.
+pub fn apply_settings_patch(current: &mut Settings, patch: &Settings) {
+    for (k, v) in patch {
+        current.insert(k.clone(), v.clone());
+    }
 }
 
 /// Coalesce high-frequency canvas events before sending to the worker:
@@ -190,6 +202,8 @@ impl InteractiveSession {
                 overlays: Vec::new(),
                 can_undo: false,
                 can_redo: false,
+                settings_patch: None,
+                histogram: None,
             });
         }
         let req = Request::SessionEvent {
@@ -223,6 +237,8 @@ impl InteractiveSession {
                 overlays,
                 can_undo,
                 can_redo,
+                settings_patch,
+                histogram,
             } if session_id == self.session_id => {
                 let patch = match dirty {
                     Some(rect) => {
@@ -235,6 +251,8 @@ impl InteractiveSession {
                     overlays,
                     can_undo,
                     can_redo,
+                    settings_patch,
+                    histogram,
                 })
             }
             _ => Err("Unexpected interactive session frame response".into()),
@@ -343,6 +361,8 @@ impl Runtime {
                 overlays,
                 can_undo,
                 can_redo,
+                settings_patch,
+                histogram,
             } if resp_id == session_id => SessionFrameUpdate {
                 patch: Some(DirtyFramePatch {
                     dirty: [0, 0, proxy_w, proxy_h],
@@ -351,6 +371,8 @@ impl Runtime {
                 overlays,
                 can_undo,
                 can_redo,
+                settings_patch,
+                histogram,
             },
             _ => return Err("Unexpected BeginSession response from plugin worker".into()),
         };
@@ -468,6 +490,8 @@ for line in sys.stdin:
             "overlays": [{"kind": "handle", "id": "pin-1", "x": 2.0, "y": 3.0, "active": True, "color": [0, 255, 0, 255]}],
             "can_undo": True,
             "can_redo": False,
+            "settings_patch": {"exposure": 0.75},
+            "histogram": {"r": [1, 2], "g": [3, 4], "b": [5, 6], "luma": [2, 4]},
         }), flush=True)
     elif m == "session_undo":
         with open(shm_path, "rb") as f:
@@ -561,6 +585,24 @@ for line in sys.stdin:
         assert!(frame.can_undo);
         assert!(!frame.can_redo);
         assert_eq!(frame.overlays.len(), 1);
+        assert_eq!(
+            frame
+                .settings_patch
+                .as_ref()
+                .and_then(|s| s.get("exposure"))
+                .and_then(|v| v.as_f64()),
+            Some(0.75)
+        );
+        assert_eq!(
+            frame.histogram.as_ref().map(|h| h.luma.as_slice()),
+            Some(&[2u32, 4][..])
+        );
+        let mut host_settings = Settings::new();
+        apply_settings_patch(&mut host_settings, frame.settings_patch.as_ref().unwrap());
+        assert_eq!(
+            host_settings.get("exposure").and_then(|v| v.as_f64()),
+            Some(0.75)
+        );
         let patch = frame.patch.expect("dirty patch must be read from shm");
         assert_eq!(patch.dirty, [2, 3, 3, 4]);
         assert_eq!(patch.rgba, vec![10, 200, 30, 255]);

@@ -49,6 +49,9 @@ pub struct Setting {
     pub id: String,
     pub label: Text,
     pub tooltip: Option<Text>,
+    /// Optional collapsible Accordion section name grouping related settings (Level 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
     #[serde(flatten)]
     pub kind: SettingKind,
 }
@@ -64,9 +67,32 @@ pub enum SettingKind {
         max: i32,
         default: i32,
     },
+    /// Level 3 floating-point slider (optionally with unit suffix and bipolar gradient bar).
+    Float {
+        min: f64,
+        max: f64,
+        default: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        /// Optional `[left_rgb, right_rgb]` bipolar gradient hint (e.g. Cool→Warm Temp, Green→Magenta Tint).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gradient: Option<[[u8; 3]; 2]>,
+    },
     Choice {
         values: Vec<Choice>,
         default: String,
+    },
+    /// Level 3 tone curve control points in normalized `0.0..=1.0` coordinates.
+    Curve {
+        #[serde(default)]
+        default: Vec<[f32; 2]>,
+    },
+    /// Level 3 color grading wheel `[hue_deg (0..360), sat (0..1), lum (-1..1)]`.
+    ColorWheel {
+        #[serde(default)]
+        default: [f32; 3],
     },
 }
 
@@ -85,7 +111,76 @@ pub struct Action {
     pub group: Option<Text>,
     pub input: InputKind,
     pub output: OutputKind,
+    /// Level 3 pixel bit-depth for raster I/O (defaults to `Rgba8`).
+    #[serde(default)]
+    pub pixel_format: PixelFormat,
+    /// Level 3: enables host-managed JSON preset save/load for this action.
+    #[serde(default)]
+    pub supports_presets: bool,
     pub dialog: Option<Dialog>,
+}
+
+/// Pixel buffer format exchanged between Host and Plugin Worker (Level 3 HDR support).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PixelFormat {
+    #[default]
+    Rgba8,
+    Rgba16,
+    RgbaF32,
+}
+
+impl PixelFormat {
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgba8 => 4,
+            Self::Rgba16 => 8,
+            Self::RgbaF32 => 16,
+        }
+    }
+}
+
+/// Optional EXIF / ICC metadata forwarded to Level 3 RAW / HDR plugins.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iso: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter_speed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aperture: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focal_length_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icc_profile_path: Option<PathBuf>,
+}
+
+/// Non-destructive plugin smart filter record persisted in `.ora` layer metadata.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginSmartFilterRecord {
+    pub plugin_id: String,
+    pub action_id: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+/// Live 256-bin R/G/B/Luma histogram emitted by Level 3 photo/HDR plugins.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistogramData {
+    #[serde(default)]
+    pub r: Vec<u32>,
+    #[serde(default)]
+    pub g: Vec<u32>,
+    #[serde(default)]
+    pub b: Vec<u32>,
+    #[serde(default)]
+    pub luma: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,10 +313,15 @@ pub enum DialogLayout {
     InteractiveSession,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputKind {
     ActiveRasterLayer,
+    /// Level 3: plugin registers as a RAW file developer for extensions (e.g. `["dng", "cr2", "nef", "arw"]`).
+    RawFile {
+        #[serde(default)]
+        extensions: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -236,7 +336,19 @@ impl SettingKind {
         match self {
             Self::Bool { default } => (*default).into(),
             Self::Integer { default, .. } => (*default).into(),
+            Self::Float { default, .. } => (*default).into(),
             Self::Choice { default, .. } => default.clone().into(),
+            Self::Curve { default } => {
+                let pts = if default.is_empty() {
+                    vec![[0.0f32, 0.0], [1.0, 1.0]]
+                } else {
+                    default.clone()
+                };
+                serde_json::to_value(pts).unwrap_or(serde_json::Value::Array(Vec::new()))
+            }
+            Self::ColorWheel { default } => {
+                serde_json::to_value(*default).unwrap_or(serde_json::Value::Array(Vec::new()))
+            }
         }
     }
 
@@ -246,9 +358,25 @@ impl SettingKind {
             Self::Integer { min, max, .. } => value
                 .as_i64()
                 .is_some_and(|n| (i64::from(*min)..=i64::from(*max)).contains(&n)),
+            Self::Float { min, max, .. } => value
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && (*min..=*max).contains(&v)),
             Self::Choice { values, .. } => value
                 .as_str()
                 .is_some_and(|id| values.iter().any(|option| option.value == id)),
+            Self::Curve { .. } => value.as_array().is_some_and(|arr| {
+                arr.len() >= 2
+                    && arr.iter().all(|pt| {
+                        pt.as_array().is_some_and(|pair| {
+                            pair.len() == 2
+                                && pair[0].as_f64().is_some_and(|x| (0.0..=1.0).contains(&x))
+                                && pair[1].as_f64().is_some_and(|y| (0.0..=1.0).contains(&y))
+                        })
+                    })
+            }),
+            Self::ColorWheel { .. } => value.as_array().is_some_and(|arr| {
+                arr.len() == 3 && arr.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+            }),
         }
     }
 }
@@ -309,6 +437,11 @@ pub enum CanvasEvent {
     },
     ToolbarAction {
         action_id: String,
+    },
+    /// Level 3: point sample on canvas (e.g. White Balance Eyedropper) in document coordinates.
+    SamplePoint {
+        x: f32,
+        y: f32,
     },
 }
 
@@ -438,6 +571,12 @@ pub enum Response {
         can_undo: bool,
         #[serde(default)]
         can_redo: bool,
+        /// Level 3: optional bidirectional settings patch from Worker to Host (e.g. Auto Tone / EXIF WB).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings_patch: Option<Settings>,
+        /// Level 3: optional live 256-bin R/G/B/Luma histogram.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        histogram: Option<HistogramData>,
     },
     /// Level 2: Worker updated `shm_path` in `dirty = [x0, y0, x1, y1]` (proxy pixel coords).
     FrameReady {
@@ -450,6 +589,12 @@ pub enum Response {
         can_undo: bool,
         #[serde(default)]
         can_redo: bool,
+        /// Level 3: optional bidirectional settings patch (e.g. after `Auto Tone` or `SamplePoint` WB).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings_patch: Option<Settings>,
+        /// Level 3: optional live 256-bin R/G/B/Luma histogram.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        histogram: Option<HistogramData>,
     },
     Error {
         message: String,
