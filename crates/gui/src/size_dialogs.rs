@@ -852,6 +852,7 @@ pub enum TransformDragMode {
     /// Edge index 0=Top, 1=Right, 2=Bottom, 3=Left
     ScaleEdge(usize),
     Rotate,
+    MovePivot,
 }
 
 /// Interactive Free Transform (`Ctrl+T`) or Floating Paste (`Ctrl+V`) session state held by `PainterGuiApp`.
@@ -865,6 +866,15 @@ pub struct FreeTransformState {
     pub drag_start_warp: Option<[[f32; 2]; 16]>,
     pub drag_warp_point: Option<usize>,
     pub drag_start_angle: f32,
+    /// Rotation / reference pivot in document coordinates (freely draggable or snapped to 3×3 anchor).
+    pub pivot_doc: [f32; 2],
+    /// Selected 3×3 anchor when the pivot is bound to a standard box point (`None` when dragged freely).
+    pub pivot_anchor: Option<UiAnchor3x3>,
+    /// Pivot position at drag start so translations carry the pivot along smoothly.
+    pub drag_start_pivot: [f32; 2],
+    /// Live rotation HUD tracking (pointer position in screen space + Shift snap state).
+    pub live_rotate_pointer: Option<Pos2>,
+    pub live_rotate_snapped: bool,
     /// Maintain aspect ratio by default on corner drags & W/H numeric edits (Shift toggles).
     pub aspect_lock: bool,
     pub warp_preset: WarpPreset,
@@ -891,6 +901,7 @@ impl FreeTransformState {
     ) -> Self {
         let drag_start_transform = session.transform;
         let drag_start_quad = session.current_corners();
+        let pivot_doc = [session.transform.center_x, session.transform.center_y];
         Self {
             session,
             mode: TransformMode::Free,
@@ -901,11 +912,51 @@ impl FreeTransformState {
             drag_start_warp: None,
             drag_warp_point: None,
             drag_start_angle: 0.0,
+            pivot_doc,
+            pivot_anchor: Some(UiAnchor3x3::Center),
+            drag_start_pivot: pivot_doc,
+            live_rotate_pointer: None,
+            live_rotate_snapped: false,
             aspect_lock: true,
             warp_preset: WarpPreset::Custom,
             warp_bend: 50.0,
             is_pasted,
             commit_label: label.into(),
+        }
+    }
+
+    /// Evaluate one of the 9 standard reference points on `corners = [TL, TR, BR, BL]`.
+    pub fn quad_anchor_point(corners: [[f32; 2]; 4], anchor: UiAnchor3x3) -> [f32; 2] {
+        let (u, v) = anchor.factors();
+        let top = [
+            corners[0][0] + (corners[1][0] - corners[0][0]) * u,
+            corners[0][1] + (corners[1][1] - corners[0][1]) * u,
+        ];
+        let bot = [
+            corners[3][0] + (corners[2][0] - corners[3][0]) * u,
+            corners[3][1] + (corners[2][1] - corners[3][1]) * u,
+        ];
+        [
+            top[0] + (bot[0] - top[0]) * v,
+            top[1] + (bot[1] - top[1]) * v,
+        ]
+    }
+
+    /// Snap the rotation pivot to one of the 9 standard box anchor points.
+    pub fn set_pivot_anchor(&mut self, anchor: UiAnchor3x3) {
+        self.pivot_anchor = Some(anchor);
+        self.pivot_doc = Self::quad_anchor_point(self.session.current_corners(), anchor);
+    }
+
+    /// Reset the rotation pivot back to the center of the transform box.
+    pub fn reset_pivot_to_center(&mut self) {
+        self.set_pivot_anchor(UiAnchor3x3::Center);
+    }
+
+    /// Keep `pivot_doc` aligned with `pivot_anchor` after box dimensions change.
+    pub fn sync_pivot_to_anchor(&mut self) {
+        if let Some(anchor) = self.pivot_anchor {
+            self.pivot_doc = Self::quad_anchor_point(self.session.current_corners(), anchor);
         }
     }
 
@@ -934,6 +985,53 @@ impl FreeTransformState {
                 if self.session.warp_grid.is_none() {
                     self.session.warp_grid = Some(warp_grid_from_quad(cur_quad));
                 }
+            }
+        }
+    }
+
+    /// Translate the active transform (including `custom_quad` / `warp_grid` and `pivot_doc`) by `(dx, dy)`.
+    pub fn translate_by(&mut self, dx: f32, dy: f32) {
+        self.session.transform.center_x += dx;
+        self.session.transform.center_y += dy;
+        self.pivot_doc[0] += dx;
+        self.pivot_doc[1] += dy;
+        if let Some(q) = self.session.custom_quad.as_mut() {
+            for p in q.iter_mut() {
+                p[0] += dx;
+                p[1] += dy;
+            }
+        }
+        if let Some(grid) = self.session.warp_grid.as_mut() {
+            for p in grid.iter_mut() {
+                p[0] += dx;
+                p[1] += dy;
+            }
+        }
+    }
+
+    /// Rotate the active transform (including `custom_quad` / `warp_grid` if present) around `self.pivot_doc`.
+    pub fn rotate_by(&mut self, delta_rad: f32) {
+        let [px, py] = self.pivot_doc;
+        let (sin_a, cos_a) = delta_rad.sin_cos();
+        let rx = self.session.transform.center_x - px;
+        let ry = self.session.transform.center_y - py;
+        self.session.transform.center_x = px + rx * cos_a - ry * sin_a;
+        self.session.transform.center_y = py + rx * sin_a + ry * cos_a;
+        self.session.transform.angle_rad += delta_rad;
+        if let Some(q) = self.session.custom_quad.as_mut() {
+            for p in q.iter_mut() {
+                let rx = p[0] - px;
+                let ry = p[1] - py;
+                p[0] = px + rx * cos_a - ry * sin_a;
+                p[1] = py + rx * sin_a + ry * cos_a;
+            }
+        }
+        if let Some(grid) = self.session.warp_grid.as_mut() {
+            for p in grid.iter_mut() {
+                let rx = p[0] - px;
+                let ry = p[1] - py;
+                p[0] = px + rx * cos_a - ry * sin_a;
+                p[1] = py + rx * sin_a + ry * cos_a;
             }
         }
     }
@@ -982,24 +1080,37 @@ fn point_in_quad(pt: Pos2, q: [Pos2; 4]) -> bool {
 /// the box initiates rotation; when `false` (passive Move `Show Transform Controls`), rotation
 /// only triggers on the top rotation knob or within a 26px outer corner halo so clicking elsewhere
 /// on the canvas still selects/marquees layers normally.
-pub fn hit_test_transform_handle_ex(
+pub fn hit_test_transform_handle_with_pivot(
     pointer: Pos2,
     corners: [Pos2; 4],
+    pivot_screen: Option<Pos2>,
     anywhere_outside_rotates: bool,
 ) -> TransformDragMode {
-    let hit_r = 10.0;
+    let hit_r = 12.0;
+    // Pick closest corner within hit radius first
+    let mut best_corner: Option<(usize, f32)> = None;
     for (idx, &c) in corners.iter().enumerate() {
-        if pointer.distance(c) <= hit_r {
-            return TransformDragMode::ScaleCorner(idx);
+        let d = pointer.distance(c);
+        if d <= hit_r && best_corner.is_none_or(|(_, bd)| d < bd) {
+            best_corner = Some((idx, d));
         }
     }
+    if let Some((idx, _)) = best_corner {
+        return TransformDragMode::ScaleCorner(idx);
+    }
+    // Then closest edge midpoint within hit radius
+    let mut best_edge: Option<(usize, f32)> = None;
     for idx in 0..4 {
         let a = corners[idx];
         let b = corners[(idx + 1) % 4];
         let mid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-        if pointer.distance(mid) <= hit_r {
-            return TransformDragMode::ScaleEdge(idx);
+        let d = pointer.distance(mid);
+        if d <= hit_r && best_edge.is_none_or(|(_, bd)| d < bd) {
+            best_edge = Some((idx, d));
         }
+    }
+    if let Some((idx, _)) = best_edge {
+        return TransformDragMode::ScaleEdge(idx);
     }
     // Top rotation knob (22px outward from top edge midpoint)
     let top_mid = Pos2::new(
@@ -1013,13 +1124,19 @@ pub fn hit_test_transform_handle_ex(
     if pointer.distance(rot_knob) <= hit_r {
         return TransformDragMode::Rotate;
     }
+    // Draggable pivot reticle (takes priority over Translate inside the quad)
+    if let Some(pv) = pivot_screen
+        && pointer.distance(pv) <= 10.0
+    {
+        return TransformDragMode::MovePivot;
+    }
 
     if point_in_quad(pointer, corners) {
         TransformDragMode::Translate
     } else if anywhere_outside_rotates {
         TransformDragMode::Rotate
     } else {
-        // Passive Move box: allow rotate only in a tight outer halo around corners
+        // Passive Move / Vector OBB box: allow rotate only in a tight outer halo around corners
         for &c in &corners {
             if pointer.distance(c) <= 26.0 {
                 return TransformDragMode::Rotate;
@@ -1029,19 +1146,59 @@ pub fn hit_test_transform_handle_ex(
     }
 }
 
+pub fn hit_test_transform_handle_ex(
+    pointer: Pos2,
+    corners: [Pos2; 4],
+    anywhere_outside_rotates: bool,
+) -> TransformDragMode {
+    hit_test_transform_handle_with_pivot(pointer, corners, None, anywhere_outside_rotates)
+}
+
 /// Hit-test transform handles for an active Free Transform (`Ctrl+T`) session.
 pub fn hit_test_transform_handle(pointer: Pos2, corners: [Pos2; 4]) -> TransformDragMode {
     hit_test_transform_handle_ex(pointer, corners, true)
 }
 
-pub fn cursor_for_transform_mode(mode: TransformDragMode) -> CursorIcon {
+fn resize_cursor_for_direction(dir: Vec2) -> CursorIcon {
+    if dir.length_sq() < 1e-4 {
+        return CursorIcon::ResizeNwSe;
+    }
+    let mut deg = dir.y.atan2(dir.x).to_degrees().rem_euclid(180.0);
+    if deg >= 157.5 {
+        deg -= 180.0;
+    }
+    if deg < 22.5 {
+        CursorIcon::ResizeHorizontal
+    } else if deg < 67.5 {
+        CursorIcon::ResizeNwSe
+    } else if deg < 112.5 {
+        CursorIcon::ResizeVertical
+    } else {
+        CursorIcon::ResizeNeSw
+    }
+}
+
+pub fn cursor_for_transform_mode_oriented(
+    mode: TransformDragMode,
+    corners: [Pos2; 4],
+) -> CursorIcon {
+    let center = Pos2::new(
+        (corners[0].x + corners[1].x + corners[2].x + corners[3].x) * 0.25,
+        (corners[0].y + corners[1].y + corners[2].y + corners[3].y) * 0.25,
+    );
     match mode {
         TransformDragMode::Translate => CursorIcon::Grab,
-        TransformDragMode::ScaleCorner(0 | 2) => CursorIcon::ResizeNwSe,
-        TransformDragMode::ScaleCorner(_) => CursorIcon::ResizeNeSw,
-        TransformDragMode::ScaleEdge(0 | 2) => CursorIcon::ResizeVertical,
-        TransformDragMode::ScaleEdge(_) => CursorIcon::ResizeHorizontal,
+        TransformDragMode::ScaleCorner(idx) => {
+            resize_cursor_for_direction(corners[idx.min(3)] - center)
+        }
+        TransformDragMode::ScaleEdge(edge) => {
+            let a = corners[edge % 4];
+            let b = corners[(edge + 1) % 4];
+            let mid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+            resize_cursor_for_direction(mid - center)
+        }
         TransformDragMode::Rotate => CursorIcon::Alias,
+        TransformDragMode::MovePivot => CursorIcon::Crosshair,
         TransformDragMode::None => CursorIcon::Default,
     }
 }
@@ -1058,6 +1215,33 @@ pub fn apply_transform_drag(
     start_doc: Pos2,
     curr_doc: Pos2,
     start_angle: f32,
+    shift_down: bool,
+    alt_down: bool,
+    aspect_lock: bool,
+) -> Transform2D {
+    apply_transform_drag_with_pivot(
+        base_rect,
+        start_tf,
+        mode,
+        start_doc,
+        curr_doc,
+        start_angle,
+        [start_tf.center_x, start_tf.center_y],
+        shift_down,
+        alt_down,
+        aspect_lock,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_transform_drag_with_pivot(
+    base_rect: PixelRect,
+    start_tf: Transform2D,
+    mode: TransformDragMode,
+    start_doc: Pos2,
+    curr_doc: Pos2,
+    start_angle: f32,
+    pivot_doc: [f32; 2],
     shift_down: bool,
     alt_down: bool,
     aspect_lock: bool,
@@ -1082,7 +1266,7 @@ pub fn apply_transform_drag(
     };
 
     match mode {
-        TransformDragMode::None => {}
+        TransformDragMode::None | TransformDragMode::MovePivot => {}
         TransformDragMode::Translate => {
             let mut dx = curr_doc.x - start_doc.x;
             let mut dy = curr_doc.y - start_doc.y;
@@ -1097,12 +1281,18 @@ pub fn apply_transform_drag(
             tf.center_y = start_tf.center_y + dy;
         }
         TransformDragMode::Rotate => {
-            let cur_angle = (curr_doc.y - start_tf.center_y).atan2(curr_doc.x - start_tf.center_x);
+            let cur_angle = (curr_doc.y - pivot_doc[1]).atan2(curr_doc.x - pivot_doc[0]);
             let mut next = start_tf.angle_rad + (cur_angle - start_angle);
             if shift_down {
                 let step = 15.0_f32.to_radians();
                 next = (next / step).round() * step;
             }
+            let delta = next - start_tf.angle_rad;
+            let (sin_d, cos_d) = delta.sin_cos();
+            let rx = start_tf.center_x - pivot_doc[0];
+            let ry = start_tf.center_y - pivot_doc[1];
+            tf.center_x = pivot_doc[0] + rx * cos_d - ry * sin_d;
+            tf.center_y = pivot_doc[1] + rx * sin_d + ry * cos_d;
             tf.angle_rad = next;
         }
         TransformDragMode::ScaleCorner(corner) => {
@@ -1221,67 +1411,146 @@ pub fn apply_transform_drag(
     tf
 }
 
+/// Normalize a 2D vector `[x, y]`, falling back to `fallback` if degenerate.
+fn normalize_axis(v: [f32; 2], fallback: [f32; 2]) -> [f32; 2] {
+    let len = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    if len > 1e-4 {
+        [v[0] / len, v[1] / len]
+    } else {
+        fallback
+    }
+}
+
 /// Apply pointer drag to a 4-corner projective quad `[TL, TR, BR, BL]` for **Skew**, **Distort**,
 /// or **Perspective** transform modes (matching Photoshop / Patchy behavior).
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn apply_quad_transform_drag(
     start_quad: [[f32; 2]; 4],
     mode: TransformMode,
     handle: TransformDragMode,
     start_doc: Pos2,
     curr_doc: Pos2,
+    start_angle: f32,
+    shift_down: bool,
+) -> [[f32; 2]; 4] {
+    let cx = (start_quad[0][0] + start_quad[1][0] + start_quad[2][0] + start_quad[3][0]) * 0.25;
+    let cy = (start_quad[0][1] + start_quad[1][1] + start_quad[2][1] + start_quad[3][1]) * 0.25;
+    apply_quad_transform_drag_with_pivot(
+        start_quad,
+        mode,
+        handle,
+        start_doc,
+        curr_doc,
+        start_angle,
+        [cx, cy],
+        shift_down,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_quad_transform_drag_with_pivot(
+    start_quad: [[f32; 2]; 4],
+    mode: TransformMode,
+    handle: TransformDragMode,
+    start_doc: Pos2,
+    curr_doc: Pos2,
+    start_angle: f32,
+    pivot_doc: [f32; 2],
+    shift_down: bool,
 ) -> [[f32; 2]; 4] {
     let mut q = start_quad;
     let dx = curr_doc.x - start_doc.x;
     let dy = curr_doc.y - start_doc.y;
 
     match handle {
-        TransformDragMode::None | TransformDragMode::Rotate => {}
-        TransformDragMode::Translate => {
+        TransformDragMode::None | TransformDragMode::MovePivot => {}
+        TransformDragMode::Rotate => {
+            let [cx, cy] = pivot_doc;
+            let cur_angle = (curr_doc.y - cy).atan2(curr_doc.x - cx);
+            let mut delta = cur_angle - start_angle;
+            if shift_down {
+                let step = 15.0_f32.to_radians();
+                delta = (delta / step).round() * step;
+            }
+            let (sin_a, cos_a) = delta.sin_cos();
             for p in &mut q {
-                p[0] += dx;
-                p[1] += dy;
+                let rx = p[0] - cx;
+                let ry = p[1] - cy;
+                p[0] = cx + rx * cos_a - ry * sin_a;
+                p[1] = cy + rx * sin_a + ry * cos_a;
+            }
+        }
+        TransformDragMode::Translate => {
+            let (mut tx, mut ty) = (dx, dy);
+            if shift_down {
+                if tx.abs() >= ty.abs() {
+                    ty = 0.0;
+                } else {
+                    tx = 0.0;
+                }
+            }
+            for p in &mut q {
+                p[0] += tx;
+                p[1] += ty;
             }
         }
         TransformDragMode::ScaleCorner(idx) => {
             let i = idx.min(3);
+            let (horiz_pair, vert_pair) = match i {
+                0 => (1, 3),
+                1 => (0, 2),
+                2 => (3, 1),
+                _ => (2, 0),
+            };
+            let axis_h = normalize_axis(
+                [q[horiz_pair][0] - q[i][0], q[horiz_pair][1] - q[i][1]],
+                [1.0, 0.0],
+            );
+            let axis_v = normalize_axis(
+                [q[vert_pair][0] - q[i][0], q[vert_pair][1] - q[i][1]],
+                [0.0, 1.0],
+            );
+            let proj_h = dx * axis_h[0] + dy * axis_h[1];
+            let proj_v = dx * axis_v[0] + dy * axis_v[1];
+
             match mode {
                 TransformMode::Distort => {
                     q[i][0] += dx;
                     q[i][1] += dy;
                 }
                 TransformMode::Skew => {
-                    // Constrain corner to dominant horizontal or vertical shear axis
-                    if dx.abs() >= dy.abs() {
-                        q[i][0] += dx;
+                    // Constrain corner along the dominant adjacent edge axis (works at any rotation)
+                    if proj_h.abs() >= proj_v.abs() {
+                        q[i][0] += axis_h[0] * proj_h;
+                        q[i][1] += axis_h[1] * proj_h;
                     } else {
-                        q[i][1] += dy;
+                        q[i][0] += axis_v[0] * proj_v;
+                        q[i][1] += axis_v[1] * proj_v;
                     }
                 }
                 TransformMode::Perspective => {
-                    // Mirror the delta symmetrically on the adjacent corner along the dominant axis
-                    let (horiz_pair, vert_pair) = match i {
-                        0 => (1, 3),
-                        1 => (0, 2),
-                        2 => (3, 1),
-                        _ => (2, 0),
-                    };
-                    if dx.abs() >= dy.abs() {
-                        q[i][0] += dx;
-                        q[horiz_pair][0] -= dx;
+                    // Mirror the delta symmetrically on the adjacent corner along the dominant edge axis
+                    if proj_h.abs() >= proj_v.abs() {
+                        q[i][0] += axis_h[0] * proj_h;
+                        q[i][1] += axis_h[1] * proj_h;
+                        q[horiz_pair][0] -= axis_h[0] * proj_h;
+                        q[horiz_pair][1] -= axis_h[1] * proj_h;
                     } else {
-                        q[i][1] += dy;
-                        q[vert_pair][1] -= dy;
+                        q[i][0] += axis_v[0] * proj_v;
+                        q[i][1] += axis_v[1] * proj_v;
+                        q[vert_pair][0] -= axis_v[0] * proj_v;
+                        q[vert_pair][1] -= axis_v[1] * proj_v;
                     }
                 }
                 _ => {}
             }
         }
         TransformDragMode::ScaleEdge(edge) => {
-            let (a, b, is_horizontal_edge) = match edge {
-                0 => (0, 1, true),  // Top
-                1 => (1, 2, false), // Right
-                2 => (2, 3, true),  // Bottom
-                _ => (3, 0, false), // Left
+            let (a, b, fallback) = match edge {
+                0 => (0, 1, [1.0, 0.0]), // Top
+                1 => (1, 2, [0.0, 1.0]), // Right
+                2 => (2, 3, [1.0, 0.0]), // Bottom
+                _ => (3, 0, [0.0, 1.0]), // Left
             };
             match mode {
                 TransformMode::Distort => {
@@ -1291,14 +1560,14 @@ pub fn apply_quad_transform_drag(
                     q[b][1] += dy;
                 }
                 TransformMode::Skew | TransformMode::Perspective => {
-                    // Slide the edge parallel to itself (pure shear)
-                    if is_horizontal_edge {
-                        q[a][0] += dx;
-                        q[b][0] += dx;
-                    } else {
-                        q[a][1] += dy;
-                        q[b][1] += dy;
-                    }
+                    // Slide the edge parallel to itself (pure shear at any rotation angle)
+                    let edge_axis =
+                        normalize_axis([q[b][0] - q[a][0], q[b][1] - q[a][1]], fallback);
+                    let proj = dx * edge_axis[0] + dy * edge_axis[1];
+                    q[a][0] += edge_axis[0] * proj;
+                    q[a][1] += edge_axis[1] * proj;
+                    q[b][0] += edge_axis[0] * proj;
+                    q[b][1] += edge_axis[1] * proj;
                 }
                 _ => {}
             }
@@ -1317,7 +1586,7 @@ pub fn hit_test_warp_control_point(
     for (idx, p) in grid.iter().enumerate() {
         let sp = tf.map_to_widget(Pos2::new(p[0], p[1]));
         let dist = pointer.distance(sp);
-        if dist <= 10.0 && best.is_none_or(|(_, bd)| dist < bd) {
+        if dist <= 12.0 && best.is_none_or(|(_, bd)| dist < bd) {
             best = Some((idx, dist));
         }
     }
@@ -1411,5 +1680,209 @@ pub fn paint_warp_overlay(
             painter.circle_filled(sp, 3.8, egui::Color32::WHITE);
             painter.circle_stroke(sp, 3.8, grid_stroke);
         }
+    }
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+
+    #[test]
+    fn hit_test_all_eight_handles_and_rotate() {
+        let corners = [
+            Pos2::new(100.0, 100.0), // TL
+            Pos2::new(300.0, 100.0), // TR
+            Pos2::new(300.0, 200.0), // BR
+            Pos2::new(100.0, 200.0), // BL
+        ];
+        for (i, &c) in corners.iter().enumerate() {
+            assert_eq!(
+                hit_test_transform_handle(c + Vec2::new(5.0, -5.0), corners),
+                TransformDragMode::ScaleCorner(i)
+            );
+        }
+        let edges = [
+            Pos2::new(200.0, 100.0), // Top
+            Pos2::new(300.0, 150.0), // Right
+            Pos2::new(200.0, 200.0), // Bottom
+            Pos2::new(100.0, 150.0), // Left
+        ];
+        for (i, &e) in edges.iter().enumerate() {
+            assert_eq!(
+                hit_test_transform_handle(e, corners),
+                TransformDragMode::ScaleEdge(i)
+            );
+        }
+        assert_eq!(
+            hit_test_transform_handle(Pos2::new(200.0, 150.0), corners),
+            TransformDragMode::Translate
+        );
+        assert_eq!(
+            hit_test_transform_handle(Pos2::new(350.0, 150.0), corners),
+            TransformDragMode::Rotate
+        );
+    }
+
+    #[test]
+    fn free_transform_all_four_corners_scale_outward_even_when_flipped() {
+        let base = PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 100,
+            y1: 100,
+        };
+        let start_tf = Transform2D {
+            center_x: 150.0,
+            center_y: 150.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            angle_rad: 0.0,
+            flip_h: true,
+            flip_v: true,
+        };
+        let corners = start_tf.corners(100.0, 100.0);
+        // Visual corners must remain [TL, TR, BR, BL] even when flipped
+        assert_eq!(corners[0], [100.0, 100.0]);
+        assert_eq!(corners[1], [200.0, 100.0]);
+        assert_eq!(corners[2], [200.0, 200.0]);
+        assert_eq!(corners[3], [100.0, 200.0]);
+
+        let outward = [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)];
+        for (idx, (dx, dy)) in outward.into_iter().enumerate() {
+            let start = Pos2::new(corners[idx][0], corners[idx][1]);
+            let end = start + Vec2::new(dx, dy);
+            let next = apply_transform_drag(
+                base,
+                start_tf,
+                TransformDragMode::ScaleCorner(idx),
+                start,
+                end,
+                0.0,
+                false,
+                false,
+                false,
+            );
+            assert!(
+                (next.scale_x - 1.2).abs() < 1e-4 && (next.scale_y - 1.2).abs() < 1e-4,
+                "corner {idx} failed to scale outward: {next:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn skew_edge_and_corner_and_rotate_work_at_any_angle() {
+        // 90° rotated quad: top edge (0->1) runs vertically downward
+        let rotated_quad = [
+            [200.0, 100.0], // TL (top-right visually)
+            [200.0, 200.0], // TR (bottom-right visually)
+            [100.0, 200.0], // BR
+            [100.0, 100.0], // BL
+        ];
+        // Dragging edge 0 along its own vertical direction (+30 in Y) must skew it!
+        let skewed = apply_quad_transform_drag(
+            rotated_quad,
+            TransformMode::Skew,
+            TransformDragMode::ScaleEdge(0),
+            Pos2::new(200.0, 150.0),
+            Pos2::new(200.0, 180.0),
+            0.0,
+            false,
+        );
+        assert!((skewed[0][1] - 130.0).abs() < 1e-3);
+        assert!((skewed[1][1] - 230.0).abs() < 1e-3);
+        assert!((skewed[2][1] - 200.0).abs() < 1e-3);
+
+        // Rotate handle in Skew mode rotates all 4 corners around centroid
+        let axis_quad = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let rot = apply_quad_transform_drag(
+            axis_quad,
+            TransformMode::Skew,
+            TransformDragMode::Rotate,
+            Pos2::new(150.0, 50.0),
+            Pos2::new(50.0, 150.0),
+            0.0,
+            false,
+        );
+        // +90 deg CW around (50, 50) maps (0, 0) -> (100, 0)
+        assert!((rot[0][0] - 100.0).abs() < 1e-3 && rot[0][1].abs() < 1e-3);
+    }
+
+    #[test]
+    fn custom_pivot_hit_test_anchor_and_orbit_rotation() {
+        let corners = [
+            Pos2::new(100.0, 100.0),
+            Pos2::new(200.0, 100.0),
+            Pos2::new(200.0, 200.0),
+            Pos2::new(100.0, 200.0),
+        ];
+        let pivot = Pos2::new(150.0, 150.0);
+        // Pivot reticle wins over Translate inside the quad
+        assert_eq!(
+            hit_test_transform_handle_with_pivot(
+                Pos2::new(152.0, 148.0),
+                corners,
+                Some(pivot),
+                true
+            ),
+            TransformDragMode::MovePivot
+        );
+        // Visual rotation handle 22px above top midpoint hits Rotate
+        assert_eq!(
+            hit_test_transform_handle_with_pivot(
+                Pos2::new(150.0, 78.0),
+                corners,
+                Some(pivot),
+                false
+            ),
+            TransformDragMode::Rotate
+        );
+
+        // 3×3 anchor point evaluation
+        let doc_corners = [
+            [100.0, 100.0],
+            [200.0, 100.0],
+            [200.0, 200.0],
+            [100.0, 200.0],
+        ];
+        assert_eq!(
+            FreeTransformState::quad_anchor_point(doc_corners, UiAnchor3x3::TopLeft),
+            [100.0, 100.0]
+        );
+        assert_eq!(
+            FreeTransformState::quad_anchor_point(doc_corners, UiAnchor3x3::BottomRight),
+            [200.0, 200.0]
+        );
+
+        // Rotating +90° around TopLeft pivot (100, 100) orbits center (150, 150) -> (50, 150)
+        let base = PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 100,
+            y1: 100,
+        };
+        let start_tf = Transform2D {
+            center_x: 150.0,
+            center_y: 150.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            angle_rad: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        let rotated = apply_transform_drag_with_pivot(
+            base,
+            start_tf,
+            TransformDragMode::Rotate,
+            Pos2::new(200.0, 100.0),
+            Pos2::new(100.0, 200.0),
+            0.0,
+            [100.0, 100.0],
+            false,
+            false,
+            true,
+        );
+        assert!((rotated.angle_rad - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        assert!((rotated.center_x - 50.0).abs() < 1e-3);
+        assert!((rotated.center_y - 150.0).abs() < 1e-3);
     }
 }

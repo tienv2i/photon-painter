@@ -1,15 +1,15 @@
 # Photon Painter — UI Component & Layout Guidelines
 
-Tài liệu này quy định bộ **tiêu chuẩn thiết kế, phân tầng component và mẫu layout** bắt buộc cho toàn bộ giao diện `photon-painter` nhằm đảm bảo sự liền mạch, sắc nét và đồng nhất trên mọi công cụ và hộp thoại.
+Tài liệu này quy định bộ **tiêu chuẩn thiết kế, phân tầng component và mẫu layout** cho toàn bộ giao diện `photon-painter` với triết lý **gọn gàng, tinh tế, đồng nhất** (không cần ép cứng quá sắc cạnh, ưu tiên cảm giác hiện đại, nhẹ mắt và thống nhất trên mọi công cụ và hộp thoại).
 
 ---
 
 ## 1. Nguyên tắc thị giác cốt lõi (Visual Tokens)
 
-| Quy tắc | Chuẩn bắt buộc | Cấm |
+| Quy tắc | Chuẩn ưu tiên | Tránh |
 |---|---|---|
-| **Bo góc** | `CornerRadius::ZERO` tuyệt đối trên mọi window, dialog, popup, button, input, swatch | Bo góc tròn (`rounding > 0`) |
-| **Đổ bóng & Viền** | `Shadow::NONE`, phân tách vùng bằng viền `1px` (`p.border`, `p.border_strong`, `p.accent`) | Đổ bóng mờ (drop shadow) |
+| **Bo góc** | Gọn gàng, đồng nhất theo token của Tier 2 (góc sắc gọn hoặc bo nhẹ tinh tế đồng bộ theo từng nhóm control: button/input/card/popup) | Bo góc quá lớn hoặc mỗi nơi một bán kính rời rạc |
+| **Đổ bóng & Viền** | Phân tách vùng tinh tế bằng viền `1px` mảnh (`p.border`, `p.border_strong`, `p.accent`) và độ tương phản nền nhẹ; giữ bóng đổ tối giản (`Shadow::NONE` hoặc rất nhẹ chỉ cho popup nổi) | Đổ bóng đậm/nặng nề gây rối mắt hoặc mất đồng nhất |
 | **Màu sắc** | Luôn lấy từ `sharp_palette(ctx)` (`bg_base`, `bg_surface`, `bg_elevated`, `bg_hover`, `bg_selected`, `text_primary`, `text_secondary`, `accent`, `accent_hover`, `danger`) | Hard-code RGB/Hex cho nền, chữ, viền UI |
 | **Biểu tượng (Icons)** | 100% SVG qua `PainterIcon` (`resvg`, sắc nét theo DPI) | Dùng ký tự Unicode/emoji (`✓`, `✕`, `🔒`, `★`, `▼`) |
 | **Phông chữ** | Chỉ dùng embedded font đang active (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, đủ tiếng Việt) | Quét font hệ thống cho UI chrome |
@@ -69,7 +69,7 @@ Kiến trúc 3 tầng là **bắt buộc**:
 ### Khung nhóm có tiêu đề (`sharp_titled_section` & `sharp_toggle_section`)
 - Dùng `sharp_titled_section(ui, title, icon, add_body)` khi nhóm cần tiêu đề tách bạch (hoặc `sharp_toggle_section(ui, title, enabled, add_body)` khi nhóm có thể bật/tắt).
 - **Cấu trúc chuẩn**:
-  - Khung ngoài `CornerRadius::ZERO`, viền `1px` `p.border`, nền Body `p.bg_elevated`.
+  - Khung ngoài đồng nhất theo token bo góc của Tier 2, viền `1px` `p.border`, nền Body `p.bg_elevated`.
   - **Header Bar** cao `24px`, nền `p.bg_surface`, padding `10×4px`: chứa tùy chọn SVG icon `13px` + tiêu đề `11.5px` đậm (`p.text_primary`), hoặc `sharp_checkbox(ui, enabled, title)` ở `sharp_toggle_section`.
   - Ngăn cách giữa Header Bar và Body bằng đường **divider ngang `1px` `p.border`** chạy sát hai mép khung.
   - **Body** có padding `10×8px`, `item_spacing.y = 6px`, full `ui.available_width()`; ở `sharp_toggle_section`, toàn bộ Body nằm trong `ui.add_enabled_ui(*enabled, ...)` để khóa/làm mờ đồng bộ mà giữ nguyên chiều cao layout.
@@ -168,7 +168,7 @@ Mọi giao diện mới phải rơi vào đúng 1 trong 4 mẫu sau:
 
 - [ ] Toàn bộ UI mới đã đặt ở **Tier 2 (`crates/ui-components`)** hay chưa?
 - [ ] Có sử dụng nhầm widget mặc định của `egui` (`color_edit_button_*`, `ui.button`, `ui.checkbox`, `ComboBox`, `egui::Window`) không?
-- [ ] Tất cả góc đều `CornerRadius::ZERO`, màu lấy từ `sharp_palette(ctx)`, icon 100% `PainterIcon` SVG?
+- [ ] Giao diện gọn gàng, tinh tế, đồng nhất theo token của Tier 2 (`sharp_palette(ctx)`, viền `1px`, icon 100% `PainterIcon` SVG)?
 - [ ] Layout đã theo đúng 1 trong 4 Pattern (A/B/C/D), thẳng trục, không hard-code width lệch nhau?
 - [ ] Đã xóa hết câu chú thích thừa trong thân dialog và chuyển sang tooltip?
 - [ ] Dialog có Live Preview trên canvas đã đặt `dim_backdrop: false` chưa?

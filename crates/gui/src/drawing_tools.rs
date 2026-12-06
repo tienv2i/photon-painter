@@ -5,7 +5,7 @@ use egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use painter_core::engine::{
-    BezierNode, SymmetryMode, VectorShapeItem, combined_vector_bounds, flatten_bezier_path,
+    BezierNode, SymmetryMode, VectorShapeItem, combined_vector_obb, flatten_bezier_path,
     point_in_vector_item_fill,
 };
 use painter_protocol::{
@@ -13,9 +13,9 @@ use painter_protocol::{
 };
 use painter_ui_components::{
     ButtonVariant, CanvasViewTransform, GradientPresetEntry, GradientPresetRef, PainterIcon,
-    Strings, UiGradientStop, UserGradientPreset, gradient_preset_dropdown,
-    paint_vector_nodes_overlay, sharp_button, sharp_checkbox, sharp_dropdown_tipped,
-    sharp_icon_button, sharp_palette, sharp_scrubber, toolbar_divider,
+    Strings, TransformRotateHud, UiGradientStop, UserGradientPreset, gradient_preset_dropdown,
+    paint_transform_overlay_ex, paint_vector_nodes_overlay, sharp_button, sharp_checkbox,
+    sharp_dropdown_tipped, sharp_icon_button, sharp_palette, sharp_scrubber, toolbar_divider,
 };
 
 /// Tools that support Krita `Shift + Left-Drag` quick brush size resize.
@@ -853,12 +853,14 @@ impl PenToolState {
             fill,
             stroke,
             stroke_width: self.stroke_width.clamp(1.0, 64.0),
+            angle_rad: 0.0,
             text: None,
         })
     }
 }
 
 /// The eight resize handles of a vector selection bounding box, in screen order.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScaleHandle {
     N,
@@ -871,6 +873,7 @@ pub enum ScaleHandle {
     NW,
 }
 
+#[allow(dead_code)]
 impl ScaleHandle {
     pub const ALL: [ScaleHandle; 8] = [
         Self::N,
@@ -911,6 +914,7 @@ impl ScaleHandle {
 }
 
 /// A transform handle of the shared vector selection bounding box.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransformHandle {
     Scale(ScaleHandle),
@@ -969,6 +973,7 @@ pub enum SelectShapeDragMode {
     Move,
     Scale,
     Rotate,
+    MovePivot,
 }
 
 /// Unified `Path Selection` + `Direct Selection` (`A`) state for Vector Layers.
@@ -985,6 +990,8 @@ pub struct SelectShapeToolState {
     /// Document the selection belongs to; cleared when the active document changes.
     pub active_doc_id: Option<u64>,
     pub drag_mode: SelectShapeDragMode,
+    /// Custom free pivot point in document coordinates for `SelectShape` rotation (`None` = OBB center).
+    pub custom_pivot: Option<[f32; 2]>,
     // Direct Selection transient drag state
     pub direct_drag_mode: DirectSelectDragMode,
     pub direct_drag_start_doc: [f32; 2],
@@ -1000,6 +1007,7 @@ impl SelectShapeToolState {
         self.selected_ids.clear();
         self.selected_nodes.clear();
         self.drag_mode = SelectShapeDragMode::None;
+        self.custom_pivot = None;
         self.clear_direct_drag();
     }
 
@@ -1955,6 +1963,7 @@ pub fn paint_pen_draft_overlay(
             fill: None,
             stroke: Some([255, 255, 255, 255]),
             stroke_width: 1.0,
+            angle_rad: 0.0,
             text: None,
         };
         paint_vector_item_preview(painter, tf, &tmp, accent);
@@ -2402,13 +2411,17 @@ pub fn paint_direct_select_overlay(
 }
 
 /// Paint the `SelectShape` (object-level) overlay: a thin highlight per selected shape, the
-/// shared bounding box with eight square scale handles and a round rotate button, plus the
-/// dashed rubber-band rectangle while a marquee drag is in progress.
+/// oriented bounding box (OBB) with eight scale handles, top rotation handle, draggable pivot
+/// reticle, optional live rotation HUD, plus the dashed rubber-band rectangle while a marquee
+/// drag is in progress.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_select_shape_overlay(
     painter: &Painter,
     tf: &CanvasViewTransform,
     items: &[VectorShapeItem],
     selected_ids: &[u64],
+    custom_pivot_doc: Option<[f32; 2]>,
+    rotate_hud: Option<TransformRotateHud>,
     marquee_rect_doc: Option<[f32; 4]>,
     accent: Color32,
 ) {
@@ -2419,39 +2432,14 @@ pub fn paint_select_shape_overlay(
         paint_vector_item_preview(painter, tf, item, accent);
     }
 
-    if let Some(bounds) = combined_vector_bounds(items, selected_ids) {
-        // Box ring (N → NE → E → SE → S → SW → W → NW → N) from the scale-handle anchors.
-        let mut ring: Vec<Pos2> = ScaleHandle::ALL
-            .iter()
-            .map(|h| to_screen(h.point(bounds)))
-            .collect();
-        ring.push(ring[0]);
-        for seg in ring.windows(2) {
-            painter.line_segment([seg[0], seg[1]], Stroke::new(2.5, dark));
-        }
-        for seg in ring.windows(2) {
-            painter.line_segment([seg[0], seg[1]], Stroke::new(1.2, accent));
-        }
-
-        // Rotate button + connector above the midpoint of the top edge.
-        let top_mid = to_screen(ScaleHandle::N.point(bounds));
-        let rotate_center = top_mid - Vec2::new(0.0, 24.0);
-        painter.line_segment([top_mid, rotate_center], Stroke::new(1.2, accent));
-        painter.circle_filled(rotate_center, 4.5, accent);
-        painter.circle_stroke(rotate_center, 4.5, Stroke::new(1.5, dark));
-
-        // Eight square scale handles, alternating accent fill with a dark outline.
-        for handle in ScaleHandle::ALL {
-            let center = to_screen(handle.point(bounds));
-            let rect = Rect::from_center_size(center, Vec2::splat(8.0));
-            painter.rect_filled(rect, CornerRadius::ZERO, accent);
-            painter.rect_stroke(
-                rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.2, dark),
-                StrokeKind::Outside,
-            );
-        }
+    if let Some((obb_corners, _angle)) = combined_vector_obb(items, selected_ids) {
+        let screen_corners = obb_corners.map(to_screen);
+        let pivot_doc = custom_pivot_doc.unwrap_or([
+            (obb_corners[0][0] + obb_corners[1][0] + obb_corners[2][0] + obb_corners[3][0]) * 0.25,
+            (obb_corners[0][1] + obb_corners[1][1] + obb_corners[2][1] + obb_corners[3][1]) * 0.25,
+        ]);
+        let pivot_screen = to_screen(pivot_doc);
+        paint_transform_overlay_ex(painter, screen_corners, pivot_screen, rotate_hud);
     }
 
     if let Some([ax, ay, bx, by]) = marquee_rect_doc {
@@ -2470,6 +2458,7 @@ pub fn paint_select_shape_overlay(
 }
 
 /// Cursor icon for hovering a vector selection handle.
+#[allow(dead_code)]
 pub fn cursor_for_transform_handle(handle: TransformHandle) -> egui::CursorIcon {
     use egui::CursorIcon;
     match handle {
@@ -2579,6 +2568,7 @@ pub fn hit_test_vector_item(
 
 /// Hit-test the shared selection bounding box: eight scale squares plus the rotate button
 /// floating ~24 screen px above the midpoint of the top edge. Checked before shape bodies.
+#[allow(dead_code)]
 pub fn hit_test_selection_handles(
     tf: &CanvasViewTransform,
     bounds: [f32; 4],

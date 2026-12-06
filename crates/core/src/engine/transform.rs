@@ -701,17 +701,17 @@ impl Transform2D {
         (sx, sy)
     }
 
-    /// Return the 4 transformed corners `(TL, TR, BR, BL)` in document pixel coordinates.
+    /// Return the 4 transformed visual bounding corners `(TL, TR, BR, BL)` in document pixel coordinates.
+    /// Flipping mirrors the sampled content inside the box without permuting handle indices.
     pub fn corners(&self, base_w: f32, base_h: f32) -> [[f32; 2]; 4] {
         let hx = base_w * 0.5;
         let hy = base_h * 0.5;
-        let (sx, sy) = self.signed_scale();
         let (sin_a, cos_a) = self.angle_rad.sin_cos();
         let local = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)];
         let mut out = [[0.0f32; 2]; 4];
         for (i, &(lx, ly)) in local.iter().enumerate() {
-            let scaled_x = lx * sx;
-            let scaled_y = ly * sy;
+            let scaled_x = lx * self.scale_x;
+            let scaled_y = ly * self.scale_y;
             out[i] = [
                 self.center_x + scaled_x * cos_a - scaled_y * sin_a,
                 self.center_y + scaled_x * sin_a + scaled_y * cos_a,
@@ -1850,7 +1850,8 @@ impl FloatingTransformSession {
         );
 
         let map_src = |doc_x: f32, doc_y: f32| -> Option<(f32, f32)> {
-            if let Some(h) = homography {
+            if self.custom_quad.is_some() {
+                let h = homography?;
                 let (mut u, mut v) = h.map_to_uv(doc_x, doc_y)?;
                 if self.transform.flip_h {
                     u = 1.0 - u;

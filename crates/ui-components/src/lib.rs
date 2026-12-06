@@ -123,9 +123,10 @@ pub use sidebar::{
 };
 pub use size_ui::{
     LORA_768_PRESETS, LORA_1024_PRESETS, PAPER_PRESETS, RATIO_PRESETS, STANDARD_SIZE_PRESETS,
-    SizeBinding, SizeField, SizePresetItem, SizeUnit, UiAnchor3x3, UiBgChoice, anchor_3x3_grid,
-    color_preset_dropdown, fit_ratio_to_grid, format_ratio, paint_crop_overlay,
-    paint_transform_overlay, parse_ratio_text, width_height_ratio_ui,
+    SizeBinding, SizeField, SizePresetItem, SizeUnit, TransformRotateHud, UiAnchor3x3, UiBgChoice,
+    anchor_3x3_grid, color_preset_dropdown, compact_anchor_3x3, fit_ratio_to_grid, format_ratio,
+    paint_crop_overlay, paint_transform_overlay, paint_transform_overlay_ex, parse_ratio_text,
+    width_height_ratio_ui,
 };
 pub use stroke_selection_ui::{
     StrokeSelectionDialogState, StrokeSelectionOutcome, UiStrokeColorSource, UiStrokeDrawMode,

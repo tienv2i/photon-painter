@@ -807,6 +807,63 @@ pub fn anchor_3x3_grid(ui: &mut Ui, label: &str, current: &mut UiAnchor3x3) -> b
     changed
 }
 
+/// Compact `22×22px` 3×3 reference-point / pivot selector sized for the `22px` Options Toolbar.
+/// Pass `current = None` when the pivot is at a custom free position; returns `Some(anchor)` when
+/// the user clicks one of the 9 cells.
+pub fn compact_anchor_3x3(
+    ui: &mut Ui,
+    id_salt: &str,
+    current: Option<UiAnchor3x3>,
+    tooltip: &str,
+) -> Option<UiAnchor3x3> {
+    let p = sharp_palette(ui.ctx());
+    let side = 22.0;
+    let (rect, outer_resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(2), p.bg_elevated);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, p.border_strong),
+        StrokeKind::Inside,
+    );
+
+    let pad = 3.0;
+    let cell = (side - pad * 2.0) / 3.0;
+    let base_id = ui.scope_id().with(("compact_anchor_3x3", id_salt));
+    let mut picked = None;
+    for (r_idx, row) in UiAnchor3x3::ALL_ROWS.iter().enumerate() {
+        for (c_idx, &anchor) in row.iter().enumerate() {
+            let cell_rect = Rect::from_min_size(
+                Pos2::new(
+                    rect.left() + pad + c_idx as f32 * cell,
+                    rect.top() + pad + r_idx as f32 * cell,
+                ),
+                Vec2::splat(cell),
+            );
+            let resp = ui
+                .interact(cell_rect, base_id.with((r_idx, c_idx)), Sense::click())
+                .on_hover_text(format!("{tooltip}: {}", anchor.label()));
+            if resp.clicked() {
+                picked = Some(anchor);
+            }
+            let selected = current == Some(anchor);
+            let dot_size = if selected { 4.2 } else { 3.0 };
+            let dot_color = if selected {
+                p.accent
+            } else if resp.hovered() {
+                p.text_primary
+            } else {
+                p.text_muted
+            };
+            let dot_rect = Rect::from_center_size(cell_rect.center(), Vec2::splat(dot_size));
+            painter.rect_filled(dot_rect, CornerRadius::same(1), dot_color);
+        }
+    }
+    let _ = outer_resp.on_hover_text(tooltip);
+    picked
+}
+
 /// Background fill preset for Canvas Size / Resize dialogs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum UiBgChoice {
@@ -1173,11 +1230,27 @@ pub fn paint_crop_overlay(painter: &Painter, doc_rect: Rect, crop_screen_rect: R
     }
 }
 
-/// Paint sharp Free-Transform overlay:
+/// Live rotation HUD data rendered while dragging a transform rotation handle.
+#[derive(Debug, Clone, Copy)]
+pub struct TransformRotateHud {
+    pub pivot_screen: Pos2,
+    pub pointer_screen: Pos2,
+    pub angle_deg: f32,
+    pub snapped: bool,
+}
+
+/// Paint Free-Transform / Vector OBB overlay:
 /// - Transformed bounding quad (`corners` = `[TL, TR, BR, BL]`)
-/// - 8 sharp square handles (4 corners + 4 edge midpoints)
-/// - Center pivot crosshair
-pub fn paint_transform_overlay(painter: &Painter, corners: [Pos2; 4], center: Pos2) {
+/// - Visual top rotation handle matching `rot_knob` (22px outward from top edge midpoint)
+/// - 8 handles (4 corners + 4 edge midpoints)
+/// - Draggable pivot crosshair reticle
+/// - Optional live rotation guide ray, snap tick ring (15° / 45° / 90°), and angle HUD badge
+pub fn paint_transform_overlay_ex(
+    painter: &Painter,
+    corners: [Pos2; 4],
+    pivot: Pos2,
+    rotate_hud: Option<TransformRotateHud>,
+) {
     let p = sharp_palette(painter.ctx());
     let dark = Color32::from_black_alpha(180);
 
@@ -1188,9 +1261,21 @@ pub fn paint_transform_overlay(painter: &Painter, corners: [Pos2; 4], center: Po
         painter.line_segment([a, b], Stroke::new(1.2, p.accent));
     }
 
+    // Visual rotation handle (stem + circular knob 22px outward from top edge midpoint)
+    let top_mid = corners[0].lerp(corners[1], 0.5);
+    let top_vec = corners[1] - corners[0];
+    let top_len = top_vec.length().max(1e-3);
+    let normal = Vec2::new(top_vec.y / top_len, -top_vec.x / top_len);
+    let rot_knob = top_mid + normal * 22.0;
+    painter.line_segment([top_mid, rot_knob], Stroke::new(2.4, dark));
+    painter.line_segment([top_mid, rot_knob], Stroke::new(1.2, p.accent));
+    painter.circle_filled(rot_knob, 5.2, dark);
+    painter.circle_filled(rot_knob, 4.2, Color32::WHITE);
+    painter.circle_stroke(rot_knob, 4.2, Stroke::new(1.5, p.accent));
+
     let handle_points = [
         corners[0],
-        corners[0].lerp(corners[1], 0.5),
+        top_mid,
         corners[1],
         corners[1].lerp(corners[2], 0.5),
         corners[2],
@@ -1202,32 +1287,114 @@ pub fn paint_transform_overlay(painter: &Painter, corners: [Pos2; 4], center: Po
         paint_square_handle(painter, pt, 8.0, Color32::WHITE, p.accent);
     }
 
-    // Center pivot crosshair (sharp square reticle + 4 ticks)
-    let arm = 9.0;
-    let gap = 3.0;
+    // Live rotation guide ray + snap ticks (15° / 45° / 90°) + angle HUD badge
+    if let Some(hud) = rotate_hud {
+        painter.line_segment(
+            [hud.pivot_screen, hud.pointer_screen],
+            Stroke::new(2.4, dark),
+        );
+        painter.line_segment(
+            [hud.pivot_screen, hud.pointer_screen],
+            Stroke::new(1.2, p.accent),
+        );
+        if hud.snapped {
+            let ring_r = 26.0;
+            painter.circle_stroke(
+                hud.pivot_screen,
+                ring_r,
+                Stroke::new(
+                    1.0,
+                    Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 120),
+                ),
+            );
+            for step in 0..24 {
+                let deg = step * 15;
+                let rad = (deg as f32).to_radians();
+                let (s, c) = rad.sin_cos();
+                let dir = Vec2::new(c, s);
+                let tick_len = if deg % 90 == 0 {
+                    7.0
+                } else if deg % 45 == 0 {
+                    5.0
+                } else {
+                    3.0
+                };
+                let p0 = hud.pivot_screen + dir * (ring_r - tick_len * 0.5);
+                let p1 = hud.pivot_screen + dir * (ring_r + tick_len * 0.5);
+                painter.line_segment([p0, p1], Stroke::new(2.0, dark));
+                painter.line_segment([p0, p1], Stroke::new(1.1, Color32::WHITE));
+            }
+        }
+        // Compact angle HUD badge near pointer
+        let normalized_deg = ((hud.angle_deg + 180.0).rem_euclid(360.0)) - 180.0;
+        let label = format!("{normalized_deg:+.1}°");
+        let font = egui::FontId::proportional(11.0);
+        let text_color = if hud.snapped {
+            p.accent
+        } else {
+            p.text_primary
+        };
+        let galley = painter.layout_no_wrap(label, font, text_color);
+        let pad_x = 6.0;
+        let pad_y = 3.0;
+        let badge_size = Vec2::new(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
+        let badge_pos = hud.pointer_screen + Vec2::new(14.0, -badge_size.y - 10.0);
+        let badge_rect = Rect::from_min_size(badge_pos, badge_size);
+        let border_col = if hud.snapped {
+            p.accent
+        } else {
+            p.border_strong
+        };
+        painter.rect_filled(badge_rect, CornerRadius::same(2), p.bg_surface);
+        painter.rect_stroke(
+            badge_rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, border_col),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            Pos2::new(
+                badge_rect.left() + pad_x,
+                badge_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            text_color,
+        );
+    }
+
+    // Pivot crosshair reticle (circle + 4 ticks + center dot)
+    let arm = 9.5;
+    let gap = 3.5;
     let ticks = [
         [
-            Pos2::new(center.x - arm, center.y),
-            Pos2::new(center.x - gap, center.y),
+            Pos2::new(pivot.x - arm, pivot.y),
+            Pos2::new(pivot.x - gap, pivot.y),
         ],
         [
-            Pos2::new(center.x + gap, center.y),
-            Pos2::new(center.x + arm, center.y),
+            Pos2::new(pivot.x + gap, pivot.y),
+            Pos2::new(pivot.x + arm, pivot.y),
         ],
         [
-            Pos2::new(center.x, center.y - arm),
-            Pos2::new(center.x, center.y - gap),
+            Pos2::new(pivot.x, pivot.y - arm),
+            Pos2::new(pivot.x, pivot.y - gap),
         ],
         [
-            Pos2::new(center.x, center.y + gap),
-            Pos2::new(center.x, center.y + arm),
+            Pos2::new(pivot.x, pivot.y + gap),
+            Pos2::new(pivot.x, pivot.y + arm),
         ],
     ];
     for seg in ticks {
         painter.line_segment(seg, Stroke::new(2.5, dark));
         painter.line_segment(seg, Stroke::new(1.2, Color32::WHITE));
     }
-    paint_square_handle(painter, center, 6.0, p.accent, Color32::WHITE);
+    painter.circle_stroke(pivot, 5.5, Stroke::new(2.4, dark));
+    painter.circle_stroke(pivot, 5.5, Stroke::new(1.2, Color32::WHITE));
+    painter.circle_filled(pivot, 2.2, p.accent);
+}
+
+/// Paint Free-Transform overlay without a live rotation HUD.
+pub fn paint_transform_overlay(painter: &Painter, corners: [Pos2; 4], center: Pos2) {
+    paint_transform_overlay_ex(painter, corners, center, None);
 }
 
 #[cfg(test)]

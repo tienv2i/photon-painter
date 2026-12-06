@@ -114,11 +114,12 @@ pub use transform::{
 };
 pub use vector::{
     BezierNode, RasterizedTextBitmap, VectorShapeItem, VectorTextAlign, VectorTextData,
-    combined_vector_bounds, flatten_bezier_path, item_intersects_rect, point_in_vector_item_fill,
-    rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask,
-    rasterize_vector_items_to_selection_mask_with_text, render_vector_layer_rgba,
-    render_vector_layer_rgba_with_text, rotate_vector_item, scale_vector_item,
-    split_segment_at_midpoint, translate_vector_item,
+    combined_vector_bounds, combined_vector_obb, flatten_bezier_path, item_intersects_rect,
+    point_in_vector_item_fill, rasterize_vector_item_rgba,
+    rasterize_vector_items_to_selection_mask, rasterize_vector_items_to_selection_mask_with_text,
+    render_vector_layer_rgba, render_vector_layer_rgba_with_text, rotate_vector_item,
+    scale_vector_item, scale_vector_item_oriented, split_segment_at_midpoint,
+    translate_vector_item,
 };
 
 #[cfg(test)]
@@ -1980,6 +1981,7 @@ mod tests {
             fill: None,
             stroke: None,
             stroke_width: 0.0,
+            angle_rad: 0.0,
             text: None,
         };
         assert_eq!(empty.bounds(), None);

@@ -1,6 +1,6 @@
 # Photon Painter
 
-Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-framework`](https://github.com/tienv2i/photon-framework), designed with a sharp (`CornerRadius::ZERO`), seamless studio UI inspired by Patchy and Krita.
+Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-framework`](https://github.com/tienv2i/photon-framework), designed with a clean, refined, consistent studio UI inspired by Patchy and Krita.
 
 ## Key Capabilities
 
@@ -17,12 +17,12 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
   - `Image Size...` (`Ctrl+Alt+I`) & `Canvas Size...` (`Ctrl+Alt+C`) with `SizeBinding` (2-of-3 locks + `px/pt/in/cm/mm` + free-text ratio), Paper/Standard/LoRA presets, 3×3 Anchor Grid, 8 premultiplied-alpha-safe resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Catmull-Rom`, `Mitchell`, `Gaussian`, `Lanczos2`, `Lanczos3`), `Exact` / `Pad Fill`, and non-destructive live preview.
   - `Crop Tool (C)` (8 handles + Rule of Thirds + aspect presets) & `Image > Crop to Selection`. Image Size, Canvas Size and Crop update vector geometry, raster content and selection together with Undo/Redo.
   - **Unified Move Tool (`V`)**: Auto-Select (`Layer` / `Group`), marquee multi-layer selection, hover outline, right-click layers-under-pointer menu, `Show Transform Controls`, multi-layer Paint + Vector dragging, `Alt+Drag` duplicate, `Shift` axis-lock, arrow nudge, and 6 Align + 6 Distribute operations.
-  - **Free Transform (`Ctrl+T`)**: `Free` (Scale/Rotate), `Skew`, `Distort`, `Perspective` (`QuadInverseHomography`), and **4×4 Bicubic Bézier Warp** (6 presets + `Bend %` + 16 control points), 8 interpolation filters, flip/rotate (`Alt+H`/`Alt+V`/`Alt+R`), mode keys (`1`–`5`), and toolbar `Apply (Enter)` / `Cancel (Esc)`.
+  - **Free Transform (`Ctrl+T`)**: `Free` (Scale/Rotate), `Skew`, `Distort`, `Perspective` (`QuadInverseHomography`), and **4×4 Bicubic Bézier Warp** (6 presets + `Bend %` + 16 control points), visual top Rotation Handle with Live Angle HUD & `15° / 45° / 90°` Shift snap ticks, freely draggable Pivot reticle (`Double-Click` / `Alt+Click` to re-center) + compact 3×3 Reference Point selector on the toolbar, 8 interpolation filters, flip/rotate (`Alt+H`/`Alt+V`/`Alt+R`), mode keys (`1`–`5`), and toolbar `Apply (Enter)` / `Cancel (Esc)`.
 - **Fill, Gradient, Retouch, Vector & Live Text**:
   - `Fill Tool (G)`: Tolerance, `Grow (0..8 px)`, `Contiguous`, `Sample All Layers`, Selection & AlphaLock aware.
   - `Gradient Tool (Shift+G)`: 6 geometries (`Linear`, `Bilinear`, `Radial`, `Square`, `Conical`, `Spiral`), 3 repeat modes (`None`, `Forwards`, `Alternating`), `Blend Mode`, `Opacity %`, Bayer dithering, Quick Mask support, **interactive live preview + on-canvas Start/End handle dragging + `Apply (Enter)` / `Cancel (Esc)`**, read-only toolbar preset dropdown (8 built-in dynamic/static presets + JSON-persisted custom presets), dedicated Tier 2 **`Gradient Editor`** (native `color_cube_picker` + full `ColorPickerDialog` + `OS Screen Color Picker`) and **`Manage Gradient Presets`** (Master–Detail, built-in read-only protection).
   - **Retouch Tools**: `Clone Stamp (S)`, `Blur / Sharpen / Smudge (Shift+R)`, and `Dodge / Burn / Sponge (O)`.
-  - **Vector & Live Text**: `Select Shape (A)`, `Shape Tool (U)` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`), `Pen / Node Edit Tool (P)` (Cubic Bézier + de Casteljau splitting), and **Live Text Objects (`T`)** (`usvg`/`resvg` rasterizer, Bold/Italic/Outline, non-destructive rotation, click/double-click re-editing, `.ora` JSON persistence). The Vector Layer context menu also exports standalone SVG with text converted to outlines.
+  - **Vector & Live Text**: `Select Shape (A)` with persistent Oriented Bounding Boxes (OBB), live Rotation Handle, free Pivot, and `Direct Selection (Shift+A)`, `Shape Tool (U)` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`), `Pen / Node Edit Tool (P)` (Cubic Bézier + de Casteljau splitting), and **Live Text Objects (`T`)** (`usvg`/`resvg` rasterizer, Bold/Italic/Outline, non-destructive rotation, click/double-click re-editing, `.ora` JSON persistence). The Vector Layer context menu also exports standalone SVG with text converted to outlines.
 - **Clipboard, Channels & Atomic `HistoryTransaction` Undo/Redo**:
   - System + internal clipboard (`Cut`, `Copy`, `Copy Merged`, `Paste`, `Paste into Selection`, `New from Clipboard`), RGB/R/G/B channel solo views (`Ctrl+2`..`Ctrl+5`) & saved selections, and single-timeline undo/redo for `PixelPatch`, `VectorLayerPatch`, `SelectionPatch`, and `DocumentGeometry`.
 - **Recent Files** — **File → Open Recent** and Home share a per-profile list. Selecting an open file focuses its tab, and selecting a missing file removes its entry.
@@ -58,7 +58,7 @@ Install a `.photon-plugin` archive through **Plugins → Plugin Manager → Inst
 - [Handoff & Progress Tracker](docs/HANDOFF.md)
 - [Plugin packages and API](docs/PLUGINS.md)
 - [Plugin API quick reference](docs/PLUGIN_API_QUICKREF.md)
-- [Layer operations plan](docs/plans/layer-multi-select-merge-flatten-rasterize.md)
+- [Active Roadmap (UI Sync, Vector, Live Transform, Layer Blend & Preview Engine)](docs/plans/vector-transform-and-layer-blend-roadmap.md)
 
 ## Quick Commands
 

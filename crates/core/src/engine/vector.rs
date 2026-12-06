@@ -137,11 +137,19 @@ pub struct VectorShapeItem {
     pub fill: Option<[u8; 4]>,
     pub stroke: Option<[u8; 4]>,
     pub stroke_width: f32,
+    /// Accumulated rotation angle in radians for Oriented Bounding Box (OBB) persistence in
+    /// `SelectShape` (synced with `text.rotation_rad` when `text.is_some()`).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub angle_rad: f32,
     /// When `Some`, this vector item is a live editable Text Object.
     /// `fill` stores the text fill RGBA, `stroke`/`stroke_width` store the optional outline, and
     /// `nodes` stores the 4 oriented bounding-box corners for unified `SelectShape` hit-testing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<VectorTextData>,
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    v.abs() < 1e-6
 }
 
 fn vector_visible() -> bool {
@@ -190,6 +198,7 @@ impl VectorShapeItem {
             fill: None,
             stroke: Some(stroke),
             stroke_width,
+            angle_rad: 0.0,
             text: None,
         }
     }
@@ -301,6 +310,7 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            angle_rad: 0.0,
             text: None,
         }
     }
@@ -372,6 +382,7 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            angle_rad: 0.0,
             text: None,
         }
     }
@@ -411,6 +422,7 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            angle_rad: 0.0,
             text: None,
         }
     }
@@ -460,6 +472,7 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            angle_rad: 0.0,
             text: None,
         }
     }
@@ -485,6 +498,7 @@ impl VectorShapeItem {
             fill: Some(fill),
             stroke,
             stroke_width,
+            angle_rad: text.rotation_rad,
             text: Some(text),
         };
         item.sync_text_nodes();
@@ -496,14 +510,76 @@ impl VectorShapeItem {
         self.text.is_some()
     }
 
+    /// Effective orientation angle in radians (`text.rotation_rad` for Text objects, `angle_rad`
+    /// otherwise).
+    pub fn effective_angle_rad(&self) -> f32 {
+        self.text
+            .as_ref()
+            .map_or(self.angle_rad, |t| t.rotation_rad)
+    }
+
     /// Synchronize the 4 oriented bounding-box corner nodes from `self.text` so all `SelectShape`
     /// bounds, hit-testing, marquee selection, and transform handles stay aligned.
     pub fn sync_text_nodes(&mut self) {
         if let Some(t) = &self.text {
             let corners = t.oriented_corners();
+            self.angle_rad = t.rotation_rad;
             self.closed = true;
             self.nodes = corners.into_iter().map(BezierNode::corner).collect();
         }
+    }
+
+    /// Oriented bounding box `([TL, TR, BR, BL], angle_rad)` in document coordinates.
+    /// Preserves the shape's rotated orientation after `SelectShape` rotation instead of snapping
+    /// back to an axis-aligned box.
+    pub fn oriented_bounds(&self) -> Option<([[f32; 2]; 4], f32)> {
+        if let Some(t) = &self.text {
+            return Some((t.oriented_corners(), t.rotation_rad));
+        }
+        let angle = self.angle_rad;
+        if angle.abs() <= 1e-6 {
+            let [x0, y0, x1, y1] = self.bounds()?;
+            return Some(([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], 0.0));
+        }
+        let pts = flatten_bezier_path(self, 24);
+        if pts.is_empty() {
+            return None;
+        }
+        let (sin_neg, cos_neg) = (-angle).sin_cos();
+        let mut min_lx = f32::INFINITY;
+        let mut min_ly = f32::INFINITY;
+        let mut max_lx = f32::NEG_INFINITY;
+        let mut max_ly = f32::NEG_INFINITY;
+        for &[px, py] in &pts {
+            let lx = px * cos_neg - py * sin_neg;
+            let ly = px * sin_neg + py * cos_neg;
+            min_lx = min_lx.min(lx);
+            min_ly = min_ly.min(ly);
+            max_lx = max_lx.max(lx);
+            max_ly = max_ly.max(ly);
+        }
+        let pad = if self.stroke.is_some() && self.stroke_width > 0.0 {
+            self.stroke_width * 0.5
+        } else {
+            0.0
+        };
+        min_lx -= pad;
+        min_ly -= pad;
+        max_lx += pad;
+        max_ly += pad;
+        let (sin_pos, cos_pos) = angle.sin_cos();
+        let to_doc = |lx: f32, ly: f32| -> [f32; 2] {
+            [lx * cos_pos - ly * sin_pos, lx * sin_pos + ly * cos_pos]
+        };
+        Some((
+            [
+                to_doc(min_lx, min_ly),
+                to_doc(max_lx, min_ly),
+                to_doc(max_lx, max_ly),
+                to_doc(min_lx, max_ly),
+            ],
+            angle,
+        ))
     }
 
     /// Tight AABB `[min_x, min_y, max_x, max_y]` in document coordinates, computed from the
@@ -1108,6 +1184,24 @@ pub fn combined_vector_bounds(items: &[VectorShapeItem], selected_ids: &[u64]) -
     acc
 }
 
+/// Oriented bounding box `([TL, TR, BR, BL], angle_rad)` for the selected vector items.
+/// When a single item is selected, returns its true oriented bounding box (preserving rotation);
+/// when multiple items are selected, falls back to the shared axis-aligned union bounds (`angle = 0`).
+pub fn combined_vector_obb(
+    items: &[VectorShapeItem],
+    selected_ids: &[u64],
+) -> Option<([[f32; 2]; 4], f32)> {
+    let mut selected_iter = items
+        .iter()
+        .filter(|it| it.visible && selected_ids.contains(&it.id));
+    let first = selected_iter.next()?;
+    if selected_iter.next().is_none() {
+        return first.oriented_bounds();
+    }
+    let [x0, y0, x1, y1] = combined_vector_bounds(items, selected_ids)?;
+    Some(([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], 0.0))
+}
+
 /// Even-odd ray-casting hit test against the filled area of a closed shape. Returns `false`
 /// immediately for open paths or items without a fill (stroke-only shapes are hit-tested via
 /// `item_intersects_rect` / a stroke-distance check in the GUI).
@@ -1258,6 +1352,33 @@ pub fn scale_vector_item(item: &mut VectorShapeItem, pivot: [f32; 2], sx: f32, s
     }
 }
 
+/// Scale `item` around `pivot` along the local axes rotated by `angle_rad`, so scaling an
+/// oriented bounding box (OBB) stretches cleanly along its rotated edges without skewing.
+pub fn scale_vector_item_oriented(
+    item: &mut VectorShapeItem,
+    pivot: [f32; 2],
+    angle_rad: f32,
+    sx: f32,
+    sy: f32,
+) {
+    if angle_rad.abs() <= 1e-6 || item.is_text() {
+        scale_vector_item(item, pivot, sx, sy);
+        return;
+    }
+    let (sin_neg, cos_neg) = (-angle_rad).sin_cos();
+    let (sin_pos, cos_pos) = angle_rad.sin_cos();
+    let transform_pt = |p: [f32; 2]| -> [f32; 2] {
+        let local = rotate_point_around(p, pivot, sin_neg, cos_neg);
+        let scaled = scale_point_around(local, pivot, sx, sy);
+        rotate_point_around(scaled, pivot, sin_pos, cos_pos)
+    };
+    for node in &mut item.nodes {
+        node.pos = transform_pt(node.pos);
+        node.handle_in = transform_pt(node.handle_in);
+        node.handle_out = transform_pt(node.handle_out);
+    }
+}
+
 #[inline]
 fn scale_point_around(p: [f32; 2], pivot: [f32; 2], sx: f32, sy: f32) -> [f32; 2] {
     [
@@ -1281,6 +1402,7 @@ pub fn rotate_vector_item(item: &mut VectorShapeItem, pivot: [f32; 2], angle_rad
         item.sync_text_nodes();
         return;
     }
+    item.angle_rad += angle_rad;
     for node in &mut item.nodes {
         node.pos = rotate_point_around(node.pos, pivot, sin, cos);
         node.handle_in = rotate_point_around(node.handle_in, pivot, sin, cos);
@@ -1370,5 +1492,40 @@ mod layer_item_tests {
         lower.visible = false;
         let rendered = render_vector_layer_rgba(&[lower, upper], 8, 8);
         assert_eq!(rendered.as_chunks::<4>().0[36], [100, 50, 200, 128]);
+    }
+
+    #[test]
+    fn vector_obb_persists_rotation_and_oriented_scale() {
+        let mut rect = VectorShapeItem::from_rect(
+            10,
+            100.0,
+            100.0,
+            200.0,
+            140.0,
+            0.0,
+            Some([255, 0, 0, 255]),
+            None,
+            0.0,
+        );
+        let pivot = [150.0, 120.0];
+        let angle = std::f32::consts::FRAC_PI_4; // 45°
+        rotate_vector_item(&mut rect, pivot, angle);
+        assert!((rect.effective_angle_rad() - angle).abs() < 1e-5);
+
+        let (obb, obb_angle) = combined_vector_obb(&[rect.clone()], &[10]).expect("obb");
+        assert!((obb_angle - angle).abs() < 1e-5);
+        // OBB edge lengths must stay 100 × 40 (not inflated AABB!)
+        let top_len = ((obb[1][0] - obb[0][0]).hypot(obb[1][1] - obb[0][1])).abs();
+        let left_len = ((obb[3][0] - obb[0][0]).hypot(obb[3][1] - obb[0][1])).abs();
+        assert!((top_len - 100.0).abs() < 1e-2, "top_len={top_len}");
+        assert!((left_len - 40.0).abs() < 1e-2, "left_len={left_len}");
+
+        // Oriented scale 2x along rotated X axis must produce 200 × 40 OBB
+        scale_vector_item_oriented(&mut rect, pivot, obb_angle, 2.0, 1.0);
+        let (obb2, _) = rect.oriented_bounds().expect("obb2");
+        let top_len2 = ((obb2[1][0] - obb2[0][0]).hypot(obb2[1][1] - obb2[0][1])).abs();
+        let left_len2 = ((obb2[3][0] - obb2[0][0]).hypot(obb2[3][1] - obb2[0][1])).abs();
+        assert!((top_len2 - 200.0).abs() < 1e-2, "top_len2={top_len2}");
+        assert!((left_len2 - 40.0).abs() < 1e-2, "left_len2={left_len2}");
     }
 }

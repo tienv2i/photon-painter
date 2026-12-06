@@ -32,21 +32,22 @@ use painter_core::engine::{
     Transform2D, TransformMode, UndoDelta, VectorShapeItem, WarpPreset, apply_edit_fill_rgba,
     apply_quick_select_dab, apply_quick_transform_to_layer, apply_rgba_patch, boolean_vector_paths,
     build_color_range_mask, builtin_patterns, canvas_anchor_offset, channel_mask_to_grayscale_rgba,
-    clear_surface_pixels, combined_vector_bounds, compute_align_deltas, compute_distribute_deltas,
-    compute_histogram_mask, compute_histogram_rgba, copy_region_rgba, crop_mask, crop_rgba,
-    default_apply_options, extract_channel_mask, extract_rgba_patch, fill_solid_rgba,
-    fill_vector_paths_onto_rgba, find_builtin_preset, flatten_bezier_path, flood_fill_rgba,
-    item_intersects_rect, non_transparent_bounds, paste_rgba_onto_layer, proportional_brush_size,
-    push_history_transaction, quick_transform_mask, quick_transform_rgba,
+    clear_surface_pixels, combined_vector_bounds, combined_vector_obb, compute_align_deltas,
+    compute_distribute_deltas, compute_histogram_mask, compute_histogram_rgba, copy_region_rgba,
+    crop_mask, crop_rgba, default_apply_options, extract_channel_mask, extract_rgba_patch,
+    fill_solid_rgba, fill_vector_paths_onto_rgba, find_builtin_preset, flatten_bezier_path,
+    flood_fill_rgba, item_intersects_rect, non_transparent_bounds, paste_rgba_onto_layer,
+    proportional_brush_size, push_history_transaction, quick_transform_mask, quick_transform_rgba,
     rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask_with_text,
     rasterized_text_to_vector_paths, render_channel_view_rgba, render_gradient_mask,
     render_gradient_rgba, render_saved_channel_overlay_rgba, render_vector_layer_rgba_with_text,
     reorder_vector_items, resize_canvas_mask, resize_canvas_rgba, resize_image_mask,
     resize_image_rgba, resolve_apply_targets, reverse_vector_path, rotate_vector_item,
-    sample_color_average, scale_vector_item, selection_to_vector_paths, set_vector_path_closed,
-    set_vector_path_nodes_smooth, simplify_vector_path, snap_point_2d, snap_rect_translation,
-    split_segment_at_midpoint, stroke_polyline_with_brush, stroke_vector_paths_onto_rgba,
-    subdivide_vector_path, transform_selection_mask, translate_vector_item, union_alignment_bounds,
+    sample_color_average, scale_vector_item, scale_vector_item_oriented, selection_to_vector_paths,
+    set_vector_path_closed, set_vector_path_nodes_smooth, simplify_vector_path, snap_point_2d,
+    snap_rect_translation, split_segment_at_midpoint, stroke_polyline_with_brush,
+    stroke_vector_paths_onto_rgba, subdivide_vector_path, transform_selection_mask,
+    translate_vector_item, union_alignment_bounds,
 };
 use painter_host::StartedHost;
 use painter_protocol::{
@@ -69,10 +70,9 @@ use crate::debug_hooks::{GuiDebugBridge, UiTreeContext};
 use crate::drawing_tools::{
     DirectSelectDragMode, DirectSelectHoverTarget, DirectSelectInspectorAction, EyedropperSubMode,
     EyedropperToolState, FillToolState, GradientHandleDrag, GradientLiveDraft, GradientToolState,
-    PathSelectMode, PenNodeDragTarget, PenToolMode, PenToolState, ScaleHandle, SelectShapeDragMode,
-    SelectShapeInspectorAction, SelectShapeToolState, ShapeToolState, TransformHandle,
-    VectorDrawTarget, builtin_gradient_entries, compute_quick_brush_size,
-    cursor_for_transform_handle, hit_test_direct_select, hit_test_selection_handles,
+    PathSelectMode, PenNodeDragTarget, PenToolMode, PenToolState, SelectShapeDragMode,
+    SelectShapeInspectorAction, SelectShapeToolState, ShapeToolState, VectorDrawTarget,
+    builtin_gradient_entries, compute_quick_brush_size, hit_test_direct_select,
     hit_test_single_vector_item, hit_test_vector_item, hit_test_vector_node_or_handle,
     is_alt_quick_sampler_host_tool, is_brush_resize_tool, is_quick_sampler_host_tool,
     move_vector_node_or_handle, paint_direct_select_overlay, paint_gradient_drag_preview,
@@ -111,10 +111,11 @@ use crate::selection_ui::{
 use crate::size_dialogs::{
     CanvasSizeDialog, CropAspectMode, CropHandle, CropToolState, FreeTransformState,
     ImageResizeMode, ImageSizeDialog, MoveToolDragState, SizeDialogColorTarget, TransformDragMode,
-    apply_crop_handle_drag, apply_quad_transform_drag, apply_transform_drag,
-    cursor_for_crop_handle, cursor_for_transform_mode, hit_test_crop_handle,
-    hit_test_transform_handle, hit_test_warp_control_point, paint_canvas_size_preview,
-    paint_image_size_preview, paint_warp_overlay, rect_from_new_crop_drag,
+    apply_crop_handle_drag, apply_quad_transform_drag_with_pivot, apply_transform_drag,
+    apply_transform_drag_with_pivot, cursor_for_crop_handle, cursor_for_transform_mode_oriented,
+    hit_test_crop_handle, hit_test_transform_handle, hit_test_transform_handle_with_pivot,
+    hit_test_warp_control_point, paint_canvas_size_preview, paint_image_size_preview,
+    paint_warp_overlay, rect_from_new_crop_drag,
 };
 use painter_ui_components::{
     BrushManagerDialogState, BrushPresetRef, BrushStyleDialogState, ButtonVariant, CanvasViewState,
@@ -124,20 +125,21 @@ use painter_ui_components::{
     GradientEditorDialogState, GradientManagerDialogState, GradientPresetRef, GridSnapDialogState,
     KritaLayerRowSpec, NewDocumentDialogState, NewDocumentDraft, NewDocumentPersistence,
     NewGuideDialogState, PainterIcon, PanelTabSpec, SharpDialogSpec, SharpDialogState,
-    SharpThemeController, Strings, StrokeSelectionDialogState, UiAnchor3x3, UiEditFillContent,
-    UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation, UiLocale, UiPatternEntry,
-    UiSmartGuideKind, UiSmartGuideSegment, UiSnapConfig, UiStrokeColorSource, UiStrokeDrawMode,
-    UiStrokeFillMode, UiStrokePosition, UserBrushPreset, UserGradientPreset, ZOOM_CLICK_SLOP_PX,
-    ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_dropdown, color_channel_slider,
-    color_cube_picker, display_texture_filter, dock_panel, dock_panel_flex,
-    dock_panel_with_header_action, dock_sidebar_right, dock_tool_rail_left_with_toggle,
-    document_tab_bar, enable_svg_icons, fg_bg_swatch_pair, format_bytes_human, hsv_to_rgb,
-    krita_layer_row, layer_row_tinted, menubar_strip, next_zoom_ladder_step,
-    paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud, paint_configurable_grid,
-    paint_crop_overlay, paint_doc_quad, paint_dynamic_rulers, paint_eyedropper_ring,
-    paint_full_texture_mesh, paint_pixel_grid, paint_selection_marching_ants, paint_smart_guides,
-    paint_svg_icon, paint_transform_overlay, paint_user_guides, rgb_to_hsv, setting_row,
-    sharp_button, sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped, sharp_icon_button,
+    SharpThemeController, Strings, StrokeSelectionDialogState, TransformRotateHud, UiAnchor3x3,
+    UiEditFillContent, UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation, UiLocale,
+    UiPatternEntry, UiSmartGuideKind, UiSmartGuideSegment, UiSnapConfig, UiStrokeColorSource,
+    UiStrokeDrawMode, UiStrokeFillMode, UiStrokePosition, UserBrushPreset, UserGradientPreset,
+    ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_dropdown,
+    color_channel_slider, color_cube_picker, compact_anchor_3x3, display_texture_filter,
+    dock_panel, dock_panel_flex, dock_panel_with_header_action, dock_sidebar_right,
+    dock_tool_rail_left_with_toggle, document_tab_bar, enable_svg_icons, fg_bg_swatch_pair,
+    format_bytes_human, hsv_to_rgb, krita_layer_row, layer_row_tinted, menubar_strip,
+    next_zoom_ladder_step, paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud,
+    paint_configurable_grid, paint_crop_overlay, paint_doc_quad, paint_dynamic_rulers,
+    paint_eyedropper_ring, paint_full_texture_mesh, paint_pixel_grid,
+    paint_selection_marching_ants, paint_smart_guides, paint_svg_icon, paint_transform_overlay,
+    paint_transform_overlay_ex, paint_user_guides, rgb_to_hsv, setting_row, sharp_button,
+    sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped, sharp_icon_button,
     sharp_inline_slider_row, sharp_menu, sharp_menu_item, sharp_menu_selectable_item,
     sharp_menu_selectable_item_shortcut, sharp_menu_separator, sharp_modal_dialog, sharp_palette,
     sharp_popup_frame, sharp_scrubber, sharp_segmented_control, sharp_text_input,
@@ -209,10 +211,15 @@ struct SelectShapeDragSession {
     start_doc: [f32; 2],
     before_items: Vec<VectorShapeItem>,
     start_bounds: [f32; 4],
+    start_obb_angle: f32,
     pivot: [f32; 2],
+    start_pivot_custom: Option<[f32; 2]>,
     start_angle: f32,
     scale_axis: (bool, bool),
-    handle: Option<TransformHandle>,
+    obb_handle: Option<TransformDragMode>,
+    live_angle_deg: f32,
+    live_snapped: bool,
+    live_pointer_screen: Option<Pos2>,
     additive: bool,
     marquee: Option<[f32; 4]>,
 }
@@ -3296,7 +3303,7 @@ impl PainterGuiApp {
                     );
                 }
             }
-            SelectShapeDragMode::None => {}
+            SelectShapeDragMode::None | SelectShapeDragMode::MovePivot => {}
         }
         let _ = s;
     }
@@ -3313,20 +3320,38 @@ impl PainterGuiApp {
         if self.check_vector_edit_target(doc).is_err() {
             return CursorIcon::NotAllowed;
         }
+        let lid = doc.active_layer_id;
+        let selected = &self.select_shape_tool.selected_ids;
+        let screen_corners_opt = if !selected.is_empty()
+            && let Some(items) = self.vector_layers.get(&lid)
+            && let Some((obb_corners, _)) = combined_vector_obb(items, selected)
+        {
+            let sc = obb_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
+            let pivot_doc = self.select_shape_tool.custom_pivot.unwrap_or([
+                (obb_corners[0][0] + obb_corners[1][0] + obb_corners[2][0] + obb_corners[3][0])
+                    * 0.25,
+                (obb_corners[0][1] + obb_corners[1][1] + obb_corners[2][1] + obb_corners[3][1])
+                    * 0.25,
+            ]);
+            let pv = tf.map_to_widget(Pos2::new(pivot_doc[0], pivot_doc[1]));
+            Some((sc, pv))
+        } else {
+            None
+        };
         if let Some(sess) = self.select_shape_drag.as_ref() {
-            if let Some(handle) = sess.handle {
-                return cursor_for_transform_handle(handle);
+            if sess.mode == SelectShapeDragMode::MovePivot {
+                return CursorIcon::Crosshair;
+            }
+            if let (Some(h), Some((sc, _))) = (sess.obb_handle, screen_corners_opt) {
+                return cursor_for_transform_mode_oriented(h, sc);
             }
             return CursorIcon::Grabbing;
         }
-        let lid = doc.active_layer_id;
-        let selected = &self.select_shape_tool.selected_ids;
-        if !selected.is_empty()
-            && let Some(items) = self.vector_layers.get(&lid)
-            && let Some(bounds) = combined_vector_bounds(items, selected)
-            && let Some(handle) = hit_test_selection_handles(tf, bounds, pointer, 9.0)
-        {
-            return cursor_for_transform_handle(handle);
+        if let Some((sc, pv)) = screen_corners_opt {
+            let hit = hit_test_transform_handle_with_pivot(pointer, sc, Some(pv), false);
+            if !matches!(hit, TransformDragMode::None | TransformDragMode::Translate) {
+                return cursor_for_transform_mode_oriented(hit, sc);
+            }
         }
         if let Some(items) = self.vector_layers.get(&lid)
             && hit_test_vector_item(tf, items, pointer, 9.0).is_some()
@@ -3340,7 +3365,7 @@ impl PainterGuiApp {
         CursorIcon::Default
     }
 
-    /// Begin a SelectShape drag (scale / rotate / move / marquee) on mouse-down.
+    /// Begin a SelectShape drag (scale / rotate / pivot / move / marquee) on mouse-down.
     #[allow(clippy::too_many_arguments)]
     fn begin_select_shape_drag(
         &mut self,
@@ -3361,54 +3386,141 @@ impl PainterGuiApp {
         let selected = self.select_shape_tool.selected_ids.clone();
         let items_snapshot = self.snapshot_vector_items(lid);
 
-        // 1. Transform handles of the shared bounding box win over shape bodies.
+        // 1. OBB transform handles & pivot reticle win over shape bodies.
         if !selected.is_empty()
-            && let Some(bounds) = combined_vector_bounds(&items_snapshot, &selected)
-            && let Some(handle) = hit_test_selection_handles(tf, bounds, pointer, 9.0)
+            && let Some((obb_corners, obb_angle)) = combined_vector_obb(&items_snapshot, &selected)
         {
-            let (min_x, min_y, max_x, max_y) = (bounds[0], bounds[1], bounds[2], bounds[3]);
-            let center: [f32; 2] = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5];
-            let (mode, pivot, scale_axis) = match handle {
-                TransformHandle::Rotate => {
-                    self.select_shape_tool.drag_mode = SelectShapeDragMode::Rotate;
-                    (SelectShapeDragMode::Rotate, center, (true, true))
+            let screen_corners = obb_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
+            let obb_center = [
+                (obb_corners[0][0] + obb_corners[1][0] + obb_corners[2][0] + obb_corners[3][0])
+                    * 0.25,
+                (obb_corners[0][1] + obb_corners[1][1] + obb_corners[2][1] + obb_corners[3][1])
+                    * 0.25,
+            ];
+            let pivot_doc = self.select_shape_tool.custom_pivot.unwrap_or(obb_center);
+            let pivot_screen = tf.map_to_widget(Pos2::new(pivot_doc[0], pivot_doc[1]));
+            let hit = hit_test_transform_handle_with_pivot(
+                pointer,
+                screen_corners,
+                Some(pivot_screen),
+                false,
+            );
+            let aabb_bounds =
+                combined_vector_bounds(&items_snapshot, &selected).unwrap_or([0.0; 4]);
+            match hit {
+                TransformDragMode::MovePivot => {
+                    if alt_down {
+                        self.select_shape_tool.custom_pivot = None;
+                        return;
+                    }
+                    self.select_shape_tool.drag_mode = SelectShapeDragMode::MovePivot;
+                    self.select_shape_drag = Some(SelectShapeDragSession {
+                        mode: SelectShapeDragMode::MovePivot,
+                        doc_id: doc.id,
+                        layer_id: lid,
+                        start_doc: doc_pt,
+                        before_items: items_snapshot,
+                        start_bounds: aabb_bounds,
+                        start_obb_angle: obb_angle,
+                        pivot: pivot_doc,
+                        start_pivot_custom: self.select_shape_tool.custom_pivot,
+                        start_angle: 0.0,
+                        scale_axis: (true, true),
+                        obb_handle: Some(hit),
+                        live_angle_deg: 0.0,
+                        live_snapped: false,
+                        live_pointer_screen: Some(pointer),
+                        additive: false,
+                        marquee: None,
+                    });
+                    return;
                 }
-                TransformHandle::Scale(scale_handle) => {
-                    // Alt scales from the bounds center, otherwise from the opposite handle.
-                    let pivot = if alt_down {
-                        center
+                TransformDragMode::Rotate => {
+                    self.select_shape_tool.drag_mode = SelectShapeDragMode::Rotate;
+                    self.select_shape_drag = Some(SelectShapeDragSession {
+                        mode: SelectShapeDragMode::Rotate,
+                        doc_id: doc.id,
+                        layer_id: lid,
+                        start_doc: doc_pt,
+                        before_items: items_snapshot,
+                        start_bounds: aabb_bounds,
+                        start_obb_angle: obb_angle,
+                        pivot: pivot_doc,
+                        start_pivot_custom: self.select_shape_tool.custom_pivot,
+                        start_angle: (doc_pt[1] - pivot_doc[1]).atan2(doc_pt[0] - pivot_doc[0]),
+                        scale_axis: (true, true),
+                        obb_handle: Some(hit),
+                        live_angle_deg: 0.0,
+                        live_snapped: shift_down,
+                        live_pointer_screen: Some(pointer),
+                        additive: shift_down,
+                        marquee: None,
+                    });
+                    return;
+                }
+                TransformDragMode::ScaleCorner(idx) => {
+                    let scale_pivot = if alt_down {
+                        pivot_doc
                     } else {
-                        let opposite = match scale_handle {
-                            ScaleHandle::N => ScaleHandle::S,
-                            ScaleHandle::NE => ScaleHandle::SW,
-                            ScaleHandle::E => ScaleHandle::W,
-                            ScaleHandle::SE => ScaleHandle::NW,
-                            ScaleHandle::S => ScaleHandle::N,
-                            ScaleHandle::SW => ScaleHandle::NE,
-                            ScaleHandle::W => ScaleHandle::E,
-                            ScaleHandle::NW => ScaleHandle::SE,
-                        };
-                        opposite.point(bounds)
+                        obb_corners[(idx + 2) % 4]
                     };
                     self.select_shape_tool.drag_mode = SelectShapeDragMode::Scale;
-                    (SelectShapeDragMode::Scale, pivot, scale_handle.axis())
+                    self.select_shape_drag = Some(SelectShapeDragSession {
+                        mode: SelectShapeDragMode::Scale,
+                        doc_id: doc.id,
+                        layer_id: lid,
+                        start_doc: doc_pt,
+                        before_items: items_snapshot,
+                        start_bounds: aabb_bounds,
+                        start_obb_angle: obb_angle,
+                        pivot: scale_pivot,
+                        start_pivot_custom: self.select_shape_tool.custom_pivot,
+                        start_angle: 0.0,
+                        scale_axis: (true, true),
+                        obb_handle: Some(hit),
+                        live_angle_deg: 0.0,
+                        live_snapped: false,
+                        live_pointer_screen: None,
+                        additive: shift_down,
+                        marquee: None,
+                    });
+                    return;
                 }
-            };
-            self.select_shape_drag = Some(SelectShapeDragSession {
-                mode,
-                doc_id: doc.id,
-                layer_id: lid,
-                start_doc: doc_pt,
-                before_items: items_snapshot,
-                start_bounds: bounds,
-                pivot,
-                start_angle: (doc_pt[1] - pivot[1]).atan2(doc_pt[0] - pivot[0]),
-                scale_axis,
-                handle: Some(handle),
-                additive: shift_down,
-                marquee: None,
-            });
-            return;
+                TransformDragMode::ScaleEdge(edge) => {
+                    let opp_edge = (edge + 2) % 4;
+                    let ea = obb_corners[opp_edge];
+                    let eb = obb_corners[(opp_edge + 1) % 4];
+                    let opp_mid = [(ea[0] + eb[0]) * 0.5, (ea[1] + eb[1]) * 0.5];
+                    let scale_pivot = if alt_down { pivot_doc } else { opp_mid };
+                    let scale_axis = if edge == 0 || edge == 2 {
+                        (false, true)
+                    } else {
+                        (true, false)
+                    };
+                    self.select_shape_tool.drag_mode = SelectShapeDragMode::Scale;
+                    self.select_shape_drag = Some(SelectShapeDragSession {
+                        mode: SelectShapeDragMode::Scale,
+                        doc_id: doc.id,
+                        layer_id: lid,
+                        start_doc: doc_pt,
+                        before_items: items_snapshot,
+                        start_bounds: aabb_bounds,
+                        start_obb_angle: obb_angle,
+                        pivot: scale_pivot,
+                        start_pivot_custom: self.select_shape_tool.custom_pivot,
+                        start_angle: 0.0,
+                        scale_axis,
+                        obb_handle: Some(hit),
+                        live_angle_deg: 0.0,
+                        live_snapped: false,
+                        live_pointer_screen: None,
+                        additive: shift_down,
+                        marquee: None,
+                    });
+                    return;
+                }
+                TransformDragMode::Translate | TransformDragMode::None => {}
+            }
         }
 
         // 2. Shape body: select (Shift toggles) and start a Move drag.
@@ -3420,12 +3532,18 @@ impl PainterGuiApp {
             if shift_down {
                 if let Some(pos) = selected.iter().position(|&id| id == hit_id) {
                     self.select_shape_tool.selected_ids.remove(pos);
+                    self.select_shape_tool.custom_pivot = None;
                     return;
                 }
                 self.select_shape_tool.selected_ids.push(hit_id);
+                self.select_shape_tool.custom_pivot = None;
             } else if !selected.contains(&hit_id) {
                 self.select_shape_tool.selected_ids = vec![hit_id];
+                self.select_shape_tool.custom_pivot = None;
             }
+            let move_bounds =
+                combined_vector_bounds(&items_snapshot, &self.select_shape_tool.selected_ids)
+                    .unwrap_or([0.0; 4]);
             self.select_shape_tool.drag_mode = SelectShapeDragMode::Move;
             self.select_shape_drag = Some(SelectShapeDragSession {
                 mode: SelectShapeDragMode::Move,
@@ -3433,11 +3551,16 @@ impl PainterGuiApp {
                 layer_id: lid,
                 start_doc: doc_pt,
                 before_items: items_snapshot,
-                start_bounds: [0.0; 4],
+                start_bounds: move_bounds,
+                start_obb_angle: 0.0,
                 pivot: [0.0, 0.0],
+                start_pivot_custom: self.select_shape_tool.custom_pivot,
                 start_angle: 0.0,
                 scale_axis: (true, true),
-                handle: None,
+                obb_handle: None,
+                live_angle_deg: 0.0,
+                live_snapped: false,
+                live_pointer_screen: None,
                 additive: false,
                 marquee: None,
             });
@@ -3447,6 +3570,7 @@ impl PainterGuiApp {
         // 3. Empty canvas: rubber-band marquee select.
         if !shift_down {
             self.select_shape_tool.selected_ids.clear();
+            self.select_shape_tool.custom_pivot = None;
         }
         self.select_shape_tool.drag_mode = SelectShapeDragMode::MarqueeSelect;
         self.select_shape_drag = Some(SelectShapeDragSession {
@@ -3456,22 +3580,29 @@ impl PainterGuiApp {
             start_doc: doc_pt,
             before_items: items_snapshot,
             start_bounds: [0.0; 4],
+            start_obb_angle: 0.0,
             pivot: [0.0, 0.0],
+            start_pivot_custom: None,
             start_angle: 0.0,
             scale_axis: (true, true),
-            handle: None,
+            obb_handle: None,
+            live_angle_deg: 0.0,
+            live_snapped: false,
+            live_pointer_screen: None,
             additive: shift_down,
             marquee: Some([doc_pt[0], doc_pt[1], doc_pt[0], doc_pt[1]]),
         });
     }
 
-    /// Apply one frame of an in-flight SelectShape drag (scale / rotate / move / marquee).
+    /// Apply one frame of an in-flight SelectShape drag (scale / rotate / pivot / move / marquee).
+    #[allow(clippy::too_many_arguments)]
     fn update_select_shape_drag(
         &mut self,
         state: &AppState,
         doc: &DocumentTab,
         zoom: f32,
         doc_pt: [f32; 2],
+        pointer_screen: Pos2,
         shift_down: bool,
     ) {
         let Some(sess) = self.select_shape_drag.as_ref() else {
@@ -3482,12 +3613,18 @@ impl PainterGuiApp {
         let pivot = sess.pivot;
         let start_doc = sess.start_doc;
         let start_bounds = sess.start_bounds;
+        let start_obb_angle = sess.start_obb_angle;
+        let start_pivot_custom = sess.start_pivot_custom;
         let start_angle = sess.start_angle;
         let scale_axis = sess.scale_axis;
         let additive = sess.additive;
         let before = sess.before_items.clone();
         let selected = self.select_shape_tool.selected_ids.clone();
 
+        if mode == SelectShapeDragMode::MovePivot {
+            self.select_shape_tool.custom_pivot = Some(doc_pt);
+            return;
+        }
         if mode == SelectShapeDragMode::MarqueeSelect {
             let rect = [
                 start_doc[0].min(doc_pt[0]),
@@ -3542,13 +3679,40 @@ impl PainterGuiApp {
             };
             let res = snap_rect_translation(moving_rect, raw_dx, raw_dy, &sctx);
             self.active_smart_guides = res.smart_guides;
+            if let Some(p0) = start_pivot_custom {
+                self.select_shape_tool.custom_pivot = Some([p0[0] + res.dx, p0[1] + res.dy]);
+            }
             (res.dx, res.dy)
         } else {
             self.active_smart_guides.clear();
             (0.0, 0.0)
         };
 
+        // Precompute rotation angle for HUD when rotating
+        let rotate_angle_opt = if mode == SelectShapeDragMode::Rotate {
+            let mut angle = (doc_pt[1] - pivot[1]).atan2(doc_pt[0] - pivot[0]) - start_angle;
+            if shift_down {
+                let step = std::f32::consts::PI / 12.0; // 15°
+                angle = (angle / step).round() * step;
+            }
+            if let Some(sess_mut) = self.select_shape_drag.as_mut() {
+                sess_mut.live_angle_deg = (start_obb_angle + angle).to_degrees();
+                sess_mut.live_snapped = shift_down;
+                sess_mut.live_pointer_screen = Some(pointer_screen);
+            }
+            Some(angle)
+        } else {
+            None
+        };
+
         // Derive the transformed item set from the drag-start snapshot (idempotent per frame).
+        let (sin_neg, cos_neg) = (-start_obb_angle).sin_cos();
+        let to_obb_local = |p: [f32; 2]| -> [f32; 2] {
+            let dx = p[0] - pivot[0];
+            let dy = p[1] - pivot[1];
+            [dx * cos_neg - dy * sin_neg, dx * sin_neg + dy * cos_neg]
+        };
+
         let mut computed = before.clone();
         for item in computed.iter_mut() {
             if !selected.contains(&item.id) {
@@ -3559,8 +3723,10 @@ impl PainterGuiApp {
                     translate_vector_item(item, snapped_move_dx, snapped_move_dy);
                 }
                 SelectShapeDragMode::Scale => {
-                    let mut sx = (doc_pt[0] - pivot[0]) / (start_doc[0] - pivot[0]);
-                    let mut sy = (doc_pt[1] - pivot[1]) / (start_doc[1] - pivot[1]);
+                    let s_loc = to_obb_local(start_doc);
+                    let c_loc = to_obb_local(doc_pt);
+                    let mut sx = c_loc[0] / s_loc[0];
+                    let mut sy = c_loc[1] / s_loc[1];
                     if !sx.is_finite() || sx.abs() < 0.01 {
                         sx = 0.01;
                     }
@@ -3589,18 +3755,16 @@ impl PainterGuiApp {
                             sy = 1.0;
                         }
                     }
-                    scale_vector_item(item, pivot, sx, sy);
+                    scale_vector_item_oriented(item, pivot, start_obb_angle, sx, sy);
                 }
                 SelectShapeDragMode::Rotate => {
-                    let mut angle =
-                        (doc_pt[1] - pivot[1]).atan2(doc_pt[0] - pivot[0]) - start_angle;
-                    if shift_down {
-                        let step = std::f32::consts::PI / 12.0; // 15°
-                        angle = (angle / step).round() * step;
+                    if let Some(angle) = rotate_angle_opt {
+                        rotate_vector_item(item, pivot, angle);
                     }
-                    rotate_vector_item(item, pivot, angle);
                 }
-                SelectShapeDragMode::MarqueeSelect | SelectShapeDragMode::None => {}
+                SelectShapeDragMode::MarqueeSelect
+                | SelectShapeDragMode::MovePivot
+                | SelectShapeDragMode::None => {}
             }
         }
 
@@ -9559,8 +9723,7 @@ impl PainterGuiApp {
                         (0.0, step)
                     };
                     if let Some(ft) = self.free_transform.as_mut() {
-                        ft.session.transform.center_x += dx;
-                        ft.session.transform.center_y += dy;
+                        ft.translate_by(dx, dy);
                     }
                     self.update_free_transform_preview();
                     return;
@@ -9597,8 +9760,7 @@ impl PainterGuiApp {
                             ft.session.transform.flip_v = !ft.session.transform.flip_v;
                             changed = true;
                         } else if i.key_pressed(Key::R) {
-                            ft.session.transform.angle_rad += std::f32::consts::FRAC_PI_2;
-                            ft.session.custom_quad = None;
+                            ft.rotate_by(std::f32::consts::FRAC_PI_2);
                             changed = true;
                         }
                     }
@@ -11797,14 +11959,15 @@ impl PainterGuiApp {
                 let mut do_to_new_layer = false;
                 let mut do_cancel = false;
                 if let Some(ft) = self.free_transform.as_mut() {
-                    // Patchy rule: 4 checkable transform-type mode buttons lead the session row.
-                    // Clicking an active mode toggles back to plain Free Transform.
+                    // 5 checkable transform-type mode buttons matching the Move toolbar.
+                    // Clicking an active non-Free mode also toggles back to Free Transform.
                     let mode_specs = [
                         (
-                            PainterIcon::TransformSkew,
-                            "Skew (2, press 1 for Free Transform)",
-                            TransformMode::Skew,
+                            PainterIcon::Transform,
+                            "Free Transform (1)",
+                            TransformMode::Free,
                         ),
+                        (PainterIcon::TransformSkew, "Skew (2)", TransformMode::Skew),
                         (
                             PainterIcon::TransformDistort,
                             "Distort (3)",
@@ -11890,14 +12053,23 @@ impl PainterGuiApp {
                         let mut cur_y = ft.session.transform.center_y - cur_h * 0.5;
                         let mut ang = ft.session.transform.angle_rad.to_degrees();
 
+                        if let Some(anchor) = compact_anchor_3x3(
+                            ui,
+                            "ft_pivot_anchor",
+                            ft.pivot_anchor,
+                            "Reference point / pivot",
+                        ) {
+                            ft.set_pivot_anchor(anchor);
+                        }
+                        ui.add_space(2.0);
+                        let prev_x = cur_x;
                         if sharp_scrubber(ui, "X", &mut cur_x, -cw..=(cw * 2.0), "", 62.0) {
-                            ft.session.transform.center_x = cur_x + cur_w * 0.5;
-                            ft.session.custom_quad = None;
+                            ft.translate_by(cur_x - prev_x, 0.0);
                             changed = true;
                         }
+                        let prev_y = cur_y;
                         if sharp_scrubber(ui, "Y", &mut cur_y, -ch..=(ch * 2.0), "", 62.0) {
-                            ft.session.transform.center_y = cur_y + cur_h * 0.5;
-                            ft.session.custom_quad = None;
+                            ft.translate_by(0.0, cur_y - prev_y);
                             changed = true;
                         }
                         if sharp_scrubber(ui, "W", &mut cur_w, 1.0..=(cw * 4.0), "", 66.0) {
@@ -11909,6 +12081,7 @@ impl PainterGuiApp {
                             }
                             ft.session.transform.scale_x = new_sx;
                             ft.session.custom_quad = None;
+                            ft.sync_pivot_to_anchor();
                             changed = true;
                         }
                         if sharp_icon_button(
@@ -11931,8 +12104,10 @@ impl PainterGuiApp {
                             }
                             ft.session.transform.scale_y = new_sy;
                             ft.session.custom_quad = None;
+                            ft.sync_pivot_to_anchor();
                             changed = true;
                         }
+                        let prev_ang = ang;
                         if sharp_scrubber(
                             ui,
                             s.transform_angle,
@@ -11941,8 +12116,7 @@ impl PainterGuiApp {
                             "°",
                             74.0,
                         ) {
-                            ft.session.transform.angle_rad = ang.to_radians();
-                            ft.session.custom_quad = None;
+                            ft.rotate_by((ang - prev_ang).to_radians());
                             changed = true;
                         }
                         toolbar_divider(ui);
@@ -11979,8 +12153,7 @@ impl PainterGuiApp {
                         )
                         .clicked()
                         {
-                            ft.session.transform.angle_rad += std::f32::consts::FRAC_PI_2;
-                            ft.session.custom_quad = None;
+                            ft.rotate_by(std::f32::consts::FRAC_PI_2);
                             changed = true;
                         }
                     }
@@ -13747,51 +13920,57 @@ impl PainterGuiApp {
                         _ => {
                             // Swatches: LMB sets FG, RMB or Alt+LMB sets BG
                             let p = sharp_palette(ui.ctx());
+                            let avail_w = ui.available_width().max(20.0);
                             let cell = 20.0;
                             let gap = 2.0;
-                            let cols = ((ui.available_width() + gap) / (cell + gap))
-                                .floor()
-                                .max(6.0) as usize;
+                            let cols = ((avail_w + gap) / (cell + gap)).floor().max(1.0) as usize;
                             let alt_down = ui.ctx().input(|i| i.modifiers.alt);
-                            egui::Grid::new("swatch_grid")
-                                .spacing(Vec2::splat(gap))
-                                .show(ui, |ui| {
-                                    for (i, &rgb) in self.custom_swatches.iter().enumerate() {
-                                        let (rect, resp) = ui
-                                            .allocate_exact_size(Vec2::splat(cell), Sense::click());
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            CornerRadius::ZERO,
-                                            Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-                                        );
-                                        let is_fg = rgb == state.fg_color;
-                                        let is_bg = rgb == state.bg_color;
-                                        let stroke_col = if is_fg || resp.hovered() {
-                                            p.accent
-                                        } else if is_bg {
-                                            p.text_primary
-                                        } else {
-                                            p.border_strong
-                                        };
-                                        ui.painter().rect_stroke(
-                                            rect,
-                                            CornerRadius::ZERO,
-                                            Stroke::new(if is_fg { 1.5 } else { 1.0 }, stroke_col),
-                                            StrokeKind::Inside,
-                                        );
-                                        if resp.secondary_clicked() || (resp.clicked() && alt_down)
-                                        {
-                                            pending_cmds
-                                                .push(AppCommand::SetBackgroundColor { rgb });
-                                        } else if resp.clicked() {
-                                            pending_cmds
-                                                .push(AppCommand::SetForegroundColor { rgb });
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                                for row in self.custom_swatches.chunks(cols) {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                                        for &rgb in row {
+                                            let (rect, resp) = ui.allocate_exact_size(
+                                                Vec2::splat(cell),
+                                                Sense::click(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                CornerRadius::ZERO,
+                                                Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                                            );
+                                            let is_fg = rgb == state.fg_color;
+                                            let is_bg = rgb == state.bg_color;
+                                            let stroke_col = if is_fg || resp.hovered() {
+                                                p.accent
+                                            } else if is_bg {
+                                                p.text_primary
+                                            } else {
+                                                p.border_strong
+                                            };
+                                            ui.painter().rect_stroke(
+                                                rect,
+                                                CornerRadius::ZERO,
+                                                Stroke::new(
+                                                    if is_fg { 1.5 } else { 1.0 },
+                                                    stroke_col,
+                                                ),
+                                                StrokeKind::Inside,
+                                            );
+                                            if resp.secondary_clicked()
+                                                || (resp.clicked() && alt_down)
+                                            {
+                                                pending_cmds
+                                                    .push(AppCommand::SetBackgroundColor { rgb });
+                                            } else if resp.clicked() {
+                                                pending_cmds
+                                                    .push(AppCommand::SetForegroundColor { rgb });
+                                            }
                                         }
-                                        if (i + 1) % cols == 0 {
-                                            ui.end_row();
-                                        }
-                                    }
-                                });
+                                    });
+                                }
+                            });
                         }
                     },
                 );
@@ -15804,6 +15983,7 @@ impl PainterGuiApp {
             }
         }
         if self.active_guide_drag.is_none()
+            && self.free_transform.is_none()
             && !nav_chord
             && !self.nav_drag_active
             && state.show_extras
@@ -15946,10 +16126,14 @@ impl PainterGuiApp {
                                 });
                             }
                             if resp.drag_started() {
-                                ft.drag_start_doc = doc_pt;
+                                let start_screen =
+                                    ctx.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                                ft.drag_start_doc = tf.map_to_document(start_screen);
                                 ft.drag_start_warp = Some(grid);
-                                ft.drag_warp_point = hover_pt;
-                            } else if resp.dragged()
+                                ft.drag_warp_point =
+                                    hit_test_warp_control_point(start_screen, &grid, &tf);
+                            }
+                            if (resp.drag_started() || resp.dragged())
                                 && let Some(start_grid) = ft.drag_start_warp
                             {
                                 let dx = doc_pt.x - ft.drag_start_doc.x;
@@ -15966,62 +16150,159 @@ impl PainterGuiApp {
                                     }
                                 }
                                 ft.session.warp_grid = Some(next_grid);
+                                ft.session.interactive_preview = true;
                                 preview_dirty = true;
                             }
                         } else {
                             let doc_corners = ft.session.current_corners();
                             let screen_corners =
                                 doc_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
+                            let pivot_screen =
+                                tf.map_to_widget(Pos2::new(ft.pivot_doc[0], ft.pivot_doc[1]));
                             let hover_mode = if ft.drag_mode != TransformDragMode::None {
                                 ft.drag_mode
                             } else {
-                                hit_test_transform_handle(pointer, screen_corners)
+                                hit_test_transform_handle_with_pivot(
+                                    pointer,
+                                    screen_corners,
+                                    Some(pivot_screen),
+                                    true,
+                                )
                             };
                             if resp.hovered() || resp.dragged() {
-                                ctx.set_cursor_icon(cursor_for_transform_mode(hover_mode));
+                                ctx.set_cursor_icon(cursor_for_transform_mode_oriented(
+                                    hover_mode,
+                                    screen_corners,
+                                ));
                             }
-                            if resp.double_clicked()
-                                && hit_test_transform_handle(pointer, screen_corners)
-                                    == TransformDragMode::Translate
+                            let hit_now = hit_test_transform_handle_with_pivot(
+                                pointer,
+                                screen_corners,
+                                Some(pivot_screen),
+                                true,
+                            );
+                            if (resp.double_clicked() || (resp.clicked() && alt_down))
+                                && hit_now == TransformDragMode::MovePivot
+                            {
+                                ft.reset_pivot_to_center();
+                            } else if resp.double_clicked()
+                                && hit_now == TransformDragMode::Translate
                             {
                                 do_commit_ft = true;
-                            } else if resp.drag_started() {
-                                ft.drag_mode = hit_test_transform_handle(pointer, screen_corners);
-                                ft.drag_start_doc = doc_pt;
-                                ft.drag_start_transform = ft.session.transform;
-                                ft.drag_start_quad = doc_corners;
-                                ft.drag_start_angle = (doc_pt.y - ft.session.transform.center_y)
-                                    .atan2(doc_pt.x - ft.session.transform.center_x);
-                            } else if resp.dragged() && ft.drag_mode != TransformDragMode::None {
-                                if matches!(
-                                    ft.mode,
-                                    TransformMode::Skew
-                                        | TransformMode::Distort
-                                        | TransformMode::Perspective
-                                ) {
-                                    let next_quad = apply_quad_transform_drag(
-                                        ft.drag_start_quad,
-                                        ft.mode,
-                                        ft.drag_mode,
-                                        ft.drag_start_doc,
-                                        doc_pt,
+                            } else {
+                                if resp.drag_started() {
+                                    let start_screen =
+                                        ctx.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                                    let start_doc = tf.map_to_document(start_screen);
+                                    ft.drag_mode = hit_test_transform_handle_with_pivot(
+                                        start_screen,
+                                        screen_corners,
+                                        Some(pivot_screen),
+                                        true,
                                     );
-                                    ft.session.custom_quad = Some(next_quad);
-                                } else {
-                                    ft.session.transform = apply_transform_drag(
-                                        base,
-                                        ft.drag_start_transform,
-                                        ft.drag_mode,
-                                        ft.drag_start_doc,
-                                        doc_pt,
-                                        ft.drag_start_angle,
-                                        shift_down,
-                                        alt_down,
-                                        ft.aspect_lock,
-                                    );
+                                    ft.drag_start_doc = start_doc;
+                                    ft.drag_start_transform = ft.session.transform;
+                                    ft.drag_start_quad = doc_corners;
+                                    ft.drag_start_pivot = ft.pivot_doc;
+                                    ft.drag_start_angle = (start_doc.y - ft.pivot_doc[1])
+                                        .atan2(start_doc.x - ft.pivot_doc[0]);
                                 }
-                                ft.session.interactive_preview = true;
-                                preview_dirty = true;
+                                if (resp.drag_started() || resp.dragged())
+                                    && ft.drag_mode != TransformDragMode::None
+                                {
+                                    if ft.drag_mode == TransformDragMode::MovePivot {
+                                        let mut next_pivot = [doc_pt.x, doc_pt.y];
+                                        let mut snapped_anchor = None;
+                                        if shift_down {
+                                            for row in UiAnchor3x3::ALL_ROWS {
+                                                for anchor in row {
+                                                    let ap = FreeTransformState::quad_anchor_point(
+                                                        doc_corners,
+                                                        anchor,
+                                                    );
+                                                    let ap_screen =
+                                                        tf.map_to_widget(Pos2::new(ap[0], ap[1]));
+                                                    if pointer.distance(ap_screen) <= 18.0 {
+                                                        next_pivot = ap;
+                                                        snapped_anchor = Some(anchor);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ft.pivot_doc = next_pivot;
+                                        ft.pivot_anchor = snapped_anchor;
+                                    } else {
+                                        if ft.drag_mode == TransformDragMode::Rotate {
+                                            ft.live_rotate_pointer = Some(pointer);
+                                            ft.live_rotate_snapped = shift_down;
+                                        } else {
+                                            ft.live_rotate_pointer = None;
+                                            ft.live_rotate_snapped = false;
+                                        }
+                                        if matches!(
+                                            ft.mode,
+                                            TransformMode::Skew
+                                                | TransformMode::Distort
+                                                | TransformMode::Perspective
+                                        ) {
+                                            let next_quad = apply_quad_transform_drag_with_pivot(
+                                                ft.drag_start_quad,
+                                                ft.mode,
+                                                ft.drag_mode,
+                                                ft.drag_start_doc,
+                                                doc_pt,
+                                                ft.drag_start_angle,
+                                                ft.pivot_doc,
+                                                shift_down,
+                                            );
+                                            ft.session.custom_quad = Some(next_quad);
+                                            if ft.drag_mode == TransformDragMode::Translate {
+                                                let mut dx = doc_pt.x - ft.drag_start_doc.x;
+                                                let mut dy = doc_pt.y - ft.drag_start_doc.y;
+                                                if shift_down {
+                                                    if dx.abs() >= dy.abs() {
+                                                        dy = 0.0;
+                                                    } else {
+                                                        dx = 0.0;
+                                                    }
+                                                }
+                                                ft.pivot_doc = [
+                                                    ft.drag_start_pivot[0] + dx,
+                                                    ft.drag_start_pivot[1] + dy,
+                                                ];
+                                            } else if ft.drag_mode != TransformDragMode::Rotate {
+                                                ft.sync_pivot_to_anchor();
+                                            }
+                                        } else {
+                                            ft.session.transform = apply_transform_drag_with_pivot(
+                                                base,
+                                                ft.drag_start_transform,
+                                                ft.drag_mode,
+                                                ft.drag_start_doc,
+                                                doc_pt,
+                                                ft.drag_start_angle,
+                                                ft.pivot_doc,
+                                                shift_down,
+                                                alt_down,
+                                                ft.aspect_lock,
+                                            );
+                                            if ft.drag_mode == TransformDragMode::Translate {
+                                                let dx = ft.session.transform.center_x
+                                                    - ft.drag_start_transform.center_x;
+                                                let dy = ft.session.transform.center_y
+                                                    - ft.drag_start_transform.center_y;
+                                                ft.pivot_doc = [
+                                                    ft.drag_start_pivot[0] + dx,
+                                                    ft.drag_start_pivot[1] + dy,
+                                                ];
+                                            } else if ft.drag_mode != TransformDragMode::Rotate {
+                                                ft.sync_pivot_to_anchor();
+                                            }
+                                        }
+                                        ft.session.interactive_preview = true;
+                                        preview_dirty = true;
+                                    }
+                                }
                             }
                         }
                     }
@@ -16097,35 +16378,47 @@ impl PainterGuiApp {
                             hit_test_transform_handle(pointer, screen_corners)
                         };
                         if resp.hovered() || resp.dragged() {
-                            ctx.set_cursor_icon(cursor_for_transform_mode(hover_mode));
+                            ctx.set_cursor_icon(cursor_for_transform_mode_oriented(
+                                hover_mode,
+                                screen_corners,
+                            ));
                         }
                         if resp.double_clicked() {
                             do_commit = true;
-                        } else if resp.drag_started() {
-                            st.drag_mode = if hover_mode == TransformDragMode::None {
-                                TransformDragMode::Translate
-                            } else {
-                                hover_mode
-                            };
-                            st.drag_start_doc = doc_pt;
-                            st.drag_start_xform = st.xform;
-                        } else if resp.dragged() && st.drag_mode != TransformDragMode::None {
-                            let start_angle = (st.drag_start_doc.y - st.drag_start_xform.center_y)
-                                .atan2(st.drag_start_doc.x - st.drag_start_xform.center_x);
-                            st.xform = apply_transform_drag(
-                                base,
-                                st.drag_start_xform,
-                                st.drag_mode,
-                                st.drag_start_doc,
-                                doc_pt,
-                                start_angle,
-                                shift_down,
-                                alt_down,
-                                shift_down,
-                            );
-                            preview_dirty = true;
-                        } else if resp.drag_stopped() {
-                            st.drag_mode = TransformDragMode::None;
+                        } else {
+                            if resp.drag_started() {
+                                let start_screen =
+                                    ctx.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                                let hit = hit_test_transform_handle(start_screen, screen_corners);
+                                st.drag_mode = if hit == TransformDragMode::None {
+                                    TransformDragMode::Translate
+                                } else {
+                                    hit
+                                };
+                                st.drag_start_doc = tf.map_to_document(start_screen);
+                                st.drag_start_xform = st.xform;
+                            }
+                            if (resp.drag_started() || resp.dragged())
+                                && st.drag_mode != TransformDragMode::None
+                            {
+                                let start_angle = (st.drag_start_doc.y
+                                    - st.drag_start_xform.center_y)
+                                    .atan2(st.drag_start_doc.x - st.drag_start_xform.center_x);
+                                st.xform = apply_transform_drag(
+                                    base,
+                                    st.drag_start_xform,
+                                    st.drag_mode,
+                                    st.drag_start_doc,
+                                    doc_pt,
+                                    start_angle,
+                                    shift_down,
+                                    alt_down,
+                                    shift_down,
+                                );
+                                preview_dirty = true;
+                            } else if resp.drag_stopped() {
+                                st.drag_mode = TransformDragMode::None;
+                            }
                         }
                     }
                     if do_commit {
@@ -16458,6 +16751,7 @@ impl PainterGuiApp {
                                         doc,
                                         tf.zoom() as f32,
                                         [doc_pt.x, doc_pt.y],
+                                        pointer,
                                         shift_down,
                                     );
                                 } else if self.move_tool.multi_drag.is_some() {
@@ -18404,29 +18698,62 @@ impl PainterGuiApp {
                                 ctx.set_cursor_icon(cursor);
                             }
                             if resp.drag_started() {
+                                let start_screen =
+                                    ctx.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                                let start_doc = tf.map_to_document(start_screen);
                                 self.begin_select_shape_drag(
                                     doc,
                                     &tf,
-                                    pointer,
-                                    [doc_pt.x, doc_pt.y],
+                                    start_screen,
+                                    [start_doc.x, start_doc.y],
                                     shift_down,
                                     alt_down,
                                     s,
                                 );
-                            } else if resp.dragged() {
-                                if self.select_shape_drag.is_some() {
-                                    self.update_select_shape_drag(
-                                        state,
-                                        doc,
-                                        tf.zoom() as f32,
-                                        [doc_pt.x, doc_pt.y],
-                                        shift_down,
-                                    );
-                                }
+                            }
+                            if (resp.drag_started() || resp.dragged())
+                                && self.select_shape_drag.is_some()
+                            {
+                                self.update_select_shape_drag(
+                                    state,
+                                    doc,
+                                    tf.zoom() as f32,
+                                    [doc_pt.x, doc_pt.y],
+                                    pointer,
+                                    shift_down,
+                                );
                             } else if resp.double_clicked() {
-                                // Double-click a Text Object -> Text Tool live editor;
-                                // Double-click a Bézier shape -> Pen EditNodes focused on that shape.
-                                if let Some((lid, idx)) =
+                                // Double-click custom pivot -> reset back to OBB center.
+                                let reset_pivot = if let Ok(lid) =
+                                    self.check_vector_edit_target(doc)
+                                    && let Some(items) = self.vector_layers.get(&lid)
+                                    && let Some((obb_corners, _)) = combined_vector_obb(
+                                        items,
+                                        &self.select_shape_tool.selected_ids,
+                                    ) {
+                                    let obb_center = [
+                                        (obb_corners[0][0]
+                                            + obb_corners[1][0]
+                                            + obb_corners[2][0]
+                                            + obb_corners[3][0])
+                                            * 0.25,
+                                        (obb_corners[0][1]
+                                            + obb_corners[1][1]
+                                            + obb_corners[2][1]
+                                            + obb_corners[3][1])
+                                            * 0.25,
+                                    ];
+                                    let pivot_doc =
+                                        self.select_shape_tool.custom_pivot.unwrap_or(obb_center);
+                                    let pv =
+                                        tf.map_to_widget(Pos2::new(pivot_doc[0], pivot_doc[1]));
+                                    pointer.distance(pv) <= 10.0
+                                } else {
+                                    false
+                                };
+                                if reset_pivot {
+                                    self.select_shape_tool.custom_pivot = None;
+                                } else if let Some((lid, idx)) =
                                     self.pick_vector_on_canvas(doc, &tf, pointer)
                                 {
                                     self.activate_canvas_vector_layer(doc, lid);
@@ -18613,6 +18940,8 @@ impl PainterGuiApp {
                 ft.drag_mode = TransformDragMode::None;
                 ft.drag_warp_point = None;
                 ft.drag_start_warp = None;
+                ft.live_rotate_pointer = None;
+                ft.live_rotate_snapped = false;
                 if ft.session.interactive_preview {
                     ft.session.interactive_preview = false;
                     need_hq_ft_refresh = true;
@@ -19276,14 +19605,20 @@ impl PainterGuiApp {
             } else {
                 let doc_corners = ft.session.current_corners();
                 let screen_corners = doc_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
-                let cx =
-                    (doc_corners[0][0] + doc_corners[1][0] + doc_corners[2][0] + doc_corners[3][0])
-                        * 0.25;
-                let cy =
-                    (doc_corners[0][1] + doc_corners[1][1] + doc_corners[2][1] + doc_corners[3][1])
-                        * 0.25;
-                let screen_center = tf.map_to_widget(Pos2::new(cx, cy));
-                paint_transform_overlay(&painter, screen_corners, screen_center);
+                let pivot_screen = tf.map_to_widget(Pos2::new(ft.pivot_doc[0], ft.pivot_doc[1]));
+                let rotate_hud = if ft.drag_mode == TransformDragMode::Rotate
+                    && let Some(ptr) = ft.live_rotate_pointer
+                {
+                    Some(TransformRotateHud {
+                        pivot_screen,
+                        pointer_screen: ptr,
+                        angle_deg: ft.session.transform.angle_rad.to_degrees(),
+                        snapped: ft.live_rotate_snapped,
+                    })
+                } else {
+                    None
+                };
+                paint_transform_overlay_ex(&painter, screen_corners, pivot_screen, rotate_hud);
             }
         }
 
@@ -19690,11 +20025,26 @@ impl PainterGuiApp {
                     .as_ref()
                     .filter(|sess| sess.mode == SelectShapeDragMode::MarqueeSelect)
                     .and_then(|sess| sess.marquee);
+                let rotate_hud = self
+                    .select_shape_drag
+                    .as_ref()
+                    .filter(|sess| sess.mode == SelectShapeDragMode::Rotate)
+                    .and_then(|sess| {
+                        let ptr = sess.live_pointer_screen?;
+                        Some(TransformRotateHud {
+                            pivot_screen: tf.map_to_widget(Pos2::new(sess.pivot[0], sess.pivot[1])),
+                            pointer_screen: ptr,
+                            angle_deg: sess.live_angle_deg,
+                            snapped: sess.live_snapped,
+                        })
+                    });
                 paint_select_shape_overlay(
                     &painter,
                     &tf,
                     items,
                     &self.select_shape_tool.selected_ids,
+                    self.select_shape_tool.custom_pivot,
+                    rotate_hud,
                     marquee,
                     p.accent,
                 );

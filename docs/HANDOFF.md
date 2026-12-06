@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **157 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **159 passed**).
 
 ---
 
@@ -165,3 +165,16 @@ Full checklist: [master-roadmap-and-tech-debt.md](plans/master-roadmap-and-tech-
 - [x] **Tool Rail Flyouts, Dynamic Saved Icons & Filter Expansion**: `Similar Color`, `Quick Selection`, `Magnetic Lasso`, `Bézier Selection`, `Pattern Stamp`, `Spot Healing Brush`, `Measure / Ruler Tool` (flyout on `Eyedropper`), `Symmetry / Mirror Painting` (`symmetry.rs` on Brush Options Bar), 15 new SVG flyout icons (`icons.rs`) that auto-swap on the Tool Rail and persist in `tool_flyouts.json`; 10 new filters (`Motion/Box/Surface Blur`, `Unsharp Mask`, `High Pass`, `Add Noise`, `Color Balance`, `Threshold`, `Posterize`, `Gradient Map`).
 - [x] **Large-Image Performance Phase 2–3 & Advanced Layer Ops**: Sparse `64×64` `TiledSurface` + `TileDiffUndo` (`tiled_surface.rs`); sparse tile-backed `BrushStrokeSession`; integer `u8`/`u32` blend fast paths (`blend.rs`, `layer_effects.rs`); `ensure_layer_texture` partial upload; premultiplied-safe `doc_display_proxy` for zoom `< 50%`; multi-select layers (`Ctrl/Shift+Click` row body vs `Ctrl+Click` thumbnail alpha select), `Layer → Merge Layers` (`Ctrl+E`), and object-level `Layer → Rasterize Text`.
 - **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**96** `painter-core`, **33** `painter-ui-components`, **25** `painter-gui`, **3** `painter-plugin-runtime` = **157 passed**, 0 failed).
+
+---
+
+## Upgrade Wave 10 — Live Transform, Vector OBB & Refined UI Consistency (In Progress)
+
+Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-and-layer-blend-roadmap.md)
+
+- [x] **Refined UI Guidelines**: Updated `AGENTS.md`, `docs/UI_GUIDELINES.md`, and `docs/ARCHITECTURE.md` to emphasize clean, refined, consistent token-based UI rather than dogmatic zero-rounding everywhere.
+- [x] **Gói 1 — Live Rotate, Free Pivot & Vector OBB**:
+  - Visual top Rotation Handle (`rot_knob` at 22px), Live Angle HUD (`±deg°`), pivot-to-pointer guide ray, and `15° / 45° / 90°` snap tick ring in `paint_transform_overlay_ex` (`crates/ui-components/src/size_ui.rs`).
+  - Free draggable Pivot reticle (with `Double-Click` / `Alt+Click` reset to center and `Shift` 9-anchor snapping) + compact `22×22px` 3×3 Reference Point picker (`compact_anchor_3x3`) on the Transform toolbar; rotation & `Alt+R` orbit cleanly around the active pivot.
+  - Persistent Oriented Bounding Box (OBB) for Vector items (`VectorShapeItem::angle_rad`, `oriented_bounds`, `combined_vector_obb`, `scale_vector_item_oriented`) wired into `SelectShape` overlay, hit-testing, cursor orientation, and custom pivot dragging.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**97** `painter-core`, **33** `painter-ui-components`, **26** `painter-gui`, **3** `painter-plugin-runtime` = **159 passed**, 0 failed).

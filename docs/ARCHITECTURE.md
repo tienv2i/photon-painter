@@ -67,7 +67,7 @@ flowchart TD
 
 See the full standard in [UI Component & Layout Guidelines](UI_GUIDELINES.md). Key invariants:
 
-- **Zero corner radius (`CornerRadius::ZERO`)** across all panels, buttons, dialogs, and canvas widgets.
+- **Clean, refined, consistent chrome**: cohesive Tier 2 visual tokens (`sharp_palette(ctx)`, crisp `1px` borders, restrained uniform corner radius & minimal shadows — avoiding heavy drop shadows or arbitrary mixed rounding).
 - **100% SVG icons** (`resvg` DPI-aware rasterization) — zero Unicode/emoji UI glyphs.
 - **Single-active embedded font** (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, full Vietnamese support, 0 OS font scans).
 - **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_titled_section`, `sharp_toggle_section`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `color_range_ui`, `new_document`, `gradient_ui`, `brush_studio`, `guides_ui`, `pattern_fill_ui`, `stroke_selection_ui`, `studio_dialogs`).
