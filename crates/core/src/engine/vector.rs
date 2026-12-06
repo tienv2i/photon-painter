@@ -177,6 +177,36 @@ pub enum VectorFillRule {
     EvenOdd,
 }
 
+/// Stroke endpoint cap style for open paths and dash segments.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorLineCap {
+    #[default]
+    Round,
+    Butt,
+    Square,
+}
+
+/// Stroke corner join style.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorLineJoin {
+    #[default]
+    Round,
+    Miter,
+    Bevel,
+}
+
+/// Stroke alignment relative to a closed path boundary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorStrokeAlign {
+    #[default]
+    Center,
+    Inside,
+    Outside,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VectorShapeItem {
     pub id: u64,
@@ -203,6 +233,15 @@ pub struct VectorShapeItem {
     /// Optional alternating dash/gap pattern in document pixels (empty = solid stroke).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stroke_dash: Vec<f32>,
+    /// Stroke cap style (`Round` default, `Butt`, or `Square`).
+    #[serde(default)]
+    pub stroke_cap: VectorLineCap,
+    /// Stroke corner join style (`Round` default, `Miter`, or `Bevel`).
+    #[serde(default)]
+    pub stroke_join: VectorLineJoin,
+    /// Stroke alignment (`Center` default, `Inside`, or `Outside`).
+    #[serde(default)]
+    pub stroke_align: VectorStrokeAlign,
     /// Accumulated rotation angle in radians for Oriented Bounding Box (OBB) persistence in
     /// `SelectShape` (synced with `text.rotation_rad` when `text.is_some()`).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
@@ -269,6 +308,9 @@ impl VectorShapeItem {
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -388,6 +430,9 @@ impl VectorShapeItem {
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: Some(LiveShapeParams::Rect {
                 center: [cx, cy],
@@ -471,6 +516,9 @@ impl VectorShapeItem {
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: Some(LiveShapeParams::Ellipse {
                 center: [cx, cy],
@@ -519,6 +567,9 @@ impl VectorShapeItem {
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: Some(LiveShapeParams::Polygon {
                 center: [cx, cy],
@@ -579,6 +630,9 @@ impl VectorShapeItem {
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: Some(LiveShapeParams::Star {
                 center: [cx, cy],
@@ -616,6 +670,9 @@ impl VectorShapeItem {
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: text.rotation_rad,
             live_shape: None,
             text: Some(text),
@@ -1284,8 +1341,11 @@ fn rasterize_vector_item_into(
     let rh = rect.height() as usize;
     let area = rw * rh;
 
-    // 1. 4×4 sub-pixel anti-aliased scanline fill (non-zero winding rule)
-    let fill_cov: Option<Vec<f32>> = if do_fill && pts.len() >= 3 {
+    // 1. 4×4 sub-pixel anti-aliased scanline fill (NonZero or EvenOdd)
+    let need_fill_cov = pts.len() >= 3
+        && (do_fill
+            || (do_stroke && item.closed && item.stroke_align != VectorStrokeAlign::Center));
+    let fill_cov: Option<Vec<f32>> = if need_fill_cov {
         let mut cov = vec![0.0f32; area];
         let mut crossings: Vec<(f32, i32)> = Vec::with_capacity(64);
         let x0_f = rect.x0 as f32;
@@ -1356,10 +1416,14 @@ fn rasterize_vector_item_into(
         None
     };
 
-    // 2. Anti-aliased capsule SDF stroke along polyline segments (supporting optional dash pattern)
+    // 2. Anti-aliased SDF stroke along polyline segments (supporting dash, cap & align)
     let stroke_cov: Option<Vec<f32>> = if do_stroke {
         let mut cov = vec![0.0f32; area];
-        let half_w = item.stroke_width * 0.5;
+        let half_w = if item.closed && item.stroke_align != VectorStrokeAlign::Center {
+            item.stroke_width
+        } else {
+            item.stroke_width * 0.5
+        };
         let seg_pad = half_w + 1.5;
 
         let segments: Vec<([f32; 2], [f32; 2])> =
@@ -1382,7 +1446,11 @@ fn rasterize_vector_item_into(
                 let row_off = (y - rect.y0) as usize * rw;
                 for x in sx0..sx1 {
                     let px = x as f32 + 0.5;
-                    let d = point_to_segment_dist(px, py, a, b);
+                    let d = match item.stroke_cap {
+                        VectorLineCap::Round => point_to_segment_dist(px, py, a, b),
+                        VectorLineCap::Butt => point_to_segment_dist_butt(px, py, a, b, half_w),
+                        VectorLineCap::Square => point_to_segment_dist_square(px, py, a, b, half_w),
+                    };
                     let c = (half_w + 0.5 - d).clamp(0.0, 1.0);
                     if c > 0.0 {
                         let idx = row_off + (x - rect.x0) as usize;
@@ -1391,6 +1459,18 @@ fn rasterize_vector_item_into(
                         }
                     }
                 }
+            }
+        }
+        if item.closed
+            && item.stroke_align != VectorStrokeAlign::Center
+            && let Some(ref fcov) = fill_cov
+        {
+            for (sc, &fc) in cov.iter_mut().zip(fcov.iter()) {
+                *sc *= match item.stroke_align {
+                    VectorStrokeAlign::Inside => fc,
+                    VectorStrokeAlign::Outside => 1.0 - fc,
+                    VectorStrokeAlign::Center => 1.0,
+                };
             }
         }
         Some(cov)
@@ -1417,7 +1497,11 @@ fn rasterize_vector_item_into(
                 continue;
             }
             let cidx = cov_row + lx;
-            let fc = fill_cov.as_ref().map_or(0.0, |v| v[cidx]);
+            let fc = if do_fill {
+                fill_cov.as_ref().map_or(0.0, |v| v[cidx])
+            } else {
+                0.0
+            };
             let sc = stroke_cov.as_ref().map_or(0.0, |v| v[cidx]);
             if fc <= 1e-5 && sc <= 1e-5 {
                 continue;
@@ -2114,6 +2198,49 @@ fn dash_polyline_segments(pts: &[[f32; 2]], pattern: &[f32]) -> Vec<([f32; 2], [
     out
 }
 
+fn point_to_segment_dist_butt(px: f32, py: f32, a: [f32; 2], b: [f32; 2], half_w: f32) -> f32 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len <= 1e-5 {
+        return (px - a[0]).hypot(py - a[1]);
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let rx = px - a[0];
+    let ry = py - a[1];
+    let along = rx * ux + ry * uy;
+    let perp = (rx * (-uy) + ry * ux).abs();
+    if along < 0.0 || along > len {
+        let overshoot = if along < 0.0 { -along } else { along - len };
+        return half_w + overshoot;
+    }
+    perp
+}
+
+fn point_to_segment_dist_square(px: f32, py: f32, a: [f32; 2], b: [f32; 2], half_w: f32) -> f32 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len <= 1e-5 {
+        return (px - a[0]).abs().max((py - a[1]).abs());
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let rx = px - a[0];
+    let ry = py - a[1];
+    let along = rx * ux + ry * uy;
+    let perp = (rx * (-uy) + ry * ux).abs();
+    let end_dist = if along < 0.0 {
+        -along
+    } else if along > len {
+        along - len
+    } else {
+        0.0
+    };
+    perp.max(end_dist).min(half_w + 2.0)
+}
+
 #[cfg(test)]
 mod layer_item_tests {
     use super::*;
@@ -2247,5 +2374,42 @@ mod layer_item_tests {
         let gap_off = (8 * 64 + 17) * 4;
         assert!(rgba[dash_off + 3] > 200);
         assert_eq!(rgba[gap_off + 3], 0);
+    }
+
+    #[test]
+    fn vector_stroke_align_inside_and_outside_respect_fill_boundary() {
+        let mut inside_rect = VectorShapeItem::from_rect(
+            31,
+            10.0,
+            10.0,
+            30.0,
+            30.0,
+            0.0,
+            None,
+            Some([255, 0, 0, 255]),
+            4.0,
+        );
+        inside_rect.stroke_align = VectorStrokeAlign::Inside;
+        let rgba_in = render_vector_layer_rgba(&[inside_rect], 40, 40);
+        // Inside boundary (12, 20) has stroke; outside (8, 20) is transparent
+        assert!(rgba_in[(20 * 40 + 12) * 4 + 3] > 200);
+        assert_eq!(rgba_in[(20 * 40 + 8) * 4 + 3], 0);
+
+        let mut outside_rect = VectorShapeItem::from_rect(
+            32,
+            10.0,
+            10.0,
+            30.0,
+            30.0,
+            0.0,
+            None,
+            Some([0, 255, 0, 255]),
+            4.0,
+        );
+        outside_rect.stroke_align = VectorStrokeAlign::Outside;
+        let rgba_out = render_vector_layer_rgba(&[outside_rect], 40, 40);
+        // Outside boundary (8, 20) has stroke; inside (12, 20) is transparent
+        assert!(rgba_out[(20 * 40 + 8) * 4 + 3] > 200);
+        assert_eq!(rgba_out[(20 * 40 + 12) * 4 + 3], 0);
     }
 }

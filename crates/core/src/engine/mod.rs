@@ -85,10 +85,11 @@ pub use layer_effects::{
 };
 pub use liquify::{LiquifyMesh, LiquifyTool};
 pub use path_ops::{
-    BooleanPathOp, PathOrderOp, boolean_vector_paths, fill_vector_paths_onto_rgba,
-    rasterized_text_to_vector_paths, reorder_vector_items, reverse_vector_path,
-    selection_to_vector_paths, set_vector_path_closed, set_vector_path_nodes_smooth,
-    simplify_vector_path, stroke_vector_paths_onto_rgba, subdivide_vector_path,
+    BooleanPathOp, PathOrderOp, boolean_vector_paths, expand_vector_stroke,
+    fill_vector_paths_onto_rgba, offset_vector_path, rasterized_text_to_vector_paths,
+    reorder_vector_items, reverse_vector_path, selection_to_vector_paths, set_vector_path_closed,
+    set_vector_path_nodes_smooth, simplify_vector_path, stroke_vector_paths_onto_rgba,
+    subdivide_vector_path,
 };
 pub use pattern::{
     EditFillContent, EditFillParams, PatternTile, apply_edit_fill_rgba, builtin_patterns,
@@ -124,13 +125,13 @@ pub use transform_each::{
 };
 pub use vector::{
     BezierNode, LiveCornerWidget, LiveShapeParams, RasterizedTextBitmap, VectorFillRule,
-    VectorShapeItem, VectorTextAlign, VectorTextData, combined_vector_bounds, combined_vector_obb,
-    flatten_bezier_path, item_intersects_rect, point_in_vector_item_fill,
-    rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask,
-    rasterize_vector_items_to_selection_mask_with_text, render_vector_items_onto_rgba_with_text,
-    render_vector_layer_rgba, render_vector_layer_rgba_with_text, rotate_vector_item,
-    scale_vector_item, scale_vector_item_oriented, split_segment_at_midpoint,
-    translate_vector_item,
+    VectorLineCap, VectorLineJoin, VectorShapeItem, VectorStrokeAlign, VectorTextAlign,
+    VectorTextData, combined_vector_bounds, combined_vector_obb, flatten_bezier_path,
+    item_intersects_rect, point_in_vector_item_fill, rasterize_vector_item_rgba,
+    rasterize_vector_items_to_selection_mask, rasterize_vector_items_to_selection_mask_with_text,
+    render_vector_items_onto_rgba_with_text, render_vector_layer_rgba,
+    render_vector_layer_rgba_with_text, rotate_vector_item, scale_vector_item,
+    scale_vector_item_oriented, split_segment_at_midpoint, translate_vector_item,
 };
 
 #[cfg(test)]
@@ -1996,6 +1997,9 @@ mod tests {
             stroke_width: 0.0,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: None,
             text: None,

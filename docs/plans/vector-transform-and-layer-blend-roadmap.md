@@ -131,11 +131,11 @@ Bổ sung hộp thoại chỉnh hòa trộn nâng cao và hiệu ứng layer kh�
 - [x] **Atomic write cho `brush_presets.json`** (`crates/gui/src/brush_bridge.rs`): ghi ra file tạm `.brush_presets.json.tmp` rồi `fs::rename`.
 
 ### Cơ chế Vector nâng cao
-- [ ] **Compound Paths (`subpaths`)** + [x] **Fill Rule (`NonZero` / `EvenOdd`)** để hỗ trợ hình/chữ có lỗ rỗng thật sự.
-- [ ] **Thuộc tính Stroke vector đầy đủ**: `Line Cap` (`Butt`/`Round`/`Square`), `Line Join` (`Miter`/`Round`/`Bevel`), `Stroke Align` (`Center`/`Inside`/`Outside`), [x] **`Dash Pattern` (`stroke_dash`)**, `Arrowheads`.
+- [ ] **Compound Paths (`subpaths`)** + [x] **Fill Rule (`NonZero` / `EvenOdd`)** (kèm dropdown `NZ`/`EO` trên Options Bar `SelectShape`).
+- [x] **Thuộc tính Stroke vector**: `Line Cap` (`Round`/`Butt`/`Square`), `Line Join` (`Round`/`Miter`/`Bevel`), `Stroke Align` (`Center`/`Inside`/`Outside` kèm dropdown `Ctr`/`In`/`Out`), `Dash Pattern` (`Solid`/`Dash`/`Dot` kèm dropdown). (Tùy chọn sau: `Arrowheads`).
 - [ ] **Chế độ Handle Bézier (`NodeKind`: `Corner` / `Smooth` / `Symmetric`)** + [x] **kéo uốn cong trực tiếp đoạn (`Direct Curve Drag`)** trong `DirectSelection`.
 - [ ] **Gradient Fill / Gradient Stroke** trực tiếp trên `VectorShapeItem`.
-- [ ] **Expand Stroke (Outline Stroke)**, **Offset Path**, **Join / Cut Path (Scissors)**.
+- [x] **Expand Stroke (Outline Stroke)** & **Offset Path (`+8 px` / `-8 px`)** (Tier 1 `expand_vector_stroke` / `offset_vector_path` + menu `Path` + 1 bước Undo). (Tùy chọn sau: Join / Cut Path Scissors).
 - [ ] **Vector Group & Isolation Mode**, **Smart Snapping cho Vector**, **Import SVG thành Vector chỉnh sửa được**, và **Text on Path**.
 - [ ] **Stroke Path Dialog** (`Simulate Pressure`, chọn công cụ `Brush`/`Eraser`/`Blur`/`Dodge`, Live Preview) & **Non-destructive Vector Brush** (`brush_stroke: Option<BrushPresetRef>`).
 

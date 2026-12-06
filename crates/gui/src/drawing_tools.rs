@@ -5,8 +5,9 @@ use egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use painter_core::engine::{
-    BezierNode, LiveCornerWidget, SymmetryMode, VectorFillRule, VectorShapeItem,
-    combined_vector_obb, flatten_bezier_path, point_in_vector_item_fill,
+    BezierNode, LiveCornerWidget, SymmetryMode, VectorFillRule, VectorLineCap, VectorLineJoin,
+    VectorShapeItem, VectorStrokeAlign, combined_vector_obb, flatten_bezier_path,
+    point_in_vector_item_fill,
 };
 use painter_protocol::{
     BlendMode, GradientKind, GradientParams, GradientRepeat, GradientStop, ShapeKind, ToolId,
@@ -855,6 +856,9 @@ impl PenToolState {
             stroke,
             stroke_width: self.stroke_width.clamp(1.0, 64.0),
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -1066,6 +1070,10 @@ pub enum SelectShapeInspectorAction {
     /// `Some(rgba)` enables / recolors stroke, `None` disables it.
     SetStroke(Option<[u8; 4]>),
     SetStrokeWidth(f32),
+    /// `0` = Solid, `1` = Dashed `[10, 6]`, `2` = Dotted `[2, 6]`
+    SetStrokeDashPreset(u8),
+    SetStrokeAlign(VectorStrokeAlign),
+    SetFillRule(VectorFillRule),
     BringToFront,
     Raise,
     Lower,
@@ -1188,6 +1196,69 @@ pub fn render_select_shape_options(
         104.0,
     ) {
         action = Some(SelectShapeInspectorAction::SetStrokeWidth(stroke_width));
+    }
+    let mut dash_preset: u8 = selected
+        .first()
+        .map(|it| {
+            if it.stroke_dash.is_empty() {
+                0
+            } else if it.stroke_dash[0] <= 3.5 {
+                2
+            } else {
+                1
+            }
+        })
+        .unwrap_or(0);
+    let prev_dash = dash_preset;
+    sharp_dropdown_tipped(
+        ui,
+        "vec_dash_dd",
+        &mut dash_preset,
+        &[(0u8, "Solid"), (1u8, "Dash"), (2u8, "Dot")],
+        56.0,
+        "Stroke Dash Pattern (Solid / Dashed / Dotted)",
+    );
+    if dash_preset != prev_dash {
+        action = Some(SelectShapeInspectorAction::SetStrokeDashPreset(dash_preset));
+    }
+    let mut align = selected
+        .first()
+        .map(|it| it.stroke_align)
+        .unwrap_or(VectorStrokeAlign::Center);
+    let prev_align = align;
+    sharp_dropdown_tipped(
+        ui,
+        "vec_align_dd",
+        &mut align,
+        &[
+            (VectorStrokeAlign::Center, "Ctr"),
+            (VectorStrokeAlign::Inside, "In"),
+            (VectorStrokeAlign::Outside, "Out"),
+        ],
+        48.0,
+        "Stroke Alignment (Center / Inside / Outside)",
+    );
+    if align != prev_align {
+        action = Some(SelectShapeInspectorAction::SetStrokeAlign(align));
+    }
+    let mut fill_rule = selected
+        .first()
+        .map(|it| it.fill_rule)
+        .unwrap_or(VectorFillRule::NonZero);
+    let prev_rule = fill_rule;
+    sharp_dropdown_tipped(
+        ui,
+        "vec_rule_dd",
+        &mut fill_rule,
+        &[
+            (VectorFillRule::NonZero, "NZ"),
+            (VectorFillRule::EvenOdd, "EO"),
+        ],
+        42.0,
+        "Fill Rule (NonZero Winding / EvenOdd Parity)",
+    );
+    if fill_rule != prev_rule {
+        action = Some(SelectShapeInspectorAction::SetFillRule(fill_rule));
     }
 
     toolbar_divider(ui);
@@ -1995,6 +2066,9 @@ pub fn paint_pen_draft_overlay(
             stroke: Some([255, 255, 255, 255]),
             stroke_width: 1.0,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: None,
             text: None,

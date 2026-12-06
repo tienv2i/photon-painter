@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **173 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **175 passed**).
 
 ---
 
@@ -210,4 +210,8 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
   - Wired `doc_display_composite_rgba` + `doc_dirty_rects` into `doc_display_composite_texture` (`crates/gui/src/app.rs`) so partial layer edits (`update_layer_texture_partial`) composite only the dirty rect via `composite_with_layer_effects_in_rect` + `apply_doc_background_in_rect` and upload via GPU `set_partial`.
   - Added Tier 1 `SplitLayerCache` (`crates/core/src/engine/layer_effects.rs`) caching `below_rgba` + `above_indices` for 3-layer split dirty-rect compositing (`split_layer_cache_matches_full_composite_for_dirty_rect`).
   - Added Tier 1 `LatestWinsWorker<Req, Res>` (`crates/core/src/engine/preview_worker.rs`) with `AtomicU64` generation token for non-blocking background preview execution (`latest_wins_worker_discards_stale_requests_and_returns_newest`).
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**106** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **173 passed**, 0 failed).
+- [x] **Gói 5 — Vector Stroke Cap/Join/Align/Dash/FillRule UI + Expand Stroke & Offset Path**:
+  - Added `VectorLineCap` (`Round`/`Butt`/`Square`), `VectorLineJoin` (`Round`/`Miter`/`Bevel`), and `VectorStrokeAlign` (`Center`/`Inside`/`Outside`) on `VectorShapeItem` (`crates/core/src/engine/vector.rs`) with capped segment SDF & fill-boundary clipped `Inside`/`Outside` stroke rasterization + unit test `vector_stroke_align_inside_and_outside_respect_fill_boundary`.
+  - Added `expand_vector_stroke` (Outline Stroke) and `offset_vector_path` (fill-only outward/inward contour offset) in `crates/core/src/engine/path_ops.rs` + unit test `expand_stroke_and_offset_path_produce_closed_vector_contours`.
+  - Wired compact `Solid/Dash/Dot`, `Ctr/In/Out` alignment, and `NZ/EO` fill rule dropdowns onto `SelectShape` options bar (`crates/gui/src/drawing_tools.rs`), and added `Path → Expand Stroke (Outline)`, `Path → Offset Path (+8 px)`, and `Path → Offset Path (-8 px)` with EN/VI labels and 1-step Undo (`crates/gui/src/app.rs`).
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**108** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **175 passed**, 0 failed).

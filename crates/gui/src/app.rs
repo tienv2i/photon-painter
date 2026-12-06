@@ -3136,6 +3136,26 @@ impl PainterGuiApp {
             SelectShapeInspectorAction::SetStrokeWidth(width) => {
                 self.apply_selected_vector_stroke_width(doc, lid, width);
             }
+            SelectShapeInspectorAction::SetStrokeDashPreset(preset) => {
+                let pat = match preset {
+                    1 => vec![10.0, 6.0],
+                    2 => vec![2.0, 6.0],
+                    _ => Vec::new(),
+                };
+                self.apply_selected_vector_style(doc, lid, "Vector Stroke Dash", |item| {
+                    item.stroke_dash = pat.clone();
+                });
+            }
+            SelectShapeInspectorAction::SetStrokeAlign(align) => {
+                self.apply_selected_vector_style(doc, lid, "Vector Stroke Align", |item| {
+                    item.stroke_align = align;
+                });
+            }
+            SelectShapeInspectorAction::SetFillRule(rule) => {
+                self.apply_selected_vector_style(doc, lid, "Vector Fill Rule", |item| {
+                    item.fill_rule = rule;
+                });
+            }
             SelectShapeInspectorAction::SetFill(fill) => {
                 self.apply_selected_vector_style(doc, lid, "Vector Fill", |item| item.fill = fill);
             }
@@ -5009,6 +5029,73 @@ impl PainterGuiApp {
         }
         if changed {
             self.vector_layers.insert(lid, after.clone());
+            self.rerender_vector_layer(doc, lid, None, None);
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: label.to_owned(),
+                deltas: vec![UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                }],
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+            self.status_notice = Some(label.to_owned());
+        }
+    }
+
+    fn apply_expand_or_offset_vector_paths(
+        &mut self,
+        state: &AppState,
+        offset_px: Option<i32>,
+        label: &str,
+    ) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Some((lid, target_ids)) = self.active_vector_target_items(doc) else {
+            return;
+        };
+        let before = self.snapshot_vector_items(lid);
+        let mut after: Vec<VectorShapeItem> = Vec::with_capacity(before.len());
+        let mut new_selected: Vec<u64> = Vec::new();
+        let mut changed = false;
+        let mut next_id = self.next_vector_item_id;
+        for it in &before {
+            if !target_ids.contains(&it.id) || it.is_text() {
+                after.push(it.clone());
+                continue;
+            }
+            let generated = match offset_px {
+                None => painter_core::engine::expand_vector_stroke(
+                    it,
+                    &mut next_id,
+                    doc.width,
+                    doc.height,
+                ),
+                Some(px) => painter_core::engine::offset_vector_path(
+                    it,
+                    &mut next_id,
+                    px,
+                    doc.width,
+                    doc.height,
+                ),
+            };
+            if generated.is_empty() {
+                after.push(it.clone());
+            } else {
+                changed = true;
+                for g in generated {
+                    new_selected.push(g.id);
+                    after.push(g);
+                }
+            }
+        }
+        if changed {
+            self.next_vector_item_id = next_id;
+            self.vector_layers.insert(lid, after.clone());
+            self.select_shape_tool.selected_ids = new_selected;
             self.rerender_vector_layer(doc, lid, None, None);
             self.push_history(HistoryTransaction {
                 doc_id: doc.id,
@@ -12020,6 +12107,27 @@ impl PainterGuiApp {
                         self.mutate_active_vector_paths(state, "Corner Nodes", |it| {
                             set_vector_path_nodes_smooth(it, false)
                         });
+                        ui.close();
+                    }
+                    sharp_menu_separator(ui);
+                    if sharp_menu_item(ui, s.menu_path_expand_stroke, None) {
+                        self.apply_expand_or_offset_vector_paths(state, None, "Expand Stroke");
+                        ui.close();
+                    }
+                    if sharp_menu_item(ui, s.menu_path_offset_out, None) {
+                        self.apply_expand_or_offset_vector_paths(
+                            state,
+                            Some(8),
+                            "Offset Path (+8 px)",
+                        );
+                        ui.close();
+                    }
+                    if sharp_menu_item(ui, s.menu_path_offset_in, None) {
+                        self.apply_expand_or_offset_vector_paths(
+                            state,
+                            Some(-8),
+                            "Offset Path (-8 px)",
+                        );
                         ui.close();
                     }
                     sharp_menu_separator(ui);

@@ -20,8 +20,9 @@ use crate::engine::selection::SelectionMask;
 use crate::engine::stroke_selection::extract_contour_loops;
 use crate::engine::surface::{PixelPatchUndo, PixelRect, apply_rgba_patch, extract_rgba_patch};
 use crate::engine::vector::{
-    BezierNode, RasterizedTextBitmap, VectorFillRule, VectorShapeItem, flatten_bezier_path,
-    rasterize_vector_items_to_selection_mask, split_segment_at_midpoint,
+    BezierNode, RasterizedTextBitmap, VectorFillRule, VectorLineCap, VectorLineJoin,
+    VectorShapeItem, VectorStrokeAlign, flatten_bezier_path,
+    rasterize_vector_items_to_selection_mask, render_vector_layer_rgba, split_segment_at_midpoint,
 };
 
 /// Z-order arrangement operation for [`VectorShapeItem`]s on a vector layer.
@@ -296,6 +297,9 @@ pub fn selection_to_vector_paths<F: FnMut() -> u64>(
             stroke_width: 2.0,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -831,6 +835,9 @@ pub fn boolean_vector_paths(
             stroke_width: template.stroke_width,
             fill_rule: template.fill_rule,
             stroke_dash: template.stroke_dash.clone(),
+            stroke_cap: template.stroke_cap,
+            stroke_join: template.stroke_join,
+            stroke_align: template.stroke_align,
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -905,12 +912,136 @@ pub fn rasterized_text_to_vector_paths(
             stroke_width: 0.0,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: None,
             text: None,
         });
     }
     result
+}
+
+/// Expand (Outline) the stroke of a vector shape into closed filled vector contour path(s).
+/// Converts the shape's stroke color into the new path's fill and clears its stroke.
+pub fn expand_vector_stroke(
+    item: &VectorShapeItem,
+    next_id: &mut u64,
+    doc_w: u32,
+    doc_h: u32,
+) -> Vec<VectorShapeItem> {
+    let Some(stroke_rgba) = item.stroke else {
+        return Vec::new();
+    };
+    if item.stroke_width <= 0.0 || doc_w == 0 || doc_h == 0 {
+        return Vec::new();
+    }
+    let mut stroke_only = item.clone();
+    stroke_only.fill = None;
+    let rgba = render_vector_layer_rgba(&[stroke_only], doc_w, doc_h);
+    let mut mask = SelectionMask::new_empty(doc_w, doc_h);
+    for (dst, px) in mask.raw_mask_mut().iter_mut().zip(rgba.as_chunks::<4>().0) {
+        *dst = px[3];
+    }
+    mask.rebuild_cache();
+    if mask.is_empty() {
+        return Vec::new();
+    }
+    let node_loops = contours_to_closed_nodes(&mask, 1.0, |pt| pt);
+    let mut out = Vec::with_capacity(node_loops.len());
+    for nodes in node_loops {
+        let id = *next_id;
+        *next_id += 1;
+        out.push(VectorShapeItem {
+            id,
+            name: format!("{} Outline {id}", item.display_name()),
+            shape_kind: None,
+            visible: item.visible,
+            locked: false,
+            opacity_pct: item.opacity_pct,
+            blend_mode: item.blend_mode,
+            closed: true,
+            nodes,
+            fill: Some(stroke_rgba),
+            fill_rule: VectorFillRule::EvenOdd,
+            stroke: None,
+            stroke_width: 0.0,
+            stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
+            angle_rad: 0.0,
+            live_shape: None,
+            text: None,
+        });
+    }
+    out
+}
+
+/// Offset a closed vector shape outward (`offset_px > 0`) or inward (`offset_px < 0`) by tracing
+/// the expanded/contracted fill mask back into clean closed Bézier contour(s).
+pub fn offset_vector_path(
+    item: &VectorShapeItem,
+    next_id: &mut u64,
+    offset_px: i32,
+    doc_w: u32,
+    doc_h: u32,
+) -> Vec<VectorShapeItem> {
+    if offset_px == 0 || doc_w == 0 || doc_h == 0 {
+        return Vec::new();
+    }
+    let mut fill_only = item.clone();
+    if fill_only.closed {
+        if fill_only.fill.is_none() {
+            fill_only.fill = Some([255, 255, 255, 255]);
+        }
+        fill_only.stroke = None;
+        fill_only.stroke_width = 0.0;
+    }
+    let mut mask =
+        rasterize_vector_items_to_selection_mask(std::slice::from_ref(&fill_only), doc_w, doc_h);
+    if mask.is_empty() {
+        return Vec::new();
+    }
+    let radius = offset_px.unsigned_abs();
+    if offset_px > 0 {
+        mask.expand(radius);
+    } else {
+        mask.contract(radius);
+    }
+    if mask.is_empty() {
+        return Vec::new();
+    }
+    let node_loops = contours_to_closed_nodes(&mask, 1.0, |pt| pt);
+    let mut out = Vec::with_capacity(node_loops.len());
+    for nodes in node_loops {
+        let id = *next_id;
+        *next_id += 1;
+        out.push(VectorShapeItem {
+            id,
+            name: format!("{} Offset {id}", item.display_name()),
+            shape_kind: None,
+            visible: item.visible,
+            locked: false,
+            opacity_pct: item.opacity_pct,
+            blend_mode: item.blend_mode,
+            closed: true,
+            nodes,
+            fill: item.fill,
+            fill_rule: item.fill_rule,
+            stroke: item.stroke,
+            stroke_width: item.stroke_width,
+            stroke_dash: item.stroke_dash.clone(),
+            stroke_cap: item.stroke_cap,
+            stroke_join: item.stroke_join,
+            stroke_align: item.stroke_align,
+            angle_rad: 0.0,
+            live_shape: None,
+            text: None,
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -996,6 +1127,9 @@ mod tests {
             stroke_width: 2.0,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -1036,6 +1170,9 @@ mod tests {
             stroke_width: 2.0,
             fill_rule: VectorFillRule::NonZero,
             stroke_dash: Vec::new(),
+            stroke_cap: VectorLineCap::Round,
+            stroke_join: VectorLineJoin::Round,
+            stroke_align: VectorStrokeAlign::Center,
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -1343,5 +1480,46 @@ mod tests {
             rgba: Vec::new(),
         };
         assert!(rasterized_text_to_vector_paths(&text_item, &empty_bmp, &mut next_id).is_empty());
+    }
+
+    #[test]
+    fn expand_stroke_and_offset_path_produce_closed_vector_contours() {
+        let rect = VectorShapeItem::from_rect(
+            1,
+            16.0,
+            16.0,
+            48.0,
+            48.0,
+            0.0,
+            Some([20, 120, 220, 255]),
+            Some([240, 40, 40, 255]),
+            6.0,
+        );
+        let mut next_id = 100;
+        let expanded = expand_vector_stroke(&rect, &mut next_id, 64, 64);
+        assert!(!expanded.is_empty());
+        assert!(
+            expanded
+                .iter()
+                .all(|p| p.closed && p.stroke.is_none() && p.fill == rect.stroke)
+        );
+
+        let offset_out = offset_vector_path(&rect, &mut next_id, 6, 64, 64);
+        assert!(!offset_out.is_empty());
+        assert!(crate::engine::point_in_vector_item_fill(
+            &offset_out[0],
+            [12.0, 32.0]
+        ));
+
+        let offset_in = offset_vector_path(&rect, &mut next_id, -6, 64, 64);
+        assert!(!offset_in.is_empty());
+        assert!(!crate::engine::point_in_vector_item_fill(
+            &offset_in[0],
+            [18.0, 32.0]
+        ));
+        assert!(crate::engine::point_in_vector_item_fill(
+            &offset_in[0],
+            [32.0, 32.0]
+        ));
     }
 }
