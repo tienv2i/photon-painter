@@ -244,6 +244,43 @@ impl TiledSurface {
         Some((x0, y0, x1, y1))
     }
 
+    /// Returns the tight non-transparent pixel bounding rectangle `(x0, y0, x1, y1)` in
+    /// document coordinates, or `None` if no pixel has `alpha > 0`.
+    pub fn tight_bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        let ts = TILE_SIZE as i32;
+        let mut min_x = i32::MAX;
+        let mut min_y = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut max_y = i32::MIN;
+        for (&(tx, ty), tile) in &self.tiles {
+            let base_x = tx.saturating_mul(ts).saturating_add(self.offset_x);
+            let base_y = ty.saturating_mul(ts).saturating_add(self.offset_y);
+            for ly in 0..TILE_SIZE as usize {
+                let row = ly * (TILE_SIZE as usize) * 4;
+                for lx in 0..TILE_SIZE as usize {
+                    if tile[row + lx * 4 + 3] > 0 {
+                        let gx = base_x.saturating_add(lx as i32);
+                        let gy = base_y.saturating_add(ly as i32);
+                        min_x = min_x.min(gx);
+                        min_y = min_y.min(gy);
+                        max_x = max_x.max(gx);
+                        max_y = max_y.max(gy);
+                    }
+                }
+            }
+        }
+        if min_x <= max_x && min_y <= max_y {
+            Some((
+                min_x,
+                min_y,
+                max_x.saturating_add(1),
+                max_y.saturating_add(1),
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Builds a sparse `TiledSurface` from a flat `width × height` RGBA8 buffer placed at
     /// document offset `(offset_x, offset_y)`, skipping fully transparent tiles.
     pub fn from_flat_rgba_at(

@@ -93,6 +93,10 @@ impl PainterGuiApp {
                 acc
             }
             LayerNodeKind::Paint => {
+                if let Some(surface) = self.layer_surfaces.get(&layer_id) {
+                    let (x0, y0, x1, y1) = surface.tight_bounds()?;
+                    return Some([x0 as f32, y0 as f32, x1 as f32, y1 as f32]);
+                }
                 let (w, h, buf) = self.layer_pixels.get(&layer_id)?;
                 let r = non_transparent_bounds(buf, *w, *h)?;
                 Some([r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32])
@@ -787,7 +791,7 @@ impl PainterGuiApp {
             for lid in &paint_ids {
                 let lid = *lid;
                 let surface = self.ensure_layer_surface(lid, doc.width, doc.height);
-                if let Some((x0, y0, x1, y1)) = surface.bounds() {
+                if let Some((x0, y0, x1, y1)) = surface.tight_bounds() {
                     let start_offset = surface.offset();
                     unbounded_paint_layers.push((
                         lid,

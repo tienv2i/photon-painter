@@ -1296,7 +1296,19 @@ impl PainterGuiApp {
                                             false,
                                             snap_to_layers,
                                         );
-                                        if self.move_tool.multi_drag.is_none() {
+                                        if self.move_tool.multi_drag.is_none()
+                                            && drag_targets.iter().any(|t| {
+                                                doc.layers
+                                                    .iter()
+                                                    .find(|l| l.id == t.layer_id())
+                                                    .is_some_and(|l| {
+                                                        Self::is_layer_effectively_locked_in(
+                                                            &doc.layers,
+                                                            l,
+                                                        )
+                                                    })
+                                            })
+                                        {
                                             self.status_notice =
                                                 Some("Layer position is locked.".to_owned());
                                         }

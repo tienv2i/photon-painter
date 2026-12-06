@@ -626,8 +626,13 @@ impl PainterGuiApp {
             }
             if let Some(items) = &vector_items {
                 self.restore_vector_layer_snapshot(copy.id, next.width, next.height, items.clone());
-            } else if let Some(pixels) = &pixels {
-                self.layer_pixels.insert(copy.id, pixels.clone());
+            } else {
+                if let Some(surface) = self.layer_surfaces.get(&source).cloned() {
+                    self.layer_surfaces.insert(copy.id, surface);
+                }
+                if let Some(pixels) = &pixels {
+                    self.layer_pixels.insert(copy.id, pixels.clone());
+                }
             }
             content.push(AddedLayerContent {
                 layer: copy.clone(),

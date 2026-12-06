@@ -174,7 +174,7 @@ fn toolbar_icon_btn(ui: &mut Ui, icon: PainterIcon, tooltip: &str, enabled: bool
 }
 
 /// Render the unified Move Tool (`V`) contextual options bar (Pure Move & Transform mode:
-/// `[Transform][Flip H][Flip V][Rot 90°] | [6 Align] | [6 Distribute][•••]`).
+/// `[Move][Transform][Skew][Distort][Perspective][Warp] | [Flip H][Flip V][Rot 90°] | [6 Align] | [6 Distribute][•••]`).
 pub fn render_move_toolbar(
     ui: &mut Ui,
     s: &Strings,
@@ -183,37 +183,60 @@ pub fn render_move_toolbar(
 ) -> MoveToolbarAction {
     let mut action = MoveToolbarAction::None;
 
-    // 1. Patchy Transform Mode Buttons (Free Transform, Skew, Distort, Perspective, Warp)
+    // 1. Move & Transform Mode Strip (Move is active when not in Free Transform)
+    let move_tip = format!("{} (V)", s.tool_move);
+    let _ = sharp_icon_button(
+        ui,
+        PainterIcon::Move,
+        Vec2::new(24.0, 22.0),
+        true,
+        &move_tip,
+    );
     let ft_tip = format!("{} (Ctrl+T)", s.menu_free_transform);
     if toolbar_icon_btn(ui, PainterIcon::Transform, &ft_tip, true) {
         action = MoveToolbarAction::StartTransform(TransformMode::Free);
     }
-    if toolbar_icon_btn(ui, PainterIcon::TransformSkew, "Skew", true) {
+    if toolbar_icon_btn(ui, PainterIcon::TransformSkew, s.tip_transform_skew, true) {
         action = MoveToolbarAction::StartTransform(TransformMode::Skew);
     }
-    if toolbar_icon_btn(ui, PainterIcon::TransformDistort, "Distort", true) {
+    if toolbar_icon_btn(
+        ui,
+        PainterIcon::TransformDistort,
+        s.tip_transform_distort,
+        true,
+    ) {
         action = MoveToolbarAction::StartTransform(TransformMode::Distort);
     }
-    if toolbar_icon_btn(ui, PainterIcon::TransformPerspective, "Perspective", true) {
+    if toolbar_icon_btn(
+        ui,
+        PainterIcon::TransformPerspective,
+        s.tip_transform_perspective,
+        true,
+    ) {
         action = MoveToolbarAction::StartTransform(TransformMode::Perspective);
     }
-    if toolbar_icon_btn(ui, PainterIcon::TransformWarp, "Warp Transform", true) {
+    if toolbar_icon_btn(ui, PainterIcon::TransformWarp, s.tip_transform_warp, true) {
         action = MoveToolbarAction::StartTransform(TransformMode::Warp);
     }
 
     toolbar_divider(ui);
 
     // Quick Flip / Rotate 90° CW
-    if toolbar_icon_btn(ui, PainterIcon::FlipHorizontal, "Flip Horizontal", true) {
+    if toolbar_icon_btn(
+        ui,
+        PainterIcon::FlipHorizontal,
+        s.tip_transform_flip_h,
+        true,
+    ) {
         action = MoveToolbarAction::FlipHorizontal;
     }
-    if toolbar_icon_btn(ui, PainterIcon::FlipVertical, "Flip Vertical", true) {
+    if toolbar_icon_btn(ui, PainterIcon::FlipVertical, s.tip_transform_flip_v, true) {
         action = MoveToolbarAction::FlipVertical;
     }
     if toolbar_icon_btn(
         ui,
         PainterIcon::RotateClockwise,
-        "Rotate 90° Clockwise",
+        s.tip_transform_rot90,
         true,
     ) {
         action = MoveToolbarAction::Rotate90Cw;

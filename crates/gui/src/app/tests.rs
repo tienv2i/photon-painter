@@ -1169,3 +1169,49 @@ fn saved_channel_duplicate_invert_and_fill_work() {
     drop(app);
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+#[test]
+fn pure_move_tool_drag_bounds_and_duplicate_preserve_unbounded_surface() {
+    let (mut app, tmp, _rt) = test_app("pure-move-tool-unbounded");
+    let layer = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Paint", None);
+    open_test_doc(&mut app, vec![layer], 8, 8);
+    let state = app.host.core.latest_snapshot();
+    let doc = state.active_document().unwrap();
+    let lid = doc.active_layer_id;
+
+    let mut rgba = vec![0u8; 8 * 8 * 4];
+    rgba[0..4].copy_from_slice(&[255, 0, 0, 255]);
+    app.layer_pixels.insert(lid, (8, 8, rgba));
+
+    // Start a Pure Move drag and move the pixel completely outside the canvas to (-5, -3)
+    // (zoom=10.0 keeps smart-guide snap radius < 1px so exact delta applies).
+    app.begin_multi_target_move_drag(
+        doc,
+        &[MoveTarget::Layer(lid)],
+        Pos2::new(10.0, 10.0),
+        false,
+        false,
+    );
+    assert!(app.move_tool.multi_drag.is_some());
+    app.update_multi_layer_move_drag(&state, doc, 10.0, Pos2::new(5.0, 7.0), false);
+    app.commit_multi_layer_move_drag();
+
+    assert_eq!(app.layer_surfaces[&lid].offset(), (-5, -3));
+    assert_eq!(app.layer_surfaces[&lid].get_pixel(-5, -3), [255, 0, 0, 255]);
+    // Unbounded layer_content_bounds reports true off-canvas bounds (not None / clipped).
+    assert_eq!(
+        app.layer_content_bounds(doc, lid),
+        Some([-5.0, -3.0, -4.0, -2.0])
+    );
+
+    // Duplicating the moved layer preserves its unbounded TiledSurface & off-canvas pixel.
+    let dup_id = app.duplicate_layer_with_pixels(lid).unwrap();
+    assert_eq!(app.layer_surfaces[&dup_id].offset(), (-5, -3));
+    assert_eq!(
+        app.layer_surfaces[&dup_id].get_pixel(-5, -3),
+        [255, 0, 0, 255]
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}

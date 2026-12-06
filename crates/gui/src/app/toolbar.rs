@@ -19,8 +19,14 @@ impl PainterGuiApp {
                 let mut do_to_new_layer = false;
                 let mut do_cancel = false;
                 if let Some(ft) = self.free_transform.as_mut() {
-                    // 5 checkable transform-type mode buttons matching the Move toolbar.
-                    // Clicking an active non-Free mode also toggles back to Free Transform.
+                    // Move + 5 checkable transform-type mode buttons matching the Move toolbar.
+                    // Clicking Move commits the active transform and returns to Pure Move mode.
+                    let move_tip = format!("{} (V)", s.tool_move);
+                    if sharp_icon_button(ui, PainterIcon::Move, ICON_BTN_SIZE, false, &move_tip)
+                        .clicked()
+                    {
+                        do_apply = true;
+                    }
                     let mode_specs = [
                         (
                             PainterIcon::Transform,
