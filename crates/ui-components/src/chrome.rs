@@ -2103,12 +2103,12 @@ pub fn sharp_text_input(ui: &mut Ui, value: &mut String, hint: &str, size: Vec2)
     resp
 }
 
-/// Crisp Tier 2 dialog section container (`bg_elevated`, `1px` `border`, `10×8px` inner margin).
+/// Crisp Tier 2 dialog section container (recessed `bg_surface`, `1px` `border`, `10×8px` inner margin).
 /// Always enforces `top_down` vertical layout inside so it is safe even inside `horizontal_top`.
 pub fn sharp_section_frame(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     let p = sharp_palette(ui.ctx());
     egui::Frame::NONE
-        .fill(p.bg_elevated)
+        .fill(p.bg_surface)
         .stroke(Stroke::new(1.0, p.border))
         .inner_margin(Margin::symmetric(10, 8))
         .corner_radius(CornerRadius::ZERO)
@@ -2121,8 +2121,8 @@ pub fn sharp_section_frame(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
 }
 
 /// Shared outer shell for [`sharp_titled_section`] and [`sharp_toggle_section`]:
-/// `1px` `p.border`, `24px` `p.bg_surface` header bar, `1px` edge-to-edge divider,
-/// and `p.bg_elevated` body with `10×8px` padding and `6px` vertical item spacing.
+/// `1px` `p.border`, `24px` `p.bg_elevated` header bar, `1px` edge-to-edge divider,
+/// and recessed `p.bg_surface` body with `10×8px` padding and `6px` vertical item spacing.
 fn sharp_section_shell<R>(
     ui: &mut Ui,
     add_header: impl FnOnce(&mut Ui) -> R,
@@ -2130,7 +2130,7 @@ fn sharp_section_shell<R>(
 ) {
     let p = sharp_palette(ui.ctx());
     egui::Frame::NONE
-        .fill(p.bg_elevated)
+        .fill(p.bg_surface)
         .stroke(Stroke::new(1.0, p.border))
         .inner_margin(Margin::ZERO)
         .corner_radius(CornerRadius::ZERO)
@@ -2143,7 +2143,7 @@ fn sharp_section_shell<R>(
                 let (header_rect, _) =
                     ui.allocate_exact_size(Vec2::new(full_w, 24.0), Sense::hover());
                 ui.painter()
-                    .rect_filled(header_rect, CornerRadius::ZERO, p.bg_surface);
+                    .rect_filled(header_rect, CornerRadius::ZERO, p.bg_elevated);
                 let header_inner = header_rect.shrink2(Vec2::new(10.0, 4.0));
                 let header_clip = header_rect.shrink2(Vec2::new(10.0, 1.0));
                 let mut header_out = None;

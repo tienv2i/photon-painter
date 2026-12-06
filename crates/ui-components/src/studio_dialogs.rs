@@ -177,23 +177,23 @@ pub fn show_unsaved_close_dialog(
         state,
         &spec,
         |ui| {
-            sharp_section_frame(ui, |ui| {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} \"{}\" {}",
+                    s.unsaved_prompt_prefix, doc_title, s.unsaved_prompt_suffix
+                ))
+                .color(p.text_primary),
+            );
+            if dirty_remaining > 1 {
+                ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{} \"{}\" {}",
-                        s.unsaved_prompt_prefix, doc_title, s.unsaved_prompt_suffix
-                    ))
-                    .color(p.text_primary),
+                    egui::RichText::new(format!("(+{} more)", dirty_remaining - 1))
+                        .small()
+                        .color(p.text_secondary),
                 );
-                if dirty_remaining > 1 {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format!("(+{} more)", dirty_remaining - 1))
-                            .small()
-                            .color(p.text_secondary),
-                    );
-                }
-            });
+            }
+            ui.add_space(4.0);
         },
         |ui| {
             if sharp_button(
@@ -247,29 +247,27 @@ pub fn show_about_dialog(
         dim_backdrop: true,
     };
     let out = sharp_modal_dialog(ctx, state, &spec, None, |ui| {
-        sharp_section_frame(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            ui.label(
-                egui::RichText::new("Photon Painter")
-                    .size(18.0)
-                    .strong()
-                    .color(p.text_primary),
-            );
-            ui.label(
-                egui::RichText::new(format!("Version {version}"))
-                    .small()
-                    .color(p.text_secondary),
-            );
-            ui.separator();
-            ui.label(egui::RichText::new(s.home_tagline).color(p.text_primary));
-            ui.label(
-                egui::RichText::new(
-                    "Built on Photon Framework (Rust / egui / OpenGL glow) with Rhai Code Mode MCP.",
-                )
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        ui.label(
+            egui::RichText::new("Photon Painter")
+                .size(18.0)
+                .strong()
+                .color(p.text_primary),
+        );
+        ui.label(
+            egui::RichText::new(format!("Version {version}"))
                 .small()
                 .color(p.text_secondary),
-            );
-        });
+        );
+        ui.separator();
+        ui.label(egui::RichText::new(s.home_tagline).color(p.text_primary));
+        ui.label(
+            egui::RichText::new(
+                "Built on Photon Framework (Rust / egui / OpenGL glow) with Rhai Code Mode MCP.",
+            )
+            .small()
+            .color(p.text_secondary),
+        );
     });
     out.ok || out.cancel
 }

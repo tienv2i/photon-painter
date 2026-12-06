@@ -42,6 +42,15 @@ fn enforce_sharp_style(style: &mut egui::Style, palette: PaletteTokens) {
     style.spacing.menu_margin = Margin::same(0);
     style.spacing.menu_spacing = 0.0;
     style.spacing.interact_size = Vec2::new(28.0, 24.0);
+
+    // Refined thin studio scrollbars instead of thick default scrollbars
+    let mut scroll = egui::style::ScrollStyle::thin();
+    scroll.bar_width = 6.0;
+    scroll.handle_min_length = 24.0;
+    scroll.bar_inner_margin = 2.0;
+    scroll.bar_outer_margin = 1.0;
+    scroll.floating = false;
+    style.spacing.scroll = scroll;
 }
 
 #[derive(Default)]

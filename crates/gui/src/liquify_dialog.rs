@@ -293,16 +293,21 @@ impl LiquifyDialog {
 
         let mut dialog_state = std::mem::take(&mut self.dialog_state);
         let out = sharp_modal_dialog(ctx, &mut dialog_state, &spec, None, |ui| {
-            let total_h = ui.available_height().max(0.0);
+            let total_h = ui.available_height().floor().max(0.0);
             ui.horizontal_top(|ui| {
+                let gap = 8.0;
+                ui.spacing_mut().item_spacing.x = gap;
+                let left_btn_w = 132.0;
+                let right_w = 216.0;
+
                 // 1. Left Tool Rail (8 manual Liquify tools)
                 Frame::NONE
                     .fill(p.bg_surface)
                     .stroke(Stroke::new(1.0, p.border))
-                    .inner_margin(Margin::same(4))
+                    .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
-                        ui.set_width(126.0);
-                        ui.set_min_height((total_h - 10.0).max(0.0));
+                        ui.set_width(left_btn_w);
+                        ui.set_min_height((total_h - 12.0).max(0.0));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(0.0, 3.0);
                             for &t in &LiquifyTool::WORKSPACE_TOOLS {
@@ -313,21 +318,30 @@ impl LiquifyDialog {
                                 } else {
                                     ButtonVariant::Secondary
                                 };
-                                if sharp_button(ui, &lbl, None, variant, Vec2::new(118.0, 26.0))
-                                    .clicked()
-                                {
+                                let mut resp = sharp_button(
+                                    ui,
+                                    &lbl,
+                                    None,
+                                    variant,
+                                    Vec2::new(left_btn_w, 26.0),
+                                );
+                                if matches!(
+                                    t,
+                                    LiquifyTool::TwirlClockwise
+                                        | LiquifyTool::TwirlCounterClockwise
+                                ) {
+                                    resp = resp.on_hover_text(s.liq_twirl_tip);
+                                }
+                                if resp.clicked() {
                                     self.tool = t;
                                 }
                             }
                         });
                     });
 
-                ui.add_space(6.0);
-
                 // 2. Center Interactive Proxy Preview Canvas
-                let right_w = 216.0;
-                let canvas_w = (ui.available_width() - right_w - 8.0).max(260.0);
-                let canvas_h = (total_h - 2.0).max(0.0);
+                let canvas_w = (ui.available_width() - right_w - gap).max(220.0);
+                let canvas_h = total_h;
                 let (canvas_rect, resp) =
                     ui.allocate_exact_size(Vec2::new(canvas_w, canvas_h), Sense::click_and_drag());
                 let painter = ui.painter_at(canvas_rect);
@@ -545,19 +559,18 @@ impl LiquifyDialog {
                     );
                 }
 
-                ui.add_space(6.0);
-
                 // 3. Right Controls Panel
                 Frame::NONE
                     .fill(p.bg_surface)
                     .stroke(Stroke::new(1.0, p.border))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
-                        ui.set_width(right_w - 16.0);
-                        ui.set_min_height(total_h - 16.0);
+                        let inner_w = right_w - 16.0;
+                        ui.set_width(inner_w);
+                        ui.set_min_height((total_h - 16.0).max(0.0));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
-                            let w_ctrl = right_w - 20.0;
+                            let w_ctrl = inner_w;
                             sharp_scrubber(
                                 ui,
                                 s.opt_size,

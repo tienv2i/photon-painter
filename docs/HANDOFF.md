@@ -229,10 +229,10 @@ Roadmap (archived): [archive/vector-transform-and-layer-blend-roadmap.md](plans/
 
 ---
 
-## Upgrade Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2 (Planned)
+## Upgrade Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2 (In Progress)
 
 Active Roadmap: [ui-polish-context-menu-and-plugin-engine-v2.md](plans/ui-polish-context-menu-and-plugin-engine-v2.md)
-- [ ] **Gói A (P0)**: Unified `p.bg_elevated` dialog surface, zero phantom scrollbars on `with_viewport_height()` dialogs, thin scrollbars, clean `Unsaved Changes`/`About`, `Liquify...` layout polish.
+- [x] **Gói A (P0)**: Unified `p.bg_elevated` dialog surface, zero phantom scrollbars on `with_viewport_height()` dialogs, thin scrollbars (`ScrollStyle::thin()`), recessed `p.bg_surface` section cards, clean `Unsaved Changes`/`About`, and `Liquify...` layout & `Twirl (C)` polish.
 - [ ] **Gói B (P0)**: Standardized `CanvasStudio` (Canvas top Brush Bar, `Reset`/`Show Preview` footer, `MaskTool::Rect` bugfix, Before/After) + `Dialog::left_sidebar` & `Dialog::toolbar_actions` mechanisms.
 - [ ] **Gói C (P1)**: Unified 5-tier Canvas Context Menu (Modal → Guide & Ruler → Paint/Retouch Quick Brush Popover → Selection → Move/Vector/View).
 - [ ] **Gói D (P2)**: Plugin Engine v2 Level 2 (Interactive Real-Time Canvas Session: `BeginSession`, `mmap` dirty-rect, `CanvasEvent`, `OverlayPrimitive`, `SessionUndo`).

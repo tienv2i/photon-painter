@@ -297,7 +297,7 @@ fn sharp_modal_dialog_impl(
         ui.set_max_size(rect.size());
 
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::ZERO, p.bg_surface);
+        painter.rect_filled(rect, CornerRadius::ZERO, p.bg_elevated);
         painter.rect_stroke(
             rect,
             CornerRadius::ZERO,
@@ -365,27 +365,31 @@ fn sharp_modal_dialog_impl(
             }
         });
 
-        // 2. Content Area (flexes between title bar & footer, scrolls only if viewport is too short)
+        // 2. Content Area (flexes between title bar & footer; scrolls only for auto-fit form dialogs)
         let content_outer = Rect::from_min_max(
             Pos2::new(rect.left() + 1.0, title_rect.bottom() + 1.0),
             Pos2::new(rect.right() - 1.0, rect.bottom() - FOOTER_HEIGHT - 1.0),
         );
         let content_inner = content_outer.shrink2(Vec2::new(CONTENT_PAD_X, CONTENT_PAD_Y));
         ui.scope_builder(UiBuilder::new().max_rect(content_inner), |ui| {
-            let out = ScrollArea::vertical()
-                .id_salt((spec.id, "content_scroll"))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    add_content(ui);
-                });
-            let measured_h = out.content_size.y;
-            if state.auto_fit_height
-                && (measured_h - state.measured_content_height).abs() > 1.0
-                && measured_h > 1.0
-            {
-                state.measured_content_height = measured_h;
-                ctx.request_repaint();
+            ui.set_clip_rect(ui.clip_rect().intersect(content_inner));
+            if state.auto_fit_height {
+                let out = ScrollArea::vertical()
+                    .id_salt((spec.id, "content_scroll"))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        add_content(ui);
+                    });
+                let measured_h = out.content_size.y;
+                if (measured_h - state.measured_content_height).abs() > 1.0 && measured_h > 1.0 {
+                    state.measured_content_height = measured_h;
+                    ctx.request_repaint();
+                }
+            } else {
+                ui.set_width(content_inner.width());
+                ui.set_min_height(content_inner.height());
+                add_content(ui);
             }
         });
 

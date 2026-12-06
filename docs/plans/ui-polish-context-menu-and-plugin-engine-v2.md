@@ -1,7 +1,7 @@
 # Kế hoạch Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2
 
 - **Ngày lập**: 2026-12-06
-- **Trạng thái**: Sẵn sàng triển khai
+- **Trạng thái**: Đang triển khai (Gói A hoàn tất)
 - **Tiền đề**: Hoàn tất Wave 10 ([archive/vector-transform-and-layer-blend-roadmap.md](archive/vector-transform-and-layer-blend-roadmap.md)) với **179/179 tests PASS**, 0 cảnh báo `clippy -D warnings`.
 - **Ràng buộc bắt buộc**: Tuân thủ nghiêm [AGENTS.md](../../AGENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md) (ranh giới 3 tầng tuyệt đối), và [UI_GUIDELINES.md](../UI_GUIDELINES.md) (gọn gàng, tinh tế, đồng nhất, 100% `PainterIcon` SVG, 100% EN/VI).
 
@@ -27,15 +27,15 @@
 3. **Bố cục `Liquify...`**: chưa bật `.with_viewport_height()`, nút `"Twirl (Alt: CCW) (C)"` rộng hơn `118px` làm lệch cột trái, và `canvas_w` trừ thiếu `item_spacing.x`.
 
 ### Hạng mục triển khai
-- [ ] **`crates/ui-components/src/dialog.rs`**:
+- [x] **`crates/ui-components/src/dialog.rs`**:
   - Đổi nền thân Dialog (`rect`) từ `p.bg_surface` → **`p.bg_elevated`** để Title Bar, Body và Footer liền mạch thành một khối thống nhất (phân tách nhẹ bằng đường `1px p.border`).
   - Khi `!state.auto_fit_height` (`with_viewport_height()`): render `add_content(ui)` trực tiếp trong `content_inner` (không bọc `ScrollArea::vertical()` bên ngoài), giữ `ScrollArea` chỉ cho form dialog tự co giãn chiều cao.
-- [ ] **`crates/ui-components/src/theme.rs`**:
+- [x] **`crates/ui-components/src/theme.rs`**:
   - Chuyển kiểu scrollbar mặc định sang thanh mảnh tinh tế (`ScrollStyle::thin()` + màu dịu theo palette) thay vì thanh trắng dày.
-- [ ] **`crates/ui-components/src/chrome.rs` & `studio_dialogs.rs`**:
+- [x] **`crates/ui-components/src/chrome.rs` & `studio_dialogs.rs`**:
   - Đảo `sharp_section_frame` / `sharp_titled_section` dùng nền chìm nhẹ (`p.bg_surface` + viền mảnh `p.border`) đặt hài hòa trên nền dialog `p.bg_elevated`.
   - Bỏ `sharp_section_frame` thừa quanh thông điệp ngắn trong `show_unsaved_close_dialog` và `show_about_dialog`.
-- [ ] **`crates/gui/src/liquify_dialog.rs`**:
+- [x] **`crates/gui/src/liquify_dialog.rs`**:
   - Bật `.with_viewport_height()` trên `SharpDialogState`.
   - Rút gọn nhãn nút Twirl thành `"Twirl (C)"` + `.on_hover_text("Twirl (C) — Hold Alt for Counter-Clockwise")` để 8 nút cột trái thẳng hàng 100%.
   - Tính chính xác `canvas_w` theo `ui.available_width() - right_w - spacing` để không tràn ngang.
