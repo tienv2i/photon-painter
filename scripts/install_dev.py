@@ -15,6 +15,26 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PACKAGING_DIR = ROOT / "packaging" / "linux"
 LOCAL_PREFIX = pathlib.Path.home() / ".local"
 
+# File types Photon Painter opens from the OS (desktop MimeType= + defaults).
+MIME_TYPES = (
+    "image/openraster",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/bmp",
+    "image/tiff",
+    "image/gif",
+    "image/qoi",
+    "image/x-tga",
+    "image/x-icon",
+    "image/vnd.adobe.photoshop",
+    "image/jxl",
+    "image/avif",
+    "image/heic",
+    "image/heif",
+    "image/svg+xml",
+)
+
 
 def run(cmd: list[str]) -> None:
     print("+", " ".join(cmd))
@@ -26,10 +46,39 @@ def run(cmd: list[str]) -> None:
 def refresh_desktop_caches(share_dir: pathlib.Path) -> None:
     apps_dir = share_dir / "applications"
     icons_dir = share_dir / "icons" / "hicolor"
+    mime_dir = share_dir / "mime"
     if shutil.which("update-desktop-database") and apps_dir.exists():
         subprocess.run(["update-desktop-database", str(apps_dir)], check=False)
     if shutil.which("gtk-update-icon-cache") and icons_dir.exists():
         subprocess.run(["gtk-update-icon-cache", "-f", "-t", str(icons_dir)], check=False)
+    if shutil.which("update-mime-database") and (mime_dir / "packages").exists():
+        subprocess.run(["update-mime-database", str(mime_dir)], check=False)
+
+
+def install_mime_package(share_dir: pathlib.Path) -> pathlib.Path:
+    """Install the shared-mime-info package (notably `image/openraster` for `.ora`)."""
+    packages_dir = share_dir / "mime" / "packages"
+    packages_dir.mkdir(parents=True, exist_ok=True)
+    src = PACKAGING_DIR / "io.github.tienv2i.Photon.Painter.mime.xml"
+    dst = packages_dir / src.name
+    shutil.copy2(src, dst)
+    return dst
+
+
+def remove_mime_package(share_dir: pathlib.Path) -> None:
+    dst = share_dir / "mime" / "packages" / "io.github.tienv2i.Photon.Painter.mime.xml"
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+        print(f"Removed: {dst}")
+
+
+def register_default_handler(desktop_id: str) -> None:
+    """Make this channel the default opener for every supported file type."""
+    if not shutil.which("xdg-mime"):
+        print("xdg-mime not found; skip default handler registration", file=sys.stderr)
+        return
+    for mime in MIME_TYPES:
+        subprocess.run(["xdg-mime", "default", desktop_id, mime], check=False)
 
 
 def install_dev(skip_build: bool) -> None:
@@ -72,9 +121,12 @@ exec "{debug_bin}" --profile "$PHOTON_PAINTER_PROFILE" "$@"
     desktop_out = apps_dir / "io.github.tienv2i.Photon.Painter.Dev.desktop"
     desktop_out.write_text(desktop_tpl.replace("@EXEC@", str(wrapper_path)), encoding="utf-8")
 
+    mime_out = install_mime_package(LOCAL_PREFIX / "share")
     refresh_desktop_caches(LOCAL_PREFIX / "share")
+    register_default_handler(desktop_out.name)
     print(f"Installed dev channel: {wrapper_path}")
     print(f"Desktop entry:         {desktop_out}")
+    print(f"MIME package:          {mime_out}")
 
 
 def uninstall_dev() -> None:
@@ -95,6 +147,7 @@ def uninstall_dev() -> None:
         if p.exists() or p.is_symlink():
             p.unlink()
             print(f"Removed: {p}")
+    remove_mime_package(LOCAL_PREFIX / "share")
     refresh_desktop_caches(LOCAL_PREFIX / "share")
 
 
@@ -135,8 +188,11 @@ def install_user(skip_build: bool) -> None:
     desktop_out.write_text(
         desktop_tpl.replace("@EXEC@", str(bin_dir / "photon-painter")), encoding="utf-8"
     )
+    mime_out = install_mime_package(LOCAL_PREFIX / "share")
     refresh_desktop_caches(LOCAL_PREFIX / "share")
+    register_default_handler(desktop_out.name)
     print(f"Installed user release channel into {LOCAL_PREFIX}")
+    print(f"MIME package:                  {mime_out}")
 
 
 def uninstall_user() -> None:
@@ -157,6 +213,7 @@ def uninstall_user() -> None:
         if p.exists() or p.is_symlink():
             p.unlink()
             print(f"Removed: {p}")
+    remove_mime_package(LOCAL_PREFIX / "share")
     refresh_desktop_caches(LOCAL_PREFIX / "share")
 
 

@@ -1,6 +1,7 @@
 //! Package registry and asynchronous supervision for trusted external plugin executables.
 use painter_plugin_api::{
-    API_VERSION, JobProgress, MANIFEST_FILE, MAX_MESSAGE, Manifest, Request, Response, Settings,
+    API_VERSION, JobProgress, MANIFEST_FILE, MAX_MESSAGE, MODEL_CACHE_DIR_SETTING,
+    MODEL_STATUS_ACTION, MODEL_STATUS_PATH_SETTING, Manifest, Request, Response, Settings,
     pixel_count,
 };
 use serde::{Deserialize, Serialize};
@@ -115,6 +116,11 @@ impl Registry {
         self.get(id).is_some() && self.preferences.get(id).is_some_and(|state| state.enabled)
     }
 
+    /// Absolute directory shared by all plugin workers of this profile for large assets.
+    pub fn cache_dir(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+
     pub fn settings(&self, id: &str) -> Option<Settings> {
         let manifest = &self.get(id)?.manifest;
         Some(match self.preferences.get(id) {
@@ -149,6 +155,14 @@ impl Registry {
 
     pub fn packages_path(&self) -> PathBuf {
         self.root.join("packages")
+    }
+
+    /// Path of a file a worker reports to, inside its package root.
+    pub fn package_file(package: &Package, relative: &str) -> Result<PathBuf> {
+        if !relative_path(Path::new(relative)) {
+            return Err("Plugin file path must be relative".into());
+        }
+        Ok(package.root.join(relative))
     }
 
     pub fn stage_package(root: &Path, archive: &Path) -> Result<StagedPackage> {
@@ -221,6 +235,18 @@ impl Registry {
         package.root = destination;
         self.packages.insert(id.clone(), package);
         Ok(id)
+    }
+
+    /// Replace an installed package in place (used when a linked dev plugin is rebuilt).
+    /// Returns `false` when the package id is not installed.
+    pub fn reinstall(&mut self, staged: StagedPackage) -> Result<bool> {
+        let id = staged.package.manifest.id.clone();
+        if !self.packages.contains_key(&id) {
+            return Ok(false);
+        }
+        self.remove(&id)?;
+        self.install(staged)?;
+        Ok(true)
     }
 
     pub fn remove(&mut self, id: &str) -> Result<()> {
@@ -310,6 +336,12 @@ pub struct RasterInput {
     pub rgba: Vec<u8>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum RasterOutput {
+    AlphaMask(Vec<u8>),
+    Rgba(Vec<u8>),
+}
+
 impl Runtime {
     pub fn stop(&self, id: &str) {
         self.workers
@@ -368,24 +400,57 @@ impl Runtime {
         action: String,
         settings: Settings,
         raster: RasterInput,
+        output: painter_plugin_api::OutputKind,
         progress: ProgressCallback<'_>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<RasterOutput> {
+        self.invoke_with_mask(package, action, settings, raster, None, output, progress)
+            .await
+    }
+
+    /// Invoke a plugin with an optional user-drawn mask (tightly packed Gray8, `count` bytes).
+    /// The mask is written to `mask.gray` next to `source.rgba`; interpreting it is up to the plugin.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn invoke_with_mask(
+        &self,
+        package: &Package,
+        action: String,
+        settings: Settings,
+        raster: RasterInput,
+        mask: Option<Vec<u8>>,
+        output: painter_plugin_api::OutputKind,
+        progress: ProgressCallback<'_>,
+    ) -> Result<RasterOutput> {
         let count =
             pixel_count(raster.width, raster.height).ok_or("Unsupported image dimensions")?;
         if raster.rgba.len() != count * 4 {
             return Err("Invalid raster buffer".into());
         }
+        if mask.as_ref().is_some_and(|mask| mask.len() != count) {
+            return Err("Invalid mask buffer".into());
+        }
         let job = tempfile::tempdir()?;
         let input = job.path().join("source.rgba");
-        let output = job.path().join("result.gray");
+        let output_path = job.path().join(match output {
+            painter_plugin_api::OutputKind::AlphaMask => "result.gray",
+            painter_plugin_api::OutputKind::Rgba => "result.rgba",
+        });
         tokio::fs::write(&input, raster.rgba).await?;
+        let mask_path = match mask {
+            Some(mask) => {
+                let path = job.path().join("mask.gray");
+                tokio::fs::write(&path, mask).await?;
+                Some(path)
+            }
+            None => None,
+        };
         let request = Request::Invoke {
             action,
             settings,
             width: raster.width,
             height: raster.height,
             input,
-            output: output.clone(),
+            output: output_path.clone(),
+            mask: mask_path,
         };
         if !matches!(
             self.run(package, request, progress).await?,
@@ -393,18 +458,101 @@ impl Runtime {
         ) {
             return Err("Unexpected plugin job response".into());
         }
-        let file = tokio::fs::File::open(output).await?;
-        if file.metadata().await?.len() != count as u64 {
-            return Err("Plugin returned a mask with incorrect dimensions".into());
+        let expected = match output {
+            painter_plugin_api::OutputKind::AlphaMask => count,
+            painter_plugin_api::OutputKind::Rgba => count * 4,
+        };
+        let file = tokio::fs::File::open(output_path).await?;
+        if file.metadata().await?.len() != expected as u64 {
+            return Err(match output {
+                painter_plugin_api::OutputKind::AlphaMask => {
+                    "Plugin returned a mask with incorrect dimensions"
+                }
+                painter_plugin_api::OutputKind::Rgba => {
+                    "Plugin returned RGBA pixels with incorrect dimensions"
+                }
+            }
+            .into());
         }
         use tokio::io::AsyncReadExt;
-        let mut mask = Vec::with_capacity(count);
-        file.take(count as u64 + 1).read_to_end(&mut mask).await?;
-        if mask.len() != count {
-            return Err("Plugin returned an incomplete mask".into());
+        let mut pixels = Vec::with_capacity(expected);
+        file.take(expected as u64 + 1)
+            .read_to_end(&mut pixels)
+            .await?;
+        if pixels.len() != expected {
+            return Err("Plugin returned an incomplete raster output".into());
         }
-        Ok(mask)
+        Ok(match output {
+            painter_plugin_api::OutputKind::AlphaMask => RasterOutput::AlphaMask(pixels),
+            painter_plugin_api::OutputKind::Rgba => RasterOutput::Rgba(pixels),
+        })
     }
+}
+
+impl Runtime {
+    /// Ask the worker for cached-model state. The worker writes a JSON-lines report to
+    /// `package/status`; `cache_dir` is passed as `__photon_model_cache_dir`.
+    pub async fn model_status(
+        &self,
+        package: &Package,
+        status: &str,
+        cache_dir: &Path,
+        settings: Settings,
+    ) -> Result<Vec<CachedModel>> {
+        let path = Registry::package_file(package, status)?;
+        let _ = tokio::fs::remove_file(&path).await;
+        let mut settings = settings;
+        settings.insert(
+            MODEL_CACHE_DIR_SETTING.into(),
+            serde_json::Value::String(cache_dir.display().to_string()),
+        );
+        settings.insert(
+            MODEL_STATUS_PATH_SETTING.into(),
+            serde_json::Value::String(status.to_owned()),
+        );
+        // The worker reports through the status file instead of the raster output.
+        let job = tempfile::tempdir()?;
+        let input = job.path().join("source.rgba");
+        let output = job.path().join("result.rgba");
+        tokio::fs::write(&input, [0u8; 4]).await?;
+        let request = Request::Invoke {
+            action: MODEL_STATUS_ACTION.into(),
+            settings,
+            width: 1,
+            height: 1,
+            input,
+            output,
+            mask: None,
+        };
+        match self.run(package, request, &|_| {}).await? {
+            Response::Complete => {}
+            _ => return Err("Unexpected model status response".into()),
+        }
+        // A worker that ignores the report contract leaves no file: treat it as "no models".
+        let bytes = match tokio::fs::read(&path).await {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let mut models = Vec::new();
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            models.push(serde_json::from_str(line)?);
+        }
+        Ok(models)
+    }
+}
+
+/// One line of a plugin's model status report.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CachedModel {
+    pub model: String,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub bytes: u64,
 }
 
 struct Worker {
@@ -554,16 +702,106 @@ done
                         height: 1,
                         rgba: vec![255; 8],
                     },
+                    painter_plugin_api::OutputKind::AlphaMask,
                     &|_| {},
                 )
                 .await
                 .unwrap();
-            assert_eq!(mask, [255, 0]);
+            assert_eq!(mask, RasterOutput::AlphaMask(vec![255, 0]));
         }
         runtime.stop(&id);
         registry.remove(&id).unwrap();
         assert!(registry.get(&id).is_none());
         assert!(!package.root.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mask_is_written_next_to_the_source_and_optional() {
+        let directory = tempfile::tempdir().unwrap();
+        let archive = directory.path().join("worker.photon-plugin");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(MANIFEST_FILE, options).unwrap();
+        zip.write_all(br#"{
+            "id":"test.maskpass","version":"1","api_version":1,"name":{"en":"Fixture"},
+            "executable":"worker",
+            "actions":[{"id":"mask","label":{"en":"Mask"},"input":"active_raster_layer","output":"alpha_mask"}]
+        }"#).unwrap();
+        zip.start_file("worker", options).unwrap();
+        zip.write_all(
+            br#"#!/bin/sh
+while IFS= read -r line; do
+ case "$line" in
+  *'"method":"hello"'*) printf '%s
+' '{"status":"hello","api_version":1}' ;;
+  *'"method":"invoke"'*)
+      output=${line#*\"output\":\"}; output=${output%%\"*}
+      if [ "${line#*\"mask\":\"}" != "$line" ]; then
+          mask=${line#*\"mask\":\"}; mask=${mask%%\"*}
+          # Echo the first mask byte so the host can verify it was transported.
+          head -c 1 "$mask" > "$output"
+          printf '\000' >> "$output"
+      else
+          printf '\377\377' > "$output"
+      fi
+      printf '%s
+' '{"status":"complete"}' ;;
+ esac
+done
+"#,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        let mut registry = Registry::open(directory.path().join("profile"));
+        let staged = Registry::stage_package(&registry.packages_path(), &archive).unwrap();
+        let id = registry.install(staged).unwrap();
+        let package = registry.get(&id).unwrap().clone();
+        let runtime = Runtime::default();
+        let raster = || RasterInput {
+            width: 2,
+            height: 1,
+            rgba: vec![255; 8],
+        };
+        let masked = runtime
+            .invoke_with_mask(
+                &package,
+                "mask".into(),
+                Settings::new(),
+                raster(),
+                Some(vec![7, 0]),
+                painter_plugin_api::OutputKind::AlphaMask,
+                &|_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(masked, RasterOutput::AlphaMask(vec![7, 0]));
+        let plain = runtime
+            .invoke_with_mask(
+                &package,
+                "mask".into(),
+                Settings::new(),
+                raster(),
+                None,
+                painter_plugin_api::OutputKind::AlphaMask,
+                &|_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(plain, RasterOutput::AlphaMask(vec![255, 255]));
+        let wrong = runtime
+            .invoke_with_mask(
+                &package,
+                "mask".into(),
+                Settings::new(),
+                raster(),
+                Some(vec![1]),
+                painter_plugin_api::OutputKind::AlphaMask,
+                &|_| {},
+            )
+            .await;
+        assert!(wrong.is_err());
+        runtime.stop(&id);
     }
 
     #[cfg(unix)]
@@ -619,10 +857,14 @@ done
                     height: 320,
                     rgba: source,
                 },
+                painter_plugin_api::OutputKind::AlphaMask,
                 &|_| {},
             )
             .await
             .unwrap();
+        let RasterOutput::AlphaMask(mask) = mask else {
+            panic!("expected mask");
+        };
         assert_eq!(mask.len(), 320 * 320);
         assert!(mask.iter().any(|&alpha| alpha > 240) && mask.iter().any(|&alpha| alpha < 10));
     }

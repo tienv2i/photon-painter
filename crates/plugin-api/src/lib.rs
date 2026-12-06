@@ -39,6 +39,9 @@ pub struct Manifest {
     #[serde(default)]
     pub settings: Vec<Setting>,
     pub actions: Vec<Action>,
+    /// Optional settings dialog. Without it the manager hides the plugin's settings button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_dialog: Option<SettingsDialog>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -77,6 +80,9 @@ pub struct Choice {
 pub struct Action {
     pub id: String,
     pub label: Text,
+    /// Optional display group: actions sharing a group id are folded into one submenu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Text>,
     pub input: InputKind,
     pub output: OutputKind,
     pub dialog: Option<Dialog>,
@@ -87,6 +93,74 @@ pub struct Dialog {
     pub title: Text,
     #[serde(default)]
     pub fields: Vec<String>,
+    #[serde(default)]
+    pub layout: DialogLayout,
+}
+
+/// Plugin-declared settings dialog (`Manifest::settings_dialog`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SettingsDialog {
+    pub title: Text,
+    /// How the dialog body is rendered.
+    #[serde(default)]
+    pub layout: SettingsLayout,
+    /// Shown above the fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Text>,
+    /// Only these fields are shown; empty means every manifest setting.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Manifest choices selectable as the "download this model" target.
+    #[serde(default)]
+    pub download: Option<SettingsDownload>,
+}
+
+/// Body layout for [`SettingsDialog`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsLayout {
+    /// Manifest fields only.
+    #[default]
+    Form,
+    /// Field rows plus a model cache list (installed / missing / size) with
+    /// Download and Delete buttons, driven by the host.
+    ModelManager,
+}
+
+/// Model-cache list declaration: one row per [`SettingKind::Choice`] value.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SettingsDownload {
+    /// Choice setting whose values are models (e.g. `model`).
+    pub field: String,
+    /// Relative path (from the plugin package root) the worker writes its model status
+    /// report to when invoked with action [`MODEL_STATUS_ACTION`].
+    pub status: String,
+}
+
+/// Built-in action the host invokes (with a 1×1 raster) to list cached models.
+/// The worker writes one JSON object per line to the requested output file:
+/// `{"model": "...", "installed": true, "bytes": 1234}` (extra keys are ignored).
+pub const MODEL_STATUS_ACTION: &str = "__photon_model_status";
+/// Host-provided directory for cached model assets.
+pub const MODEL_CACHE_DIR_SETTING: &str = "__photon_model_cache_dir";
+/// Relative path (from the worker's working directory) of the status report to write.
+pub const MODEL_STATUS_PATH_SETTING: &str = "__photon_status_path";
+/// Passing `{"__photon_model_op": "delete"}` to `download-model` deletes the model in the
+/// `download.field` choice instead of downloading it. The worker owns its cache layout,
+/// so it performs the removal; the host never guesses file paths.
+pub const MODEL_OPERATION_SETTING: &str = "__photon_model_op";
+/// Value of [`MODEL_OPERATION_SETTING`] for deletion.
+pub const MODEL_OPERATION_DELETE: &str = "delete";
+
+/// How the host renders an action's dialog.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialogLayout {
+    /// Compact modal with only the declared `fields`.
+    #[default]
+    Form,
+    /// Large studio window: image + mask canvas on the left, manifest fields on the right.
+    CanvasStudio,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -99,6 +173,7 @@ pub enum InputKind {
 #[serde(rename_all = "snake_case")]
 pub enum OutputKind {
     AlphaMask,
+    Rgba,
 }
 
 impl SettingKind {
@@ -155,6 +230,10 @@ pub enum Request {
         height: u32,
         input: PathBuf,
         output: PathBuf,
+        /// Optional user-painted selection mask (tightly packed Gray8, `width × height`,
+        /// 0 = untouched, 255 = inside). The host only transports it; meaning is plugin-defined.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mask: Option<PathBuf>,
     },
 }
 

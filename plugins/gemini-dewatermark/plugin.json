@@ -1,0 +1,154 @@
+{
+  "id": "org.photon.gemini-dewatermark",
+  "version": "0.2.1",
+  "api_version": 1,
+  "name": {
+    "en": "Gemini Dewatermark",
+    "vi": "Xóa watermark Gemini"
+  },
+  "description": {
+    "en": "Losslessly removes the Gemini / Imagen sparkle watermark with reverse alpha blending.",
+    "vi": "Xóa watermark ngôi sao của Gemini / Imagen không làm mờ ảnh bằng phép trộn alpha ngược."
+  },
+  "executable": "photon-gemini-dewatermark",
+  "warm_up": true,
+  "settings": [
+    {
+      "id": "logo_size",
+      "type": "choice",
+      "default": "auto",
+      "label": {
+        "en": "Logo size",
+        "vi": "Kích thước logo"
+      },
+      "tooltip": {
+        "en": "Auto uses 48×48 below/equal 1024px and 96×96 above; force a size for unusual images.",
+        "vi": "Tự động dùng 48×48 khi ảnh ≤1024px và 96×96 khi lớn hơn; ép kích thước cho ảnh đặc biệt."
+      },
+      "values": [
+        {
+          "value": "auto",
+          "label": {
+            "en": "Auto",
+            "vi": "Tự động"
+          }
+        },
+        {
+          "value": "small",
+          "label": {
+            "en": "48×48",
+            "vi": "48×48"
+          }
+        },
+        {
+          "value": "large",
+          "label": {
+            "en": "96×96",
+            "vi": "96×96"
+          }
+        }
+      ]
+    },
+    {
+      "id": "force_remove",
+      "type": "bool",
+      "default": false,
+      "label": {
+        "en": "Force remove",
+        "vi": "Ép xóa"
+      },
+      "tooltip": {
+        "en": "Skip detection and always restore the watermark region.",
+        "vi": "Bỏ qua nhận diện và luôn phục hồi vùng có watermark."
+      }
+    },
+    {
+      "id": "logo_value",
+      "type": "integer",
+      "min": 128,
+      "max": 255,
+      "default": 255,
+      "label": {
+        "en": "Logo value",
+        "vi": "Độ sáng logo"
+      },
+      "tooltip": {
+        "en": "Brightness of the white Gemini logo. Lower it if the logo is grey.",
+        "vi": "Độ sáng của logo trắng Gemini. Giảm nếu logo bị xám."
+      }
+    },
+    {
+      "id": "mask_scope",
+      "type": "choice",
+      "default": "region",
+      "label": {
+        "en": "Painted mask",
+        "vi": "Vùng tô mask"
+      },
+      "tooltip": {
+        "en": "With a painted mask, only search/restore inside it: 'region' keeps the logo size and needs the whole logo inside the mask, 'bbox' fits the logo into the mask bounding box.",
+        "vi": "Khi có mask: chỉ tìm/phục hồi bên trong mask — 'region' giữ nguyên cỡ logo và cần logo nằm trọn trong mask, 'bbox' khớp logo vào hộp bao của mask."
+      },
+      "values": [
+        {
+          "value": "region",
+          "label": {
+            "en": "Region",
+            "vi": "Trong vùng"
+          }
+        },
+        {
+          "value": "bbox",
+          "label": {
+            "en": "Fit bounding box",
+            "vi": "Khớp hộp bao"
+          }
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "id": "dewatermark-gemini",
+      "label": {
+        "en": "Simple…",
+        "vi": "Đơn giản…"
+      },
+      "input": "active_raster_layer",
+      "output": "rgba",
+      "dialog": {
+        "title": {
+          "en": "Gemini Dewatermark",
+          "vi": "Xóa watermark Gemini"
+        },
+        "fields": [
+          "logo_size",
+          "force_remove",
+          "logo_value"
+        ]
+      }
+    },
+    {
+      "id": "dewatermark-gemini-studio",
+      "label": {
+        "en": "Advanced…",
+        "vi": "Nâng cao…"
+      },
+      "input": "active_raster_layer",
+      "output": "rgba",
+      "dialog": {
+        "title": {
+          "en": "Gemini Dewatermark — Advanced",
+          "vi": "Xóa watermark Gemini — Nâng cao"
+        },
+        "layout": "canvas_studio",
+        "fields": [
+          "logo_size",
+          "force_remove",
+          "logo_value",
+          "mask_scope"
+        ]
+      }
+    }
+  ]
+}

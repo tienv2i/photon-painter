@@ -36,6 +36,14 @@ pub struct PluginLabels {
     pub cancel: &'static str,
     pub remove: &'static str,
     pub toggle_preview: &'static str,
+    pub mask_clear: &'static str,
+    pub mask_soft: &'static str,
+    pub mask_brush_size: &'static str,
+    pub download: &'static str,
+    pub delete: &'static str,
+    pub installed: &'static str,
+    pub not_installed: &'static str,
+    pub refresh: &'static str,
 }
 
 impl PluginLabels {
@@ -62,6 +70,14 @@ impl PluginLabels {
                 cancel: "Hủy",
                 remove: "Gỡ",
                 toggle_preview: "Hiện xem trước",
+                mask_clear: "Xóa mask",
+                mask_soft: "Cọ mềm",
+                mask_brush_size: "Cỡ cọ",
+                download: "Tải",
+                delete: "Xóa",
+                installed: "Đã tải",
+                not_installed: "Chưa tải",
+                refresh: "Làm mới",
             }
         } else {
             Self {
@@ -85,6 +101,14 @@ impl PluginLabels {
                 cancel: "Cancel",
                 remove: "Remove",
                 toggle_preview: "Show Preview",
+                mask_clear: "Clear mask",
+                mask_soft: "Soft brush",
+                mask_brush_size: "Brush size",
+                download: "Download",
+                delete: "Delete",
+                installed: "Installed",
+                not_installed: "Not installed",
+                refresh: "Refresh",
             }
         }
     }
@@ -197,7 +221,8 @@ fn plugin_row(ui: &mut Ui, row: &PluginRow<'_>, l: &PluginLabels) -> Option<Mana
     sharp_section_frame(ui, |ui| {
         let palette = sharp_palette(ui.ctx());
         let gap = 6.0;
-        let settings_width = 24.0;
+        // Only plugins that declare a settings dialog get the button; no dialog, no button.
+        let settings_width = if row.configurable { 24.0 + gap } else { 0.0 };
         let controls_width = 36.0 + gap + settings_width;
         let text_width = (ui.available_width() - controls_width - gap).max(0.0);
         ui.horizontal_top(|ui| {
@@ -234,17 +259,14 @@ fn plugin_row(ui: &mut Ui, row: &PluginRow<'_>, l: &PluginLabels) -> Option<Mana
             if sharp_toggle_switch(ui, &mut enabled, label).changed() {
                 outcome = Some(ManagerOutcome::Enable(row.id.to_owned(), enabled));
             }
-            if ui
-                .add_enabled_ui(row.configurable, |ui| {
-                    sharp_icon_button(
-                        ui,
-                        PainterIcon::Settings,
-                        Vec2::new(settings_width, 22.0),
-                        false,
-                        l.settings,
-                    )
-                })
-                .inner
+            if row.configurable
+                && sharp_icon_button(
+                    ui,
+                    PainterIcon::Settings,
+                    Vec2::new(24.0, 22.0),
+                    false,
+                    l.settings,
+                )
                 .clicked()
             {
                 outcome = Some(ManagerOutcome::Settings(row.id.to_owned()));
@@ -267,6 +289,196 @@ fn plugin_row(ui: &mut Ui, row: &PluginRow<'_>, l: &PluginLabels) -> Option<Mana
     outcome
 }
 
+/// State of a plugin-declared settings dialog.
+pub struct PluginSettingsState {
+    window: SharpDialogState,
+    pub values: Settings,
+}
+
+impl PluginSettingsState {
+    pub fn new(values: Settings) -> Self {
+        Self {
+            window: SharpDialogState::new(Vec2::new(520.0, 360.0), Vec2::new(420.0, 260.0)),
+            values,
+        }
+    }
+}
+
+/// One row of the host-rendered model cache list.
+#[derive(Clone, Debug)]
+pub struct ModelRow {
+    pub id: String,
+    pub label: String,
+    pub installed: bool,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelAction {
+    Download,
+    Delete,
+}
+
+pub struct PluginSettingsView<'a> {
+    pub title: &'a str,
+    pub description: Option<&'a str>,
+    pub fields: &'a [Setting],
+    pub models: Option<&'a [ModelRow]>,
+    /// Progress of a running download/delete, if any.
+    pub busy: Option<JobProgress>,
+    /// Status line below the title (e.g. "Loading model list…").
+    pub status: Option<&'a str>,
+    pub error: Option<&'a str>,
+    pub vi: bool,
+}
+
+#[derive(Default)]
+pub struct PluginSettingsOutcome {
+    pub accept: bool,
+    pub cancel: bool,
+    pub refresh: bool,
+    pub changed: bool,
+    pub model_action: Option<(ModelAction, String)>,
+}
+
+/// Render a plugin-declared settings dialog (`settings_dialog` in `plugin.json`).
+pub fn show_plugin_settings(
+    ctx: &Context,
+    state: &mut PluginSettingsState,
+    view: PluginSettingsView<'_>,
+    l: &PluginLabels,
+) -> PluginSettingsOutcome {
+    let mut outcome = PluginSettingsOutcome::default();
+    let spec = SharpDialogSpec {
+        id: "plugin_settings",
+        title: view.title,
+        ok_label: l.save,
+        cancel_label: l.cancel,
+        reset_label: None,
+        live_preview_label: None,
+        dim_backdrop: true,
+    };
+    let busy = view.busy.is_some();
+    let result = sharp_modal_dialog_with_controls(
+        ctx,
+        &mut state.window,
+        &spec,
+        busy,
+        |ui| {
+            let palette = sharp_palette(ui.ctx());
+            if let Some(description) = view.description {
+                ui.add(egui::Label::new(description).wrap());
+                ui.add_space(4.0);
+            }
+            if let Some(error) = view.error {
+                ui.colored_label(palette.danger, error);
+            }
+            if let Some(progress) = view.busy {
+                show_job_progress(ui, progress, l);
+                return;
+            }
+            if let Some(status) = view.status {
+                ui.colored_label(palette.text_muted, status);
+            }
+            if !view.fields.is_empty() {
+                sharp_section_frame(ui, |ui| {
+                    outcome.changed = fields(
+                        ui,
+                        &mut state.values,
+                        &PluginDialogView {
+                            title: view.title,
+                            width: 0,
+                            height: 0,
+                            fields: view.fields,
+                            action: false,
+                            busy: false,
+                            status: None,
+                            progress: None,
+                            vi: view.vi,
+                        },
+                    );
+                });
+            }
+            if let Some(models) = view.models {
+                sharp_section_frame(ui, |ui| {
+                    for model in models {
+                        model_row(ui, model, l, &mut outcome.model_action);
+                    }
+                });
+            }
+        },
+        |ui| {
+            if view.models.is_some()
+                && !busy
+                && sharp_button(
+                    ui,
+                    l.refresh,
+                    None,
+                    ButtonVariant::Secondary,
+                    Vec2::new(88.0, 26.0),
+                )
+                .clicked()
+            {
+                outcome.refresh = true;
+            }
+        },
+    );
+    outcome.accept = result.ok && !busy;
+    outcome.cancel = result.cancel;
+    outcome
+}
+
+fn model_row(
+    ui: &mut Ui,
+    model: &ModelRow,
+    l: &PluginLabels,
+    action: &mut Option<(ModelAction, String)>,
+) {
+    let palette = sharp_palette(ui.ctx());
+    let buttons = 2.0 * 24.0 + 6.0;
+    let text_width = (ui.available_width() - buttons - 12.0).max(0.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(text_width, 0.0),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_max_width(text_width);
+                ui.add(egui::Label::new(model.label.as_str()).wrap());
+                let status = if model.installed {
+                    format!("{} · {}", l.installed, human_bytes(model.bytes))
+                } else {
+                    l.not_installed.to_owned()
+                };
+                ui.colored_label(
+                    if model.installed {
+                        palette.text_muted
+                    } else {
+                        palette.danger
+                    },
+                    status,
+                );
+            },
+        );
+        let size = Vec2::splat(22.0);
+        if model.installed {
+            if sharp_icon_button(ui, PainterIcon::Trash, size, false, l.delete).clicked() {
+                *action = Some((ModelAction::Delete, model.id.clone()));
+            }
+        } else if sharp_icon_button(ui, PainterIcon::Save, size, false, l.download).clicked() {
+            *action = Some((ModelAction::Download, model.id.clone()));
+        }
+    });
+}
+
+fn human_bytes(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 100.0 {
+        format!("{mb:.0} MB")
+    } else {
+        format!("{mb:.1} MB")
+    }
+}
+
 pub struct PluginDialogState {
     window: SharpDialogState,
     pub values: Settings,
@@ -285,6 +497,8 @@ impl PluginDialogState {
 
 pub struct PluginDialogView<'a> {
     pub title: &'a str,
+    pub width: u32,
+    pub height: u32,
     pub fields: &'a [Setting],
     pub action: bool,
     pub busy: bool,
@@ -399,7 +613,7 @@ fn show_job_progress(ui: &mut Ui, progress: JobProgress, l: &PluginLabels) {
     }
 }
 
-fn fields(ui: &mut Ui, values: &mut Settings, view: &PluginDialogView<'_>) -> bool {
+pub(crate) fn fields(ui: &mut Ui, values: &mut Settings, view: &PluginDialogView<'_>) -> bool {
     if let Some(status) = view.status {
         ui.label(status);
     }

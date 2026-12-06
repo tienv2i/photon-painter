@@ -1343,6 +1343,8 @@ mod tests {
                 UndoDelta::DocumentGeometry { .. } => {}
                 UndoDelta::VectorLayerPatch { .. }
                 | UndoDelta::AddedLayerSubtree { .. }
+                | UndoDelta::LayerStack { .. }
+                | UndoDelta::RasterizedLayer { .. }
                 | UndoDelta::LayerMaskEffect { .. } => {}
             }
         }
@@ -1360,6 +1362,8 @@ mod tests {
                 UndoDelta::DocumentGeometry { .. } => {}
                 UndoDelta::VectorLayerPatch { .. }
                 | UndoDelta::AddedLayerSubtree { .. }
+                | UndoDelta::LayerStack { .. }
+                | UndoDelta::RasterizedLayer { .. }
                 | UndoDelta::LayerMaskEffect { .. } => {}
             }
         }

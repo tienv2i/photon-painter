@@ -37,6 +37,7 @@ pub struct SharpDialogState {
     pub measured_content_height: f32,
     /// Whether the user manually resized the dialog via the bottom-right grip.
     pub user_resized: bool,
+    auto_fit_height: bool,
     initialized: bool,
 }
 
@@ -55,8 +56,15 @@ impl SharpDialogState {
             min_size,
             measured_content_height: 0.0,
             user_resized: false,
+            auto_fit_height: true,
             initialized: false,
         }
+    }
+
+    /// Let studio content fill the window without feeding its height back into auto-fit.
+    pub fn with_viewport_height(mut self) -> Self {
+        self.auto_fit_height = false;
+        self
     }
 
     /// Call when switching dialog tabs or opening fresh so height auto-fits cleanly again.
@@ -339,7 +347,10 @@ pub fn sharp_modal_dialog_with_controls(
                     add_content(ui);
                 });
             let measured_h = out.content_size.y;
-            if (measured_h - state.measured_content_height).abs() > 1.0 && measured_h > 1.0 {
+            if state.auto_fit_height
+                && (measured_h - state.measured_content_height).abs() > 1.0
+                && measured_h > 1.0
+            {
                 state.measured_content_height = measured_h;
                 ctx.request_repaint();
             }
@@ -568,5 +579,37 @@ mod tests {
         st.measured_content_height = 380.0;
         let fitted = st.resolve_rect(vp);
         assert!(fitted.height() >= 380.0 + TITLE_BAR_HEIGHT + FOOTER_HEIGHT);
+    }
+
+    #[test]
+    fn studio_height_stays_stable_across_frames_and_viewport_resize() {
+        let ctx = Context::default();
+        let mut state = SharpDialogState::new(Vec2::new(640.0, 480.0), Vec2::new(480.0, 360.0))
+            .with_viewport_height();
+        let spec = SharpDialogSpec {
+            id: "studio_height_test",
+            title: "Studio",
+            ok_label: "Apply",
+            cancel_label: "Cancel",
+            reset_label: None,
+            live_preview_label: None,
+            dim_backdrop: false,
+        };
+        for viewport_height in [900.0, 900.0, 380.0, 720.0, 720.0] {
+            let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, viewport_height));
+            let raw = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |_| {
+                sharp_modal_dialog(&ctx, &mut state, &spec, None, |ui| {
+                    ui.allocate_space(Vec2::new(100.0, ui.available_height() + 10.0));
+                });
+            });
+            output.textures_delta.clear();
+            assert_eq!(state.measured_content_height, 0.0);
+            let expected = 480.0_f32.min(viewport_height - 2.0 * VIEWPORT_MARGIN);
+            assert!((state.resolve_rect(viewport).height() - expected).abs() < 0.01);
+        }
     }
 }

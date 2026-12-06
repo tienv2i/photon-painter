@@ -5,7 +5,7 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
 ## Key Capabilities
 
 - **Live Brush & Painting Engine**: Snapshot Compositor (`coverage_acc` prevents alpha-buildup seams), 8 built-in presets, stabilizer, footprint cursor, **Krita Quick Brush Resize (`Shift + Left-Drag`)**, `[` / `]` proportional size & `Shift+[` / `Shift+]` hardness steps, and **Krita Quick Color Sampler (`Ctrl + Click/Drag`)** with 2-half comparison ring.
-- **Layers and masks** — Expand Vector Layers into individual shapes, paths and text. Each object supports its own visibility, lock, opacity, blend mode and stacking order. Duplicate Layer (`Ctrl+J`) copies Paint, Vector and Group layer data, including children and masks, in one undoable operation. Gaussian Blur Filter Masks and Transform Masks remain editable in Photon Painter’s OpenRaster metadata.
+- **Layers and masks** — Expand Vector Layers into individual shapes, paths and text. Each object supports its own visibility, lock, opacity, blend mode and stacking order. Duplicate Layer (`Ctrl+J`) copies Paint, Vector and Group layer data, including children and masks, in one undoable operation. Gaussian Blur Filter Masks and Transform Masks remain editable in Photon Painter’s OpenRaster metadata. **Layer → Flatten Image** bakes the visible stack into one Paint layer and preserves transparency. **Layer → Rasterize Layer** converts an editable Vector layer and its text to pixels in place. Both support one-step Undo/Redo.
 - **Krita Layer Tree & Unified 2-Axis Apply Pipeline**: 7 layer kinds (`Paint`, `Group`, `Vector`, `Filter`, `Clone`, `File`, …), 4 mask kinds, `AlphaLock` / `InheritAlpha` / color labels, and unified target resolution (`ActiveLayer`, `AllLayers`, `SelectionMask` + `clip_to_selection`) with non-destructive Vector protection.
 - **Full Selection Suite & Quick Mask (`Q`)**: 8-bit grayscale `SelectionMask`, Rectangular & Elliptical Marquee (`Shift` 1:1, `Alt` from center), Freehand & Polygonal Lasso, Magic Wand (`Contiguous`, `Sample All Layers`, `Anti-alias`), `Select > Modify` (`Feather` `Shift+F6`, `Expand`, `Contract`, `Border`, `Smooth`), `Reselect` (`Ctrl+Shift+D`), `Select from Layer Alpha` (`Ctrl+Click` layer row), `Show/Hide Edges` (`Ctrl+H`), and live Brush/Eraser/Gradient painting in Quick Mask (`Q`).
 - **Filter & Adjustment Suite (60–120fps LUT Live Preview)**:
@@ -25,15 +25,17 @@ Native Rust 2024 / `egui` / OpenGL (`glow`) painting studio built on [`photon-fr
   - **Vector & Live Text**: `Select Shape (A)`, `Shape Tool (U)` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`), `Pen / Node Edit Tool (P)` (Cubic Bézier + de Casteljau splitting), and **Live Text Objects (`T`)** (`usvg`/`resvg` rasterizer, Bold/Italic/Outline, non-destructive rotation, click/double-click re-editing, `.ora` JSON persistence). The Vector Layer context menu also exports standalone SVG with text converted to outlines.
 - **Clipboard, Channels & Atomic `HistoryTransaction` Undo/Redo**:
   - System + internal clipboard (`Cut`, `Copy`, `Copy Merged`, `Paste`, `Paste into Selection`, `New from Clipboard`), RGB/R/G/B channel solo views (`Ctrl+2`..`Ctrl+5`) & saved selections, and single-timeline undo/redo for `PixelPatch`, `VectorLayerPatch`, `SelectionPatch`, and `DocumentGeometry`.
+- **Recent Files** — **File → Open Recent** and Home share a per-profile list. Selecting an open file focuses its tab, and selecting a missing file removes its entry.
 - **Seamless Studio Chrome**: Unified `22px` options toolbars with click-to-type scrubbers and hover tooltips, collapsible 1-column / 2-column Tool Rail (`»`/`«` toggle + scroll + pinned FG/BG & Quick Mask + sub-tool flyouts), Krita canvas navigation (Pan, Zoom ladder, Free Rotate + Compass HUD, Mirror View, Rulers `Ctrl+R`, Grid `Ctrl+'`, Guides `Ctrl+;`), `F1` Keyboard Shortcuts reference, Color Picker + OS Screen Color Picker, OpenRaster (`.ora`) & PNG/JPEG/WebP I/O.
 
-## Plugins and Remove Background
+## Plugins
 
-Install a `.photon-plugin` archive through **Plugins → Plugin Manager → Install from File**, then enable it in the list. The manager shows each plugin’s description, enable switch and settings button.
+Install a `.photon-plugin` archive through **Plugins → Plugin Manager → Install from File**, then enable it. The manager shows a Settings button for plugins that declare a settings dialog.
 
-Remove Background runs on the CPU in a standalone Rust worker using Tract. It offers eight local models, including IS-Net Anime, IS-Net General Use and two BiRefNet variants. The worker downloads the selected model on first use. Painter shows progress and allows cancellation while document editing is locked.
+- **Remove Background** runs locally on CPU. Its model manager lists eight segmentation models and two ViTMatte models with Download, Delete and Refresh controls. Applying the result creates an editable Transparency Mask.
+- **Plugins → Gemini Dewatermark** contains **Simple…** and **Advanced…**. Advanced includes a mask canvas and a preview that moves with the dialog. Both modes apply their result as one undoable pixel edit.
 
-Select a visible, unlocked Paint Layer and open **Plugins → Remove Background**. Choose a model, then **Preview** or **Apply**. Apply creates an editable Transparency Mask while preserving the original pixels. To change the default model, use the gear in Plugin Manager. [Plugin guide and model list](docs/PLUGINS.md)
+[Plugin guide and model list](docs/PLUGINS.md)
 
 ## 3-Tier Architecture
 
@@ -55,13 +57,15 @@ Select a visible, unlocked Paint Layer and open **Plugins → Remove Background*
 - [UI Component & Layout Guidelines](docs/UI_GUIDELINES.md)
 - [Handoff & Progress Tracker](docs/HANDOFF.md)
 - [Plugin packages and API](docs/PLUGINS.md)
+- [Plugin API quick reference](docs/PLUGIN_API_QUICKREF.md)
+- [Layer operations plan](docs/plans/layer-multi-select-merge-flatten-rasterize.md)
 
 ## Quick Commands
 
 ```bash
 just dev            # Run GUI in isolated dev profile
-just plugin-dev     # Build and link Remove Background into the dev profile
-just install-dev    # Build & install side-by-side dev channel (~/.local/bin/photon-painter-dev + icon + .desktop)
+just plugin-dev remove-background   # Build and link a plugin by name into the dev profile
+just install-dev    # Build & install side-by-side dev channel (~/.local/bin/photon-painter-dev + icon + .desktop + MIME/default apps)
 just relink-dev     # Re-stage dev wrapper/icon/.desktop without rebuilding
 just uninstall-dev  # Remove dev channel from ~/.local
 just mcp            # Launch Rhai Code Mode MCP server over stdio

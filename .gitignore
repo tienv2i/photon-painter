@@ -8,3 +8,6 @@
 /artifacts/*.json
 
 /plugins/remove-background/target/
+
+/plugins/gemini-dewatermark/target/
+__pycache__/

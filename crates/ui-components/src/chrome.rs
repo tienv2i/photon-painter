@@ -72,6 +72,14 @@ pub fn sharp_menu(ui: &mut Ui, label: &str, add_items: impl FnOnce(&mut Ui)) {
 
 /// Full-width flat Seamless IDE menu row with optional right-aligned muted shortcut text.
 pub fn sharp_menu_item(ui: &mut Ui, label: &str, shortcut: Option<&str>) -> bool {
+    sharp_menu_item_response(ui, label, shortcut).clicked()
+}
+
+pub fn sharp_menu_item_response(
+    ui: &mut Ui,
+    label: &str,
+    shortcut: Option<&str>,
+) -> egui::Response {
     let p = sharp_palette(ui.ctx());
     let w = MENU_POPUP_WIDTH;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
@@ -84,14 +92,16 @@ pub fn sharp_menu_item(ui: &mut Ui, label: &str, shortcut: Option<&str>) -> bool
         let label_galley = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font, p.text_primary);
-        ui.painter().galley(
-            Pos2::new(
-                rect.left() + 12.0,
-                rect.center().y - label_galley.size().y * 0.5,
-            ),
-            label_galley,
-            p.text_primary,
-        );
+        ui.painter()
+            .with_clip_rect(rect.shrink2(Vec2::new(12.0, 0.0)))
+            .galley(
+                Pos2::new(
+                    rect.left() + 12.0,
+                    rect.center().y - label_galley.size().y * 0.5,
+                ),
+                label_galley,
+                p.text_primary,
+            );
         if let Some(sc) = shortcut {
             let sc_galley = ui.painter().layout_no_wrap(
                 sc.to_owned(),
@@ -108,7 +118,7 @@ pub fn sharp_menu_item(ui: &mut Ui, label: &str, shortcut: Option<&str>) -> bool
             );
         }
     }
-    resp.clicked()
+    resp
 }
 
 /// Full-width flat Seamless IDE selectable/toggle menu row with trailing SVG `Check` icon when active.

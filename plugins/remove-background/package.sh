@@ -12,5 +12,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 cargo build --locked --release --manifest-path "$plugin_dir/Cargo.toml" --target-dir "$target_dir"
 cp -- "$plugin_dir/plugin.json" "$target_dir/release/photon-remove-background" "$plugin_dir/MODEL-NOTICE.md" "$plugin_dir/MODEL-LICENSE" "$plugin_dir/REMBG-LICENSE" "$stage/"
-bsdtar --format=zip -cf "$package" -C "$stage" plugin.json photon-remove-background MODEL-NOTICE.md MODEL-LICENSE REMBG-LICENSE
+# Model manager: the host asks the worker for cached-model state and writes the report here.
+: > "$stage/model-status.jsonl"
+bsdtar --format=zip -cf "$package" -C "$stage" plugin.json photon-remove-background model-status.jsonl MODEL-NOTICE.md MODEL-LICENSE REMBG-LICENSE
 printf '%s\n' "$package"

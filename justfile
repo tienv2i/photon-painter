@@ -21,9 +21,14 @@ headless *args:
 mcp *args:
     cargo run -p painter-mcp -- --profile dev {{args}}
 
-# Build and link the Remove Background worker into dev, prod, or both profiles.
-plugin-dev profile="dev":
-    python3 plugins/remove-background/link_dev.py {{quote(profile)}}
+# Build and link a plugin from plugins/<name> into dev, prod, or both profiles.
+# Example: `just plugin-dev gemini-dewatermark`, `just plugin-dev remove-background both`.
+plugin-dev name profile="dev" *args:
+    python3 scripts/link_plugin.py {{quote(name)}} {{quote(profile)}} {{args}}
+
+# Remove a plugin (link + enable flag) from dev, prod, or both profiles.
+plugin-uninstall name profile="dev":
+    python3 scripts/link_plugin.py {{quote(name)}} {{quote(profile)}} --uninstall
 
 # Fast side-by-side Dev install (`photon-painter-dev` + Dev icon + .desktop) into ~/.local
 install-dev *args:

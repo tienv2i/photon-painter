@@ -27,6 +27,7 @@ pub mod icons;
 pub mod new_document;
 pub mod panel;
 pub mod pattern_fill_ui;
+pub mod plugin_canvas;
 pub mod plugin_ui;
 pub mod sidebar;
 pub mod size_ui;
@@ -105,6 +106,10 @@ pub use panel::{
 pub use pattern_fill_ui::{
     DefinePatternDialogState, DefinePatternOutcome, EditFillDialogState, EditFillOutcome,
     UiEditFillContent, UiPatternEntry, show_define_pattern_dialog, show_edit_fill_dialog,
+};
+pub use plugin_canvas::{
+    MaskTool, PREVIEW_MIN_INTERVAL, PluginCanvasOutcome, PluginCanvasState,
+    show_plugin_canvas_dialog,
 };
 pub use sidebar::{
     dock_sidebar_right, dock_tool_rail_left, dock_tool_rail_left_with_toggle,

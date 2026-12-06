@@ -1,11 +1,19 @@
 //! GUI shell wiring for external plugins. Document writes stay in the painter history.
 use super::*;
 use painter_core::engine::history::AddedLayerContent;
-use painter_plugin_api::{Action, InputKind, JobProgress, OutputKind, pixel_count};
-use painter_plugin_runtime::{RasterInput, Registry, Runtime, StagedPackage};
+use painter_plugin_api::{
+    Action, DialogLayout, InputKind, JobProgress, MODEL_CACHE_DIR_SETTING, MODEL_OPERATION_DELETE,
+    MODEL_OPERATION_SETTING, OutputKind, SettingKind, Settings, SettingsDialog, SettingsLayout,
+    pixel_count,
+};
+use painter_plugin_runtime::{
+    CachedModel, RasterInput, RasterOutput, Registry, Runtime, StagedPackage,
+};
+use painter_ui_components::plugin_canvas::{PluginCanvasState, show_plugin_canvas_dialog};
 use painter_ui_components::plugin_ui::{
-    ManagerOutcome, PluginDialogState, PluginDialogView, PluginLabels, PluginManagerState,
-    PluginRow, show_plugin_dialog, show_plugin_manager,
+    ManagerOutcome, ModelAction, ModelRow, PluginDialogOutcome, PluginDialogState,
+    PluginDialogView, PluginLabels, PluginManagerState, PluginRow, PluginSettingsState,
+    PluginSettingsView, show_plugin_dialog, show_plugin_manager, show_plugin_settings,
 };
 use std::{
     future::Future,
@@ -84,16 +92,22 @@ struct Source {
 
 struct Invocation {
     action: Action,
+    /// Model-manager settings (Advanced mode): mask and params still live in the canvas.
+    settings: Option<SettingsDialog>,
     source: Source,
-    job: Option<Job<Vec<u8>>>,
+    job: Option<Job<RasterOutput>>,
     apply_pending: bool,
-    mask: Option<Vec<u8>>,
+    output: Option<RasterOutput>,
     preview_rgba: Option<Vec<u8>>,
+    canvas: Option<PluginCanvasState>,
 }
 
 struct Session {
     plugin: String,
     ui: PluginDialogState,
+    settings: Option<PluginSettingsState>,
+    model_list: Option<Job<Vec<CachedModel>>>,
+    model_models: Vec<ModelRow>,
     invocation: Option<Invocation>,
     error: Option<String>,
 }
@@ -131,6 +145,14 @@ impl PluginBridge {
         self.manager.is_some() || self.session.is_some()
     }
 
+    /// Screen rect covered by the canvas studio window; the workspace canvas is hidden under it.
+    pub(super) fn occlusion_rect(&self) -> Option<egui::Rect> {
+        let invocation = self.session.as_ref()?.invocation.as_ref()?;
+        let canvas = invocation.canvas.as_ref()?;
+        let rect = canvas.window_rect();
+        rect.is_positive().then_some(rect)
+    }
+
     pub(super) fn workspace_locked(&self) -> bool {
         !self.prepare.is_empty()
             || self
@@ -144,7 +166,9 @@ impl PluginBridge {
         let session = self.session.as_ref()?;
         let invocation = session.invocation.as_ref()?;
         let source = &invocation.source;
-        if !session.ui.show_preview
+        if invocation.canvas.is_some()
+            || invocation.settings.is_some()
+            || !session.ui.show_preview
             || source.doc_id != doc.id
             || (source.width, source.height) != (doc.width, doc.height)
             || !doc.layers.iter().any(|layer| layer.id == source.layer_id)
@@ -198,7 +222,23 @@ impl PainterGuiApp {
                     sharp_menu_separator(ui);
                     separator = true;
                 }
+                // Actions with a `group` are folded into `Plugin name > Group > actions…`;
+                // ungrouped actions stay flat under the plugin name.
+                let mut groups: Vec<(&str, Vec<&Action>)> = Vec::new();
+                let mut flat: Vec<&Action> = Vec::new();
                 for action in &package.manifest.actions {
+                    match action.group.as_ref() {
+                        Some(group) => {
+                            let label = group.localized(vi);
+                            match groups.iter_mut().find(|(id, _)| *id == label) {
+                                Some((_, actions)) => actions.push(action),
+                                None => groups.push((label, vec![action])),
+                            }
+                        }
+                        None => flat.push(action),
+                    }
+                }
+                let mut add_action = |ui: &mut Ui, action: &Action| {
                     let enabled = match action.input {
                         InputKind::ActiveRasterLayer => target.is_some(),
                     };
@@ -211,6 +251,26 @@ impl PainterGuiApp {
                         invoke = Some((package.manifest.id.clone(), action.clone()));
                         ui.close();
                     }
+                };
+                if !flat.is_empty() {
+                    let plugin_label = package.manifest.name.localized(vi);
+                    ui.menu_button(plugin_label, |ui| {
+                        for action in &flat {
+                            add_action(ui, action);
+                        }
+                    });
+                }
+                if !groups.is_empty() {
+                    let plugin_label = package.manifest.name.localized(vi);
+                    ui.menu_button(plugin_label, |ui| {
+                        for (group, actions) in &groups {
+                            ui.menu_button(*group, |ui| {
+                                for action in actions {
+                                    add_action(ui, action);
+                                }
+                            });
+                        }
+                    });
                 }
             }
         });
@@ -221,12 +281,44 @@ impl PainterGuiApp {
         {
             let auto_apply = action.dialog.is_none();
             let values = self.plugins.registry.settings(&plugin).unwrap_or_default();
+            let canvas = action
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.layout == DialogLayout::CanvasStudio)
+                .then(|| {
+                    let mut canvas = PluginCanvasState::new(values.clone(), *width, *height);
+                    canvas.window.request_auto_fit();
+                    canvas
+                });
+            let settings = self
+                .plugins
+                .registry
+                .get(&plugin)
+                .and_then(|package| package.manifest.settings_dialog.clone())
+                .filter(|settings| {
+                    settings.layout == SettingsLayout::ModelManager
+                        && action
+                            .dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.layout == DialogLayout::CanvasStudio)
+                })
+                .map(|mut settings| {
+                    // Advanced studio only shows the model picker; image params live in the sidebar.
+                    if let Some(dialog) = action.dialog.as_ref() {
+                        settings.fields = dialog.fields.clone();
+                    }
+                    settings
+                });
             let mut session = Session {
                 plugin,
                 ui: PluginDialogState::new(values),
+                settings: None,
+                model_list: None,
+                model_models: Vec::new(),
                 error: None,
                 invocation: Some(Invocation {
                     action,
+                    settings,
                     source: Source {
                         doc_id: doc.id,
                         layer_id: doc.active_layer_id,
@@ -236,13 +328,21 @@ impl PainterGuiApp {
                     },
                     job: None,
                     apply_pending: false,
-                    mask: None,
+                    output: None,
                     preview_rgba: None,
+                    canvas,
                 }),
             };
             self.plugins.manager = None;
             if auto_apply {
                 self.start_plugin_job(ui.ctx(), &mut session, true);
+            }
+            if session
+                .invocation
+                .as_ref()
+                .is_some_and(|invocation| invocation.settings.is_some())
+            {
+                self.refresh_model_list(ui.ctx(), &mut session);
             }
             self.plugins.session = Some(session);
         }
@@ -261,8 +361,23 @@ impl PainterGuiApp {
         let runtime = self.plugins.runtime.clone();
         let source = invocation.source.rgba.clone();
         let (width, height) = (invocation.source.width, invocation.source.height);
-        let settings = package.manifest.normalize(&session.ui.values);
+        let mut settings = package.manifest.normalize(&session.ui.values);
+        settings.insert(
+            MODEL_CACHE_DIR_SETTING.into(),
+            self.plugins
+                .registry
+                .cache_dir()
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+        );
         let action = invocation.action.id.clone();
+        let output_kind = invocation.action.output;
+        let mask = invocation
+            .canvas
+            .as_ref()
+            .and_then(|canvas| canvas.mask_for_plugin())
+            .map(<[u8]>::to_vec);
         invocation.apply_pending = apply;
         invocation.job = Some(Job::tracked(&self.rt, ctx, move |progress| async move {
             let input = RasterInput {
@@ -271,7 +386,15 @@ impl PainterGuiApp {
                 rgba: source.to_vec(),
             };
             runtime
-                .invoke(&package, action, settings, input, &*progress)
+                .invoke_with_mask(
+                    &package,
+                    action,
+                    settings,
+                    input,
+                    mask,
+                    output_kind,
+                    &*progress,
+                )
                 .await
                 .map_err(|err| err.to_string())
         }));
@@ -306,12 +429,17 @@ impl PainterGuiApp {
                     self.plugins.error = None;
                     for package in packages {
                         match package.and_then(|package| {
-                            self.plugins
+                            let installed = self
+                                .plugins
                                 .registry
-                                .install(package)
-                                .map_err(|error| error.to_string())
+                                .reinstall(package)
+                                .map_err(|error| error.to_string())?;
+                            if !installed {
+                                return Err("Plugin is not installed".to_owned());
+                            }
+                            Ok(())
                         }) {
-                            Ok(_) => {}
+                            Ok(()) => {}
                             Err(error) => self.plugins.error = Some(error),
                         }
                     }
@@ -356,7 +484,7 @@ impl PainterGuiApp {
                         .as_ref()
                         .map(|text| text.localized(vi)),
                     enabled,
-                    configurable: !package.manifest.settings.is_empty(),
+                    configurable: package.manifest.settings_dialog.is_some(),
                     can_prepare: enabled && package.manifest.warm_up && !preparing,
                     status: if preparing {
                         Some(l.preparing)
@@ -420,20 +548,44 @@ impl PainterGuiApp {
                     .map(|err| err.to_string());
             }
             ManagerOutcome::Settings(id) => {
-                if let Some(values) = self.plugins.registry.settings(&id) {
-                    self.plugins.session = Some(Session {
+                // The button only appears for plugins that declare a `settings_dialog`.
+                let declared = self
+                    .plugins
+                    .registry
+                    .get(&id)
+                    .and_then(|package| package.manifest.settings_dialog.clone());
+                if let (Some(declared), Some(values)) =
+                    (declared, self.plugins.registry.settings(&id))
+                {
+                    let mut session = Session {
                         plugin: id,
-                        ui: PluginDialogState::new(values),
+                        ui: PluginDialogState::new(values.clone()),
+                        settings: Some(PluginSettingsState::new(values)),
+                        model_list: None,
+                        model_models: Vec::new(),
                         invocation: None,
                         error: None,
-                    });
+                    };
+                    if declared.layout == SettingsLayout::ModelManager {
+                        self.refresh_model_list(ctx, &mut session);
+                    }
+                    self.plugins.session = Some(session);
                 }
             }
             ManagerOutcome::Prepare(id) => {
-                if let (Some(package), Some(settings)) = (
+                if let (Some(package), Some(mut settings)) = (
                     self.plugins.registry.get(&id).cloned(),
                     self.plugins.registry.settings(&id),
                 ) {
+                    settings.insert(
+                        MODEL_CACHE_DIR_SETTING.into(),
+                        self.plugins
+                            .registry
+                            .cache_dir()
+                            .to_string_lossy()
+                            .into_owned()
+                            .into(),
+                    );
                     let runtime = self.plugins.runtime.clone();
                     self.plugins.prepare.insert(
                         id,
@@ -465,113 +617,353 @@ impl PainterGuiApp {
         {
             invocation.job = None;
             match result {
-                Ok(mask) => {
+                Ok(output) => {
                     self.plugins.ready.insert(session.plugin.clone());
                     if !invocation.apply_pending {
-                        invocation.preview_rgba = Some(mask_to_rgba(&mask));
+                        invocation.preview_rgba = Some(output_to_preview(&output));
                     }
-                    invocation.mask = Some(mask);
+                    invocation.output = Some(output);
                 }
                 Err(error) => {
                     self.plugins.ready.remove(&session.plugin);
-                    session.error = Some(error);
+                    session.error = Some(error.to_string());
+                    invocation.output = None;
+                    invocation.preview_rgba = None;
                 }
+            }
+        }
+        if let Some(result) = session.model_list.as_ref().and_then(Job::poll) {
+            session.model_list = None;
+            match result {
+                Ok(models) => {
+                    session.model_models = self.model_rows(session, &models, vi);
+                    session.error = None;
+                }
+                Err(error) => session.error = Some(error),
             }
         }
         let Some(package) = self.plugins.registry.get(&session.plugin) else {
             return false;
         };
-        let settings_title = format!("{} · {}", package.manifest.name.localized(vi), l.settings);
-        let (title, fields): (&str, Vec<_>) = match session.invocation.as_ref() {
-            Some(invocation) => match &invocation.action.dialog {
-                Some(dialog) => (
-                    dialog.title.localized(vi),
-                    dialog
-                        .fields
-                        .iter()
-                        .filter_map(|id| {
-                            package
-                                .manifest
-                                .settings
-                                .iter()
-                                .find(|field| field.id == *id)
-                        })
-                        .cloned()
-                        .collect(),
-                ),
-                None => (invocation.action.label.localized(vi), Vec::new()),
-            },
-            None => (settings_title.as_str(), package.manifest.settings.clone()),
-        };
-        let busy = session
-            .invocation
+        let settings_dialog = package.manifest.settings_dialog.clone();
+        let manifest_settings = package.manifest.settings.clone();
+        let invocation = session.invocation.as_mut();
+        let studio = invocation
             .as_ref()
-            .is_some_and(|invocation| invocation.job.is_some());
-        let status = if busy {
-            Some(l.running)
-        } else {
-            session.error.as_deref()
+            .is_some_and(|invocation| invocation.canvas.is_some());
+        if invocation.is_none()
+            || invocation
+                .as_ref()
+                .is_some_and(|invocation| invocation.settings.is_some() && !studio)
+        {
+            // Plugin-declared settings dialog (manager Settings button or a model-manager action).
+            let Some(mut settings_state) = session.settings.take() else {
+                return false;
+            };
+            let Some(dialog) = invocation
+                .as_ref()
+                .and_then(|invocation| invocation.settings.clone())
+                .or(settings_dialog.clone())
+            else {
+                return false;
+            };
+            let action = invocation.is_some();
+            let fields: Vec<_> = if dialog.fields.is_empty() {
+                manifest_settings
+            } else {
+                manifest_settings
+                    .iter()
+                    .filter(|field| dialog.fields.contains(&field.id))
+                    .cloned()
+                    .collect()
+            };
+            let title = dialog.title.localized(vi).to_owned();
+            let description = dialog
+                .description
+                .as_ref()
+                .map(|text| text.localized(vi).to_owned());
+            let busy = session.model_list.is_some();
+            let progress = session
+                .model_list
+                .as_ref()
+                .and_then(Job::progress)
+                .unwrap_or(JobProgress::Downloading {
+                    received: 0,
+                    total: None,
+                });
+            let outcome = show_plugin_settings(
+                ctx,
+                &mut settings_state,
+                PluginSettingsView {
+                    title: &title,
+                    description: description.as_deref(),
+                    fields: &fields,
+                    models: dialog
+                        .download
+                        .as_ref()
+                        .map(|_| session.model_models.as_slice()),
+                    busy: busy.then_some(progress),
+                    status: None,
+                    error: session.error.as_deref(),
+                    vi,
+                },
+                l,
+            );
+            if !busy {
+                session.ui.values = settings_state.values.clone();
+            }
+            let closed = outcome.accept || outcome.cancel;
+            if let Some((kind, model)) = outcome.model_action {
+                let mut values = session.ui.values.clone();
+                if let Some(field) = dialog.download.as_ref().map(|download| &download.field) {
+                    values.insert(field.clone(), model.into());
+                }
+                self.start_model_job(ctx, session, kind, values);
+            } else if outcome.refresh {
+                self.refresh_model_list(ctx, session);
+            }
+            if closed {
+                let values = session.ui.values.clone();
+                match self.plugins.registry.set_settings(&session.plugin, &values) {
+                    Ok(()) => {
+                        if action && let Some(invocation) = session.invocation.as_mut() {
+                            invocation.settings = None;
+                            if let Some(dialog) = settings_dialog.clone() {
+                                invocation.settings = Some(dialog);
+                            }
+                            if let Some(canvas) = invocation.canvas.as_mut() {
+                                canvas.content.values = values;
+                                // Params changed in the model manager: refresh the preview.
+                                canvas.invalidate_result();
+                            }
+                            session.settings = Some(settings_state);
+                            return true;
+                        }
+                        self.plugins.stop(&session.plugin);
+                        return false;
+                    }
+                    Err(error) => {
+                        session.error = Some(error.to_string());
+                        session.settings = Some(settings_state);
+                        return true;
+                    }
+                }
+            }
+            session.settings = Some(settings_state);
+            return true;
+        }
+        let Some(invocation) = invocation else {
+            return false;
         };
+        let (title, fields): (String, Vec<_>) = match &invocation.action.dialog {
+            Some(dialog) => (
+                dialog.title.localized(vi).to_owned(),
+                dialog
+                    .fields
+                    .iter()
+                    .filter_map(|id| {
+                        package
+                            .manifest
+                            .settings
+                            .iter()
+                            .find(|field| field.id == *id)
+                    })
+                    .cloned()
+                    .collect(),
+            ),
+            None => (invocation.action.label.localized(vi).to_owned(), Vec::new()),
+        };
+        let busy = invocation.job.is_some();
+        let status = if busy { Some(l.running) } else { None };
         let view = PluginDialogView {
-            title,
+            title: &title,
+            width: invocation.source.width,
+            height: invocation.source.height,
             fields: &fields,
-            action: session.invocation.is_some(),
+            action: true,
             busy,
             status,
-            progress: session
-                .invocation
-                .as_ref()
-                .and_then(|invocation| invocation.job.as_ref())
-                .and_then(Job::progress),
+            progress: invocation.job.as_ref().and_then(Job::progress),
             vi,
         };
-        let outcome = show_plugin_dialog(ctx, &mut session.ui, view, l);
+        let outcome = if studio {
+            let Some(mut canvas) = invocation.canvas.take() else {
+                return false;
+            };
+            canvas.ensure_size(invocation.source.width, invocation.source.height);
+            let result_pixels = if invocation.action.output == OutputKind::Rgba {
+                invocation.preview_rgba.as_deref()
+            } else {
+                None
+            };
+            let outcome = show_plugin_canvas_dialog(
+                ctx,
+                &mut canvas,
+                view,
+                &invocation.source.rgba,
+                result_pixels,
+                l,
+            );
+            invocation.canvas = Some(canvas);
+            PluginDialogOutcome {
+                accept: outcome.accept,
+                cancel: outcome.cancel,
+                preview: outcome.preview,
+                changed: outcome.changed,
+            }
+        } else {
+            show_plugin_dialog(ctx, &mut session.ui, view, l)
+        };
         if outcome.cancel {
             if busy {
                 self.plugins.stop(&session.plugin);
             }
             return false;
         }
-        if let Some(invocation) = &mut session.invocation {
-            let apply_now = invocation.apply_pending && invocation.mask.is_some();
-            if apply_now {
-                invocation.apply_pending = false;
+        let apply_now = invocation.apply_pending && invocation.output.is_some();
+        if apply_now {
+            invocation.apply_pending = false;
+        }
+        if outcome.changed {
+            invocation.output = None;
+            invocation.preview_rgba = None;
+        }
+        if (outcome.accept || apply_now)
+            && let Some(output) = &invocation.output
+        {
+            match self.apply_plugin_output(&invocation.source, &invocation.action, output, vi) {
+                Ok(()) => return false,
+                Err(error) => session.error = Some(error),
             }
-            if outcome.changed {
-                invocation.mask = None;
-                invocation.preview_rgba = None;
-            }
-            if (outcome.accept || apply_now)
-                && let Some(mask) = &invocation.mask
-            {
-                match self.apply_plugin_mask(&invocation.source, &invocation.action, mask, vi) {
-                    Ok(()) => return false,
-                    Err(error) => session.error = Some(error),
-                }
-            } else if outcome.preview || outcome.accept {
-                self.start_plugin_job(ctx, session, outcome.accept);
-            }
-        } else if outcome.accept {
-            match self
-                .plugins
-                .registry
-                .set_settings(&session.plugin, &session.ui.values)
-            {
-                Ok(()) => {
-                    self.plugins.stop(&session.plugin);
-                    return false;
-                }
-                Err(error) => session.error = Some(error.to_string()),
-            }
+        } else if outcome.preview || outcome.accept {
+            self.start_plugin_job(ctx, session, outcome.accept);
         }
         true
     }
 
-    fn apply_plugin_mask(
+    fn model_rows(&self, session: &Session, models: &[CachedModel], vi: bool) -> Vec<ModelRow> {
+        let Some(package) = self.plugins.registry.get(&session.plugin) else {
+            return Vec::new();
+        };
+        let Some(field_id) = package
+            .manifest
+            .settings_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.download.as_ref())
+            .map(|download| &download.field)
+        else {
+            return Vec::new();
+        };
+        let Some(field) = package
+            .manifest
+            .settings
+            .iter()
+            .find(|field| field.id == *field_id)
+        else {
+            return Vec::new();
+        };
+        let SettingKind::Choice { values, .. } = &field.kind else {
+            return Vec::new();
+        };
+        values
+            .iter()
+            .map(|choice| {
+                let cached = models.iter().find(|model| model.model == choice.value);
+                ModelRow {
+                    id: choice.value.clone(),
+                    label: choice.label.localized(vi).to_owned(),
+                    installed: cached.is_some_and(|model| model.installed),
+                    bytes: cached.map_or(0, |model| model.bytes),
+                }
+            })
+            .collect()
+    }
+
+    /// Ask the worker which models it already has cached.
+    fn refresh_model_list(&mut self, ctx: &Context, session: &mut Session) {
+        let Some(package) = self.plugins.registry.get(&session.plugin).cloned() else {
+            return;
+        };
+        let Some(download) = package
+            .manifest
+            .settings_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.download.clone())
+        else {
+            return;
+        };
+        let settings = package.manifest.normalize(&session.ui.values);
+        let runtime = self.plugins.runtime.clone();
+        let cache_dir = self.plugins.registry.cache_dir();
+        session.model_list = Some(Job::start(&self.rt, ctx, async move {
+            runtime
+                .model_status(&package, &download.status, &cache_dir, settings)
+                .await
+                .map_err(|error| error.to_string())
+        }));
+    }
+
+    /// Download or delete one cached model through the plugin's built-in model action.
+    fn start_model_job(
+        &mut self,
+        ctx: &Context,
+        session: &mut Session,
+        kind: ModelAction,
+        mut settings: Settings,
+    ) {
+        let Some(package) = self.plugins.registry.get(&session.plugin).cloned() else {
+            return;
+        };
+        let Some(download) = package
+            .manifest
+            .settings_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.download.clone())
+        else {
+            return;
+        };
+        let runtime = self.plugins.runtime.clone();
+        let cache_dir = self.plugins.registry.cache_dir();
+        settings.insert(
+            MODEL_CACHE_DIR_SETTING.into(),
+            cache_dir.to_string_lossy().into_owned().into(),
+        );
+        session.model_list = Some(Job::tracked(&self.rt, ctx, move |progress| async move {
+            let status_settings = settings.clone();
+            if kind == ModelAction::Delete {
+                settings.insert(
+                    MODEL_OPERATION_SETTING.into(),
+                    serde_json::Value::String(MODEL_OPERATION_DELETE.into()),
+                );
+            }
+            let raster = RasterInput {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+            };
+            runtime
+                .invoke(
+                    &package,
+                    "download-model".into(),
+                    settings,
+                    raster,
+                    OutputKind::AlphaMask,
+                    &*progress,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            runtime
+                .model_status(&package, &download.status, &cache_dir, status_settings)
+                .await
+                .map_err(|error| error.to_string())
+        }));
+    }
+
+    fn apply_plugin_output(
         &mut self,
         source: &Source,
         action: &Action,
-        mask: &[u8],
+        output: &RasterOutput,
         vi: bool,
     ) -> Result<(), String> {
         let state = self.host.core.latest_snapshot();
@@ -585,62 +977,101 @@ impl PainterGuiApp {
             .ok_or("The target layer is no longer editable")?;
         let expected =
             pixel_count(source.width, source.height).ok_or("Unsupported image dimensions")?;
-        if mask.len() != expected
-            || !self
-                .layer_pixels
-                .get(&source.layer_id)
-                .is_some_and(|(w, h, rgba)| {
-                    (*w, *h) == (source.width, source.height)
-                        && rgba.as_slice() == source.rgba.as_ref()
-                })
-        {
-            return Err(
-                "The source layer changed. Reopen the action to use the current pixels.".into(),
-            );
-        }
-        let label = action.label.localized(vi).trim_end_matches('…');
-        let kind = match action.output {
-            OutputKind::AlphaMask => LayerNodeKind::TransparencyMask,
-        };
-        self.dispatch(AppCommand::AddLayerOfKind {
-            kind,
-            name: Some(label.to_owned()),
-            parent_id: Some(source.layer_id),
-        });
-        let next = self.host.core.latest_snapshot();
-        let next = next
-            .active_document()
-            .filter(|next| next.id == doc.id)
-            .ok_or("Document is no longer active")?;
-        let index = next
-            .layers
-            .iter()
-            .position(|layer| {
-                layer.id == next.active_layer_id
-                    && layer.kind == kind
-                    && layer.parent_id == Some(source.layer_id)
-                    && !doc.layers.iter().any(|old| old.id == layer.id)
+        let source_pixels = self
+            .layer_pixels
+            .get(&source.layer_id)
+            .filter(|(w, h, rgba)| {
+                (*w, *h) == (source.width, source.height) && rgba.as_slice() == source.rgba.as_ref()
             })
-            .ok_or("Could not create the plugin mask")?;
-        let layer = next.layers[index].clone();
-        let pixels = (source.width, source.height, mask_to_rgba(mask));
-        self.layer_pixels.insert(layer.id, pixels.clone());
-        self.push_history(HistoryTransaction {
-            doc_id: doc.id,
-            label: label.to_owned(),
-            deltas: vec![UndoDelta::AddedLayerSubtree {
-                doc_id: doc.id,
-                index,
-                root_id: layer.id,
-                previous_active_id: doc.active_layer_id,
-                content: vec![AddedLayerContent {
-                    layer,
-                    pixels: Some(pixels),
-                    vector_items: None,
-                }],
-            }],
-        });
+            .ok_or("The source layer changed. Reopen the action to use the current pixels.")?;
+        let label = action.label.localized(vi).trim_end_matches('…').to_owned();
+        match (action.output, output) {
+            (OutputKind::AlphaMask, RasterOutput::AlphaMask(mask)) => {
+                if mask.len() != expected {
+                    return Err("Plugin returned an invalid alpha mask".into());
+                }
+                self.dispatch(AppCommand::AddLayerOfKind {
+                    kind: LayerNodeKind::TransparencyMask,
+                    name: Some(label.clone()),
+                    parent_id: Some(source.layer_id),
+                });
+                let next = self.host.core.latest_snapshot();
+                let next = next
+                    .active_document()
+                    .filter(|next| next.id == doc.id)
+                    .ok_or("Document is no longer active")?;
+                let kind = LayerNodeKind::TransparencyMask;
+                let index = next
+                    .layers
+                    .iter()
+                    .position(|layer| {
+                        layer.id == next.active_layer_id
+                            && layer.kind == kind
+                            && layer.parent_id == Some(source.layer_id)
+                            && !doc.layers.iter().any(|old| old.id == layer.id)
+                    })
+                    .ok_or("Could not create the plugin mask")?;
+                let layer = next.layers[index].clone();
+                let pixels = (source.width, source.height, mask_to_rgba(mask));
+                self.layer_pixels.insert(layer.id, pixels.clone());
+                self.push_history(HistoryTransaction {
+                    doc_id: doc.id,
+                    label,
+                    deltas: vec![UndoDelta::AddedLayerSubtree {
+                        doc_id: doc.id,
+                        index,
+                        root_id: layer.id,
+                        previous_active_id: doc.active_layer_id,
+                        content: vec![AddedLayerContent {
+                            layer,
+                            pixels: Some(pixels),
+                            vector_items: None,
+                        }],
+                    }],
+                });
+            }
+            (OutputKind::Rgba, RasterOutput::Rgba(after)) => {
+                if after.len() != expected * 4 {
+                    return Err("Plugin returned invalid RGBA pixels".into());
+                }
+                let rect = PixelRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: source.width,
+                    y1: source.height,
+                };
+                let before = extract_rgba_patch(&source_pixels.2, source.width, rect);
+                let entry = PixelPatchUndo {
+                    doc_id: doc.id,
+                    layer_id: source.layer_id,
+                    rect,
+                    before,
+                    after: after.clone(),
+                };
+                if let Some((_, _, rgba)) = self.layer_pixels.get_mut(&source.layer_id) {
+                    rgba.copy_from_slice(after);
+                }
+                self.update_layer_texture_partial(source.layer_id, rect);
+                self.push_history(HistoryTransaction {
+                    doc_id: doc.id,
+                    label,
+                    deltas: vec![UndoDelta::PixelPatch(entry)],
+                });
+                self.dispatch(AppCommand::MarkDirty { id: doc.id });
+            }
+            (OutputKind::AlphaMask, RasterOutput::Rgba(_))
+            | (OutputKind::Rgba, RasterOutput::AlphaMask(_)) => {
+                return Err("Plugin output does not match its manifest".into());
+            }
+        }
         Ok(())
+    }
+}
+
+fn output_to_preview(output: &RasterOutput) -> Vec<u8> {
+    match output {
+        RasterOutput::AlphaMask(mask) => mask_to_rgba(mask),
+        RasterOutput::Rgba(rgba) => rgba.clone(),
     }
 }
 
@@ -699,11 +1130,17 @@ mod tests {
             input: InputKind::ActiveRasterLayer,
             output: OutputKind::AlphaMask,
             dialog: None,
+            group: None,
         };
         app.layer_pixels.insert(source.layer_id, (2, 1, vec![0; 8]));
         assert!(
-            app.apply_plugin_mask(&source, &action, &[255, 0], false)
-                .is_err()
+            app.apply_plugin_output(
+                &source,
+                &action,
+                &RasterOutput::AlphaMask(vec![255, 0]),
+                false
+            )
+            .is_err()
         );
         assert_eq!(
             app.host
@@ -717,8 +1154,13 @@ mod tests {
         );
         app.layer_pixels
             .insert(source.layer_id, (2, 1, source.rgba.to_vec()));
-        app.apply_plugin_mask(&source, &action, &[255, 0], false)
-            .unwrap();
+        app.apply_plugin_output(
+            &source,
+            &action,
+            &RasterOutput::AlphaMask(vec![255, 0]),
+            false,
+        )
+        .unwrap();
         let applied = app.host.core.latest_snapshot();
         let doc = applied.active_document().unwrap();
         assert_eq!(doc.layers[1].kind, LayerNodeKind::TransparencyMask);

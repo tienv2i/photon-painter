@@ -95,10 +95,23 @@
 
 ### External Plugins and Remove Background
 
-- [x] **Plugin hosting** — GUI-free manifest and process runtime, versioned stdio protocol, installable packages, progress events and per-profile settings. The Manager uses a single list with descriptions, enable switches and settings buttons.
-- [x] **Remove Background** — Standalone Rust/Tract CPU worker with eight selectable local models. Downloads are checksum-verified and cached. Painter shows cancellable download, load and processing progress while restricting workspace interaction.
+- [x] **Plugin hosting** — GUI-free manifest and process runtime, versioned stdio protocol, installable packages, progress events and per-profile settings. The Manager uses a single list with descriptions and enable switches. The gear opens a plugin-declared settings dialog.
+- [x] **Remove Background** — Standalone Rust/Tract CPU worker with eight segmentation models and two ViTMatte refiners. The settings dialog offers Download, Delete and Refresh. Downloads are checksum-verified and cached. Painter shows cancellable download, load and processing progress while restricting workspace interaction.
 - [x] **Output and persistence** — The worker returns a same-size `Gray8` coverage mask. Preview leaves the document untouched. Apply adds a Transparency Mask in one undoable step, retains the source pixels and persists the editable mask in `.ora`.
-- [x] **Development** — `just plugin-dev` links the worker into the dev profile. `just plugin-dev both` links it into dev and prod. The packaging script builds a Linux archive without model files.
-- **Additional verification** — The standalone worker passes format, Clippy and its manifest coverage test. A separate integration test runs the packaged worker through the runtime with a cold model cache. IS-Net Anime, IS-Net General Use, BiRefNet General Lite and BiRefNet Portrait were exercised on CPU. Desktop interaction with the progress lock remains to be checked manually.
+- [x] **Gemini Dewatermark** — Standalone Rust worker using reverse alpha blending with bundled 48×48/96×96 captures and a multi-method detector. Outputs full RGBA (`OutputKind::Rgba`), applied as one undoable `PixelPatch` on the active raster layer. The two modes appear directly under the Gemini Dewatermark submenu.
+- [x] **Canvas studio plugin layout** — `DialogLayout::CanvasStudio` + `Request::Invoke.mask` + `Runtime::invoke_with_mask`. Tier 2 `plugin_canvas.rs` renders the reusable image + mask-brush window (brush/eraser/rect, soft brush, pan/zoom, undo/redo, clear, preview overlay, debounced live preview >= 300 ms). Gemini Dewatermark ships a Simple (`form`) and Advanced (`canvas_studio`) action; the worker restricts detection/restoration to the painted mask (`region`/`bbox`). The canvas tracks dialog movement and has one Apply button in the footer.
+- [x] **Development** — `just plugin-dev <name> [dev|prod|both]` builds any plugin under `plugins/` via `scripts/link_plugin.py` and links it into the profile; `just plugin-uninstall <name>` removes the link and enable flag. The packaging script builds a Linux archive without model files.
+- **Additional verification** — The standalone workers pass format, Clippy and their unit tests. A separate integration test runs the packaged Remove Background worker through the runtime with a cold model cache. IS-Net Anime, IS-Net General Use, BiRefNet General Lite and BiRefNet Portrait were exercised on CPU. Desktop interaction with the progress lock remains to be checked manually.
 
 [Plugin guide and protocol](PLUGINS.md)
+
+
+### Recent Files, Layer Commands and Studio Sizing
+
+- [x] **Recent Files** — Home and File use the same list of up to ten paths in the active profile’s `recent_files.json`. Successful opens and native saves update it. Clear Recent writes an empty list. Missing entries are removed on selection.
+- [x] **Flatten Image** — Composites visible layers, masks and effects into a single Paint layer. Keeps document size, DPI, background and pixel transparency. Undo restores the original tree, including hidden layers.
+- [x] **Rasterize Layer** — Converts the active visible, unlocked Vector layer in place at document resolution. Renders shapes and text through the existing vector renderer and preserves layer metadata and masks. Undo restores the vector objects.
+- [x] **Liquify and Advanced plugin dialogs** — Use their own resizable viewport height. Parent-window resize clamps the dialog to fit and restores its requested height when space returns.
+- **Verification** — Workspace tests cover recent-file persistence and tab reuse, layer compositing and Undo/Redo, canvas movement, and studio height across parent-window resizes. Manual desktop resize and drag remain to be checked.
+
+[Remaining layer operations](plans/layer-multi-select-merge-flatten-rasterize.md)

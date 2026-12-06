@@ -591,6 +591,40 @@ impl AppCore for PainterCore {
                     doc.dirty = true;
                 }
             }
+            AppCommand::ReplaceLayerStack {
+                doc_id,
+                layers,
+                active_layer_id,
+            } => {
+                let valid = layers.iter().any(|layer| layer.id == active_layer_id)
+                    && layers.iter().enumerate().all(|(index, layer)| {
+                        layer.id > 0
+                            && layer.id < u64::MAX
+                            && layers[..index].iter().all(|prior| prior.id != layer.id)
+                            && valid_layer_ancestry(layer.id, &layers, &[])
+                    })
+                    && self
+                        .state
+                        .documents
+                        .iter()
+                        .filter(|doc| doc.id != doc_id)
+                        .all(|doc| {
+                            !doc.layers
+                                .iter()
+                                .any(|existing| layers.iter().any(|layer| layer.id == existing.id))
+                        });
+                if valid
+                    && let Some(doc) = self.state.active_document_mut()
+                    && doc.id == doc_id
+                {
+                    for layer in &layers {
+                        self.next_layer_id = self.next_layer_id.max(layer.id + 1);
+                    }
+                    doc.layers = layers;
+                    doc.active_layer_id = active_layer_id;
+                    doc.dirty = true;
+                }
+            }
             AppCommand::MergeLayerDown { id } => {
                 let mut merged_name: Option<String> = None;
                 if let Some(doc) = self.state.active_document_mut()

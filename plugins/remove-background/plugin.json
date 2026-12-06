@@ -1,14 +1,14 @@
 {
   "id": "org.photon.remove-background",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api_version": 1,
   "name": {
     "en": "Remove Background",
     "vi": "Tách nền"
   },
   "description": {
-    "en": "Remove image backgrounds locally and keep the result as an editable mask.",
-    "vi": "Tách nền ngay trên máy và lưu kết quả thành mặt nạ có thể chỉnh sửa."
+    "en": "Remove backgrounds locally (U²-Net, IS-Net, BiRefNet) or refine edges with ViTMatte and keep the result as an editable mask.",
+    "vi": "Tách nền ngay trên máy (U²-Net, IS-Net, BiRefNet) hoặc tinh chỉnh biên bằng ViTMatte và lưu kết quả thành mặt nạ có thể chỉnh sửa."
   },
   "executable": "photon-remove-background",
   "warm_up": true,
@@ -81,6 +81,20 @@
             "en": "Silueta · 44 MB",
             "vi": "Silueta · 44 MB"
           }
+        },
+        {
+          "value": "vitmatte-base-composition-1k",
+          "label": {
+            "en": "ViTMatte Base Composition-1k · 387 MB",
+            "vi": "ViTMatte Base Composition-1k · 387 MB"
+          }
+        },
+        {
+          "value": "vitmatte-small-composition-1k",
+          "label": {
+            "en": "ViTMatte Small Composition-1k · 104 MB",
+            "vi": "ViTMatte Small Composition-1k · 104 MB"
+          }
         }
       ]
     },
@@ -111,6 +125,77 @@
         "en": "Foreground threshold when Hard mask is enabled.",
         "vi": "Ngưỡng giữ chủ thể khi bật mặt nạ cứng."
       }
+    },
+    {
+      "id": "alpha_matting",
+      "type": "bool",
+      "default": true,
+      "label": {
+        "en": "Alpha matting",
+        "vi": "Alpha matting"
+      },
+      "tooltip": {
+        "en": "Refine soft edges with the ViTMatte trimap model. On non-ViTMatte models a built-in trimap/erode pass is used.",
+        "vi": "Tinh chỉnh biên mềm bằng model trimap ViTMatte. Với model khác, dùng trimap/erode dựng sẵn."
+      }
+    },
+    {
+      "id": "fg_threshold",
+      "type": "integer",
+      "min": 0,
+      "max": 255,
+      "default": 240,
+      "label": {
+        "en": "Foreground threshold",
+        "vi": "Ngưỡng tiền cảnh"
+      },
+      "tooltip": {
+        "en": "Pixels at or above this score are definite foreground in the trimap.",
+        "vi": "Điểm ảnh từ ngưỡng này trở lên là tiền cảnh chắc chắn trong trimap."
+      }
+    },
+    {
+      "id": "bg_threshold",
+      "type": "integer",
+      "min": 0,
+      "max": 255,
+      "default": 10,
+      "label": {
+        "en": "Background threshold",
+        "vi": "Ngưỡng hậu cảnh"
+      },
+      "tooltip": {
+        "en": "Pixels at or below this score are definite background in the trimap.",
+        "vi": "Điểm ảnh từ ngưỡng này trở xuống là hậu cảnh chắc chắn trong trimap."
+      }
+    },
+    {
+      "id": "erode_px",
+      "type": "integer",
+      "min": 1,
+      "max": 25,
+      "default": 10,
+      "label": {
+        "en": "Erode radius",
+        "vi": "Bán kính ăn mòn"
+      },
+      "tooltip": {
+        "en": "Pixels trimmed around the subject to build the unknown band.",
+        "vi": "Số pixel co quanh chủ thể để tạo dải chưa xác định."
+      }
+    },
+    {
+      "id": "decontaminate",
+      "type": "bool",
+      "default": true,
+      "label": {
+        "en": "Decontaminate colors",
+        "vi": "Khử nhiễm màu"
+      },
+      "tooltip": {
+        "en": "Un-blend background color fringes from semi-transparent edges (rembg-style decontamination).",
+        "vi": "Khử màu nền bị pha ở biên bán trong suốt (kiểu decontamination của rembg)."
+      }
     }
   ],
   "actions": [
@@ -129,10 +214,33 @@
         },
         "fields": [
           "model",
+          "alpha_matting",
+          "fg_threshold",
+          "bg_threshold",
+          "erode_px",
+          "decontaminate",
           "hard_mask",
           "threshold"
         ]
       }
     }
-  ]
+  ],
+  "settings_dialog": {
+    "title": {
+      "en": "Remove Background · Settings",
+      "vi": "Tách nền · Cài đặt"
+    },
+    "description": {
+      "en": "Choose the default model and download or delete cached model files.",
+      "vi": "Chọn model mặc định, tải hoặc xoá tệp model đã lưu."
+    },
+    "layout": "model_manager",
+    "fields": [
+      "model"
+    ],
+    "download": {
+      "field": "model",
+      "status": "model-status.jsonl"
+    }
+  }
 }

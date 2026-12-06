@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="image/openraster">
+    <comment>OpenRaster layered image</comment>
+    <comment xml:lang="vi">Ảnh nhiều lớp OpenRaster</comment>
+    <acronym>ORA</acronym>
+    <expanded-acronym>OpenRaster</expanded-acronym>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="image-x-generic"/>
+    <glob pattern="*.ora" weight="80"/>
+    <magic priority="80">
+      <match type="string" value="PK\x03\x04" offset="0"/>
+      <match type="string" value="mimetype" offset="30"/>
+      <match type="string" value="image/openraster" offset="38"/>
+    </magic>
+    <root-XML localName="image" namespaceURI="http://www.openraster.org/"/>
+  </mime-type>
+</mime-info>

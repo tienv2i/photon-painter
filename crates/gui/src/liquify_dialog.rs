@@ -115,9 +115,8 @@ impl LiquifyDialog {
 
         let mesh = LiquifyMesh::new(proxy_w, proxy_h, 129);
         let default_brush = ((full_w.min(full_h) as f32) * 0.14).clamp(24.0, 200.0);
-        let mut dialog_state =
-            SharpDialogState::new(Vec2::new(980.0, 680.0), Vec2::new(720.0, 520.0));
-        dialog_state.request_auto_fit();
+        let dialog_state = SharpDialogState::new(Vec2::new(980.0, 680.0), Vec2::new(720.0, 520.0))
+            .with_viewport_height();
 
         Self {
             doc_id,
@@ -292,12 +291,9 @@ impl LiquifyDialog {
             dim_backdrop: true,
         };
 
-        let mut dialog_state = std::mem::replace(
-            &mut self.dialog_state,
-            SharpDialogState::new(Vec2::new(980.0, 680.0), Vec2::new(720.0, 520.0)),
-        );
+        let mut dialog_state = std::mem::take(&mut self.dialog_state);
         let out = sharp_modal_dialog(ctx, &mut dialog_state, &spec, None, |ui| {
-            let total_h = ui.available_height().max(420.0);
+            let total_h = ui.available_height().max(0.0);
             ui.horizontal_top(|ui| {
                 // 1. Left Tool Rail (8 manual Liquify tools)
                 Frame::NONE
@@ -306,7 +302,7 @@ impl LiquifyDialog {
                     .inner_margin(Margin::same(4))
                     .show(ui, |ui| {
                         ui.set_width(126.0);
-                        ui.set_min_height(total_h - 8.0);
+                        ui.set_min_height((total_h - 10.0).max(0.0));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(0.0, 3.0);
                             for &t in &LiquifyTool::WORKSPACE_TOOLS {
@@ -331,7 +327,7 @@ impl LiquifyDialog {
                 // 2. Center Interactive Proxy Preview Canvas
                 let right_w = 216.0;
                 let canvas_w = (ui.available_width() - right_w - 8.0).max(260.0);
-                let canvas_h = (total_h - 2.0).max(360.0);
+                let canvas_h = (total_h - 2.0).max(0.0);
                 let (canvas_rect, resp) =
                     ui.allocate_exact_size(Vec2::new(canvas_w, canvas_h), Sense::click_and_drag());
                 let painter = ui.painter_at(canvas_rect);

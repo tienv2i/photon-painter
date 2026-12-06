@@ -53,6 +53,8 @@ flowchart TD
 
 ---
 
+- **Flatten and Rasterize** use the GUI-free effect compositor and vector renderer. `ReplaceLayerStack` validates the active document, layer IDs and ancestry in the core reducer. `LayerStack` and `RasterizedLayer` history deltas restore layer content and metadata in one step. The GUI owns pixel buffers and texture uploads.
+
 ## 3. Tier 2 UI Rules (`crates/ui-components`)
 
 See the full standard in [UI Component & Layout Guidelines](UI_GUIDELINES.md). Key invariants:
@@ -63,11 +65,14 @@ See the full standard in [UI Component & Layout Guidelines](UI_GUIDELINES.md). K
 - **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `new_document`, `gradient_ui`, `brush_studio`, `guides_ui`, `pattern_fill_ui`, `studio_dialogs`).
 - **True-color Live Preview**: Filter, Adjustment, Image Size, and Canvas Size dialogs set `dim_backdrop: false` on `SharpDialogSpec` so canvas colors are never dimmed while editing.
 
+- **Studio height** — `SharpDialogState::with_viewport_height()` keeps a resizable dialog’s requested height independent of the measured content. Use it for viewports that fill the dialog, as Liquify and Canvas Studio do.
+
 ## 4. External plugin boundary
 
 - `crates/plugin-api` defines the versioned manifest, the settings schema, request and response types, and job progress messages. `crates/plugin-runtime` owns package validation, per-profile settings and worker supervision. Both crates are GUI-free.
-- `crates/ui-components/src/plugin_ui.rs` renders the Manager and settings/action dialogs from declarative metadata. The GUI bridge owns source snapshots, busy-state interaction locking, preview and the undoable document update.
-- The worker receives an RGBA8 snapshot and returns a same-size `Gray8` coverage file. Painter validates the result length and checks that the original layer is still editable and its pixels match the snapshot before applying it. Transparency changes go through the layer compositor. Only the GUI host adds the mask to the document.
+- `crates/ui-components/src/plugin_ui.rs` renders the Manager and settings/action dialogs from declarative metadata; `crates/ui-components/src/plugin_canvas.rs` provides the reusable image + mask-brush `canvas_studio` dialog (`State + Outcome`, plugin-agnostic mask transport). The GUI bridge owns source snapshots, busy-state interaction locking, preview and the undoable document update.
+- The worker receives an RGBA8 snapshot and returns either a same-size `Gray8` coverage file (`alpha_mask`) or a same-size RGBA8 file (`rgba`). Painter validates the result length and checks that the original layer is still editable and its pixels match the snapshot before applying it. `alpha_mask` goes through the layer compositor as a Transparency Mask; `rgba` replaces the source pixels through a single `PixelPatchUndo`. Only the GUI host mutates the document.
 - `plugins/remove-background` is a standalone Cargo workspace. Tract inference, model downloads and caching run in its worker process.
+- `plugins/gemini-dewatermark` is a standalone Cargo workspace. It bundles the Gemini 48×48/96×96 alpha captures and performs lossless reverse alpha blending in its worker process, returning `rgba`.
 
 [Plugin guide and wire protocol](PLUGINS.md)

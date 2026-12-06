@@ -1433,6 +1433,11 @@ pub enum AppCommand {
         layers: Vec<LayerItem>,
         active_layer_id: u64,
     },
+    ReplaceLayerStack {
+        doc_id: u64,
+        layers: Vec<LayerItem>,
+        active_layer_id: u64,
+    },
     MergeLayerDown {
         id: u64,
     },
@@ -1569,6 +1574,7 @@ impl ProtocolCommand for AppCommand {
             Self::AddLayerOfKind { .. } => "add_layer_of_kind",
             Self::DuplicateLayer { .. } => "duplicate_layer",
             Self::RestoreLayerSubtree { .. } => "restore_layer_subtree",
+            Self::ReplaceLayerStack { .. } => "replace_layer_stack",
             Self::MergeLayerDown { .. } => "merge_layer_down",
             Self::GroupSelectedLayer { .. } => "group_selected_layer",
             Self::MoveLayerOrder { .. } => "move_layer_order",

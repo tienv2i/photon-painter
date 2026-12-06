@@ -16,10 +16,26 @@ pub struct AddedLayerContent {
     pub vector_items: Option<Vec<VectorShapeItem>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct LayerStackSnapshot {
+    pub layers: Vec<painter_protocol::LayerItem>,
+    pub active_layer_id: u64,
+    /// Content for layers replaced by the operation. Other layers keep their buffers.
+    pub content: Vec<AddedLayerContent>,
+}
+
 /// A single reversible change within a `HistoryTransaction`.
 #[derive(Debug, Clone)]
 pub enum UndoDelta {
     PixelPatch(PixelPatchUndo),
+    LayerStack {
+        before: LayerStackSnapshot,
+        after: LayerStackSnapshot,
+    },
+    RasterizedLayer {
+        before: Box<AddedLayerContent>,
+        after: Box<AddedLayerContent>,
+    },
     AddedLayerSubtree {
         doc_id: u64,
         index: usize,

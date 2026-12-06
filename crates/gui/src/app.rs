@@ -15,6 +15,7 @@ use egui::{
 };
 use fw_observe::{GuiActionRequest, GuiDebugReceiver};
 use fw_protocol::{ClientKind, Envelope, ProtocolError};
+use painter_core::engine::history::{AddedLayerContent, LayerStackSnapshot};
 use painter_core::engine::{
     AlignEdge, AlignmentUnit, ApplyOptions, ApplyTarget, ArtRibbonImage, AutoColorFilter,
     AutoContrastFilter, AutoLevelsFilter, BUILTIN_BRUSH_PRESETS, BezierNode, BlurBrushParams,
@@ -442,6 +443,7 @@ impl PainterGuiApp {
         let mut patterns = builtin_patterns();
         patterns.extend(load_user_patterns(&host.paths.config_dir));
         let screenshot_dir = host.paths.screenshot_dir.clone();
+        let recent_files = load_recent_files(&host.paths.config_dir);
         let plugins = plugin_bridge::PluginBridge::new(host.paths.config_dir.clone());
         Self {
             plugins,
@@ -613,7 +615,7 @@ impl PainterGuiApp {
             dodge_tool: DodgeToolState::default(),
             text_tool: TextToolState::default(),
             clipboard: AppClipboard::default(),
-            recent_files: Vec::new(),
+            recent_files,
             show_tool_rail: true,
             show_toolbar: true,
             show_right_sidebar: true,
@@ -3088,10 +3090,49 @@ impl PainterGuiApp {
     }
 
     fn record_recent_file(&mut self, path: &Path) {
-        let pb = path.to_path_buf();
+        let pb = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.recent_files.retain(|p| p != &pb);
         self.recent_files.insert(0, pb);
         self.recent_files.truncate(10);
+        self.persist_recent_files();
+    }
+
+    fn persist_recent_files(&self) {
+        let directory = &self.host.paths.config_dir;
+        let path = directory.join("recent_files.json");
+        let temporary = directory.join(format!("recent_files.{}.tmp", std::process::id()));
+        let result = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(directory)?;
+            std::fs::write(&temporary, serde_json::to_vec(&self.recent_files)?)?;
+            std::fs::rename(&temporary, path)
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temporary);
+            eprintln!("Could not save recent files: {error}");
+        }
+    }
+
+    fn open_recent_file(&mut self, path: &Path, strings: &Strings) {
+        let state = self.host.core.latest_snapshot();
+        let already_open = state.documents.iter().rev().find(|doc| {
+            doc.file_path
+                .as_deref()
+                .or(doc.import_path.as_deref())
+                .is_some_and(|source| {
+                    Path::new(source) == path
+                        || std::fs::canonicalize(source).is_ok_and(|source| source == path)
+                })
+        });
+        if let Some(doc) = already_open {
+            self.dispatch(AppCommand::SelectDocument { id: Some(doc.id) });
+            self.record_recent_file(path);
+        } else if matches!(path.try_exists(), Ok(false)) {
+            self.recent_files.retain(|entry| entry != path);
+            self.persist_recent_files();
+            self.status_notice = Some(format!("{}: {}", strings.recent_missing, path.display()));
+        } else {
+            self.open_path_into_workspace(path);
+        }
     }
 
     fn copy_active(&mut self, state: &AppState, merged: bool, s: &Strings) -> bool {
@@ -3588,61 +3629,172 @@ impl PainterGuiApp {
         self.open_path_into_workspace(Path::new(&path_str));
     }
 
-    fn merge_visible_layers(&mut self, state: &AppState, flatten: bool) {
+    fn merge_visible_layers(&mut self, state: &AppState) {
         let Some(doc) = state.active_document() else {
             return;
         };
-        let mut comp = self.composite_doc_buffer(doc);
-        if flatten {
-            // Composite over document background_rgba so flattened image has opaque canvas backdrop
-            let bg = doc.background_rgba;
-            let br = bg[0] as f32 / 255.0;
-            let bg_g = bg[1] as f32 / 255.0;
-            let bb = bg[2] as f32 / 255.0;
-            let ba = bg[3] as f32 / 255.0;
-            for px in comp.as_chunks_mut::<4>().0 {
-                let sa = px[3] as f32 / 255.0;
-                let out_a = sa + ba * (1.0 - sa);
-                if out_a > 1e-5 {
-                    px[0] = (((px[0] as f32 / 255.0 * sa + br * ba * (1.0 - sa)) / out_a)
-                        .clamp(0.0, 1.0)
-                        * 255.0)
-                        .round() as u8;
-                    px[1] = (((px[1] as f32 / 255.0 * sa + bg_g * ba * (1.0 - sa)) / out_a)
-                        .clamp(0.0, 1.0)
-                        * 255.0)
-                        .round() as u8;
-                    px[2] = (((px[2] as f32 / 255.0 * sa + bb * ba * (1.0 - sa)) / out_a)
-                        .clamp(0.0, 1.0)
-                        * 255.0)
-                        .round() as u8;
-                    px[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
-                }
-            }
-        }
-        let name = if flatten {
-            "Flattened"
-        } else {
-            "Merged Visible"
-        };
-        let old_ids: Vec<u64> = doc.layers.iter().map(|l| l.id).collect();
+        let comp = self.composite_doc_buffer(doc);
         self.dispatch(AppCommand::AddLayer {
-            name: Some(name.to_owned()),
+            name: Some("Merged Visible".to_owned()),
         });
         let updated = self.host.core.latest_snapshot();
-        if let Some(udoc) = updated.active_document() {
-            let new_lid = udoc.active_layer_id;
+        if let Some(doc) = updated.active_document() {
             self.layer_pixels
-                .insert(new_lid, (udoc.width, udoc.height, comp));
-            self.reupload_layer_texture_full(new_lid);
-            if flatten {
-                for oid in old_ids {
-                    if oid != new_lid {
-                        self.dispatch(AppCommand::RemoveLayer { id: oid });
-                    }
-                }
+                .insert(doc.active_layer_id, (doc.width, doc.height, comp));
+            self.reupload_layer_texture_full(doc.active_layer_id);
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
+    }
+
+    fn snapshot_layer_stack(&self, doc: &DocumentTab) -> LayerStackSnapshot {
+        LayerStackSnapshot {
+            layers: doc.layers.clone(),
+            active_layer_id: doc.active_layer_id,
+            content: doc
+                .layers
+                .iter()
+                .map(|layer| AddedLayerContent {
+                    layer: layer.clone(),
+                    pixels: self.layer_pixels.get(&layer.id).cloned(),
+                    vector_items: self.vector_layers.get(&layer.id).cloned(),
+                })
+                .collect(),
+        }
+    }
+
+    fn replace_layers(
+        &mut self,
+        doc: &DocumentTab,
+        layers: Vec<LayerItem>,
+        active_layer_id: u64,
+        content: &[AddedLayerContent],
+    ) -> bool {
+        self.dispatch(AppCommand::ReplaceLayerStack {
+            doc_id: doc.id,
+            layers: layers.clone(),
+            active_layer_id,
+        });
+        let current = self.host.core.latest_snapshot();
+        if !current.active_document().is_some_and(|active| {
+            active.id == doc.id
+                && active.layers == layers
+                && active.active_layer_id == active_layer_id
+        }) {
+            return false;
+        }
+        for layer in &doc.layers {
+            if !layers.iter().any(|existing| existing.id == layer.id) {
+                self.layer_pixels.remove(&layer.id);
+                self.vector_layers.remove(&layer.id);
+                self.layer_textures.remove(&layer.id);
+                self.layer_texture_filters.remove(&layer.id);
             }
-            self.dispatch(AppCommand::MarkDirty { id: udoc.id });
+        }
+        for entry in content {
+            let id = entry.layer.id;
+            self.layer_pixels.remove(&id);
+            self.layer_textures.remove(&id);
+            self.layer_texture_filters.remove(&id);
+            self.vector_layers.remove(&id);
+            if let Some(items) = &entry.vector_items {
+                self.restore_vector_layer_snapshot(id, doc.width, doc.height, items.clone());
+            } else if let Some(pixels) = &entry.pixels {
+                self.layer_pixels.insert(id, pixels.clone());
+                self.reupload_layer_texture_full(id);
+            }
+        }
+        self.select_shape_tool.clear();
+        self.pen_tool.clear_draft();
+        self.text_tool.clear_draft();
+        self.move_tool.set_single_layer(active_layer_id);
+        self.eyedropper_tool.cached_composite = None;
+        true
+    }
+
+    fn restore_layer_stack(&mut self, doc: &DocumentTab, stack: &LayerStackSnapshot) -> bool {
+        self.replace_layers(
+            doc,
+            stack.layers.clone(),
+            stack.active_layer_id,
+            &stack.content,
+        )
+    }
+
+    fn restore_rasterized_layer(&mut self, doc: &DocumentTab, content: &AddedLayerContent) -> bool {
+        let id = content.layer.id;
+        let mut layers = doc.layers.clone();
+        let Some(layer) = layers.iter_mut().find(|layer| layer.id == id) else {
+            return false;
+        };
+        layer.kind = content.layer.kind;
+        self.replace_layers(doc, layers, id, std::slice::from_ref(content))
+    }
+
+    fn flatten_image(&mut self, doc: &DocumentTab, label: &str, layer_name: &str) {
+        let pixels = self.layer_effect_composite(doc);
+        let id = doc.active_layer_id;
+        let layer = LayerItem::new_of_kind(id, LayerNodeKind::Paint, layer_name, None);
+        let before = self.snapshot_layer_stack(doc);
+        let after = LayerStackSnapshot {
+            layers: vec![layer.clone()],
+            active_layer_id: id,
+            content: vec![AddedLayerContent {
+                layer,
+                pixels: Some((doc.width, doc.height, pixels)),
+                vector_items: None,
+            }],
+        };
+        if self.restore_layer_stack(doc, &after) {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: label.into(),
+                deltas: vec![UndoDelta::LayerStack { before, after }],
+            });
+        }
+    }
+
+    fn rasterizable_layer(doc: &DocumentTab) -> Option<&LayerItem> {
+        doc.layers.iter().find(|layer| {
+            layer.id == doc.active_layer_id
+                && layer.kind == LayerNodeKind::Vector
+                && is_layer_effectively_visible(&doc.layers, layer)
+                && !Self::is_layer_effectively_locked_in(&doc.layers, layer)
+        })
+    }
+
+    fn rasterize_layer(&mut self, doc: &DocumentTab, label: &str) {
+        let Some(layer) = Self::rasterizable_layer(doc) else {
+            return;
+        };
+        let id = layer.id;
+        let items = self.snapshot_vector_items(id);
+        let pixels = render_vector_layer_rgba_with_text(
+            &items,
+            doc.width,
+            doc.height,
+            rasterize_vector_text_item,
+        );
+        let before = AddedLayerContent {
+            layer: layer.clone(),
+            pixels: None,
+            vector_items: Some(items),
+        };
+        let mut paint = layer.clone();
+        paint.kind = LayerNodeKind::Paint;
+        let after = AddedLayerContent {
+            layer: paint,
+            pixels: Some((doc.width, doc.height, pixels)),
+            vector_items: None,
+        };
+        if self.restore_rasterized_layer(doc, &after) {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: label.into(),
+                deltas: vec![UndoDelta::RasterizedLayer {
+                    before: Box::new(before),
+                    after: Box::new(after),
+                }],
+            });
         }
     }
 
@@ -5382,6 +5534,12 @@ impl PainterGuiApp {
             let mut vector_restores: Vec<(u64, Vec<VectorShapeItem>)> = Vec::new();
             for delta in tx.deltas.iter().rev() {
                 match delta {
+                    UndoDelta::LayerStack { before, .. } => {
+                        self.restore_layer_stack(doc, before);
+                    }
+                    UndoDelta::RasterizedLayer { before, .. } => {
+                        self.restore_rasterized_layer(doc, before);
+                    }
                     UndoDelta::LayerMaskEffect {
                         layer_id, before, ..
                     } => {
@@ -5490,6 +5648,12 @@ impl PainterGuiApp {
             let mut vector_restores: Vec<(u64, Vec<VectorShapeItem>)> = Vec::new();
             for delta in &tx.deltas {
                 match delta {
+                    UndoDelta::LayerStack { after, .. } => {
+                        self.restore_layer_stack(doc, after);
+                    }
+                    UndoDelta::RasterizedLayer { after, .. } => {
+                        self.restore_rasterized_layer(doc, after);
+                    }
                     UndoDelta::LayerMaskEffect {
                         layer_id, after, ..
                     } => {
@@ -7761,7 +7925,7 @@ impl PainterGuiApp {
                 return;
             }
             if ctrl && i.modifiers.alt && i.key_pressed(Key::E) {
-                self.merge_visible_layers(state, false);
+                self.merge_visible_layers(state);
                 return;
             }
             if ctrl && i.key_pressed(Key::E) && !i.modifiers.shift {
@@ -8309,20 +8473,29 @@ impl PainterGuiApp {
                 sharp_menu(ui, s.menu_open_recent, |ui| {
                     if self.recent_files.is_empty() {
                         ui.add_enabled_ui(false, |ui| {
-                            let _ = sharp_menu_item(ui, "—", None);
+                            let _ = sharp_menu_item(ui, s.recent_empty, None);
                         });
                     } else {
                         let recents = self.recent_files.clone();
                         for path in recents {
-                            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-                            if sharp_menu_item(ui, name, None) {
-                                self.open_path_into_workspace(&path);
+                            let name = path
+                                .file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy();
+                            if painter_ui_components::chrome::sharp_menu_item_response(
+                                ui, &name, None,
+                            )
+                            .on_hover_text(path.to_string_lossy())
+                            .clicked()
+                            {
+                                self.open_recent_file(&path, s);
                                 ui.close();
                             }
                         }
                         sharp_menu_separator(ui);
                         if sharp_menu_item(ui, s.menu_clear_recent, None) {
                             self.recent_files.clear();
+                            self.persist_recent_files();
                             ui.close();
                         }
                     }
@@ -8577,13 +8750,26 @@ impl PainterGuiApp {
                     ui.close();
                 }
                 if sharp_menu_item(ui, s.menu_merge_visible, Some("Ctrl+Alt+E")) {
-                    self.merge_visible_layers(state, false);
+                    self.merge_visible_layers(state);
                     ui.close();
                 }
-                if sharp_menu_item(ui, s.menu_flatten_image, None) {
-                    self.merge_visible_layers(state, true);
-                    ui.close();
-                }
+                let doc = state.active_document();
+                ui.add_enabled_ui(doc.is_some(), |ui| {
+                    if sharp_menu_item(ui, s.menu_flatten_image, None)
+                        && let Some(doc) = doc
+                    {
+                        self.flatten_image(doc, s.menu_flatten_image, s.flattened_layer);
+                        ui.close();
+                    }
+                });
+                ui.add_enabled_ui(doc.and_then(Self::rasterizable_layer).is_some(), |ui| {
+                    if sharp_menu_item(ui, s.menu_rasterize_layer, None)
+                        && let Some(doc) = doc
+                    {
+                        self.rasterize_layer(doc, s.menu_rasterize_layer);
+                        ui.close();
+                    }
+                });
                 sharp_menu_separator(ui);
                 let active_layer = state
                     .active_document()
@@ -12307,8 +12493,10 @@ impl PainterGuiApp {
                         .show(ui, |ui| {
                             ui.set_width(block_w - 8.0);
                             for path in recents.iter().take(6) {
-                                let name =
-                                    path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or(path.as_os_str())
+                                    .to_string_lossy();
                                 let full = path.to_string_lossy();
                                 let (r_rect, r_resp) = ui.allocate_exact_size(
                                     Vec2::new(block_w - 16.0, 26.0),
@@ -12322,20 +12510,22 @@ impl PainterGuiApp {
                                     );
                                 }
                                 let g1 = ui.painter().layout_no_wrap(
-                                    name.to_owned(),
+                                    name.into_owned(),
                                     egui::TextStyle::Body.resolve(ui.style()),
                                     p.text_primary,
                                 );
-                                ui.painter().galley(
-                                    Pos2::new(
-                                        r_rect.left() + 8.0,
-                                        r_rect.center().y - g1.size().y * 0.5,
-                                    ),
-                                    g1,
-                                    p.text_primary,
-                                );
+                                ui.painter()
+                                    .with_clip_rect(r_rect.shrink2(Vec2::new(8.0, 0.0)))
+                                    .galley(
+                                        Pos2::new(
+                                            r_rect.left() + 8.0,
+                                            r_rect.center().y - g1.size().y * 0.5,
+                                        ),
+                                        g1,
+                                        p.text_primary,
+                                    );
                                 if r_resp.on_hover_text(full.as_ref()).clicked() {
-                                    self.open_path_into_workspace(path);
+                                    self.open_recent_file(path, s);
                                 }
                             }
                         });
@@ -16740,6 +16930,15 @@ impl PainterGuiApp {
             }
             let state = self.host.core.latest_snapshot();
             self.render_central_area(ui, &state, &strings);
+            // Canvas-studio plugins own the screen: hide the frozen workspace canvas underneath
+            // their window instead of letting two canvas textures fight over the same area.
+            if let Some(rect) = self.plugins.occlusion_rect() {
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    sharp_palette(ui.ctx()).bg_canvas,
+                );
+            }
         });
 
         let state = self.host.core.latest_snapshot();
@@ -17486,6 +17685,17 @@ fn map_tool_icon(tool: ToolId) -> PainterIcon {
     }
 }
 
+fn load_recent_files(config_dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read(config_dir.join("recent_files.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| path.is_absolute() && seen.insert(path.clone()));
+    paths.truncate(10);
+    paths
+}
+
 fn load_new_doc_persistence(config_dir: &std::path::Path) -> NewDocumentPersistence {
     let path = config_dir.join("new_document.json");
     std::fs::read_to_string(&path)
@@ -17797,6 +18007,107 @@ mod tests {
     use painter_host::{default_identity, start_host};
 
     #[test]
+    fn flatten_and_rasterize_restore_layers_in_one_undo_step() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = std::env::temp_dir().join(format!("photon-layer-stack-{}", std::process::id()));
+        let (identity, paths) =
+            default_identity(Some("sandbox"), Some(tmp.clone()), Some("layer-stack")).unwrap();
+        let host =
+            start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+        let ctx = Context::default();
+        let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+        let mut vector = LayerItem::new_of_kind(1, LayerNodeKind::Vector, "Vector", None);
+        vector.opacity_pct = 75;
+        let mask = LayerItem::new_of_kind(2, LayerNodeKind::TransparencyMask, "Mask", Some(1));
+        let mut hidden = LayerItem::new_of_kind(3, LayerNodeKind::Paint, "Hidden", None);
+        hidden.visible = false;
+        app.dispatch(AppCommand::OpenDocument {
+            title: "Layer operations".into(),
+            width: 8,
+            height: 8,
+            dpi: 144,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some([0; 4]),
+            layers: vec![vector, mask, hidden],
+        });
+        let original = app.host.core.latest_snapshot();
+        let doc = original.active_document().unwrap();
+        let id = doc.layers[0].id;
+        app.dispatch(AppCommand::SelectLayer { id });
+        let original = app.host.core.latest_snapshot();
+        let doc = original.active_document().unwrap();
+        let item = VectorShapeItem::from_rect(
+            1,
+            1.0,
+            1.0,
+            6.0,
+            6.0,
+            0.0,
+            Some([255, 0, 0, 255]),
+            None,
+            0.0,
+        );
+        app.restore_vector_layer_snapshot(id, 8, 8, vec![item.clone()]);
+        app.layer_pixels
+            .insert(doc.layers[1].id, (8, 8, [128, 128, 128, 255].repeat(64)));
+        app.layer_pixels
+            .insert(doc.layers[2].id, (8, 8, [0, 255, 0, 255].repeat(64)));
+        let original_composite = app.layer_effect_composite(doc);
+        assert_eq!(
+            &original_composite[(3 * 8 + 3) * 4..][..4],
+            &[255, 0, 0, 96]
+        );
+
+        app.rasterize_layer(doc, "Rasterize Layer");
+        let rasterized = app.host.core.latest_snapshot();
+        let paint = rasterized.active_document().unwrap();
+        assert_eq!(paint.layers[0].kind, LayerNodeKind::Paint);
+        assert_eq!(paint.layers[1..], doc.layers[1..]);
+        assert_eq!(app.layer_effect_composite(paint), original_composite);
+        assert!(!app.vector_layers.contains_key(&id));
+        app.undo_active_doc(&rasterized);
+        let restored = app.host.core.latest_snapshot();
+        assert_eq!(restored.active_document().unwrap().layers, doc.layers);
+        assert_eq!(app.vector_layers[&id], vec![item]);
+        app.redo_active_doc(&restored);
+        let rasterized = app.host.core.latest_snapshot();
+        assert_eq!(rasterized.active_document().unwrap().layers, paint.layers);
+        app.undo_active_doc(&rasterized);
+
+        app.flatten_image(doc, "Flatten Image", "Flattened");
+        let flattened = app.host.core.latest_snapshot();
+        let flat = flattened.active_document().unwrap();
+        assert_eq!((flat.width, flat.height, flat.dpi), (8, 8, 144));
+        assert_eq!(flat.layers.len(), 1);
+        assert_eq!(app.layer_pixels[&id].2, original_composite);
+        assert!(!app.layer_pixels.contains_key(&doc.layers[1].id));
+        app.undo_active_doc(&flattened);
+        let restored = app.host.core.latest_snapshot();
+        assert_eq!(restored.active_document().unwrap().layers, doc.layers);
+        assert_eq!(
+            app.layer_effect_composite(restored.active_document().unwrap()),
+            original_composite
+        );
+        app.redo_active_doc(&restored);
+        assert_eq!(
+            app.host
+                .core
+                .latest_snapshot()
+                .active_document()
+                .unwrap()
+                .layers,
+            flat.layers
+        );
+        assert_eq!(app.layer_pixels[&id].2, original_composite);
+        drop(app);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
     fn duplicate_group_copies_raster_vectors_and_masks_and_round_trips_history() {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -17881,6 +18192,15 @@ mod tests {
         app.save_document_to_ora(reopened, &path);
         app.open_path_into_workspace(&path);
         let loaded = app.host.core.latest_snapshot();
+        let recent_path = path.canonicalize().unwrap();
+        assert_eq!(
+            load_recent_files(&app.host.paths.config_dir),
+            vec![recent_path.clone()]
+        );
+        app.open_recent_file(&recent_path, &Strings::for_locale(UiLocale::En));
+        let focused = app.host.core.latest_snapshot();
+        assert_eq!(focused.documents.len(), loaded.documents.len());
+        assert_eq!(focused.active_doc_id, loaded.active_doc_id);
         let loaded_doc = loaded.active_document().unwrap();
         assert_eq!(loaded_doc.layers.len(), 8);
         assert_eq!(
