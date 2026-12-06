@@ -1,7 +1,7 @@
 # Kế hoạch Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2
 
 - **Ngày lập**: 2026-12-06
-- **Trạng thái**: Đang triển khai (Gói A, Gói B & Gói C hoàn tất)
+- **Trạng thái**: Đang triển khai (Gói A, B, C & D hoàn tất)
 - **Tiền đề**: Hoàn tất Wave 10 ([archive/vector-transform-and-layer-blend-roadmap.md](archive/vector-transform-and-layer-blend-roadmap.md)) với **179/179 tests PASS**, 0 cảnh báo `clippy -D warnings`.
 - **Ràng buộc bắt buộc**: Tuân thủ nghiêm [AGENTS.md](../../AGENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md) (ranh giới 3 tầng tuyệt đối), và [UI_GUIDELINES.md](../UI_GUIDELINES.md) (gọn gàng, tinh tế, đồng nhất, 100% `PainterIcon` SVG, 100% EN/VI).
 
@@ -104,11 +104,11 @@
 
 Mở rộng `painter-plugin-api` & `painter-plugin-runtime` để plugin chạy tương tác 60fps trên canvas như **Liquify, Puppet Warp, Mesh Deform, SAM Click Segmentation** mà vẫn cách ly tiến trình an toàn:
 
-- [ ] **Stateful Session Lifecycle**: `BeginSession { session_id, width, height, input, proxy_w, proxy_h, shm_path }` → `CommitSession { session_id, output }` / `CancelSession { session_id }`.
-- [ ] **Zero-Copy `mmap` Framebuffer + Dirty-Rect**: Host cấp phát vùng `mmap` (`proxy_w × proxy_h × 4`), Worker ghi trực tiếp pixel và phản hồi `FrameReady { dirty: [x0, y0, x1, y1], overlays }` → Host đẩy GPU bằng `tex.set_partial(...)`.
-- [ ] **Luồng sự kiện `CanvasEvent` + Backpressure**: `PointerDown`, `PointerMove` (gom batch theo frame khi frame trước đang chạy), `PointerUp`, `ToolChanged`, `SettingChanged`, `ToolbarAction`.
-- [ ] **Declarative `OverlayPrimitive`**: `Circle`, `Polyline`, `Handle` (kéo thả tương tác), `Badge` — Host tự chiếu qua `CanvasViewTransform`.
-- [ ] **Plugin-owned `SessionUndo` / `SessionRedo`**: ủy quyền `Ctrl+Z`/`Ctrl+Shift+Z` trong phiên tương tác xuống Worker.
+- [x] **Stateful Session Lifecycle**: `BeginSession { session_id, width, height, input, proxy_w, proxy_h, shm_path }` → `CommitSession { session_id, output }` / `CancelSession { session_id }` + `DialogLayout::InteractiveSession` & `SessionTool`.
+- [x] **Zero-Copy Shared-Memory Framebuffer + Dirty-Rect**: Host cấp phát vùng RAM-backed `/dev/shm` (`proxy_w × proxy_h × 4`), Worker ghi trực tiếp pixel và phản hồi `FrameReady { dirty: [x0, y0, x1, y1], overlays }` → Host chỉ đọc đúng hàng dirty rect (`read_dirty_patch`) và đẩy GPU bằng `apply_dirty_result_patch` (`TextureHandle::set_partial`).
+- [x] **Luồng sự kiện `CanvasEvent` + Backpressure**: `PointerDown`, `PointerMove` (`coalesce_canvas_events` tự gom batch & latest-wins `SettingChanged`), `PointerUp`, `ToolChanged`, `SettingChanged`, `ToolbarAction`.
+- [x] **Declarative `OverlayPrimitive`**: `Circle`, `Polyline`, `Handle`, `Badge` — Host chiếu qua `CanvasViewTransform` trong `paint_plugin_overlays`.
+- [x] **Plugin-owned `SessionUndo` / `SessionRedo`**: ủy quyền `Ctrl+Z`/`Ctrl+Shift+Z` xuống Worker, kiểm chứng bằng integration test tiến trình thật `interactive_session_shm_dirty_rect_and_undo_round_trip`.
 
 ---
 

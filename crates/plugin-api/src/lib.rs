@@ -95,12 +95,27 @@ pub struct Dialog {
     pub fields: Vec<String>,
     #[serde(default)]
     pub layout: DialogLayout,
-    /// Optional plugin-declared left sidebar for [`DialogLayout::CanvasStudio`].
+    /// Optional plugin-declared left sidebar for [`DialogLayout::CanvasStudio`] /
+    /// [`DialogLayout::InteractiveSession`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_sidebar: Option<DialogSidebar>,
-    /// Optional extra action/toggle buttons rendered on the [`DialogLayout::CanvasStudio`] top bar.
+    /// Optional extra action/toggle buttons rendered on the canvas top bar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub toolbar_actions: Vec<DialogToolbarAction>,
+    /// Optional interactive tools declared by a Level 2 [`DialogLayout::InteractiveSession`] plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_tools: Vec<SessionTool>,
+}
+
+/// Interactive canvas tool declared by a Level 2 [`DialogLayout::InteractiveSession`] plugin.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionTool {
+    pub id: String,
+    pub label: Text,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
 }
 
 /// Optional plugin-declared left sidebar for [`DialogLayout::CanvasStudio`].
@@ -198,6 +213,9 @@ pub enum DialogLayout {
     Form,
     /// Large studio window: image + mask canvas on the left, manifest fields on the right.
     CanvasStudio,
+    /// Level 2 real-time interactive session (e.g. Liquify, Puppet Warp, SAM click segmentation)
+    /// backed by a shared-memory proxy framebuffer, dirty-rect updates, and declarative overlays.
+    InteractiveSession,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -251,6 +269,88 @@ impl Manifest {
     }
 }
 
+/// Real-time canvas interaction event sent from Host to a Level 2 interactive plugin session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum CanvasEvent {
+    PointerDown {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        pressure: f32,
+        #[serde(default)]
+        button: u8,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        alt: bool,
+        #[serde(default)]
+        ctrl: bool,
+    },
+    /// Coalesced batch of `[x, y, pressure]` samples in document coordinates.
+    PointerMove {
+        points: Vec<[f32; 3]>,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        alt: bool,
+        #[serde(default)]
+        ctrl: bool,
+    },
+    PointerUp {
+        x: f32,
+        y: f32,
+    },
+    ToolChanged {
+        tool_id: String,
+    },
+    SettingChanged {
+        settings: Settings,
+    },
+    ToolbarAction {
+        action_id: String,
+    },
+}
+
+/// Declarative vector/HUD overlay returned by a Level 2 plugin worker in document coordinates.
+/// The host projects all coordinates through `CanvasViewTransform` and renders them at native DPI.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OverlayPrimitive {
+    Circle {
+        x: f32,
+        y: f32,
+        radius: f32,
+        color: [u8; 4],
+        #[serde(default)]
+        filled: bool,
+        #[serde(default)]
+        stroke_width: f32,
+    },
+    Polyline {
+        points: Vec<[f32; 2]>,
+        color: [u8; 4],
+        #[serde(default)]
+        closed: bool,
+        #[serde(default)]
+        stroke_width: f32,
+    },
+    Handle {
+        id: String,
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        active: bool,
+        #[serde(default)]
+        color: [u8; 4],
+    },
+    Badge {
+        x: f32,
+        y: f32,
+        text: String,
+    },
+}
+
 /// Each line on stdio contains one request or response. Raster payloads are tightly packed
 /// files in a host-owned per-job directory. Use stderr for worker logs.
 #[derive(Debug, Serialize, Deserialize)]
@@ -272,6 +372,41 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mask: Option<PathBuf>,
     },
+    /// Level 2: Start a stateful interactive canvas session backed by a shared-memory proxy file.
+    BeginSession {
+        session_id: String,
+        action: String,
+        settings: Settings,
+        width: u32,
+        height: u32,
+        input: PathBuf,
+        proxy_w: u32,
+        proxy_h: u32,
+        /// Host-allocated shared-memory RGBA8 buffer (`proxy_w × proxy_h × 4` bytes).
+        shm_path: PathBuf,
+    },
+    /// Level 2: Deliver one or more coalesced canvas events to an active session.
+    SessionEvent {
+        session_id: String,
+        events: Vec<CanvasEvent>,
+    },
+    /// Level 2: Delegate `Ctrl+Z` undo inside the interactive session to the worker.
+    SessionUndo {
+        session_id: String,
+    },
+    /// Level 2: Delegate `Ctrl+Shift+Z` redo inside the interactive session to the worker.
+    SessionRedo {
+        session_id: String,
+    },
+    /// Level 2: Render final full-resolution output to `output` and close the session.
+    CommitSession {
+        session_id: String,
+        output: PathBuf,
+    },
+    /// Level 2: Abort the session without writing output and release worker resources.
+    CancelSession {
+        session_id: String,
+    },
 }
 
 /// Optional worker events emitted before the final response to a job.
@@ -286,11 +421,39 @@ pub enum JobProgress {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Response {
-    Progress { progress: JobProgress },
-    Hello { api_version: u32 },
+    Progress {
+        progress: JobProgress,
+    },
+    Hello {
+        api_version: u32,
+    },
     Ready,
     Complete,
-    Error { message: String },
+    /// Level 2: Session initialized and ready to accept `SessionEvent`s.
+    SessionStarted {
+        session_id: String,
+        #[serde(default)]
+        overlays: Vec<OverlayPrimitive>,
+        #[serde(default)]
+        can_undo: bool,
+        #[serde(default)]
+        can_redo: bool,
+    },
+    /// Level 2: Worker updated `shm_path` in `dirty = [x0, y0, x1, y1]` (proxy pixel coords).
+    FrameReady {
+        session_id: String,
+        #[serde(default)]
+        dirty: Option<[u32; 4]>,
+        #[serde(default)]
+        overlays: Vec<OverlayPrimitive>,
+        #[serde(default)]
+        can_undo: bool,
+        #[serde(default)]
+        can_redo: bool,
+    },
+    Error {
+        message: String,
+    },
 }
 
 pub fn pixel_count(width: u32, height: u32) -> Option<usize> {

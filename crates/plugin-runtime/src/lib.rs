@@ -1,4 +1,9 @@
 //! Package registry and asynchronous supervision for trusted external plugin executables.
+mod session;
+pub use session::{
+    DirtyFramePatch, InteractiveSession, SessionFrameUpdate, coalesce_canvas_events,
+};
+
 use painter_plugin_api::{
     API_VERSION, JobProgress, MANIFEST_FILE, MAX_MESSAGE, MODEL_CACHE_DIR_SETTING,
     MODEL_STATUS_ACTION, MODEL_STATUS_PATH_SETTING, Manifest, Request, Response, Settings,

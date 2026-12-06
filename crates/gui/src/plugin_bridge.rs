@@ -842,6 +842,7 @@ impl PainterGuiApp {
             fields: &fields,
             left_sidebar,
             toolbar_actions: &toolbar_actions,
+            overlays: &[],
             action: true,
             busy,
             status,

@@ -19,7 +19,7 @@ use egui::{
     Color32, ColorImage, Context, CornerRadius, Pos2, Rect, ScrollArea, Sense,
     Stroke as StrokeStyle, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
-use painter_plugin_api::{DialogToolbarAction, JobProgress};
+use painter_plugin_api::{DialogToolbarAction, JobProgress, OverlayPrimitive};
 
 /// Minimum delay between an edit and the debounced live preview request.
 pub const PREVIEW_MIN_INTERVAL: f64 = 0.3;
@@ -165,6 +165,53 @@ impl CanvasContent {
 
     pub fn invalidate_result(&mut self) {
         self.dirty_at = Some(f64::NEG_INFINITY);
+    }
+
+    /// Upload a dirty sub-rectangle `[x0, y0, x1, y1]` directly to the GPU result texture
+    /// via `TextureHandle::set_partial` without re-uploading the full preview image.
+    pub fn apply_dirty_result_patch(
+        &mut self,
+        ctx: &Context,
+        dirty: [u32; 4],
+        patch_rgba: &[u8],
+        full_w: u32,
+        full_h: u32,
+    ) {
+        let x0 = dirty[0].min(full_w);
+        let y0 = dirty[1].min(full_h);
+        let x1 = dirty[2].min(full_w);
+        let y1 = dirty[3].min(full_h);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let dw = (x1 - x0) as usize;
+        let dh = (y1 - y0) as usize;
+        if patch_rgba.len() != dw * dh * 4 {
+            return;
+        }
+        let patch_img = ColorImage::from_rgba_unmultiplied([dw, dh], patch_rgba);
+        if let Some(tex) = self.result_texture.as_mut()
+            && tex.size() == [full_w as usize, full_h as usize]
+        {
+            tex.set_partial(
+                [x0 as usize, y0 as usize],
+                patch_img,
+                TextureOptions::LINEAR,
+            );
+        } else {
+            let mut full = ColorImage::new(
+                [full_w as usize, full_h as usize],
+                vec![Color32::TRANSPARENT; full_w as usize * full_h as usize],
+            );
+            for row in 0..dh {
+                let dst_start = (y0 as usize + row) * full_w as usize + x0 as usize;
+                let src_start = row * dw;
+                full.pixels[dst_start..dst_start + dw]
+                    .copy_from_slice(&patch_img.pixels[src_start..src_start + dw]);
+            }
+            self.result_texture =
+                Some(ctx.load_texture("plugin_canvas_result", full, TextureOptions::LINEAR));
+        }
     }
 
     fn push_undo(&mut self) {
@@ -904,6 +951,9 @@ fn canvas(
             Color32::WHITE,
         ));
     }
+    if !hold_original && !view.overlays.is_empty() {
+        paint_plugin_overlays(&painter, &tf, view.overlays, ui.style(), &palette);
+    }
     painter.rect_stroke(
         screen,
         CornerRadius::ZERO,
@@ -1028,6 +1078,112 @@ fn canvas(
         StrokeKind::Inside,
     );
     input
+}
+
+/// Render Level 2 declarative [`OverlayPrimitive`]s projected through [`CanvasViewTransform`].
+pub fn paint_plugin_overlays(
+    painter: &egui::Painter,
+    tf: &crate::canvas_view::CanvasViewTransform,
+    overlays: &[OverlayPrimitive],
+    style: &egui::Style,
+    palette: &comp_egui_kit::PaletteTokens,
+) {
+    let zoom = tf.zoom() as f32;
+    for prim in overlays {
+        match prim {
+            OverlayPrimitive::Circle {
+                x,
+                y,
+                radius,
+                color,
+                filled,
+                stroke_width,
+            } => {
+                let center = tf.map_to_widget(Pos2::new(*x, *y));
+                let r = (*radius * zoom).max(2.0);
+                let col = Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3]);
+                if *filled {
+                    painter.circle_filled(center, r, col);
+                } else {
+                    let sw = if *stroke_width > 0.0 {
+                        *stroke_width
+                    } else {
+                        1.5
+                    };
+                    painter.circle_stroke(center, r, StrokeStyle::new(sw, col));
+                }
+            }
+            OverlayPrimitive::Polyline {
+                points,
+                color,
+                closed,
+                stroke_width,
+            } => {
+                if points.len() < 2 {
+                    continue;
+                }
+                let col = Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3]);
+                let sw = if *stroke_width > 0.0 {
+                    *stroke_width
+                } else {
+                    1.5
+                };
+                let mapped: Vec<Pos2> = points
+                    .iter()
+                    .map(|p| tf.map_to_widget(Pos2::new(p[0], p[1])))
+                    .collect();
+                for pair in mapped.windows(2) {
+                    painter.line_segment([pair[0], pair[1]], StrokeStyle::new(sw, col));
+                }
+                if *closed && mapped.len() >= 3 {
+                    painter.line_segment(
+                        [*mapped.last().unwrap(), mapped[0]],
+                        StrokeStyle::new(sw, col),
+                    );
+                }
+            }
+            OverlayPrimitive::Handle {
+                x,
+                y,
+                active,
+                color,
+                ..
+            } => {
+                let center = tf.map_to_widget(Pos2::new(*x, *y));
+                let fill = if *active {
+                    palette.accent
+                } else if color[3] > 0 {
+                    Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3])
+                } else {
+                    palette.bg_elevated
+                };
+                painter.circle_filled(center, 5.0, fill);
+                painter.circle_stroke(
+                    center,
+                    5.0,
+                    StrokeStyle::new(1.5, Color32::from_rgba_unmultiplied(0, 0, 0, 200)),
+                );
+                painter.circle_stroke(center, 3.8, StrokeStyle::new(1.0, Color32::WHITE));
+            }
+            OverlayPrimitive::Badge { x, y, text } => {
+                let anchor = tf.map_to_widget(Pos2::new(*x, *y)) + Vec2::new(8.0, -18.0);
+                let galley = painter.layout_no_wrap(
+                    text.clone(),
+                    egui::TextStyle::Small.resolve(style),
+                    palette.text_primary,
+                );
+                let rect = Rect::from_min_size(anchor, galley.size() + Vec2::new(10.0, 4.0));
+                painter.rect_filled(rect, CornerRadius::ZERO, palette.bg_elevated);
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::ZERO,
+                    StrokeStyle::new(1.0, palette.border_strong),
+                    StrokeKind::Inside,
+                );
+                painter.galley(anchor + Vec2::new(5.0, 2.0), galley, palette.text_primary);
+            }
+        }
+    }
 }
 
 fn zoom_step(ui: &Ui, state: &mut CanvasContent, width: u32, height: u32, zoom_in: bool) {
@@ -1213,6 +1369,7 @@ mod tests {
             fields: &[],
             left_sidebar: None,
             toolbar_actions: &[],
+            overlays: &[],
             action: true,
             busy: false,
             status: None,
@@ -1260,6 +1417,7 @@ mod tests {
             fields: &[],
             left_sidebar: None,
             toolbar_actions: &[],
+            overlays: &[],
             action: true,
             busy: false,
             status: None,
@@ -1360,6 +1518,28 @@ mod tests {
                 fields: &left_fields,
             }),
             toolbar_actions: &actions,
+            overlays: &[
+                OverlayPrimitive::Circle {
+                    x: 16.0,
+                    y: 16.0,
+                    radius: 6.0,
+                    color: [255, 128, 0, 255],
+                    filled: false,
+                    stroke_width: 1.5,
+                },
+                OverlayPrimitive::Handle {
+                    id: "pin-0".into(),
+                    x: 10.0,
+                    y: 10.0,
+                    active: true,
+                    color: [0, 200, 255, 255],
+                },
+                OverlayPrimitive::Badge {
+                    x: 10.0,
+                    y: 10.0,
+                    text: "Pin 1".into(),
+                },
+            ],
             action: true,
             busy: false,
             status: None,
@@ -1371,6 +1551,9 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(raw, |_| {
+            state
+                .content
+                .apply_dirty_result_patch(&ctx, [4, 4, 8, 8], &[200u8; 4 * 4 * 4], 32, 32);
             let outcome =
                 show_plugin_canvas_dialog(&ctx, &mut state, view, &image, Some(&image), &l);
             assert!(!outcome.cancel);
