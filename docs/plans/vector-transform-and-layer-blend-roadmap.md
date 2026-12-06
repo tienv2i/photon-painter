@@ -83,23 +83,23 @@ Cho phép chỉnh bo góc trực tiếp và giữ thông số parametric không 
 
 ---
 
-## Gói 3 (P1) — Hộp thoại `Transform Each & Clone`
+## Gói 3 (P1) — Hộp thoại `Transform Each & Clone` ✅
 
 ### Mục tiêu
-Kết hợp sức mạnh **CorelDRAW Transformations (`Copies = N` lũy tiến)** và **Illustrator Transform Each (tâm riêng từng đối tượng + Random + `Ctrl+D` Repeat)**.
+Kết hợp sức mạnh **CorelDRAW Transformations (`Copies = N` lũy tiến)** và **Illustrator Transform Each (tâm riêng từng đối tượng + Random + `Ctrl+Shift+T` Repeat)**.
 
 ### Hạng mục
-- [ ] **Tier 1 (`crates/core/src/engine/transform_each.rs`)**:
+- [x] **Tier 1 (`crates/core/src/engine/transform_each.rs`)**:
   - `TransformEachParams`: `scale_x_pct`, `scale_y_pct`, `aspect_lock`, `move_x`, `move_y`, `angle_deg`, `skew_x_deg`, `skew_y_deg`, `reflect_x`, `reflect_y`, `anchor: (f32, f32)`, `per_object_origin: bool`, `copies: u32` (`0..=100`), `random: bool`, `random_seed: u64`, `scale_stroke: bool`.
-  - `apply_transform_each_vector(...)`: sinh `N` bản sao lũy tiến `T^1..T^N` (PRNG tất định từ `seed ^ item_id ^ copy_idx` khi bật `Random`).
-  - Mở rộng hỗ trợ nhân bản / stamp cho Raster Layer & Selection.
-- [ ] **Tier 2 (`crates/ui-components/src/transform_each_ui.rs`)**:
-  - `TransformEachDialogState` + `TransformEachOutcome { PreviewChanged, Apply, CopyOnce, Cancel }`.
-  - Bố cục Form chuẩn `UI_GUIDELINES.md`: `sharp_modal_dialog`, `sharp_titled_section`, `sharp_scrubber`, tái sử dụng lưới chọn neo 3×3 (`AnchorGrid3x3`), footer `Live Preview` / `Reset` / `Copy (+1)` / `Cancel` / `Apply`.
-- [ ] **Tier 3 (`crates/gui/src/app.rs`)**:
-  - Nối menu `Edit / Object → Transform Each…` (`Alt+Shift+Ctrl+D`) + nút trên thanh `SelectShape` / `Move`.
-  - Live Preview không tạo rác Undo; bấm `Apply` ghi đúng 1 `HistoryTransaction`.
-  - Lưu `last_transform_each` cho lệnh **Transform Again / Power Duplicate**.
+  - `apply_transform_each_vector(...)`: sinh `N` bản sao lũy tiến `T^1..T^N` (PRNG SplitMix64 tất định từ `seed ^ item_id ^ copy_idx` khi bật `Random`).
+  - `apply_transform_each_raster(...)`: hỗ trợ biến đổi tại chỗ & nhân bản stamp lũy tiến cho Raster Layer & Selection.
+- [x] **Tier 2 (`crates/ui-components/src/transform_each_ui.rs`)**:
+  - `TransformEachDialogState` + `TransformEachOutcome { preview_changed, apply, copy_once, cancel }`.
+  - Bố cục Form chuẩn `UI_GUIDELINES.md`: `sharp_modal_dialog_with_left_footer` (`dim_backdrop: false`), `sharp_titled_section`, `sharp_scrubber`, `anchor_3x3_grid`, footer `Live Preview` / `Reset` / `Copy (+1)` / `Cancel` / `Apply`.
+- [x] **Tier 3 (`crates/gui/src/app.rs`, `crates/gui/src/drawing_tools.rs`)**:
+  - Nối menu `Edit → Transform Each...` (`Ctrl+Alt+Shift+D`), `Edit → Transform Again` (`Ctrl+Shift+T`), và nút icon trên thanh `SelectShape`.
+  - Live Preview không tạo rác Undo; bấm `Apply` / `Copy (+1)` ghi đúng 1 `HistoryTransaction`.
+  - Lưu `last_transform_each` cho lệnh **Transform Again / Power Duplicate** (`Ctrl+Shift+T`).
 
 ---
 

@@ -29,8 +29,9 @@ use painter_core::engine::{
     SmartGuideKind, SmartGuideSegment, SnapContext, SobelEdgeMap, SpotHealingParams,
     SpotHealingSession, StrokeColorSource, StrokeDrawMode, StrokeFillMode, StrokePosition,
     StrokeSelectionParams, StrokeSelectionPreviewSession, SymmetryConfig, SymmetryMode,
-    Transform2D, TransformMode, UndoDelta, VectorShapeItem, WarpPreset, apply_edit_fill_rgba,
-    apply_quick_select_dab, apply_quick_transform_to_layer, apply_rgba_patch, boolean_vector_paths,
+    Transform2D, TransformEachParams, TransformMode, UndoDelta, VectorShapeItem, WarpPreset,
+    apply_edit_fill_rgba, apply_quick_select_dab, apply_quick_transform_to_layer, apply_rgba_patch,
+    apply_transform_each_raster, apply_transform_each_vector, boolean_vector_paths,
     build_color_range_mask, builtin_patterns, canvas_anchor_offset, channel_mask_to_grayscale_rgba,
     clear_surface_pixels, combined_vector_bounds, combined_vector_obb, compute_align_deltas,
     compute_distribute_deltas, compute_histogram_mask, compute_histogram_rgba, copy_region_rgba,
@@ -127,32 +128,32 @@ use painter_ui_components::{
     ICON_BTN_SIZE, KritaLayerRowSpec, NewDocumentDialogState, NewDocumentDraft,
     NewDocumentPersistence, NewGuideDialogState, PainterIcon, PanelTabSpec, SharpDialogSpec,
     SharpDialogState, SharpThemeController, ShortcutAction, ShortcutContext, Strings,
-    StrokeSelectionDialogState, TOOLBAR_GAP, TransformRotateHud, UiAnchor3x3, UiEditFillContent,
-    UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation, UiLocale, UiPatternEntry,
-    UiShortcutPreset, UiSmartGuideKind, UiSmartGuideSegment, UiSnapConfig, UiStrokeColorSource,
-    UiStrokeDrawMode, UiStrokeFillMode, UiStrokePosition, UserBrushPreset, UserGradientPreset,
-    ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_dropdown,
-    color_channel_slider, color_cube_picker, compact_anchor_3x3, display_texture_filter,
-    dock_panel, dock_panel_flex, dock_panel_with_header_action, dock_sidebar_right,
-    dock_tool_rail_left_with_toggle, document_tab_bar, enable_svg_icons, fg_bg_swatch_pair,
-    format_bytes_human, hsv_to_rgb, krita_layer_row, layer_row_tinted, menubar_strip,
-    next_zoom_ladder_step, paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud,
-    paint_configurable_grid, paint_crop_overlay, paint_doc_quad, paint_dynamic_rulers,
-    paint_eyedropper_ring, paint_full_texture_mesh, paint_pixel_grid,
-    paint_selection_marching_ants, paint_smart_guides, paint_svg_icon, paint_transform_overlay,
-    paint_transform_overlay_ex, paint_user_guides, rgb_to_hsv, setting_row, sharp_button,
-    sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped, sharp_icon_button,
-    sharp_inline_slider_row, sharp_menu, sharp_menu_item, sharp_menu_selectable_item,
-    sharp_menu_selectable_item_shortcut, sharp_menu_separator, sharp_modal_dialog, sharp_palette,
-    sharp_popup_frame, sharp_scrubber, sharp_segmented_control, sharp_text_input,
-    sharp_tool_button_flyout, sharp_value_toggle_button, shortcut_label, shortcut_triggered,
-    show_about_dialog, show_brush_manager_dialog, show_brush_style_dialog,
+    StrokeSelectionDialogState, TOOLBAR_GAP, TransformEachDialogState, TransformRotateHud,
+    UiAnchor3x3, UiEditFillContent, UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation,
+    UiLocale, UiPatternEntry, UiShortcutPreset, UiSmartGuideKind, UiSmartGuideSegment,
+    UiSnapConfig, UiStrokeColorSource, UiStrokeDrawMode, UiStrokeFillMode, UiStrokePosition,
+    UserBrushPreset, UserGradientPreset, ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX,
+    background_layer_row, brush_preset_dropdown, color_channel_slider, color_cube_picker,
+    compact_anchor_3x3, display_texture_filter, dock_panel, dock_panel_flex,
+    dock_panel_with_header_action, dock_sidebar_right, dock_tool_rail_left_with_toggle,
+    document_tab_bar, enable_svg_icons, fg_bg_swatch_pair, format_bytes_human, hsv_to_rgb,
+    krita_layer_row, layer_row_tinted, menubar_strip, next_zoom_ladder_step,
+    paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud, paint_configurable_grid,
+    paint_crop_overlay, paint_doc_quad, paint_dynamic_rulers, paint_eyedropper_ring,
+    paint_full_texture_mesh, paint_pixel_grid, paint_selection_marching_ants, paint_smart_guides,
+    paint_svg_icon, paint_transform_overlay, paint_transform_overlay_ex, paint_user_guides,
+    rgb_to_hsv, setting_row, sharp_button, sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped,
+    sharp_icon_button, sharp_inline_slider_row, sharp_menu, sharp_menu_item,
+    sharp_menu_selectable_item, sharp_menu_selectable_item_shortcut, sharp_menu_separator,
+    sharp_modal_dialog, sharp_palette, sharp_popup_frame, sharp_scrubber, sharp_segmented_control,
+    sharp_text_input, sharp_tool_button_flyout, sharp_value_toggle_button, shortcut_label,
+    shortcut_triggered, show_about_dialog, show_brush_manager_dialog, show_brush_style_dialog,
     show_color_picker_dialog, show_color_range_dialog, show_crash_log_dialog,
     show_define_pattern_dialog, show_edit_fill_dialog, show_gradient_editor_dialog,
     show_gradient_manager_dialog, show_grid_snap_dialog, show_new_document_dialog,
     show_new_guide_dialog, show_shortcuts_dialog, show_stroke_selection_dialog,
-    show_unsaved_close_dialog, status_bar_strip, status_zoom_control, tool_rail_group_divider,
-    toolbar_divider, toolbar_strip, vertical_spring_reserved,
+    show_transform_each_dialog, show_unsaved_close_dialog, status_bar_strip, status_zoom_control,
+    tool_rail_group_divider, toolbar_divider, toolbar_strip, vertical_spring_reserved,
 };
 
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -286,6 +287,18 @@ struct VectorLiveEditCache {
     active_ids: Vec<u64>,
     below_backdrop: Vec<u8>,
     prev_dirty: Option<PixelRect>,
+}
+
+/// Snapshot session for live preview in the `Transform Each & Clone` dialog (zero Undo garbage).
+struct TransformEachLiveSession {
+    doc_id: u64,
+    layer_id: u64,
+    is_vector: bool,
+    orig_vector_items: Vec<VectorShapeItem>,
+    orig_selected_ids: Vec<u64>,
+    orig_raster_rgba: Vec<u8>,
+    width: u32,
+    height: u32,
 }
 
 /// Active interactive `Select → Transform Selection` session (transforms the selection mask
@@ -494,6 +507,9 @@ pub struct PainterGuiApp {
     move_tool: MoveToolState,
     vector_layers: HashMap<u64, Vec<VectorShapeItem>>,
     vector_live_edit_cache: Option<VectorLiveEditCache>,
+    transform_each_dialog: TransformEachDialogState,
+    transform_each_session: Option<TransformEachLiveSession>,
+    last_transform_each: Option<TransformEachParams>,
     next_vector_item_id: u64,
     eyedropper_tool: EyedropperToolState,
     fill_tool: FillToolState,
@@ -861,6 +877,9 @@ impl PainterGuiApp {
             move_tool: MoveToolState::default(),
             vector_layers: HashMap::new(),
             vector_live_edit_cache: None,
+            transform_each_dialog: TransformEachDialogState::default(),
+            transform_each_session: None,
+            last_transform_each: None,
             next_vector_item_id: 1,
             eyedropper_tool: EyedropperToolState::default(),
             fill_tool: FillToolState::default(),
@@ -2983,6 +3002,9 @@ impl PainterGuiApp {
             }
             SelectShapeInspectorAction::Delete => self.delete_selected_vector_shapes(state, s),
             SelectShapeInspectorAction::ToSelection => self.vector_shapes_to_selection(state),
+            SelectShapeInspectorAction::TransformEach => {
+                self.open_transform_each_dialog(state, s);
+            }
             SelectShapeInspectorAction::SetStrokeWidth(width) => {
                 self.apply_selected_vector_stroke_width(doc, lid, width);
             }
@@ -10430,6 +10452,14 @@ impl PainterGuiApp {
                 self.open_canvas_size_dialog(state);
                 return;
             }
+            if ctrl && i.modifiers.shift && i.modifiers.alt && i.key_pressed(Key::D) {
+                self.open_transform_each_dialog(state, s);
+                return;
+            }
+            if ctrl && i.modifiers.shift && i.key_pressed(Key::T) {
+                self.apply_transform_again(state, s);
+                return;
+            }
             if ctrl && i.key_pressed(Key::T) {
                 self.begin_free_transform(state, s);
                 return;
@@ -11266,6 +11296,16 @@ impl PainterGuiApp {
                     self.begin_free_transform(state, s);
                     ui.close();
                 }
+                if sharp_menu_item(ui, s.menu_transform_each, Some("Ctrl+Alt+Shift+D")) {
+                    self.open_transform_each_dialog(state, s);
+                    ui.close();
+                }
+                ui.add_enabled_ui(self.last_transform_each.is_some(), |ui| {
+                    if sharp_menu_item(ui, s.menu_transform_again, Some("Ctrl+Shift+T")) {
+                        self.apply_transform_again(state, s);
+                        ui.close();
+                    }
+                });
                 sharp_menu_separator(ui);
                 if sharp_menu_item(ui, s.preferences, Some("Ctrl+K")) {
                     self.open_preferences(state);
@@ -20960,6 +21000,299 @@ impl PainterGuiApp {
         }
     }
 
+    fn params_from_transform_each_ui(&self) -> TransformEachParams {
+        let d = &self.transform_each_dialog;
+        TransformEachParams {
+            scale_x_pct: d.scale_x_pct,
+            scale_y_pct: d.scale_y_pct,
+            aspect_lock: d.aspect_lock,
+            move_x: d.move_x,
+            move_y: d.move_y,
+            angle_deg: d.angle_deg,
+            skew_x_deg: d.skew_x_deg,
+            skew_y_deg: d.skew_y_deg,
+            reflect_x: d.reflect_x,
+            reflect_y: d.reflect_y,
+            anchor: d.anchor.factors(),
+            per_object_origin: d.per_object_origin,
+            copies: d.copies,
+            random: d.random,
+            random_seed: d.random_seed,
+            scale_stroke: d.scale_stroke,
+        }
+    }
+
+    fn open_transform_each_dialog(&mut self, state: &AppState, s: &Strings) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        if self.free_transform.is_some() {
+            self.commit_free_transform();
+        }
+        let lid = doc.active_layer_id;
+        let Some(layer) = doc.layers.iter().find(|l| l.id == lid) else {
+            return;
+        };
+        if layer.locked || !layer.visible {
+            self.status_notice = Some(s.menu_transform_each.to_owned());
+            return;
+        }
+        match layer.kind {
+            LayerNodeKind::Vector => {
+                let items = self.snapshot_vector_items(lid);
+                if items.is_empty() {
+                    return;
+                }
+                let sel_ids = self.select_shape_tool.selected_ids.clone();
+                self.transform_each_session = Some(TransformEachLiveSession {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    is_vector: true,
+                    orig_vector_items: items,
+                    orig_selected_ids: sel_ids,
+                    orig_raster_rgba: Vec::new(),
+                    width: doc.width,
+                    height: doc.height,
+                });
+            }
+            LayerNodeKind::Paint => {
+                let Some((w, h, rgba)) = self.layer_pixels.get(&lid) else {
+                    return;
+                };
+                self.transform_each_session = Some(TransformEachLiveSession {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    is_vector: false,
+                    orig_vector_items: Vec::new(),
+                    orig_selected_ids: Vec::new(),
+                    orig_raster_rgba: rgba.clone(),
+                    width: *w,
+                    height: *h,
+                });
+            }
+            _ => return,
+        }
+        self.transform_each_dialog.open = true;
+        self.transform_each_dialog.dialog.request_auto_fit();
+        self.refresh_transform_each_preview(state);
+    }
+
+    fn refresh_transform_each_preview(&mut self, state: &AppState) {
+        let Some(sess) = self.transform_each_session.as_ref() else {
+            return;
+        };
+        let Some(doc) = state.active_document().filter(|d| d.id == sess.doc_id) else {
+            return;
+        };
+        let lid = sess.layer_id;
+        let is_vector = sess.is_vector;
+        let params = self.params_from_transform_each_ui();
+        let show_preview = self.transform_each_dialog.live_preview && !params.is_identity();
+
+        if is_vector {
+            let orig_items = sess.orig_vector_items.clone();
+            let orig_sel = sess.orig_selected_ids.clone();
+            let preview_items = if show_preview {
+                let mut temp_id = self.next_vector_item_id;
+                let (items, _) =
+                    apply_transform_each_vector(&orig_items, &orig_sel, &params, || {
+                        let id = temp_id;
+                        temp_id += 1;
+                        id
+                    });
+                items
+            } else {
+                orig_items
+            };
+            self.vector_layers.insert(lid, preview_items);
+            self.rerender_vector_layer(doc, lid, None, None);
+        } else {
+            let orig_rgba = sess.orig_raster_rgba.clone();
+            let w = sess.width;
+            let h = sess.height;
+            let next_rgba = if show_preview {
+                let sel_ref = self.selections_by_doc.get(&doc.id);
+                apply_transform_each_raster(&orig_rgba, w, h, sel_ref, &params)
+                    .map(|(buf, _)| buf)
+                    .unwrap_or(orig_rgba)
+            } else {
+                orig_rgba
+            };
+            self.layer_pixels.insert(lid, (w, h, next_rgba));
+            self.reupload_layer_texture_full(lid);
+        }
+    }
+
+    fn commit_transform_each(&mut self, state: &AppState, force_copy_once: bool) {
+        let Some(sess) = self.transform_each_session.take() else {
+            self.transform_each_dialog.open = false;
+            return;
+        };
+        self.transform_each_dialog.open = false;
+        let Some(doc) = state.active_document().filter(|d| d.id == sess.doc_id) else {
+            return;
+        };
+        let mut params = self.params_from_transform_each_ui();
+        if force_copy_once {
+            params.copies = 1;
+        }
+        if params.is_identity() {
+            // Restore original cleanly without pushing an empty history entry
+            if sess.is_vector {
+                self.vector_layers
+                    .insert(sess.layer_id, sess.orig_vector_items);
+                self.rerender_vector_layer(doc, sess.layer_id, None, None);
+            } else {
+                self.layer_pixels.insert(
+                    sess.layer_id,
+                    (sess.width, sess.height, sess.orig_raster_rgba),
+                );
+                self.reupload_layer_texture_full(sess.layer_id);
+            }
+            return;
+        }
+        self.last_transform_each = Some(params.clone());
+
+        if sess.is_vector {
+            let (after_items, new_sel) = apply_transform_each_vector(
+                &sess.orig_vector_items,
+                &sess.orig_selected_ids,
+                &params,
+                || self.alloc_vector_item_id(),
+            );
+            self.select_shape_tool.selected_ids = new_sel;
+            self.commit_vector_items(
+                doc,
+                sess.layer_id,
+                after_items,
+                Some(sess.orig_vector_items),
+                Some("Transform Each"),
+            );
+        } else {
+            let sel_ref = self.selections_by_doc.get(&doc.id);
+            if let Some((after_rgba, dirty)) = apply_transform_each_raster(
+                &sess.orig_raster_rgba,
+                sess.width,
+                sess.height,
+                sel_ref,
+                &params,
+            ) {
+                let before_patch = extract_rgba_patch(&sess.orig_raster_rgba, sess.width, dirty);
+                let after_patch = extract_rgba_patch(&after_rgba, sess.width, dirty);
+                self.layer_pixels
+                    .insert(sess.layer_id, (sess.width, sess.height, after_rgba));
+                self.update_layer_texture_partial(sess.layer_id, dirty);
+                let tx = HistoryTransaction {
+                    doc_id: doc.id,
+                    label: "Transform Each".to_owned(),
+                    deltas: vec![UndoDelta::PixelPatch(PixelPatchUndo {
+                        doc_id: doc.id,
+                        layer_id: sess.layer_id,
+                        rect: dirty,
+                        before: before_patch,
+                        after: after_patch,
+                    })],
+                };
+                self.push_history(tx);
+                self.dispatch(AppCommand::MarkDirty { id: doc.id });
+            }
+        }
+    }
+
+    fn cancel_transform_each(&mut self, state: &AppState) {
+        self.transform_each_dialog.open = false;
+        let Some(sess) = self.transform_each_session.take() else {
+            return;
+        };
+        let Some(doc) = state.active_document().filter(|d| d.id == sess.doc_id) else {
+            return;
+        };
+        if sess.is_vector {
+            self.vector_layers
+                .insert(sess.layer_id, sess.orig_vector_items);
+            self.rerender_vector_layer(doc, sess.layer_id, None, None);
+        } else {
+            self.layer_pixels.insert(
+                sess.layer_id,
+                (sess.width, sess.height, sess.orig_raster_rgba),
+            );
+            self.reupload_layer_texture_full(sess.layer_id);
+        }
+    }
+
+    fn apply_transform_again(&mut self, state: &AppState, s: &Strings) {
+        let Some(params) = self.last_transform_each.clone() else {
+            return;
+        };
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let lid = doc.active_layer_id;
+        let Some(layer) = doc.layers.iter().find(|l| l.id == lid) else {
+            return;
+        };
+        if layer.locked || !layer.visible {
+            return;
+        }
+        match layer.kind {
+            LayerNodeKind::Vector => {
+                let before = self.snapshot_vector_items(lid);
+                let sel = self.select_shape_tool.selected_ids.clone();
+                let (after, new_sel) = apply_transform_each_vector(&before, &sel, &params, || {
+                    self.alloc_vector_item_id()
+                });
+                self.select_shape_tool.selected_ids = new_sel;
+                self.commit_vector_items(doc, lid, after, Some(before), Some("Transform Again"));
+                self.status_notice = Some(s.menu_transform_again.to_owned());
+            }
+            LayerNodeKind::Paint => {
+                let Some((w, h, orig_rgba)) = self.layer_pixels.get(&lid).cloned() else {
+                    return;
+                };
+                let sel_ref = self.selections_by_doc.get(&doc.id);
+                if let Some((after_rgba, dirty)) =
+                    apply_transform_each_raster(&orig_rgba, w, h, sel_ref, &params)
+                {
+                    let before_patch = extract_rgba_patch(&orig_rgba, w, dirty);
+                    let after_patch = extract_rgba_patch(&after_rgba, w, dirty);
+                    self.layer_pixels.insert(lid, (w, h, after_rgba));
+                    self.update_layer_texture_partial(lid, dirty);
+                    let tx = HistoryTransaction {
+                        doc_id: doc.id,
+                        label: "Transform Again".to_owned(),
+                        deltas: vec![UndoDelta::PixelPatch(PixelPatchUndo {
+                            doc_id: doc.id,
+                            layer_id: lid,
+                            rect: dirty,
+                            before: before_patch,
+                            after: after_patch,
+                        })],
+                    };
+                    self.push_history(tx);
+                    self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                    self.status_notice = Some(s.menu_transform_again.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render_transform_each_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
+        if !self.transform_each_dialog.open {
+            return;
+        }
+        let out = show_transform_each_dialog(ctx, &mut self.transform_each_dialog, s);
+        if out.copy_once {
+            self.commit_transform_each(state, true);
+        } else if out.apply {
+            self.commit_transform_each(state, false);
+        } else if out.cancel {
+            self.cancel_transform_each(state);
+        } else if out.preview_changed {
+            self.refresh_transform_each_preview(state);
+        }
+    }
+
     fn render_shortcuts_dialog(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
         if !self.shortcuts_open {
             return;
@@ -21997,6 +22330,7 @@ impl PainterGuiApp {
         self.render_new_document_dialog(&ctx, &strings);
         self.render_color_picker_dialog(&ctx, &strings);
         self.render_preferences_dialog(&ctx, &strings);
+        self.render_transform_each_dialog(&ctx, &state, &strings);
         self.render_shortcuts_dialog(&ctx, &state, &strings);
         self.render_crash_log_dialog(&ctx, &strings);
         self.render_about_dialog(&ctx, &strings);

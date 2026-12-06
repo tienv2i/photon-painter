@@ -904,7 +904,7 @@ fn sample_patch_mask(
 }
 
 #[inline]
-fn source_over_rgba(dst: &mut [u8], src: [u8; 4]) {
+pub(crate) fn source_over_rgba(dst: &mut [u8], src: [u8; 4]) {
     let sa_u8 = src[3];
     if sa_u8 == 0 {
         return;

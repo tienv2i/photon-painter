@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **163 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **166 passed**).
 
 ---
 
@@ -188,4 +188,8 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
 - [x] **Gói 6 — Đợt A (Live Preview & Engine Acceleration)**:
   - Added `rayon` multi-threading (`par_chunks_mut`, 100% deterministic with pixel-count guards) in Tier 1 (`crates/core`) for `composite_with_layer_effects`, `FloatingTransformSession` (Affine / Homography), `GaussianBlurFilter` / `SharpenFilter` horizontal box-blur passes, `MotionBlurFilter`, and `SurfaceBlurFilter`.
   - Added `render_vector_items_onto_rgba_with_text` (Tier 1) and `VectorLiveEditCache` (Tier 3) caching static items below the active selection into `below_backdrop` and uploading only the dirty union rect via `update_layer_texture_partial` during `SelectShape`, `DirectSelection`, and `CornerWidget` drags.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**98** `painter-core`, **35** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **163 passed**, 0 failed).
+- [x] **Gói 3 — `Transform Each & Clone` Dialog & `Transform Again` (`Ctrl+Shift+T`)**:
+  - Tier 1 (`crates/core/src/engine/transform_each.rs`): `TransformEachParams`, `apply_transform_each_vector` (`Copies = 0..=100` progressive `T^1..T^N`, `per_object_origin`, deterministic SplitMix64 `Random`, Skew/Reflect/ScaleStroke), and `apply_transform_each_raster` (in-place + cumulative stamping).
+  - Tier 2 (`crates/ui-components/src/transform_each_ui.rs`): `TransformEachDialogState` + `TransformEachOutcome` with `dim_backdrop: false`, `sharp_titled_section`, `anchor_3x3_grid`, `Live Preview`, `Reset`, `Copy (+1)`, and EN/VI strings.
+  - Tier 3 (`crates/gui/src/app.rs`, `crates/gui/src/drawing_tools.rs`): `Edit → Transform Each...` (`Ctrl+Alt+Shift+D`), `Edit → Transform Again` (`Ctrl+Shift+T`), `SelectShape` toolbar icon button, non-destructive Live Preview, and single-step Undo.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**100** `painter-core`, **36** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **166 passed**, 0 failed).

@@ -36,6 +36,7 @@ pub mod size_ui;
 pub mod stroke_selection_ui;
 pub mod studio_dialogs;
 pub mod theme;
+pub mod transform_each_ui;
 
 pub use brush_studio::{
     BrushManagerDialogState, BrushManagerOutcome, BrushPresetEntry, BrushPresetRef,
@@ -144,4 +145,7 @@ pub use studio_dialogs::{
 pub use theme::{
     CONTROL_RADIUS, ICON_BTN_SIZE, SECTION_PAD_X, SECTION_PAD_Y, SharpThemeController, TOOLBAR_GAP,
     TOOLBAR_HEIGHT, sharp_palette,
+};
+pub use transform_each_ui::{
+    TransformEachDialogState, TransformEachOutcome, show_transform_each_dialog,
 };

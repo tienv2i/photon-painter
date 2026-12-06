@@ -27,6 +27,7 @@ pub mod surface;
 pub mod symmetry;
 pub mod tiled_surface;
 pub mod transform;
+pub mod transform_each;
 pub mod vector;
 
 pub use adjust::{
@@ -111,6 +112,9 @@ pub use transform::{
     non_transparent_bounds, quick_transform_mask, quick_transform_rgba, resample_mask,
     resample_rgba, resize_canvas_mask, resize_canvas_rgba, resize_image_mask, resize_image_rgba,
     warp_grid_for_preset, warp_grid_from_quad,
+};
+pub use transform_each::{
+    TransformEachParams, apply_transform_each_raster, apply_transform_each_vector,
 };
 pub use vector::{
     BezierNode, LiveCornerWidget, LiveShapeParams, RasterizedTextBitmap, VectorShapeItem,

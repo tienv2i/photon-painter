@@ -1068,6 +1068,7 @@ pub enum SelectShapeInspectorAction {
     Duplicate,
     Delete,
     ToSelection,
+    TransformEach,
 }
 
 /// Small zero-radius color chip used for the Inspector's quick FG/BG color buttons.
@@ -1270,6 +1271,17 @@ pub fn render_select_shape_options(
     .clicked()
     {
         action = Some(SelectShapeInspectorAction::ToSelection);
+    }
+    if sharp_icon_button(
+        ui,
+        PainterIcon::Transform,
+        Vec2::new(24.0, 22.0),
+        false,
+        s.menu_transform_each,
+    )
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::TransformEach);
     }
 
     action
