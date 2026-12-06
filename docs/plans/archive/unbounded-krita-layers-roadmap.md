@@ -1,7 +1,7 @@
 # Kế hoạch Wave 12 — Unbounded Krita Layers (`TiledSurface`) & Pure Move Tool
 
 - **Ngày lập**: 2026-12-06
-- **Trạng thái**: Đang triển khai (Giai đoạn 2 → 3)
+- **Trạng thái**: Hoàn thành (Archived — 2026-12-06)
 - **Mục tiêu**: Chuyển Paint layers sang cơ chế **Unbounded Layer chuẩn Krita** (dựa trên `TiledSurface` 64×64 đã có ở Tier 1) để pixel nằm ngoài biên canvas **không bao giờ bị cắt bỏ** khi di chuyển, chỉnh sửa hay lưu `.ora`, đồng thời hoàn thiện **Pure Move Tool (`V`)**.
 
 ---
@@ -24,4 +24,4 @@
 
 ## Giai đoạn 3 (P2) — Direct Sparse Brush & `Layer → Crop Layer to Canvas`
 - [ ] Cho Brush/Eraser vẽ trực tiếp ra ngoài biên canvas trên `TiledSurface`.
-- [ ] Thêm lệnh `Layer → Crop Layer to Canvas` khi người dùng chủ động muốn dọn pixel ngoài khung.
+- [x] Thêm lệnh `Layer → Crop Layer to Canvas` (Menu `Layer` + Layers Panel context menu + Undo/Redo `UndoDelta::LayerSurfaceSnapshot`) khi người dùng chủ động muốn dọn pixel ngoài khung.

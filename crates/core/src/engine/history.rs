@@ -4,6 +4,7 @@
 //! into atomic `HistoryTransaction` records capped at `MAX_HISTORY_TRANSACTIONS`.
 
 use crate::engine::surface::PixelPatchUndo;
+use crate::engine::tiled_surface::TiledSurface;
 use crate::engine::vector::VectorShapeItem;
 
 /// Maximum number of transactions retained in the undo stack.
@@ -93,6 +94,14 @@ pub enum UndoDelta {
         layer_id: u64,
         before_offset: (i32, i32),
         after_offset: (i32, i32),
+    },
+    /// Full `TiledSurface` snapshot swap (e.g. `Layer → Crop Layer to Canvas`) so trimming
+    /// out-of-bounds pixels is 100% Undoable/Redoable.
+    LayerSurfaceSnapshot {
+        doc_id: u64,
+        layer_id: u64,
+        before: TiledSurface,
+        after: TiledSurface,
     },
 }
 

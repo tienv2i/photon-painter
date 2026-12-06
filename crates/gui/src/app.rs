@@ -144,7 +144,7 @@ use painter_ui_components::{
     color_cube_picker, compact_anchor_3x3, display_texture_filter, dock_panel, dock_panel_flex,
     dock_panel_with_header_action, dock_sidebar_right, dock_tool_rail_left_with_toggle,
     document_tab_bar, enable_svg_icons, fg_bg_swatch_pair, format_bytes_human, hsv_to_rgb,
-    krita_layer_row, layer_row_tinted, menubar_strip, next_zoom_ladder_step,
+    krita_layer_row, layer_row_tinted_resp, menubar_strip, next_zoom_ladder_step,
     paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud, paint_configurable_grid,
     paint_crop_overlay, paint_doc_quad, paint_dynamic_rulers, paint_eyedropper_ring,
     paint_full_texture_mesh, paint_pixel_grid, paint_selection_marching_ants, paint_smart_guides,
@@ -189,13 +189,6 @@ const PRESET_SWATCHES: [[u8; 3]; 16] = [
 enum PrefTab {
     Appearance,
     Workspace,
-}
-
-struct PathItem {
-    id: u64,
-    name: String,
-    visible: bool,
-    locked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,9 +367,6 @@ pub struct PainterGuiApp {
     saved_channel_overlay_tex: Option<TextureHandle>,
     selection_move_drag: Option<(u64, Pos2, Vec<u8>)>,
     active_liquify_dialog: Option<LiquifyDialog>,
-    paths_list: Vec<PathItem>,
-    next_path_id: u64,
-    active_path_idx: usize,
     bottom_panel_tab: usize,
     bottom_panel_collapsed: bool,
     layer_filter: String,
@@ -788,14 +778,6 @@ impl PainterGuiApp {
             saved_channel_overlay_tex: None,
             selection_move_drag: None,
             active_liquify_dialog: None,
-            paths_list: vec![PathItem {
-                id: 1,
-                name: "Work Path".to_owned(),
-                visible: true,
-                locked: false,
-            }],
-            next_path_id: 2,
-            active_path_idx: 0,
             bottom_panel_tab: 0,
             bottom_panel_collapsed: true,
             layer_filter: String::new(),
@@ -7146,6 +7128,52 @@ impl PainterGuiApp {
         }
     }
 
+    /// Explicitly discard any out-of-bounds pixels on an unbounded Paint layer (`TiledSurface`),
+    /// trimming its stored tiles to `[0..doc.width, 0..doc.height]` as a single Undoable step.
+    fn crop_layer_to_canvas(&mut self, state: &AppState, layer_id: u64, label: &str) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let Some(layer) = doc.layers.iter().find(|l| l.id == layer_id) else {
+            return;
+        };
+        if layer.kind != LayerNodeKind::Paint
+            || Self::is_layer_effectively_locked_in(&doc.layers, layer)
+        {
+            return;
+        }
+        let doc_w = doc.width;
+        let doc_h = doc.height;
+        let doc_id = doc.id;
+        let before = self.ensure_layer_surface(layer_id, doc_w, doc_h).clone();
+        let within_canvas = before.offset() == (0, 0)
+            && before.bounds().is_none_or(|(x0, y0, x1, y1)| {
+                x0 >= 0 && y0 >= 0 && x1 <= doc_w as i32 && y1 <= doc_h as i32
+            });
+        if within_canvas {
+            self.status_notice = Some("Layer is already within canvas bounds".to_owned());
+            return;
+        }
+        let projected = before.to_flat_rgba(doc_w, doc_h);
+        let after = painter_core::engine::tiled_surface::TiledSurface::from_flat_rgba(
+            doc_w, doc_h, &projected,
+        );
+        self.layer_surfaces.insert(layer_id, after.clone());
+        self.project_layer_surface_to_canvas(layer_id, doc_w, doc_h);
+        self.push_history(HistoryTransaction {
+            doc_id,
+            label: label.to_owned(),
+            deltas: vec![UndoDelta::LayerSurfaceSnapshot {
+                doc_id,
+                layer_id,
+                before,
+                after,
+            }],
+        });
+        self.dispatch(AppCommand::MarkDirty { id: doc_id });
+        self.status_notice = Some(label.to_owned());
+    }
+
     fn begin_multi_target_move_drag(
         &mut self,
         doc: &DocumentTab,
@@ -7747,6 +7775,67 @@ impl PainterGuiApp {
         };
         if let Some(list) = self.saved_channels_by_doc.get_mut(&doc.id) {
             list.retain(|c| c.id != sid);
+        }
+    }
+
+    fn duplicate_channel_as_saved(
+        &mut self,
+        state: &AppState,
+        channel_opt: Option<usize>,
+        saved_id: Option<u64>,
+    ) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        let (name, mask) = if let Some(sid) = saved_id
+            && let Some(ch) = self
+                .saved_channels_by_doc
+                .get(&doc.id)
+                .and_then(|v| v.iter().find(|c| c.id == sid))
+        {
+            (format!("{} Copy", ch.name), ch.mask.clone())
+        } else {
+            let lbl = match channel_opt {
+                Some(0) => "Red",
+                Some(1) => "Green",
+                Some(2) => "Blue",
+                Some(3) => "Alpha",
+                _ => "RGB",
+            };
+            let comp = self.composite_doc_buffer(doc);
+            (
+                format!("{lbl} Copy"),
+                extract_channel_mask(&comp, channel_opt),
+            )
+        };
+        let id = self.next_saved_channel_id;
+        self.next_saved_channel_id += 1;
+        let list = self.saved_channels_by_doc.entry(doc.id).or_default();
+        list.push(SavedChannel::new(id, name, doc.width, doc.height, mask));
+        self.active_saved_channel_id = Some(id);
+    }
+
+    fn invert_saved_channel(&mut self, state: &AppState, saved_id: u64) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        if let Some(list) = self.saved_channels_by_doc.get_mut(&doc.id)
+            && let Some(ch) = list.iter_mut().find(|c| c.id == saved_id)
+        {
+            for b in &mut ch.mask {
+                *b = 255u8.saturating_sub(*b);
+            }
+        }
+    }
+
+    fn fill_saved_channel(&mut self, state: &AppState, saved_id: u64, value: u8) {
+        let Some(doc) = state.active_document() else {
+            return;
+        };
+        if let Some(list) = self.saved_channels_by_doc.get_mut(&doc.id)
+            && let Some(ch) = list.iter_mut().find(|c| c.id == saved_id)
+        {
+            ch.mask.fill(value);
         }
     }
 
@@ -8501,6 +8590,25 @@ impl PainterGuiApp {
                             self.project_layer_surface_to_canvas(*layer_id, w, h);
                         }
                     }
+                    UndoDelta::LayerSurfaceSnapshot {
+                        doc_id,
+                        layer_id,
+                        before,
+                        ..
+                    } => {
+                        self.layer_surfaces.insert(*layer_id, before.clone());
+                        if let Some((w, h)) = self
+                            .host
+                            .core
+                            .latest_snapshot()
+                            .documents
+                            .iter()
+                            .find(|d| d.id == *doc_id)
+                            .map(|d| (d.width, d.height))
+                        {
+                            self.project_layer_surface_to_canvas(*layer_id, w, h);
+                        }
+                    }
                 }
             }
             let label = tx.label.clone();
@@ -8653,6 +8761,25 @@ impl PainterGuiApp {
                         if let Some(surface) = self.layer_surfaces.get_mut(layer_id) {
                             surface.set_offset(after_offset.0, after_offset.1);
                         }
+                        if let Some((w, h)) = self
+                            .host
+                            .core
+                            .latest_snapshot()
+                            .documents
+                            .iter()
+                            .find(|d| d.id == *doc_id)
+                            .map(|d| (d.width, d.height))
+                        {
+                            self.project_layer_surface_to_canvas(*layer_id, w, h);
+                        }
+                    }
+                    UndoDelta::LayerSurfaceSnapshot {
+                        doc_id,
+                        layer_id,
+                        after,
+                        ..
+                    } => {
+                        self.layer_surfaces.insert(*layer_id, after.clone());
                         if let Some((w, h)) = self
                             .host
                             .core
@@ -12243,6 +12370,27 @@ impl PainterGuiApp {
                         ui.close();
                     }
                 });
+                let can_crop_layer = doc.is_some_and(|d| {
+                    d.layers
+                        .iter()
+                        .find(|l| l.id == d.active_layer_id)
+                        .is_some_and(|l| {
+                            l.kind == LayerNodeKind::Paint
+                                && !Self::is_layer_effectively_locked_in(&d.layers, l)
+                        })
+                });
+                ui.add_enabled_ui(can_crop_layer, |ui| {
+                    if sharp_menu_item(ui, s.menu_crop_layer_to_canvas, None)
+                        && let Some(doc) = doc
+                    {
+                        self.crop_layer_to_canvas(
+                            state,
+                            doc.active_layer_id,
+                            s.menu_crop_layer_to_canvas,
+                        );
+                        ui.close();
+                    }
+                });
                 let can_rasterize_text = doc
                     .and_then(|d| self.selected_text_items_on_active_layer(d))
                     .is_some();
@@ -14738,6 +14886,7 @@ impl PainterGuiApp {
         let mut clone_bg_to_layer = false;
         let mut duplicate_layer_id: Option<u64> = None;
         let mut merge_down_layer_id: Option<u64> = None;
+        let mut crop_layer_to_canvas_id: Option<u64> = None;
         let mut clear_layer_req = false;
         let mut select_layer_alpha_req: Option<(u64, SelectionOp)> = None;
         let mut open_picker_target: Option<ColorPickTarget> = None;
@@ -15635,6 +15784,17 @@ impl PainterGuiApp {
                                                     merge_down_layer_id = Some(layer.id);
                                                     ui.close();
                                                 }
+                                                if layer.kind == LayerNodeKind::Paint
+                                                    && !layer.locked
+                                                    && sharp_menu_item(
+                                                        ui,
+                                                        s.menu_crop_layer_to_canvas,
+                                                        None,
+                                                    )
+                                                {
+                                                    crop_layer_to_canvas_id = Some(layer.id);
+                                                    ui.close();
+                                                }
                                                 if sharp_menu_item(
                                                     ui,
                                                     s.layer_ctx_group,
@@ -16055,6 +16215,11 @@ impl PainterGuiApp {
                             let mut pending_new_alpha = false;
                             let mut pending_new_layer = false;
                             let mut pending_delete_saved = false;
+                            let mut pending_duplicate_chan: Option<(Option<usize>, Option<u64>)> =
+                                None;
+                            let mut pending_invert_saved: Option<u64> = None;
+                            let mut pending_fill_saved: Option<(u64, u8)> = None;
+                            let mut pending_reset_rgb = false;
 
                             let channels: [(&str, Color32, Option<usize>); 5] = [
                                 ("RGB  (Ctrl+2)", p.text_secondary, None),
@@ -16092,7 +16257,7 @@ impl PainterGuiApp {
                                         };
                                         let is_selected = self.active_saved_channel_id.is_none()
                                             && self.active_channel_idx == row_idx;
-                                        let out = layer_row_tinted(
+                                        let (out, row_resp) = layer_row_tinted_resp(
                                             ui,
                                             "channel",
                                             row_idx as u64,
@@ -16102,6 +16267,69 @@ impl PainterGuiApp {
                                             locked,
                                             is_selected,
                                         );
+                                        egui::Popup::context_menu(&row_resp)
+                                            .frame(sharp_popup_frame(ui.ctx()))
+                                            .show(|ui| {
+                                                ui.set_min_width(185.0);
+                                                if sharp_menu_item(ui, s.chan_load_selection, None)
+                                                {
+                                                    pending_load_sel = Some((
+                                                        *idx_opt,
+                                                        None,
+                                                        SelectionOp::Replace,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                if sharp_menu_item(ui, s.chan_add_selection, None) {
+                                                    pending_load_sel =
+                                                        Some((*idx_opt, None, SelectionOp::Add));
+                                                    ui.close();
+                                                }
+                                                if sharp_menu_item(ui, s.chan_sub_selection, None) {
+                                                    pending_load_sel = Some((
+                                                        *idx_opt,
+                                                        None,
+                                                        SelectionOp::Subtract,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                if sharp_menu_item(
+                                                    ui,
+                                                    s.chan_intersect_selection,
+                                                    None,
+                                                ) {
+                                                    pending_load_sel = Some((
+                                                        *idx_opt,
+                                                        None,
+                                                        SelectionOp::Intersect,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                sharp_menu_separator(ui);
+                                                if let Some(i) = idx_opt
+                                                    && sharp_menu_item(ui, s.chan_solo, None)
+                                                {
+                                                    self.active_saved_channel_id = None;
+                                                    self.active_channel_idx = row_idx;
+                                                    self.channel_solo = Some(*i);
+                                                    ui.close();
+                                                }
+                                                if sharp_menu_item(ui, s.chan_reset_rgb, None) {
+                                                    pending_reset_rgb = true;
+                                                    ui.close();
+                                                }
+                                                sharp_menu_separator(ui);
+                                                if sharp_menu_item(ui, s.chan_duplicate, None) {
+                                                    pending_duplicate_chan = Some((*idx_opt, None));
+                                                    ui.close();
+                                                }
+                                                if sharp_menu_item(ui, s.chan_new_layer, None) {
+                                                    self.active_saved_channel_id = None;
+                                                    self.active_channel_idx = row_idx;
+                                                    pending_new_layer = true;
+                                                    ui.close();
+                                                }
+                                            });
                                         if out.selected {
                                             if ctrl_down {
                                                 pending_load_sel =
@@ -16161,7 +16389,7 @@ impl PainterGuiApp {
                                         for ch in saved_list.iter_mut() {
                                             let is_sel =
                                                 self.active_saved_channel_id == Some(ch.id);
-                                            let out = layer_row_tinted(
+                                            let (out, row_resp) = layer_row_tinted_resp(
                                                 ui,
                                                 "saved_channel",
                                                 ch.id,
@@ -16175,6 +16403,90 @@ impl PainterGuiApp {
                                                 false,
                                                 is_sel,
                                             );
+                                            egui::Popup::context_menu(&row_resp)
+                                                .frame(sharp_popup_frame(ui.ctx()))
+                                                .show(|ui| {
+                                                    ui.set_min_width(185.0);
+                                                    if sharp_menu_item(
+                                                        ui,
+                                                        s.chan_load_selection,
+                                                        None,
+                                                    ) {
+                                                        pending_load_sel = Some((
+                                                            None,
+                                                            Some(ch.id),
+                                                            SelectionOp::Replace,
+                                                        ));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(
+                                                        ui,
+                                                        s.chan_add_selection,
+                                                        None,
+                                                    ) {
+                                                        pending_load_sel = Some((
+                                                            None,
+                                                            Some(ch.id),
+                                                            SelectionOp::Add,
+                                                        ));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(
+                                                        ui,
+                                                        s.chan_sub_selection,
+                                                        None,
+                                                    ) {
+                                                        pending_load_sel = Some((
+                                                            None,
+                                                            Some(ch.id),
+                                                            SelectionOp::Subtract,
+                                                        ));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(
+                                                        ui,
+                                                        s.chan_intersect_selection,
+                                                        None,
+                                                    ) {
+                                                        pending_load_sel = Some((
+                                                            None,
+                                                            Some(ch.id),
+                                                            SelectionOp::Intersect,
+                                                        ));
+                                                        ui.close();
+                                                    }
+                                                    sharp_menu_separator(ui);
+                                                    if sharp_menu_item(ui, s.chan_duplicate, None) {
+                                                        pending_duplicate_chan =
+                                                            Some((None, Some(ch.id)));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(ui, s.chan_invert, None) {
+                                                        pending_invert_saved = Some(ch.id);
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(ui, s.chan_fill_white, None)
+                                                    {
+                                                        pending_fill_saved = Some((ch.id, 255));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(ui, s.chan_clear_black, None)
+                                                    {
+                                                        pending_fill_saved = Some((ch.id, 0));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(ui, s.chan_new_layer, None) {
+                                                        self.active_saved_channel_id = Some(ch.id);
+                                                        pending_new_layer = true;
+                                                        ui.close();
+                                                    }
+                                                    sharp_menu_separator(ui);
+                                                    if sharp_menu_item(ui, s.chan_delete, None) {
+                                                        self.active_saved_channel_id = Some(ch.id);
+                                                        pending_delete_saved = true;
+                                                        ui.close();
+                                                    }
+                                                });
                                             if out.selected {
                                                 if ctrl_down {
                                                     pending_load_sel =
@@ -16201,6 +16513,13 @@ impl PainterGuiApp {
                             );
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
+                                let active_ch_opt = match self.active_channel_idx {
+                                    1 => Some(0),
+                                    2 => Some(1),
+                                    3 => Some(2),
+                                    4 => Some(3),
+                                    _ => None,
+                                };
                                 if sharp_icon_button(
                                     ui,
                                     PainterIcon::MarqueeRect,
@@ -16210,15 +16529,8 @@ impl PainterGuiApp {
                                 )
                                 .clicked()
                                 {
-                                    let ch_opt = match self.active_channel_idx {
-                                        1 => Some(0),
-                                        2 => Some(1),
-                                        3 => Some(2),
-                                        4 => Some(3),
-                                        _ => None,
-                                    };
                                     pending_load_sel = Some((
-                                        ch_opt,
+                                        active_ch_opt,
                                         self.active_saved_channel_id,
                                         SelectionOp::Replace,
                                     ));
@@ -16247,6 +16559,31 @@ impl PainterGuiApp {
                                 }
                                 if sharp_icon_button(
                                     ui,
+                                    PainterIcon::NewFile,
+                                    Vec2::splat(24.0),
+                                    false,
+                                    s.chan_duplicate,
+                                )
+                                .clicked()
+                                {
+                                    pending_duplicate_chan =
+                                        Some((active_ch_opt, self.active_saved_channel_id));
+                                }
+                                ui.add_enabled_ui(self.active_saved_channel_id.is_some(), |ui| {
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::SwapColors,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.chan_invert,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_invert_saved = self.active_saved_channel_id;
+                                    }
+                                });
+                                if sharp_icon_button(
+                                    ui,
                                     PainterIcon::Layers,
                                     Vec2::splat(24.0),
                                     false,
@@ -16255,6 +16592,19 @@ impl PainterGuiApp {
                                 .clicked()
                                 {
                                     pending_new_layer = true;
+                                }
+                                let is_filtered_rgb = self.channel_solo.is_some()
+                                    || self.channel_visible.iter().any(|&v| !v);
+                                if sharp_icon_button(
+                                    ui,
+                                    PainterIcon::Eye,
+                                    Vec2::splat(24.0),
+                                    is_filtered_rgb,
+                                    s.chan_reset_rgb,
+                                )
+                                .clicked()
+                                {
+                                    pending_reset_rgb = true;
                                 }
                                 ui.add_enabled_ui(self.active_saved_channel_id.is_some(), |ui| {
                                     if sharp_icon_button(
@@ -16271,6 +16621,11 @@ impl PainterGuiApp {
                                 });
                             });
 
+                            if pending_reset_rgb {
+                                self.reset_channel_view();
+                                self.active_saved_channel_id = None;
+                                self.active_channel_idx = 0;
+                            }
                             if let Some((ch_opt, sid, op)) = pending_load_sel {
                                 self.load_channel_as_selection(state, ch_opt, sid, op);
                             }
@@ -16279,6 +16634,15 @@ impl PainterGuiApp {
                             }
                             if pending_new_alpha {
                                 self.new_empty_alpha_channel(state);
+                            }
+                            if let Some((ch_opt, sid)) = pending_duplicate_chan {
+                                self.duplicate_channel_as_saved(state, ch_opt, sid);
+                            }
+                            if let Some(sid) = pending_invert_saved {
+                                self.invert_saved_channel(state, sid);
+                            }
+                            if let Some((sid, val)) = pending_fill_saved {
+                                self.fill_saved_channel(state, sid, val);
                             }
                             if pending_new_layer {
                                 self.new_layer_from_active_channel(state);
@@ -16291,30 +16655,137 @@ impl PainterGuiApp {
                             let p = sharp_palette(ui.ctx());
                             let toolbar_h = 30.0;
                             let list_max_h = (ui.available_height() - toolbar_h).max(36.0);
+                            let multi_mod = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+
+                            // Collect all vector paths across Vector layers in the active document.
+                            let mut path_entries: Vec<(
+                                u64,
+                                u64,
+                                String,
+                                Option<Color32>,
+                                bool,
+                                bool,
+                            )> = Vec::new();
+                            if let Some(doc) = state.active_document() {
+                                for layer in &doc.layers {
+                                    if layer.kind != LayerNodeKind::Vector {
+                                        continue;
+                                    }
+                                    if let Some(items) = self.vector_layers.get(&layer.id) {
+                                        for it in items.iter().rev() {
+                                            let tint = it
+                                                .fill
+                                                .or(it.stroke)
+                                                .map(|c| Color32::from_rgb(c[0], c[1], c[2]));
+                                            path_entries.push((
+                                                layer.id,
+                                                it.id,
+                                                it.display_name(),
+                                                tint,
+                                                it.visible,
+                                                it.locked,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+
+                            let active_lid = state.active_document().map(|d| d.active_layer_id);
+                            let mut pending_select: Option<(u64, u64, bool)> = None;
+                            let mut pending_toggle_vis: Option<(u64, u64)> = None;
+                            let mut pending_toggle_lock: Option<(u64, u64)> = None;
+                            let mut pending_fill: Option<Option<(u64, u64)>> = None;
+                            let mut pending_stroke_brush: Option<Option<(u64, u64)>> = None;
+                            let mut pending_stroke_pressure: Option<Option<(u64, u64)>> = None;
+                            let mut pending_to_sel: Option<Option<(u64, u64)>> = None;
+                            let mut pending_sel_to_path = false;
+                            let mut pending_new_vec_layer = false;
+                            let mut pending_dup: Option<Option<(u64, u64)>> = None;
+                            let mut pending_del: Option<Option<(u64, u64)>> = None;
+
                             egui::ScrollArea::vertical()
                                 .id_salt("paths_list_scroll")
                                 .max_height(list_max_h)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    for (idx, path) in self.paths_list.iter_mut().enumerate() {
-                                        let out = layer_row_tinted(
-                                            ui,
-                                            "path",
-                                            path.id,
-                                            &path.name,
-                                            None,
-                                            path.visible,
-                                            path.locked,
-                                            idx == self.active_path_idx,
-                                        );
-                                        if out.selected {
-                                            self.active_path_idx = idx;
-                                        }
-                                        if out.toggle_visible {
-                                            path.visible = !path.visible;
-                                        }
-                                        if out.toggle_lock {
-                                            path.locked = !path.locked;
+                                    if path_entries.is_empty() {
+                                        ui.add_space(10.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                egui::RichText::new(s.path_empty_hint)
+                                                    .small()
+                                                    .color(p.text_muted),
+                                            );
+                                        });
+                                    } else {
+                                        for (vlid, item_id, name, tint, visible, locked) in
+                                            &path_entries
+                                        {
+                                            let is_sel = active_lid == Some(*vlid)
+                                                && self
+                                                    .select_shape_tool
+                                                    .selected_ids
+                                                    .contains(item_id);
+                                            let (out, row_resp) = layer_row_tinted_resp(
+                                                ui, "vec_path", *item_id, name, *tint, *visible,
+                                                *locked, is_sel,
+                                            );
+                                            egui::Popup::context_menu(&row_resp)
+                                                .frame(sharp_popup_frame(ui.ctx()))
+                                                .show(|ui| {
+                                                    ui.set_min_width(200.0);
+                                                    if sharp_menu_item(ui, s.menu_fill_path, None) {
+                                                        pending_fill =
+                                                            Some(Some((*vlid, *item_id)));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(
+                                                        ui,
+                                                        s.menu_stroke_path_brush,
+                                                        None,
+                                                    ) {
+                                                        pending_stroke_brush =
+                                                            Some(Some((*vlid, *item_id)));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(
+                                                        ui,
+                                                        s.menu_stroke_path_pressure,
+                                                        None,
+                                                    ) {
+                                                        pending_stroke_pressure =
+                                                            Some(Some((*vlid, *item_id)));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(
+                                                        ui,
+                                                        s.menu_path_to_selection,
+                                                        None,
+                                                    ) {
+                                                        pending_to_sel =
+                                                            Some(Some((*vlid, *item_id)));
+                                                        ui.close();
+                                                    }
+                                                    sharp_menu_separator(ui);
+                                                    if sharp_menu_item(ui, s.path_duplicate, None) {
+                                                        pending_dup = Some(Some((*vlid, *item_id)));
+                                                        ui.close();
+                                                    }
+                                                    if sharp_menu_item(ui, s.path_delete, None) {
+                                                        pending_del = Some(Some((*vlid, *item_id)));
+                                                        ui.close();
+                                                    }
+                                                });
+                                            if out.selected {
+                                                pending_select = Some((*vlid, *item_id, multi_mod));
+                                            }
+                                            if out.toggle_visible {
+                                                pending_toggle_vis = Some((*vlid, *item_id));
+                                            }
+                                            if out.toggle_lock {
+                                                pending_toggle_lock = Some((*vlid, *item_id));
+                                            }
                                         }
                                     }
                                 });
@@ -16329,48 +16800,213 @@ impl PainterGuiApp {
                                 Stroke::new(1.0, p.border),
                             );
                             ui.add_space(4.0);
+                            let has_vector_target = state
+                                .active_document()
+                                .and_then(|d| self.active_vector_target_items(d))
+                                .is_some();
+                            let has_selection = state
+                                .active_doc_id
+                                .is_some_and(|did| self.has_active_selection(did));
                             ui.horizontal(|ui| {
+                                ui.add_enabled_ui(has_vector_target, |ui| {
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::FillBucket,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.menu_fill_path,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_fill = Some(None);
+                                    }
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::Brush,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.menu_stroke_path_brush,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_stroke_brush = Some(None);
+                                    }
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::PenTool,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.menu_stroke_path_pressure,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_stroke_pressure = Some(None);
+                                    }
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::MarqueeRect,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.menu_path_to_selection,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_to_sel = Some(None);
+                                    }
+                                });
+                                ui.add_enabled_ui(has_selection, |ui| {
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::Lasso,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.menu_selection_to_path,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_sel_to_path = true;
+                                    }
+                                });
                                 if sharp_icon_button(
                                     ui,
                                     PainterIcon::Plus,
                                     Vec2::splat(24.0),
                                     false,
-                                    s.panel_paths,
+                                    s.path_new_vector_layer,
                                 )
                                 .clicked()
                                 {
-                                    let id = self.next_path_id;
-                                    self.next_path_id += 1;
-                                    let n = self.paths_list.len() + 1;
-                                    self.paths_list.push(PathItem {
-                                        id,
-                                        name: format!("Path {n}"),
-                                        visible: true,
-                                        locked: false,
-                                    });
-                                    self.active_path_idx = self.paths_list.len() - 1;
+                                    pending_new_vec_layer = true;
                                 }
-                                let can_delete = self.paths_list.len() > 1
-                                    && self
-                                        .paths_list
-                                        .get(self.active_path_idx)
-                                        .is_some_and(|p| !p.locked);
-                                if sharp_icon_button(
-                                    ui,
-                                    PainterIcon::Trash,
-                                    Vec2::splat(24.0),
-                                    false,
-                                    s.delete_layer,
-                                )
-                                .clicked()
-                                    && can_delete
-                                {
-                                    self.paths_list.remove(self.active_path_idx);
-                                    self.active_path_idx = self
-                                        .active_path_idx
-                                        .min(self.paths_list.len().saturating_sub(1));
-                                }
+                                ui.add_enabled_ui(has_vector_target, |ui| {
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::NewFile,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.path_duplicate,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_dup = Some(None);
+                                    }
+                                    if sharp_icon_button(
+                                        ui,
+                                        PainterIcon::Trash,
+                                        Vec2::splat(24.0),
+                                        false,
+                                        s.path_delete,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_del = Some(None);
+                                    }
+                                });
                             });
+
+                            if let Some((vlid, item_id, toggle)) = pending_select {
+                                if active_lid != Some(vlid) {
+                                    self.dispatch(AppCommand::SelectLayer { id: vlid });
+                                    self.select_shape_tool.selected_ids = vec![item_id];
+                                } else if toggle {
+                                    if let Some(pos) = self
+                                        .select_shape_tool
+                                        .selected_ids
+                                        .iter()
+                                        .position(|&x| x == item_id)
+                                    {
+                                        self.select_shape_tool.selected_ids.remove(pos);
+                                    } else {
+                                        self.select_shape_tool.selected_ids.push(item_id);
+                                    }
+                                } else {
+                                    self.select_shape_tool.selected_ids = vec![item_id];
+                                }
+                            }
+                            if let Some((vlid, item_id)) = pending_toggle_vis
+                                && let Some(doc) = state.active_document()
+                            {
+                                let before = self.snapshot_vector_items(vlid);
+                                let mut after = before.clone();
+                                if let Some(it) = after.iter_mut().find(|x| x.id == item_id) {
+                                    it.visible = !it.visible;
+                                    self.vector_layers.insert(vlid, after.clone());
+                                    self.rerender_vector_layer(doc, vlid, None, None);
+                                    self.push_history(HistoryTransaction {
+                                        doc_id: doc.id,
+                                        label: "Toggle Path Visibility".to_owned(),
+                                        deltas: vec![UndoDelta::VectorLayerPatch {
+                                            doc_id: doc.id,
+                                            layer_id: vlid,
+                                            before,
+                                            after,
+                                        }],
+                                    });
+                                    self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                                }
+                            }
+                            if let Some((vlid, item_id)) = pending_toggle_lock
+                                && let Some(doc) = state.active_document()
+                            {
+                                let before = self.snapshot_vector_items(vlid);
+                                let mut after = before.clone();
+                                if let Some(it) = after.iter_mut().find(|x| x.id == item_id) {
+                                    it.locked = !it.locked;
+                                    self.vector_layers.insert(vlid, after.clone());
+                                    self.push_history(HistoryTransaction {
+                                        doc_id: doc.id,
+                                        label: "Toggle Path Lock".to_owned(),
+                                        deltas: vec![UndoDelta::VectorLayerPatch {
+                                            doc_id: doc.id,
+                                            layer_id: vlid,
+                                            before,
+                                            after,
+                                        }],
+                                    });
+                                    self.dispatch(AppCommand::MarkDirty { id: doc.id });
+                                }
+                            }
+                            let select_target = |app: &mut Self, target: Option<(u64, u64)>| {
+                                if let Some((vlid, item_id)) = target {
+                                    app.dispatch(AppCommand::SelectLayer { id: vlid });
+                                    app.select_shape_tool.selected_ids = vec![item_id];
+                                }
+                                app.host.core.latest_snapshot()
+                            };
+                            if let Some(target) = pending_fill {
+                                let st = select_target(self, target);
+                                self.fill_active_path(&st);
+                            }
+                            if let Some(target) = pending_stroke_brush {
+                                let st = select_target(self, target);
+                                self.stroke_active_path(&st, true, false);
+                            }
+                            if let Some(target) = pending_stroke_pressure {
+                                let st = select_target(self, target);
+                                self.stroke_active_path(&st, true, true);
+                            }
+                            if let Some(target) = pending_to_sel {
+                                let st = select_target(self, target);
+                                self.path_to_selection(&st);
+                            }
+                            if pending_sel_to_path {
+                                self.selection_to_path(state);
+                            }
+                            if pending_new_vec_layer {
+                                self.dispatch(AppCommand::AddLayerOfKind {
+                                    kind: LayerNodeKind::Vector,
+                                    name: None,
+                                    parent_id: None,
+                                });
+                            }
+                            if let Some(target) = pending_dup {
+                                let st = select_target(self, target);
+                                self.duplicate_active_vector_paths(&st);
+                            }
+                            if let Some(target) = pending_del {
+                                let st = select_target(self, target);
+                                self.delete_active_vector_paths(&st);
+                            }
                         }
                     },
                 );
@@ -16510,6 +17146,9 @@ impl PainterGuiApp {
         }
         if let Some(lid) = merge_down_layer_id {
             self.merge_layer_down_with_pixels(state, lid);
+        }
+        if let Some(lid) = crop_layer_to_canvas_id {
+            self.crop_layer_to_canvas(state, lid, s.menu_crop_layer_to_canvas);
         }
         if clear_layer_req {
             let latest = self.host.core.latest_snapshot();
@@ -25128,5 +25767,97 @@ mod tests {
             Some(CursorIcon::ResizeHorizontal)
         );
         assert_eq!(resolve_canvas_cursor(CanvasCursorLayers::default()), None);
+    }
+
+    #[test]
+    fn crop_layer_to_canvas_trims_out_of_bounds_and_round_trips_undo() {
+        let (mut app, tmp, _rt) = test_app("crop-layer-to-canvas");
+        let layer = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Paint", None);
+        open_test_doc(&mut app, vec![layer], 8, 8);
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        let lid = doc.active_layer_id;
+
+        // Place a red pixel at (0, 0) and translate the unbounded surface off-canvas to (-4, 0)
+        // plus a green pixel at (5, 2) which lands at (1, 2) inside canvas.
+        let mut rgba = vec![0u8; 8 * 8 * 4];
+        rgba[0..4].copy_from_slice(&[255, 0, 0, 255]);
+        let idx = (2 * 8 + 5) * 4;
+        rgba[idx..idx + 4].copy_from_slice(&[0, 255, 0, 255]);
+        app.layer_pixels.insert(lid, (8, 8, rgba));
+        app.ensure_layer_surface(lid, 8, 8).set_offset(-4, 0);
+        app.project_layer_surface_to_canvas(lid, 8, 8);
+
+        // Before crop: red pixel is preserved at (-4, 0) out-of-bounds.
+        assert_eq!(app.layer_surfaces[&lid].get_pixel(-4, 0), [255, 0, 0, 255]);
+        assert_eq!(app.layer_surfaces[&lid].get_pixel(1, 2), [0, 255, 0, 255]);
+
+        // Crop Layer to Canvas: out-of-bounds red pixel is discarded, in-bounds green pixel remains.
+        app.crop_layer_to_canvas(&state, lid, "Crop Layer to Canvas");
+        assert_eq!(app.layer_surfaces[&lid].offset(), (0, 0));
+        assert_eq!(app.layer_surfaces[&lid].get_pixel(-4, 0), [0, 0, 0, 0]);
+        assert_eq!(app.layer_surfaces[&lid].get_pixel(1, 2), [0, 255, 0, 255]);
+
+        // Undo restores the original offset and out-of-bounds red pixel losslessly.
+        app.undo_active_doc(&state);
+        assert_eq!(app.layer_surfaces[&lid].offset(), (-4, 0));
+        assert_eq!(app.layer_surfaces[&lid].get_pixel(-4, 0), [255, 0, 0, 255]);
+
+        // Redo re-applies the crop.
+        app.redo_active_doc(&state);
+        assert_eq!(app.layer_surfaces[&lid].offset(), (0, 0));
+        assert_eq!(app.layer_surfaces[&lid].get_pixel(-4, 0), [0, 0, 0, 0]);
+        assert_eq!(app.layer_surfaces[&lid].get_pixel(1, 2), [0, 255, 0, 255]);
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn saved_channel_duplicate_invert_and_fill_work() {
+        let (mut app, tmp, _rt) = test_app("saved-channel-ops");
+        let layer = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Paint", None);
+        open_test_doc(&mut app, vec![layer], 4, 4);
+        let state = app.host.core.latest_snapshot();
+        let doc_id = state.active_doc_id.unwrap();
+
+        app.new_empty_alpha_channel(&state);
+        let ch1 = app.active_saved_channel_id.unwrap();
+        assert!(
+            app.saved_channels_by_doc[&doc_id][0]
+                .mask
+                .iter()
+                .all(|&b| b == 0)
+        );
+
+        app.invert_saved_channel(&state, ch1);
+        assert!(
+            app.saved_channels_by_doc[&doc_id][0]
+                .mask
+                .iter()
+                .all(|&b| b == 255)
+        );
+
+        app.duplicate_channel_as_saved(&state, None, Some(ch1));
+        let ch2 = app.active_saved_channel_id.unwrap();
+        assert_ne!(ch1, ch2);
+        assert_eq!(app.saved_channels_by_doc[&doc_id].len(), 2);
+        assert!(
+            app.saved_channels_by_doc[&doc_id][1]
+                .mask
+                .iter()
+                .all(|&b| b == 255)
+        );
+
+        app.fill_saved_channel(&state, ch2, 0);
+        assert!(
+            app.saved_channels_by_doc[&doc_id][1]
+                .mask
+                .iter()
+                .all(|&b| b == 0)
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }

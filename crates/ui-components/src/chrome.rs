@@ -1259,9 +1259,10 @@ pub struct LayerRowOutcome {
     pub toggle_lock: bool,
 }
 
-/// Sharp layer/channel/path row with SVG visibility/lock icons and customizable thumbnail fill.
+/// Sharp layer/channel/path row with SVG visibility/lock icons, customizable thumbnail fill,
+/// and the interactive body `Response` for attaching context menus or tooltips.
 #[allow(clippy::too_many_arguments)]
-pub fn layer_row_tinted(
+pub fn layer_row_tinted_resp(
     ui: &mut Ui,
     id_salt: &str,
     id: u64,
@@ -1270,7 +1271,7 @@ pub fn layer_row_tinted(
     visible: bool,
     locked: bool,
     selected: bool,
-) -> LayerRowOutcome {
+) -> (LayerRowOutcome, egui::Response) {
     let p = sharp_palette(ui.ctx());
     let mut out = LayerRowOutcome::default();
     let row_h = 30.0;
@@ -1380,7 +1381,22 @@ pub fn layer_row_tinted(
         out.toggle_lock = true;
     }
 
-    out
+    (out, body_resp)
+}
+
+/// Sharp layer/channel/path row with SVG visibility/lock icons and customizable thumbnail fill.
+#[allow(clippy::too_many_arguments)]
+pub fn layer_row_tinted(
+    ui: &mut Ui,
+    id_salt: &str,
+    id: u64,
+    name: &str,
+    thumb_fill: Option<Color32>,
+    visible: bool,
+    locked: bool,
+    selected: bool,
+) -> LayerRowOutcome {
+    layer_row_tinted_resp(ui, id_salt, id, name, thumb_fill, visible, locked, selected).0
 }
 
 /// Sharp layer row with SVG visibility/lock icons and checkerboard thumbnail.
