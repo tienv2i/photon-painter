@@ -248,38 +248,35 @@ impl PainterGuiApp {
                         }
                     }
                     toolbar_divider(ui);
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
-                        s.btn_to_layer,
-                        Some(PainterIcon::Layers),
-                        ButtonVariant::Secondary,
-                        Vec2::new(76.0, 22.0),
+                        PainterIcon::Layers,
+                        ICON_BTN_SIZE,
+                        false,
+                        s.tip_transform_to_layer,
                     )
-                    .on_hover_text(s.tip_transform_to_layer)
                     .clicked()
                     {
                         do_to_new_layer = true;
                     }
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
-                        s.apply_action,
-                        Some(PainterIcon::Check),
-                        ButtonVariant::Primary,
-                        Vec2::new(66.0, 22.0),
+                        PainterIcon::Check,
+                        ICON_BTN_SIZE,
+                        true,
+                        s.tip_transform_apply,
                     )
-                    .on_hover_text(s.tip_transform_apply)
                     .clicked()
                     {
                         do_apply = true;
                     }
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
-                        s.dialog_cancel,
-                        Some(PainterIcon::CancelCircle),
-                        ButtonVariant::Danger,
-                        Vec2::new(66.0, 22.0),
+                        PainterIcon::CancelCircle,
+                        ICON_BTN_SIZE,
+                        false,
+                        s.tip_transform_cancel,
                     )
-                    .on_hover_text(s.tip_transform_cancel)
                     .clicked()
                     {
                         do_cancel = true;
@@ -298,19 +295,38 @@ impl PainterGuiApp {
                 return;
             }
 
-            let tool_icon = map_tool_icon(state.active_tool);
-            let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+            let tool_icon = match state.active_tool {
+                ToolId::SelectShape
+                    if self.select_shape_tool.mode == PathSelectMode::DirectSelection =>
+                {
+                    PainterIcon::DirectSelect
+                }
+                ToolId::Eyedropper
+                    if self.eyedropper_tool.sub_mode == EyedropperSubMode::Measure =>
+                {
+                    PainterIcon::Ruler
+                }
+                other => map_tool_icon(other),
+            };
+            let tool_tip = if state.active_tool == ToolId::SelectShape
+                && self.select_shape_tool.mode == PathSelectMode::DirectSelection
+            {
+                format!("{} (Shift+A)", s.tool_edit_path)
+            } else {
+                tool_display_name_full(
+                    s,
+                    state.active_tool,
+                    self.marquee_ellipse_mode,
+                    self.lasso_mode,
+                    self.magic_wand_mode,
+                    self.clone_tool.mode,
+                    self.blur_tool.mode,
+                    self.dodge_tool.mode,
+                )
+            };
+            let (ic_rect, ic_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
             paint_svg_icon(ui.painter(), ic_rect.shrink(2.0), tool_icon, p.accent_hover);
-            ui.label(tool_display_name_full(
-                s,
-                state.active_tool,
-                self.marquee_ellipse_mode,
-                self.lasso_mode,
-                self.magic_wand_mode,
-                self.clone_tool.mode,
-                self.blur_tool.mode,
-                self.dodge_tool.mode,
-            ));
+            ic_resp.on_hover_text(tool_tip);
             toolbar_divider(ui);
 
             match state.active_tool {
@@ -410,27 +426,25 @@ impl PainterGuiApp {
                         toolbar_divider(ui);
                         let has_crop = self.crop_tool.rect.is_some();
                         ui.add_enabled_ui(has_crop, |ui| {
-                            if sharp_button(
+                            if sharp_icon_button(
                                 ui,
-                                s.apply_action,
-                                Some(PainterIcon::Check),
-                                ButtonVariant::Primary,
-                                Vec2::new(68.0, 22.0),
+                                PainterIcon::Check,
+                                ICON_BTN_SIZE,
+                                true,
+                                "Apply Crop (Enter)",
                             )
-                            .on_hover_text("Apply Crop (Enter)")
                             .clicked()
                                 && let Some(rect) = self.crop_tool.rect
                             {
                                 self.apply_document_crop(&ctx, state, rect, "Crop");
                             }
-                            if sharp_button(
+                            if sharp_icon_button(
                                 ui,
-                                s.dialog_cancel,
-                                Some(PainterIcon::CancelCircle),
-                                ButtonVariant::Danger,
-                                Vec2::new(68.0, 22.0),
+                                PainterIcon::CancelCircle,
+                                ICON_BTN_SIZE,
+                                false,
+                                "Cancel Crop (Esc)",
                             )
-                            .on_hover_text("Cancel Crop (Esc)")
                             .clicked()
                             {
                                 self.crop_tool.clear();
@@ -529,76 +543,70 @@ impl PainterGuiApp {
                         });
                     }
                     toolbar_divider(ui);
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
-                        "100%",
-                        Some(PainterIcon::ActualSize),
-                        ButtonVariant::Secondary,
-                        Vec2::new(62.0, 22.0),
+                        PainterIcon::ActualSize,
+                        ICON_BTN_SIZE,
+                        false,
+                        "100% — Actual Pixels (Ctrl+1)",
                     )
-                    .on_hover_text("Actual Pixels (Ctrl+1)")
                     .clicked()
                     {
                         self.set_active_zoom_pct(&ctx, state, 100.0);
                     }
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
-                        s.fit_canvas,
-                        Some(PainterIcon::FitView),
-                        ButtonVariant::Secondary,
-                        Vec2::new(82.0, 22.0),
+                        PainterIcon::FitView,
+                        ICON_BTN_SIZE,
+                        false,
+                        &format!("{} (Ctrl+0)", s.fit_canvas),
                     )
-                    .on_hover_text("Fit Canvas on Screen (Ctrl+0)")
                     .clicked()
                     {
                         self.fit_active_doc(&ctx, state);
                     }
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
+                        PainterIcon::FillScreen,
+                        ICON_BTN_SIZE,
+                        false,
                         s.fill_canvas,
-                        Some(PainterIcon::FillScreen),
-                        ButtonVariant::Secondary,
-                        Vec2::new(82.0, 22.0),
                     )
-                    .on_hover_text("Fill Screen with Canvas")
                     .clicked()
                     {
                         self.fill_active_doc(&ctx, state);
                     }
                 }
                 ToolId::Hand => {
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
-                        "100%",
-                        Some(PainterIcon::ActualSize),
-                        ButtonVariant::Secondary,
-                        Vec2::new(62.0, 22.0),
+                        PainterIcon::ActualSize,
+                        ICON_BTN_SIZE,
+                        false,
+                        "100% — Actual Pixels (Ctrl+1)",
                     )
-                    .on_hover_text("Actual Pixels (Ctrl+1)")
                     .clicked()
                     {
                         self.set_active_zoom_pct(&ctx, state, 100.0);
                     }
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
-                        s.fit_canvas,
-                        Some(PainterIcon::FitView),
-                        ButtonVariant::Secondary,
-                        Vec2::new(82.0, 22.0),
+                        PainterIcon::FitView,
+                        ICON_BTN_SIZE,
+                        false,
+                        &format!("{} (Ctrl+0)", s.fit_canvas),
                     )
-                    .on_hover_text("Fit Canvas on Screen (Ctrl+0)")
                     .clicked()
                     {
                         self.fit_active_doc(&ctx, state);
                     }
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
+                        PainterIcon::FillScreen,
+                        ICON_BTN_SIZE,
+                        false,
                         s.fill_canvas,
-                        Some(PainterIcon::FillScreen),
-                        ButtonVariant::Secondary,
-                        Vec2::new(82.0, 22.0),
                     )
-                    .on_hover_text("Fill Screen with Canvas")
                     .clicked()
                     {
                         self.fill_active_doc(&ctx, state);
@@ -615,14 +623,13 @@ impl PainterGuiApp {
                         self.set_active_rotation(state, ang as f64);
                     }
                     toolbar_divider(ui);
-                    if sharp_button(
+                    if sharp_icon_button(
                         ui,
+                        PainterIcon::RotateView,
+                        ICON_BTN_SIZE,
+                        false,
                         s.reset_rotation,
-                        Some(PainterIcon::RotateView),
-                        ButtonVariant::Secondary,
-                        Vec2::new(92.0, 22.0),
                     )
-                    .on_hover_text("Reset canvas view rotation to 0°")
                     .clicked()
                     {
                         self.set_active_rotation(state, 0.0);
@@ -1255,6 +1262,8 @@ impl PainterGuiApp {
         let mut dbl_tool: Option<ToolId> = None;
         let mut open_picker_target: Option<ColorPickTarget> = None;
         let mut selected_tool: Option<ToolId> = None;
+        let mut trigger_transform_mode: Option<TransformMode> = None;
+        let is_free_transform = self.free_transform.is_some();
         let mut next_marquee_ellipse = self.marquee_ellipse_mode;
         let mut next_lasso_mode = self.lasso_mode;
         let mut next_wand_mode = self.magic_wand_mode;
@@ -1274,7 +1283,102 @@ impl PainterGuiApp {
                 ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
                 let btn_size = Vec2::splat(30.0);
 
-                let mut render_btn = |ui: &mut Ui, tool: ToolId| {
+                #[derive(Clone, Copy, PartialEq, Eq)]
+                enum ToolRailEntry {
+                    Tool(ToolId),
+                    Transform,
+                    EditPath,
+                }
+
+                const RAIL_GROUPS: &[&[ToolRailEntry]] = &[
+                    &[
+                        ToolRailEntry::Tool(ToolId::Move),
+                        ToolRailEntry::Transform,
+                        ToolRailEntry::Tool(ToolId::MarqueeRect),
+                        ToolRailEntry::Tool(ToolId::Lasso),
+                        ToolRailEntry::Tool(ToolId::MagicWand),
+                        ToolRailEntry::Tool(ToolId::Crop),
+                    ],
+                    &[
+                        ToolRailEntry::Tool(ToolId::Eyedropper),
+                        ToolRailEntry::Tool(ToolId::Brush),
+                        ToolRailEntry::Tool(ToolId::Eraser),
+                        ToolRailEntry::Tool(ToolId::Fill),
+                        ToolRailEntry::Tool(ToolId::Gradient),
+                        ToolRailEntry::Tool(ToolId::Clone),
+                        ToolRailEntry::Tool(ToolId::Blur),
+                        ToolRailEntry::Tool(ToolId::Dodge),
+                    ],
+                    &[
+                        ToolRailEntry::Tool(ToolId::SelectShape),
+                        ToolRailEntry::EditPath,
+                        ToolRailEntry::Tool(ToolId::Pen),
+                        ToolRailEntry::Tool(ToolId::Text),
+                        ToolRailEntry::Tool(ToolId::Shape),
+                    ],
+                    &[
+                        ToolRailEntry::Tool(ToolId::Hand),
+                        ToolRailEntry::Tool(ToolId::RotateView),
+                        ToolRailEntry::Tool(ToolId::Zoom),
+                    ],
+                ];
+
+                let mut render_entry = |ui: &mut Ui, entry: ToolRailEntry| {
+                    if entry == ToolRailEntry::Transform {
+                        let tip = format!("{} (Ctrl+T)", s.tool_transform);
+                        let r = sharp_tool_button_flyout(
+                            ui,
+                            PainterIcon::Transform,
+                            btn_size,
+                            is_free_transform,
+                            true,
+                            &tip,
+                        );
+                        if r.clicked() {
+                            trigger_transform_mode = Some(TransformMode::Free);
+                        }
+                        r.context_menu(|ui| {
+                            ui.set_width(196.0);
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            ui.add_space(4.0);
+                            for (mode, lbl) in [
+                                (TransformMode::Free, s.menu_free_transform),
+                                (TransformMode::Skew, s.tip_transform_skew),
+                                (TransformMode::Distort, s.tip_transform_distort),
+                                (TransformMode::Perspective, s.tip_transform_perspective),
+                                (TransformMode::Warp, s.tip_transform_warp),
+                            ] {
+                                if sharp_menu_selectable_item(ui, lbl, false) {
+                                    trigger_transform_mode = Some(mode);
+                                    ui.close();
+                                }
+                            }
+                            ui.add_space(4.0);
+                        });
+                        return;
+                    }
+                    if entry == ToolRailEntry::EditPath {
+                        let tip = format!("{} (Shift+A)", s.tool_edit_path);
+                        let active = !is_free_transform
+                            && state.active_tool == ToolId::SelectShape
+                            && next_path_mode == PathSelectMode::DirectSelection;
+                        let r = sharp_tool_button_flyout(
+                            ui,
+                            PainterIcon::DirectSelect,
+                            btn_size,
+                            active,
+                            false,
+                            &tip,
+                        );
+                        if r.clicked() {
+                            next_path_mode = PathSelectMode::DirectSelection;
+                            selected_tool = Some(ToolId::SelectShape);
+                        }
+                        return;
+                    }
+                    let ToolRailEntry::Tool(tool) = entry else {
+                        return;
+                    };
                     let has_flyout = matches!(
                         tool,
                         ToolId::MarqueeRect
@@ -1285,13 +1389,9 @@ impl PainterGuiApp {
                             | ToolId::Blur
                             | ToolId::Dodge
                             | ToolId::Shape
-                            | ToolId::SelectShape
                     );
                     let tip = if tool == ToolId::SelectShape {
-                        match next_path_mode {
-                            PathSelectMode::PathSelection => "Path Selection (A)".to_owned(),
-                            PathSelectMode::DirectSelection => "Direct Selection (A)".to_owned(),
-                        }
+                        format!("{} (A)", s.tool_select_shape)
                     } else if tool == ToolId::Eyedropper
                         && next_eyedropper_sub_mode == EyedropperSubMode::Measure
                     {
@@ -1348,24 +1448,21 @@ impl PainterGuiApp {
                             ShapeKind::Polygon | ShapeKind::Star => PainterIcon::ShapePolygon,
                             ShapeKind::Rectangle | ShapeKind::RoundedRect => PainterIcon::ShapeTool,
                         },
-                        ToolId::SelectShape
-                            if next_path_mode == PathSelectMode::DirectSelection =>
-                        {
-                            PainterIcon::DirectSelect
-                        }
+                        ToolId::SelectShape => PainterIcon::SelectShape,
                         _ => map_tool_icon(tool),
                     };
-                    let r = sharp_tool_button_flyout(
-                        ui,
-                        icon,
-                        btn_size,
-                        state.active_tool == tool,
-                        has_flyout,
-                        &tip,
-                    );
+                    let is_active = !is_free_transform
+                        && state.active_tool == tool
+                        && (tool != ToolId::SelectShape
+                            || next_path_mode == PathSelectMode::PathSelection);
+                    let r =
+                        sharp_tool_button_flyout(ui, icon, btn_size, is_active, has_flyout, &tip);
                     if r.double_clicked() {
                         dbl_tool = Some(tool);
                     } else if r.clicked() {
+                        if tool == ToolId::SelectShape {
+                            next_path_mode = PathSelectMode::PathSelection;
+                        }
                         selected_tool = Some(tool);
                     }
                     if tool == ToolId::MarqueeRect {
@@ -1563,21 +1660,21 @@ impl PainterGuiApp {
                     }
                 };
 
-                for (g_idx, group) in TOOL_RAIL_GROUPS.iter().enumerate() {
+                for (g_idx, group) in RAIL_GROUPS.iter().enumerate() {
                     if g_idx > 0 {
                         tool_rail_group_divider(ui);
                     }
                     if two_cols {
                         for pair in group.chunks(2) {
                             ui.horizontal(|ui| {
-                                for &tool in pair {
-                                    render_btn(ui, tool);
+                                for &entry in pair {
+                                    render_entry(ui, entry);
                                 }
                             });
                         }
                     } else {
-                        for &tool in *group {
-                            render_btn(ui, tool);
+                        for &entry in *group {
+                            render_entry(ui, entry);
                         }
                     }
                 }
@@ -1664,7 +1761,14 @@ impl PainterGuiApp {
             self.save_tool_flyouts();
         }
 
+        if let Some(mode) = trigger_transform_mode {
+            self.begin_free_transform_in_mode(state, s, mode);
+        }
+
         if let Some(tool) = selected_tool {
+            if self.free_transform.is_some() {
+                self.commit_free_transform();
+            }
             if tool != ToolId::Lasso {
                 self.polygonal_lasso_points.clear();
                 self.bezier_sel_nodes.clear();

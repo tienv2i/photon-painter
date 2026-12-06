@@ -49,34 +49,6 @@ impl MagicWandToolMode {
     }
 }
 
-/// Grouped Tool Rail layout separated by `tool_rail_group_divider`.
-pub const TOOL_RAIL_GROUPS: &[&[ToolId]] = &[
-    &[
-        ToolId::Move,
-        ToolId::MarqueeRect,
-        ToolId::Lasso,
-        ToolId::MagicWand,
-        ToolId::Crop,
-    ],
-    &[
-        ToolId::Eyedropper,
-        ToolId::Brush,
-        ToolId::Eraser,
-        ToolId::Fill,
-        ToolId::Gradient,
-        ToolId::Clone,
-        ToolId::Blur,
-        ToolId::Dodge,
-    ],
-    &[
-        ToolId::SelectShape,
-        ToolId::Pen,
-        ToolId::Text,
-        ToolId::Shape,
-    ],
-    &[ToolId::Hand, ToolId::RotateView, ToolId::Zoom],
-];
-
 /// Localized tooltip string `"<Name> (<Shortcut>)"` for any tool in the Tool Rail,
 /// reflecting all active Tool Rail flyout sub-modes.
 #[allow(clippy::too_many_arguments)]

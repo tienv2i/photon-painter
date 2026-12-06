@@ -120,6 +120,25 @@ pub enum PainterIcon {
     DistributeRight,
     DistributeSpacingH,
     DistributeSpacingV,
+
+    // Vector Node, Segment, Boolean, Z-Order & Blend Icons (18x18 crisp SVG)
+    NodeSmooth,
+    SegmentToLine,
+    SegmentToCurve,
+    SegmentSplit,
+    SegmentBreak,
+    SegmentDetach,
+    PathJoin,
+    PathClose,
+    BooleanUnion,
+    BooleanSubtract,
+    BooleanIntersect,
+    BooleanExclude,
+    OrderFront,
+    OrderForward,
+    OrderBackward,
+    OrderBack,
+    VectorBlend,
 }
 
 impl PainterIcon {
@@ -437,6 +456,57 @@ impl PainterIcon {
             Self::DistributeSpacingV => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="#ffffff"><rect x="2" y="2" width="11" height="3"/><rect x="4" y="8" width="7" height="3"/><rect x="3" y="14" width="9" height="3"/><rect x="15" y="5" width="1" height="3"/><rect x="15" y="11" width="1" height="3"/></svg>"##
             }
+            Self::NodeSmooth => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"><path d="M2 14 C2 7 16 7 16 14"/><line x1="4" y1="6" x2="14" y2="6"/><circle cx="3" cy="6" r="1.4" fill="#ffffff" stroke="none"/><circle cx="15" cy="6" r="1.4" fill="#ffffff" stroke="none"/><rect x="7.2" y="4.2" width="3.6" height="3.6" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::SegmentToLine => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"><line x1="4" y1="14" x2="14" y2="4"/><rect x="2" y="12" width="3.5" height="3.5" fill="#ffffff" stroke="none"/><rect x="12.5" y="2.5" width="3.5" height="3.5" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::SegmentToCurve => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 14 C3.5 5 14.5 13 14.5 4"/><rect x="2" y="12.5" width="3.2" height="3.2" fill="#ffffff" stroke="none"/><rect x="12.8" y="2.3" width="3.2" height="3.2" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::SegmentSplit => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"><path d="M2 12 Q9 5 16 12"/><rect x="7" y="6.5" width="4" height="4" fill="#ffffff" stroke="none"/><line x1="9" y1="1.5" x2="9" y2="4.5"/><line x1="7.5" y1="3" x2="10.5" y2="3"/></svg>"##
+            }
+            Self::SegmentBreak => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"><line x1="2" y1="9" x2="5.5" y2="9"/><line x1="12.5" y1="9" x2="16" y2="9"/><rect x="4" y="7.2" width="3.4" height="3.4" fill="#ffffff" stroke="none"/><rect x="10.6" y="7.2" width="3.4" height="3.4" fill="#ffffff" stroke="none"/><line x1="7.5" y1="4" x2="10.5" y2="7"/><line x1="10.5" y1="4" x2="7.5" y2="7"/></svg>"##
+            }
+            Self::SegmentDetach => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 L3 8 L10 8" stroke-dasharray="2 2"/><path d="M7 14 L15 6"/><polyline points="11.5 6 15 6 15 9.5"/></svg>"##
+            }
+            Self::PathJoin => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"><line x1="2" y1="12" x2="6" y2="12"/><line x1="12" y1="12" x2="16" y2="12"/><path d="M6 12 Q9 5 12 12"/><rect x="4.5" y="10.3" width="3.2" height="3.2" fill="#ffffff" stroke="none"/><rect x="10.3" y="10.3" width="3.2" height="3.2" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::PathClose => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><polygon points="9 2.5 15.5 14 2.5 14"/><rect x="7.5" y="1.2" width="3" height="3" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::BooleanUnion => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="#ffffff"><path d="M2 2 H11 V7 H16 V16 H7 V11 H2 Z"/></svg>"##
+            }
+            Self::BooleanSubtract => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.4"><path d="M2 2 H11 V7 H7 V11 H2 Z" fill="#ffffff" stroke="none"/><rect x="7" y="7" width="9" height="9"/></svg>"##
+            }
+            Self::BooleanIntersect => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.4"><rect x="2" y="2" width="9" height="9"/><rect x="7" y="7" width="9" height="9"/><rect x="7" y="7" width="4" height="4" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::BooleanExclude => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="#ffffff" fill-rule="evenodd"><path d="M2 2 H11 V11 H2 Z M7 7 H16 V16 H7 Z"/></svg>"##
+            }
+            Self::OrderFront => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.4"><rect x="2" y="2" width="9" height="9" fill="#ffffff" stroke="none"/><rect x="7" y="7" width="9" height="9"/></svg>"##
+            }
+            Self::OrderForward => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 10 9 6 13 10"/><line x1="9" y1="6" x2="9" y2="15"/><line x1="4" y1="3" x2="14" y2="3"/></svg>"##
+            }
+            Self::OrderBackward => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 8 9 12 13 8"/><line x1="9" y1="3" x2="9" y2="12"/><line x1="4" y1="15" x2="14" y2="15"/></svg>"##
+            }
+            Self::OrderBack => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.4"><rect x="2" y="2" width="9" height="9"/><rect x="7" y="7" width="9" height="9" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::VectorBlend => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#ffffff" stroke-width="1.4"><rect x="2" y="2" width="6" height="6" fill="#ffffff" stroke="none"/><rect x="6" y="6" width="6" height="6" rx="1.5"/><circle cx="13" cy="13" r="3.2"/></svg>"##
+            }
         }
     }
 }
@@ -625,6 +695,23 @@ mod tests {
             PainterIcon::DistributeRight,
             PainterIcon::DistributeSpacingH,
             PainterIcon::DistributeSpacingV,
+            PainterIcon::NodeSmooth,
+            PainterIcon::SegmentToLine,
+            PainterIcon::SegmentToCurve,
+            PainterIcon::SegmentSplit,
+            PainterIcon::SegmentBreak,
+            PainterIcon::SegmentDetach,
+            PainterIcon::PathJoin,
+            PainterIcon::PathClose,
+            PainterIcon::BooleanUnion,
+            PainterIcon::BooleanSubtract,
+            PainterIcon::BooleanIntersect,
+            PainterIcon::BooleanExclude,
+            PainterIcon::OrderFront,
+            PainterIcon::OrderForward,
+            PainterIcon::OrderBackward,
+            PainterIcon::OrderBack,
+            PainterIcon::VectorBlend,
         ];
         for icon in icons {
             let res = rasterize_svg_rgba(icon.svg_source(), 24);

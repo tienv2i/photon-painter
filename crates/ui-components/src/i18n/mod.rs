@@ -368,6 +368,8 @@ pub struct Strings {
     pub tool_blur: &'static str,
     pub tool_dodge: &'static str,
     pub tool_select_shape: &'static str,
+    pub tool_edit_path: &'static str,
+    pub tool_transform: &'static str,
     pub tool_pen: &'static str,
     pub tool_text: &'static str,
     pub tool_shape: &'static str,

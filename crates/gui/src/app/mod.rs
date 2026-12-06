@@ -136,7 +136,7 @@ use crate::retouch_text_tools::{
 };
 use crate::screen_picker::PendingScreenColorPick;
 use crate::selection_ui::{
-    LassoToolMode, MagicWandToolMode, SelectionModifyDialog, SelectionModifyKind, TOOL_RAIL_GROUPS,
+    LassoToolMode, MagicWandToolMode, SelectionModifyDialog, SelectionModifyKind,
     compute_marquee_rect, paint_bezier_selection_preview, paint_ellipse_preview,
     paint_polygonal_lasso_preview, tool_display_name_full,
 };

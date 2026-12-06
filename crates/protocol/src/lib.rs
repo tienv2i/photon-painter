@@ -1163,7 +1163,7 @@ impl Default for PreferencesState {
             ui_scale_pct: None,
             font_scale_pct: 100,
             anti_aliasing: AntiAliasingPref::Smooth,
-            tool_rail_two_columns: false,
+            tool_rail_two_columns: true,
             show_panel_titles: true,
             live_preview_default: true,
             shortcut_preset: ShortcutPreset::Photoshop,

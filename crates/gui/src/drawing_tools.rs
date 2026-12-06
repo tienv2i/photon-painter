@@ -1146,11 +1146,8 @@ pub fn render_select_shape_options(
         .filter(|item| selected_ids.contains(&item.id))
         .collect();
     if selected.is_empty() {
-        ui.label(
-            egui::RichText::new(s.vector_select_hint)
-                .small()
-                .color(p.text_secondary),
-        );
+        ui.label(egui::RichText::new("0").small().color(p.text_muted))
+            .on_hover_text(s.vector_select_hint);
         return None;
     }
 
@@ -1293,100 +1290,42 @@ pub fn render_select_shape_options(
 
     toolbar_divider(ui);
 
-    // --- Arrange (Z-order) ---
-    if sharp_button(
-        ui,
-        s.vector_bring_front,
-        None,
-        ButtonVariant::Secondary,
-        Vec2::new(44.0, 22.0),
-    )
-    .clicked()
-    {
+    // --- Arrange (Z-order) — Icon-first ---
+    let ib = Vec2::new(24.0, 22.0);
+    if sharp_icon_button(ui, PainterIcon::OrderFront, ib, false, s.vector_bring_front).clicked() {
         action = Some(SelectShapeInspectorAction::BringToFront);
     }
-    if sharp_button(
-        ui,
-        s.vector_raise,
-        None,
-        ButtonVariant::Secondary,
-        Vec2::new(44.0, 22.0),
-    )
-    .clicked()
-    {
+    if sharp_icon_button(ui, PainterIcon::OrderForward, ib, false, s.vector_raise).clicked() {
         action = Some(SelectShapeInspectorAction::Raise);
     }
-    if sharp_button(
-        ui,
-        s.vector_lower,
-        None,
-        ButtonVariant::Secondary,
-        Vec2::new(44.0, 22.0),
-    )
-    .clicked()
-    {
+    if sharp_icon_button(ui, PainterIcon::OrderBackward, ib, false, s.vector_lower).clicked() {
         action = Some(SelectShapeInspectorAction::Lower);
     }
-    if sharp_button(
-        ui,
-        s.vector_send_back,
-        None,
-        ButtonVariant::Secondary,
-        Vec2::new(44.0, 22.0),
-    )
-    .clicked()
-    {
+    if sharp_icon_button(ui, PainterIcon::OrderBack, ib, false, s.vector_send_back).clicked() {
         action = Some(SelectShapeInspectorAction::SendToBack);
     }
 
     toolbar_divider(ui);
 
-    // --- Actions ---
-    if sharp_button(
-        ui,
-        s.vector_duplicate,
-        Some(PainterIcon::Plus),
-        ButtonVariant::Secondary,
-        Vec2::new(68.0, 22.0),
-    )
-    .on_hover_text(s.vector_tip_duplicate)
-    .clicked()
-    {
+    // --- Actions — Icon-first ---
+    if sharp_icon_button(ui, PainterIcon::Plus, ib, false, s.vector_tip_duplicate).clicked() {
         action = Some(SelectShapeInspectorAction::Duplicate);
     }
-    if sharp_button(
-        ui,
-        s.vector_delete,
-        Some(PainterIcon::Trash),
-        ButtonVariant::Danger,
-        Vec2::new(64.0, 22.0),
-    )
-    .on_hover_text(s.vector_tip_delete)
-    .clicked()
-    {
+    if sharp_icon_button(ui, PainterIcon::Trash, ib, false, s.vector_tip_delete).clicked() {
         action = Some(SelectShapeInspectorAction::Delete);
     }
-    if sharp_button(
+    if sharp_icon_button(
         ui,
-        s.vector_to_selection,
-        Some(PainterIcon::MarqueeRect),
-        ButtonVariant::Secondary,
-        Vec2::new(88.0, 22.0),
+        PainterIcon::MarqueeRect,
+        ib,
+        false,
+        "Convert selected vector/text objects into a pixel selection",
     )
-    .on_hover_text("Convert selected vector/text objects into a pixel selection")
     .clicked()
     {
         action = Some(SelectShapeInspectorAction::ToSelection);
     }
-    if sharp_icon_button(
-        ui,
-        PainterIcon::Transform,
-        Vec2::new(24.0, 22.0),
-        false,
-        s.menu_transform_each,
-    )
-    .clicked()
-    {
+    if sharp_icon_button(ui, PainterIcon::Transform, ib, false, s.menu_transform_each).clicked() {
         action = Some(SelectShapeInspectorAction::TransformEach);
     }
 
@@ -1453,11 +1392,8 @@ pub fn render_measure_options(ui: &mut Ui, tool: &mut EyedropperToolState, dpi: 
             tool.measure_dragging = false;
         }
     } else {
-        ui.label(
-            egui::RichText::new("Drag on canvas to measure distance and angle")
-                .small()
-                .color(p.text_muted),
-        );
+        ui.label(egui::RichText::new("D: —").monospace().color(p.text_muted))
+            .on_hover_text("Drag on canvas to measure distance and angle");
     }
 }
 
@@ -2192,87 +2128,88 @@ pub fn render_direct_select_options(
     let p = sharp_palette(ui.ctx());
     let has_nodes = !selected_nodes.is_empty();
     let has_seg = selected_segment.is_some();
+    let ib = Vec2::new(24.0, 22.0);
 
-    let status = if selected_segment.is_some() {
-        "1 segment selected (Del = Break, Double-click = Split)".to_owned()
-    } else if selected_nodes.is_empty() {
-        "Direct Selection — click node/segment or drag marquee".to_owned()
-    } else if selected_nodes.len() == 1 {
-        let (iid, nidx) = selected_nodes[0];
-        if let Some(node) = items
+    // Compact numeric readout only (zero prose clutter — all hints live in tooltips)
+    if let Some((iid, nidx)) = selected_nodes.first().copied()
+        && selected_nodes.len() == 1
+        && !has_seg
+        && let Some(node) = items
             .iter()
             .find(|it| it.id == iid)
             .and_then(|it| it.nodes.get(nidx))
-        {
-            format!(
-                "1 node ({:.0}, {:.0} px) — {}",
-                node.pos[0],
-                node.pos[1],
-                if node.smooth { "Smooth" } else { "Corner" }
-            )
-        } else {
-            "1 node".to_owned()
-        }
-    } else {
-        format!("{} nodes selected", selected_nodes.len())
-    };
-    ui.label(egui::RichText::new(status).small().color(p.text_secondary));
-
-    toolbar_divider(ui);
+    {
+        ui.label(
+            egui::RichText::new(format!("{:.0}, {:.0}", node.pos[0], node.pos[1]))
+                .monospace()
+                .small()
+                .color(p.text_secondary),
+        )
+        .on_hover_text("Selected anchor node coordinates (px)");
+        toolbar_divider(ui);
+    } else if has_seg {
+        ui.label(egui::RichText::new("1 seg").small().color(p.text_secondary))
+            .on_hover_text("Selected segment (Del = Break, Double-click = Split at cursor)");
+        toolbar_divider(ui);
+    } else if selected_nodes.len() > 1 {
+        ui.label(
+            egui::RichText::new(format!("{}", selected_nodes.len()))
+                .small()
+                .color(p.text_secondary),
+        )
+        .on_hover_text("Selected anchor nodes");
+        toolbar_divider(ui);
+    }
 
     if has_seg {
-        if sharp_button(
+        if sharp_icon_button(
             ui,
-            "To Line",
-            None,
-            ButtonVariant::Secondary,
-            Vec2::new(62.0, 22.0),
+            PainterIcon::SegmentToLine,
+            ib,
+            false,
+            "Convert selected segment to a straight line",
         )
-        .on_hover_text("Convert selected segment to a straight line")
         .clicked()
         {
             action = Some(DirectSelectInspectorAction::SegmentToLine);
         }
-        if sharp_button(
+        if sharp_icon_button(
             ui,
-            "To Curve",
-            None,
-            ButtonVariant::Secondary,
-            Vec2::new(70.0, 22.0),
+            PainterIcon::SegmentToCurve,
+            ib,
+            false,
+            "Convert selected segment to an editable cubic Bézier curve",
         )
-        .on_hover_text("Convert selected segment to an editable cubic Bézier curve")
         .clicked()
         {
             action = Some(DirectSelectInspectorAction::SegmentToCurve);
         }
-        if sharp_button(
+        if sharp_icon_button(
             ui,
-            "Split",
-            Some(PainterIcon::Plus),
-            ButtonVariant::Secondary,
-            Vec2::new(62.0, 22.0),
+            PainterIcon::SegmentSplit,
+            ib,
+            false,
+            "Split segment at midpoint (or double-click segment to split at cursor)",
         )
-        .on_hover_text("Insert midpoint anchor node on selected segment (de Casteljau)")
         .clicked()
         {
             action = Some(DirectSelectInspectorAction::SplitSegment);
         }
-        if sharp_button(
+        if sharp_icon_button(
             ui,
-            "Detach",
-            None,
-            ButtonVariant::Secondary,
-            Vec2::new(62.0, 22.0),
+            PainterIcon::SegmentDetach,
+            ib,
+            false,
+            "Detach segment as an independent open path",
         )
-        .on_hover_text("Extract selected segment as an independent open path")
         .clicked()
         {
             action = Some(DirectSelectInspectorAction::DetachSegment);
         }
         if sharp_icon_button(
             ui,
-            PainterIcon::Trash,
-            Vec2::new(24.0, 22.0),
+            PainterIcon::SegmentBreak,
+            ib,
             false,
             "Break / delete selected segment while keeping both anchor nodes (Del)",
         )
@@ -2282,53 +2219,47 @@ pub fn render_direct_select_options(
         }
     } else {
         ui.add_enabled_ui(has_nodes, |ui| {
-            if sharp_button(
+            if sharp_icon_button(
                 ui,
-                "Smooth / Corner",
-                None,
-                ButtonVariant::Secondary,
-                Vec2::new(104.0, 22.0),
-            )
-            .on_hover_text(
-                "Toggle selected anchor node(s) between Smooth and Corner (or double-click node)",
+                PainterIcon::NodeSmooth,
+                ib,
+                false,
+                "Toggle selected anchor node(s) Smooth / Corner (double-click node)",
             )
             .clicked()
             {
                 action = Some(DirectSelectInspectorAction::ToggleSmooth);
             }
-            if sharp_button(
+            if sharp_icon_button(
                 ui,
-                "Split Segment",
-                Some(PainterIcon::Plus),
-                ButtonVariant::Secondary,
-                Vec2::new(100.0, 22.0),
+                PainterIcon::SegmentSplit,
+                ib,
+                false,
+                "Insert midpoint anchor node after selected node (de Casteljau)",
             )
-            .on_hover_text("Insert a midpoint anchor node after the selected node (de Casteljau)")
             .clicked()
             {
                 action = Some(DirectSelectInspectorAction::SplitSegment);
             }
             if selected_nodes.len() == 2
-                && sharp_button(
+                && sharp_icon_button(
                     ui,
-                    "Join",
-                    None,
-                    ButtonVariant::Secondary,
-                    Vec2::new(50.0, 22.0),
+                    PainterIcon::PathJoin,
+                    ib,
+                    false,
+                    "Connect two selected open endpoint nodes with a segment",
                 )
-                .on_hover_text("Connect the two selected open endpoint nodes with a segment")
                 .clicked()
             {
                 action = Some(DirectSelectInspectorAction::JoinEndpoints);
             }
-            if sharp_button(
+            if sharp_icon_button(
                 ui,
-                "Close Path",
-                None,
-                ButtonVariant::Secondary,
-                Vec2::new(76.0, 22.0),
+                PainterIcon::PathClose,
+                ib,
+                false,
+                "Toggle open / closed path",
             )
-            .on_hover_text("Toggle open / closed state on the path containing the selected node(s)")
             .clicked()
             {
                 action = Some(DirectSelectInspectorAction::ToggleClosed);
@@ -2336,7 +2267,7 @@ pub fn render_direct_select_options(
             if sharp_icon_button(
                 ui,
                 PainterIcon::Trash,
-                Vec2::new(24.0, 22.0),
+                ib,
                 false,
                 "Delete selected anchor node(s) (Del)",
             )
