@@ -2743,13 +2743,19 @@ impl PainterGuiApp {
             }
             DirectSelectDragMode::MoveNodes
             | DirectSelectDragMode::HandleIn
-            | DirectSelectDragMode::HandleOut => {
+            | DirectSelectDragMode::HandleOut
+            | DirectSelectDragMode::CornerRadius => {
                 if let Some(before) = before_opt
                     && let Ok(lid) = self.check_vector_edit_target(doc)
                 {
                     let after = self.snapshot_vector_items(lid);
                     if before != after {
-                        self.rerender_vector_layer(doc, lid, Some(before), Some("Edit Path Nodes"));
+                        let label = if mode == DirectSelectDragMode::CornerRadius {
+                            "Edit Corner Radius"
+                        } else {
+                            "Edit Path Nodes"
+                        };
+                        self.rerender_vector_layer(doc, lid, Some(before), Some(label));
                     }
                 }
             }
@@ -17777,6 +17783,37 @@ impl PainterGuiApp {
                                 self.shape_tool.drag_end = Some([snapped.x, snapped.y]);
                                 self.shape_tool.drag_shift = shift_down;
                                 self.shape_tool.drag_alt = alt_down;
+                                // Live ↑/↓ keys adjust corner radius (Rect) or sides/points (Polygon/Star) while dragging
+                                let (up_key, down_key) = ctx.input(|i| {
+                                    (
+                                        i.key_pressed(egui::Key::ArrowUp),
+                                        i.key_pressed(egui::Key::ArrowDown),
+                                    )
+                                });
+                                if up_key || down_key {
+                                    let dir = if up_key { 1 } else { -1 };
+                                    match self.shape_tool.kind {
+                                        ShapeKind::Rectangle => {
+                                            if dir > 0 {
+                                                let step = if shift_down { 8.0 } else { 2.0 };
+                                                self.shape_tool.kind = ShapeKind::RoundedRect;
+                                                self.shape_tool.corner_radius = step;
+                                            }
+                                        }
+                                        ShapeKind::RoundedRect => {
+                                            let step = if shift_down { 8.0 } else { 2.0 };
+                                            self.shape_tool.corner_radius =
+                                                (self.shape_tool.corner_radius + dir as f32 * step)
+                                                    .clamp(0.0, 512.0);
+                                        }
+                                        ShapeKind::Polygon | ShapeKind::Star => {
+                                            self.shape_tool.sides =
+                                                (self.shape_tool.sides as i32 + dir).clamp(3, 24)
+                                                    as u32;
+                                        }
+                                        _ => {}
+                                    }
+                                }
                             }
                         }
                         ToolId::Pen => match self.pen_tool.mode {
@@ -18491,6 +18528,40 @@ impl PainterGuiApp {
                                 }
 
                                 if resp.double_clicked()
+                                    && let DirectSelectHoverTarget::CornerWidget(iid, cidx) =
+                                        live_hit
+                                {
+                                    // Double-click corner widget -> toggle radius 0 <-> last non-zero radius
+                                    self.select_shape_tool.clear_direct_drag();
+                                    let before = self.snapshot_vector_items(lid);
+                                    let mut next = before.clone();
+                                    if let Some(it) = next.iter_mut().find(|it| it.id == iid)
+                                        && let Some(w) = it
+                                            .live_corner_widgets()
+                                            .into_iter()
+                                            .find(|w| w.corner_idx == cidx)
+                                    {
+                                        let target_r = if w.current_radius > 0.5 {
+                                            self.select_shape_tool.direct_last_nonzero_radius =
+                                                w.current_radius;
+                                            0.0
+                                        } else {
+                                            let fallback =
+                                                self.select_shape_tool.direct_last_nonzero_radius;
+                                            if fallback > 0.5 { fallback } else { 12.0 }
+                                        };
+                                        let single = if alt_down { Some(cidx) } else { None };
+                                        if it.set_live_corner_radius(single, target_r) {
+                                            self.vector_layers.insert(lid, next);
+                                            self.rerender_vector_layer(
+                                                doc,
+                                                lid,
+                                                Some(before),
+                                                Some("Edit Corner Radius"),
+                                            );
+                                        }
+                                    }
+                                } else if resp.double_clicked()
                                     && let DirectSelectHoverTarget::Anchor(iid, nidx) = live_hit
                                 {
                                     // Double-click anchor node -> toggle Smooth <-> Corner
@@ -18558,6 +18629,30 @@ impl PainterGuiApp {
                                                 self.select_shape_tool.direct_drag_start_doc =
                                                     [doc_pt.x, doc_pt.y];
                                             }
+                                        }
+                                        DirectSelectHoverTarget::CornerWidget(iid, cidx) => {
+                                            let start_r = before
+                                                .iter()
+                                                .find(|it| it.id == iid)
+                                                .and_then(|it| {
+                                                    it.live_corner_widgets()
+                                                        .into_iter()
+                                                        .find(|w| w.corner_idx == cidx)
+                                                })
+                                                .map_or(0.0, |w| w.current_radius);
+                                            self.select_shape_tool.direct_drag_mode =
+                                                DirectSelectDragMode::CornerRadius;
+                                            self.select_shape_tool.direct_active_corner =
+                                                Some((iid, cidx));
+                                            self.select_shape_tool.direct_corner_start_radius =
+                                                start_r;
+                                            self.select_shape_tool.direct_corner_single = alt_down;
+                                            self.select_shape_tool.direct_corner_live_radius =
+                                                Some(start_r);
+                                            self.select_shape_tool.direct_drag_before =
+                                                Some(before);
+                                            self.select_shape_tool.direct_drag_start_doc =
+                                                [doc_pt.x, doc_pt.y];
                                         }
                                         DirectSelectHoverTarget::Segment(iid, a_idx, b_idx) => {
                                             let ka = (iid, a_idx);
@@ -18633,6 +18728,7 @@ impl PainterGuiApp {
                                                         next.iter_mut().find(|it| it.id == iid)
                                                         && let Some(node) = it.nodes.get_mut(nidx)
                                                     {
+                                                        it.live_shape = None;
                                                         node.pos[0] += dx;
                                                         node.pos[1] += dy;
                                                         node.handle_in[0] += dx;
@@ -18673,6 +18769,53 @@ impl PainterGuiApp {
                                                 }
                                                 self.vector_layers.insert(lid, next);
                                                 self.rerender_vector_layer(doc, lid, None, None);
+                                            }
+                                        }
+                                        DirectSelectDragMode::CornerRadius => {
+                                            if let Some(before) =
+                                                self.select_shape_tool.direct_drag_before.clone()
+                                                && let Some((iid, cidx)) =
+                                                    self.select_shape_tool.direct_active_corner
+                                            {
+                                                let s0 =
+                                                    self.select_shape_tool.direct_drag_start_doc;
+                                                let start_r = self
+                                                    .select_shape_tool
+                                                    .direct_corner_start_radius;
+                                                let single =
+                                                    if self.select_shape_tool.direct_corner_single
+                                                        || alt_down
+                                                    {
+                                                        Some(cidx)
+                                                    } else {
+                                                        None
+                                                    };
+                                                let mut next = before;
+                                                if let Some(it) =
+                                                    next.iter_mut().find(|it| it.id == iid)
+                                                    && let Some(w) = it
+                                                        .live_corner_widgets()
+                                                        .into_iter()
+                                                        .find(|w| w.corner_idx == cidx)
+                                                {
+                                                    let dx = doc_pt.x - s0[0];
+                                                    let dy = doc_pt.y - s0[1];
+                                                    let proj =
+                                                        dx * w.inward_dir[0] + dy * w.inward_dir[1];
+                                                    let next_r =
+                                                        (start_r + proj).clamp(0.0, w.max_radius);
+                                                    self.select_shape_tool
+                                                        .direct_corner_live_radius = Some(next_r);
+                                                    if next_r > 0.5 {
+                                                        self.select_shape_tool
+                                                            .direct_last_nonzero_radius = next_r;
+                                                    }
+                                                    it.set_live_corner_radius(single, next_r);
+                                                    self.vector_layers.insert(lid, next);
+                                                    self.rerender_vector_layer(
+                                                        doc, lid, None, None,
+                                                    );
+                                                }
                                             }
                                         }
                                         DirectSelectDragMode::None => {}
@@ -20010,12 +20153,18 @@ impl PainterGuiApp {
             if state.active_tool == ToolId::SelectShape
                 && self.select_shape_tool.mode == PathSelectMode::DirectSelection
             {
+                let active_corner_hud = self
+                    .select_shape_tool
+                    .direct_active_corner
+                    .zip(self.select_shape_tool.direct_corner_live_radius)
+                    .map(|((iid, cidx), rad)| (iid, cidx, rad));
                 paint_direct_select_overlay(
                     &painter,
                     &tf,
                     items,
                     &self.select_shape_tool.selected_nodes,
                     self.select_shape_tool.direct_hover_target,
+                    active_corner_hud,
                     self.select_shape_tool.direct_marquee,
                     p.accent,
                 );

@@ -60,13 +60,13 @@ Nâng cấp trải nghiệm xoay trực tiếp (Live Rotate) cho cả **Free Tra
 
 ---
 
-## Gói 2 (P1) — Parametric Live Shapes & Nút Bo Góc (chỉ hiện ở Direct Selection)
+## Gói 2 (P1) — Parametric Live Shapes & Nút Bo Góc (chỉ hiện ở Direct Selection) ✅
 
 ### Mục tiêu
 Cho phép chỉnh bo góc trực tiếp và giữ thông số parametric không phá hủy cho Shape Tool; nút bo góc **chỉ hiển thị khi đang ở `PathSelectMode::DirectSelection`**.
 
 ### Hạng mục
-- [ ] **Tier 1 (`crates/core/src/engine/vector.rs`)**:
+- [x] **Tier 1 (`crates/core/src/engine/vector.rs`)**:
   - Thêm `#[serde(default, skip_serializing_if = "Option::is_none")] pub live_shape: Option<LiveShapeParams>` vào `VectorShapeItem`:
     - `Rect { center, half_size, angle_rad, radii: [f32; 4] }` (bo 4 góc độc lập `[TL, TR, BR, BL]`).
     - `Polygon { center, rx, ry, angle_rad, sides, corner_radius }`.
@@ -74,8 +74,8 @@ Cho phép chỉnh bo góc trực tiếp và giữ thông số parametric không 
     - `Ellipse { center, rx, ry, angle_rad }`.
   - Viết `rebuild_nodes_from_live_shape()` sinh lại `Vec<BezierNode>` theo chuẩn `KAPPA`.
   - Tự động hạ `live_shape = None` khi người dùng chỉnh trực tiếp Anchor/Handle Bézier tự do.
-- [ ] **Shape Tool**: hỗ trợ phím `↑`/`↓` chỉnh bán kính bo góc (hoặc số cạnh Polygon/Star) ngay khi đang kéo vẽ.
-- [ ] **Tier 3 (`crates/gui/src/drawing_tools.rs`, `crates/gui/src/app.rs`) — Live Corner Widgets trong `DirectSelection`**:
+- [x] **Shape Tool**: hỗ trợ phím `↑`/`↓` chỉnh bán kính bo góc (hoặc số cạnh Polygon/Star) ngay khi đang kéo vẽ.
+- [x] **Tier 3 (`crates/gui/src/drawing_tools.rs`, `crates/gui/src/app.rs`) — Live Corner Widgets trong `DirectSelection`**:
   - Chỉ vẽ & hit-test khi `select_shape_tool.mode == PathSelectMode::DirectSelection`.
   - Đặt nút bên trong góc theo đường phân giác ở khoảng cách `max(14px_screen, current_radius)`.
   - Thêm `DirectSelectHoverTarget::CornerWidget(item_id, corner_idx)` và `DirectSelectDragMode::CornerRadius` (ưu tiên hit: `Handle` → `Anchor` → `CornerWidget` → `Segment`).

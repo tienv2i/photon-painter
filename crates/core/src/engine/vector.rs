@@ -117,6 +117,57 @@ pub struct RasterizedTextBitmap {
 }
 
 /// Parametric shape, editable cubic Bézier path, or live editable Text Object for Vector Layers.
+/// Non-destructive parametric geometry for Live Shapes (Rectangle, Polygon, Star, Ellipse).
+/// Stored on [`VectorShapeItem::live_shape`] and automatically cleared (`None`) when the user
+/// edits individual Bézier anchors/handles directly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LiveShapeParams {
+    Rect {
+        center: [f32; 2],
+        half_size: [f32; 2],
+        angle_rad: f32,
+        /// Per-corner radii `[TL, TR, BR, BL]` in document pixels.
+        radii: [f32; 4],
+    },
+    Polygon {
+        center: [f32; 2],
+        rx: f32,
+        ry: f32,
+        angle_rad: f32,
+        sides: u32,
+        corner_radius: f32,
+    },
+    Star {
+        center: [f32; 2],
+        rx: f32,
+        ry: f32,
+        angle_rad: f32,
+        points: u32,
+        inner_ratio: f32,
+        corner_radius: f32,
+    },
+    Ellipse {
+        center: [f32; 2],
+        rx: f32,
+        ry: f32,
+        angle_rad: f32,
+    },
+}
+
+/// Geometry descriptor for a single Live Corner Widget shown in `DirectSelection`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveCornerWidget {
+    pub corner_idx: usize,
+    /// Unrounded geometric vertex in document coordinates.
+    pub vertex_doc: [f32; 2],
+    /// Unit vector pointing inward along the corner bisector in document coordinates.
+    pub inward_dir: [f32; 2],
+    /// Current corner radius in document pixels.
+    pub current_radius: f32,
+    /// Maximum allowable corner radius in document pixels.
+    pub max_radius: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VectorShapeItem {
     pub id: u64,
@@ -141,6 +192,9 @@ pub struct VectorShapeItem {
     /// `SelectShape` (synced with `text.rotation_rad` when `text.is_some()`).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub angle_rad: f32,
+    /// Optional non-destructive parametric shape parameters for Live Shapes & Corner Widgets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_shape: Option<LiveShapeParams>,
     /// When `Some`, this vector item is a live editable Text Object.
     /// `fill` stores the text fill RGBA, `stroke`/`stroke_width` store the optional outline, and
     /// `nodes` stores the 4 oriented bounding-box corners for unified `SelectShape` hit-testing.
@@ -199,6 +253,7 @@ impl VectorShapeItem {
             stroke: Some(stroke),
             stroke_width,
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         }
     }
@@ -293,7 +348,11 @@ impl VectorShapeItem {
             ]
         };
 
-        Self {
+        let cx = (left + right) * 0.5;
+        let cy = (top + bottom) * 0.5;
+        let hx = w * 0.5;
+        let hy = h * 0.5;
+        let mut item = Self {
             id,
             name: format!("Rectangle {id}"),
             shape_kind: Some(if r <= 1e-4 {
@@ -306,13 +365,22 @@ impl VectorShapeItem {
             opacity_pct: 100,
             blend_mode: painter_protocol::BlendMode::Normal,
             closed: true,
-            nodes,
+            nodes: Vec::new(),
             fill,
             stroke,
             stroke_width,
             angle_rad: 0.0,
+            live_shape: Some(LiveShapeParams::Rect {
+                center: [cx, cy],
+                half_size: [hx, hy],
+                angle_rad: 0.0,
+                radii: [r; 4],
+            }),
             text: None,
-        }
+        };
+        let _ = nodes;
+        item.rebuild_nodes_from_live_shape();
+        item
     }
 
     /// 4-node cubic Bézier ellipse inscribed in `[x0, y0]..[x1, y1]` using `KAPPA = 0.55228475`.
@@ -383,6 +451,12 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             angle_rad: 0.0,
+            live_shape: Some(LiveShapeParams::Ellipse {
+                center: [cx, cy],
+                rx,
+                ry,
+                angle_rad: 0.0,
+            }),
             text: None,
         }
     }
@@ -423,6 +497,14 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             angle_rad: 0.0,
+            live_shape: Some(LiveShapeParams::Polygon {
+                center: [cx, cy],
+                rx,
+                ry,
+                angle_rad: 0.0,
+                sides: n,
+                corner_radius: 0.0,
+            }),
             text: None,
         }
     }
@@ -473,6 +555,15 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             angle_rad: 0.0,
+            live_shape: Some(LiveShapeParams::Star {
+                center: [cx, cy],
+                rx: outer_rx,
+                ry: outer_ry,
+                angle_rad: 0.0,
+                points: n,
+                inner_ratio: ratio,
+                corner_radius: 0.0,
+            }),
             text: None,
         }
     }
@@ -499,10 +590,391 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             angle_rad: text.rotation_rad,
+            live_shape: None,
             text: Some(text),
         };
         item.sync_text_nodes();
         item
+    }
+
+    /// Rebuild `self.nodes` from `self.live_shape` using exact `KAPPA` cubic Bézier arcs.
+    /// Returns `true` if `self.live_shape` was `Some` and nodes were regenerated.
+    pub fn rebuild_nodes_from_live_shape(&mut self) -> bool {
+        let Some(live) = self.live_shape.clone() else {
+            return false;
+        };
+        let transform_local = |p: [f32; 2], center: [f32; 2], sin_a: f32, cos_a: f32| -> [f32; 2] {
+            [
+                center[0] + p[0] * cos_a - p[1] * sin_a,
+                center[1] + p[0] * sin_a + p[1] * cos_a,
+            ]
+        };
+        let transform_nodes =
+            |mut nodes: Vec<BezierNode>, center: [f32; 2], angle_rad: f32| -> Vec<BezierNode> {
+                let (sin_a, cos_a) = angle_rad.sin_cos();
+                for n in &mut nodes {
+                    n.pos = transform_local(n.pos, center, sin_a, cos_a);
+                    n.handle_in = transform_local(n.handle_in, center, sin_a, cos_a);
+                    n.handle_out = transform_local(n.handle_out, center, sin_a, cos_a);
+                }
+                nodes
+            };
+
+        let build_filleted_ring = |verts: &[[f32; 2]], radius: f32| -> Vec<BezierNode> {
+            let n = verts.len();
+            if n < 3 {
+                return verts.iter().copied().map(BezierNode::corner).collect();
+            }
+            if radius <= 1e-4 {
+                return verts.iter().copied().map(BezierNode::corner).collect();
+            }
+            let mut out = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                let v = verts[i];
+                let prev = verts[(i + n - 1) % n];
+                let next = verts[(i + 1) % n];
+                let vp = [prev[0] - v[0], prev[1] - v[1]];
+                let vn = [next[0] - v[0], next[1] - v[1]];
+                let lp = vp[0].hypot(vp[1]);
+                let ln = vn[0].hypot(vn[1]);
+                let d_max = (lp * 0.5).min(ln * 0.5);
+                if d_max <= 1e-4 {
+                    out.push(BezierNode::corner(v));
+                    continue;
+                }
+                let d = radius.clamp(0.0, d_max);
+                let up = [vp[0] / lp, vp[1] / lp];
+                let un = [vn[0] / ln, vn[1] / ln];
+                let p_in = [v[0] + up[0] * d, v[1] + up[1] * d];
+                let p_out = [v[0] + un[0] * d, v[1] + un[1] * d];
+                let k = d * KAPPA;
+                out.push(BezierNode {
+                    pos: p_in,
+                    handle_in: p_in,
+                    handle_out: [p_in[0] - up[0] * k, p_in[1] - up[1] * k],
+                    smooth: false,
+                });
+                out.push(BezierNode {
+                    pos: p_out,
+                    handle_in: [p_out[0] - un[0] * k, p_out[1] - un[1] * k],
+                    handle_out: p_out,
+                    smooth: false,
+                });
+            }
+            out
+        };
+
+        match live {
+            LiveShapeParams::Rect {
+                center,
+                half_size,
+                angle_rad,
+                radii,
+            } => {
+                let hx = half_size[0].abs();
+                let hy = half_size[1].abs();
+                let max_r = hx.min(hy).max(0.0);
+                let corners = [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]];
+                let mut local_nodes = Vec::with_capacity(8);
+                let mut any_rounded = false;
+                for i in 0..4 {
+                    let r = radii[i].clamp(0.0, max_r);
+                    let v = corners[i];
+                    if r <= 1e-4 {
+                        local_nodes.push(BezierNode::corner(v));
+                    } else {
+                        any_rounded = true;
+                        let prev = corners[(i + 3) % 4];
+                        let next = corners[(i + 1) % 4];
+                        let vp = [prev[0] - v[0], prev[1] - v[1]];
+                        let vn = [next[0] - v[0], next[1] - v[1]];
+                        let lp = vp[0].hypot(vp[1]).max(1e-4);
+                        let ln = vn[0].hypot(vn[1]).max(1e-4);
+                        let up = [vp[0] / lp, vp[1] / lp];
+                        let un = [vn[0] / ln, vn[1] / ln];
+                        let p_in = [v[0] + up[0] * r, v[1] + up[1] * r];
+                        let p_out = [v[0] + un[0] * r, v[1] + un[1] * r];
+                        let k = r * KAPPA;
+                        local_nodes.push(BezierNode {
+                            pos: p_in,
+                            handle_in: p_in,
+                            handle_out: [p_in[0] - up[0] * k, p_in[1] - up[1] * k],
+                            smooth: false,
+                        });
+                        local_nodes.push(BezierNode {
+                            pos: p_out,
+                            handle_in: [p_out[0] - un[0] * k, p_out[1] - un[1] * k],
+                            handle_out: p_out,
+                            smooth: false,
+                        });
+                    }
+                }
+                self.closed = true;
+                self.angle_rad = angle_rad;
+                self.shape_kind = Some(if any_rounded {
+                    painter_protocol::ShapeKind::RoundedRect
+                } else {
+                    painter_protocol::ShapeKind::Rectangle
+                });
+                self.nodes = transform_nodes(local_nodes, center, angle_rad);
+            }
+            LiveShapeParams::Polygon {
+                center,
+                rx,
+                ry,
+                angle_rad,
+                sides,
+                corner_radius,
+            } => {
+                let n = sides.max(3);
+                let mut verts = Vec::with_capacity(n as usize);
+                for i in 0..n {
+                    let a = -FRAC_PI_2 + (i as f32) * (TAU / n as f32);
+                    verts.push([rx * a.cos(), ry * a.sin()]);
+                }
+                let local_nodes = build_filleted_ring(&verts, corner_radius);
+                self.closed = true;
+                self.angle_rad = angle_rad;
+                self.shape_kind = Some(painter_protocol::ShapeKind::Polygon);
+                self.nodes = transform_nodes(local_nodes, center, angle_rad);
+            }
+            LiveShapeParams::Star {
+                center,
+                rx,
+                ry,
+                angle_rad,
+                points,
+                inner_ratio,
+                corner_radius,
+            } => {
+                let n = points.max(3);
+                let ratio = inner_ratio.clamp(0.05, 0.99);
+                let total = n * 2;
+                let mut verts = Vec::with_capacity(total as usize);
+                for i in 0..total {
+                    let a = -FRAC_PI_2 + (i as f32) * (PI / n as f32);
+                    let (vx, vy) = if i % 2 == 0 {
+                        (rx, ry)
+                    } else {
+                        (rx * ratio, ry * ratio)
+                    };
+                    verts.push([vx * a.cos(), vy * a.sin()]);
+                }
+                let local_nodes = build_filleted_ring(&verts, corner_radius);
+                self.closed = true;
+                self.angle_rad = angle_rad;
+                self.shape_kind = Some(painter_protocol::ShapeKind::Star);
+                self.nodes = transform_nodes(local_nodes, center, angle_rad);
+            }
+            LiveShapeParams::Ellipse {
+                center,
+                rx,
+                ry,
+                angle_rad,
+            } => {
+                let kx = rx * KAPPA;
+                let ky = ry * KAPPA;
+                let local_nodes = vec![
+                    BezierNode {
+                        pos: [0.0, -ry],
+                        handle_in: [-kx, -ry],
+                        handle_out: [kx, -ry],
+                        smooth: true,
+                    },
+                    BezierNode {
+                        pos: [rx, 0.0],
+                        handle_in: [rx, -ky],
+                        handle_out: [rx, ky],
+                        smooth: true,
+                    },
+                    BezierNode {
+                        pos: [0.0, ry],
+                        handle_in: [kx, ry],
+                        handle_out: [-kx, ry],
+                        smooth: true,
+                    },
+                    BezierNode {
+                        pos: [-rx, 0.0],
+                        handle_in: [-rx, ky],
+                        handle_out: [-rx, -ky],
+                        smooth: true,
+                    },
+                ];
+                self.closed = true;
+                self.angle_rad = angle_rad;
+                self.shape_kind = Some(painter_protocol::ShapeKind::Ellipse);
+                self.nodes = transform_nodes(local_nodes, center, angle_rad);
+            }
+        }
+        true
+    }
+
+    /// Return Live Corner Widgets in document space for editable parametric corners (only used in
+    /// `DirectSelection`). Returns an empty list for freeform Bézier paths, Text, or Ellipses.
+    pub fn live_corner_widgets(&self) -> Vec<LiveCornerWidget> {
+        let Some(live) = &self.live_shape else {
+            return Vec::new();
+        };
+        let rot_vec = |v: [f32; 2], sin_a: f32, cos_a: f32| -> [f32; 2] {
+            [v[0] * cos_a - v[1] * sin_a, v[0] * sin_a + v[1] * cos_a]
+        };
+        match *live {
+            LiveShapeParams::Rect {
+                center,
+                half_size,
+                angle_rad,
+                radii,
+            } => {
+                let hx = half_size[0].abs();
+                let hy = half_size[1].abs();
+                let max_r = hx.min(hy).max(0.0);
+                if max_r <= 1.0 {
+                    return Vec::new();
+                }
+                let (sin_a, cos_a) = angle_rad.sin_cos();
+                let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+                let specs = [
+                    ([-hx, -hy], [inv_sqrt2, inv_sqrt2]),
+                    ([hx, -hy], [-inv_sqrt2, inv_sqrt2]),
+                    ([hx, hy], [-inv_sqrt2, -inv_sqrt2]),
+                    ([-hx, hy], [inv_sqrt2, -inv_sqrt2]),
+                ];
+                specs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (lv, ld))| {
+                        let rv = rot_vec(lv, sin_a, cos_a);
+                        LiveCornerWidget {
+                            corner_idx: idx,
+                            vertex_doc: [center[0] + rv[0], center[1] + rv[1]],
+                            inward_dir: rot_vec(ld, sin_a, cos_a),
+                            current_radius: radii[idx].clamp(0.0, max_r),
+                            max_radius: max_r,
+                        }
+                    })
+                    .collect()
+            }
+            LiveShapeParams::Polygon {
+                center,
+                rx,
+                ry,
+                angle_rad,
+                sides,
+                corner_radius,
+            } => {
+                let n = sides.max(3);
+                let (sin_a, cos_a) = angle_rad.sin_cos();
+                let verts: Vec<[f32; 2]> = (0..n)
+                    .map(|i| {
+                        let a = -FRAC_PI_2 + (i as f32) * (TAU / n as f32);
+                        [rx * a.cos(), ry * a.sin()]
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(n as usize);
+                for i in 0..n as usize {
+                    let v = verts[i];
+                    let prev = verts[(i + n as usize - 1) % n as usize];
+                    let next = verts[(i + 1) % n as usize];
+                    let lp = (prev[0] - v[0]).hypot(prev[1] - v[1]);
+                    let ln = (next[0] - v[0]).hypot(next[1] - v[1]);
+                    let max_r = (lp * 0.5).min(ln * 0.5);
+                    if max_r <= 1.0 {
+                        continue;
+                    }
+                    let rv = rot_vec(v, sin_a, cos_a);
+                    let to_c = [-rv[0], -rv[1]];
+                    let clen = to_c[0].hypot(to_c[1]).max(1e-4);
+                    out.push(LiveCornerWidget {
+                        corner_idx: i,
+                        vertex_doc: [center[0] + rv[0], center[1] + rv[1]],
+                        inward_dir: [to_c[0] / clen, to_c[1] / clen],
+                        current_radius: corner_radius.clamp(0.0, max_r),
+                        max_radius: max_r,
+                    });
+                }
+                out
+            }
+            LiveShapeParams::Star {
+                center,
+                rx,
+                ry,
+                angle_rad,
+                points,
+                inner_ratio,
+                corner_radius,
+            } => {
+                let n = points.max(3);
+                let ratio = inner_ratio.clamp(0.05, 0.99);
+                let total = (n * 2) as usize;
+                let (sin_a, cos_a) = angle_rad.sin_cos();
+                let verts: Vec<[f32; 2]> = (0..total)
+                    .map(|i| {
+                        let a = -FRAC_PI_2 + (i as f32) * (PI / n as f32);
+                        let (vx, vy) = if i % 2 == 0 {
+                            (rx, ry)
+                        } else {
+                            (rx * ratio, ry * ratio)
+                        };
+                        [vx * a.cos(), vy * a.sin()]
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(n as usize);
+                for k in 0..n as usize {
+                    let i = k * 2;
+                    let v = verts[i];
+                    let prev = verts[(i + total - 1) % total];
+                    let next = verts[(i + 1) % total];
+                    let lp = (prev[0] - v[0]).hypot(prev[1] - v[1]);
+                    let ln = (next[0] - v[0]).hypot(next[1] - v[1]);
+                    let max_r = (lp * 0.5).min(ln * 0.5);
+                    if max_r <= 1.0 {
+                        continue;
+                    }
+                    let rv = rot_vec(v, sin_a, cos_a);
+                    let to_c = [-rv[0], -rv[1]];
+                    let clen = to_c[0].hypot(to_c[1]).max(1e-4);
+                    out.push(LiveCornerWidget {
+                        corner_idx: k,
+                        vertex_doc: [center[0] + rv[0], center[1] + rv[1]],
+                        inward_dir: [to_c[0] / clen, to_c[1] / clen],
+                        current_radius: corner_radius.clamp(0.0, max_r),
+                        max_radius: max_r,
+                    });
+                }
+                out
+            }
+            LiveShapeParams::Ellipse { .. } => Vec::new(),
+        }
+    }
+
+    /// Update the parametric corner radius (all corners when `single_corner` is `None`, or a
+    /// single corner on a `Rect` when `Some(idx)`), then rebuild `self.nodes`.
+    pub fn set_live_corner_radius(&mut self, single_corner: Option<usize>, radius: f32) -> bool {
+        let Some(live) = &mut self.live_shape else {
+            return false;
+        };
+        let r = radius.max(0.0);
+        match live {
+            LiveShapeParams::Rect {
+                half_size, radii, ..
+            } => {
+                let max_r = half_size[0].abs().min(half_size[1].abs()).max(0.0);
+                let clamped = r.clamp(0.0, max_r);
+                if let Some(idx) = single_corner {
+                    if idx < 4 {
+                        radii[idx] = clamped;
+                    }
+                } else {
+                    *radii = [clamped; 4];
+                }
+            }
+            LiveShapeParams::Polygon { corner_radius, .. }
+            | LiveShapeParams::Star { corner_radius, .. } => {
+                *corner_radius = r;
+            }
+            LiveShapeParams::Ellipse { .. } => return false,
+        }
+        self.rebuild_nodes_from_live_shape()
     }
 
     /// True when this vector item is a live editable Text Object rather than a Bézier path.
@@ -1309,6 +1781,17 @@ pub fn translate_vector_item(item: &mut VectorShapeItem, dx: f32, dy: f32) {
         item.sync_text_nodes();
         return;
     }
+    if let Some(live) = &mut item.live_shape {
+        match live {
+            LiveShapeParams::Rect { center, .. }
+            | LiveShapeParams::Polygon { center, .. }
+            | LiveShapeParams::Star { center, .. }
+            | LiveShapeParams::Ellipse { center, .. } => {
+                center[0] += dx;
+                center[1] += dy;
+            }
+        }
+    }
     for node in &mut item.nodes {
         node.pos = [node.pos[0] + dx, node.pos[1] + dy];
         node.handle_in = [node.handle_in[0] + dx, node.handle_in[1] + dy];
@@ -1345,6 +1828,36 @@ pub fn scale_vector_item(item: &mut VectorShapeItem, pivot: [f32; 2], sx: f32, s
         item.sync_text_nodes();
         return;
     }
+    if let Some(live) = &mut item.live_shape {
+        let angle = match *live {
+            LiveShapeParams::Rect { angle_rad, .. }
+            | LiveShapeParams::Polygon { angle_rad, .. }
+            | LiveShapeParams::Star { angle_rad, .. }
+            | LiveShapeParams::Ellipse { angle_rad, .. } => angle_rad,
+        };
+        if angle.abs() <= 1e-5 || (sx - sy).abs() <= 1e-4 {
+            match live {
+                LiveShapeParams::Rect {
+                    center, half_size, ..
+                } => {
+                    *center = scale_point_around(*center, pivot, sx, sy);
+                    half_size[0] = (half_size[0] * sx.abs()).max(0.5);
+                    half_size[1] = (half_size[1] * sy.abs()).max(0.5);
+                }
+                LiveShapeParams::Polygon { center, rx, ry, .. }
+                | LiveShapeParams::Star { center, rx, ry, .. }
+                | LiveShapeParams::Ellipse { center, rx, ry, .. } => {
+                    *center = scale_point_around(*center, pivot, sx, sy);
+                    *rx = (*rx * sx.abs()).max(0.5);
+                    *ry = (*ry * sy.abs()).max(0.5);
+                }
+            }
+            item.rebuild_nodes_from_live_shape();
+            return;
+        } else {
+            item.live_shape = None;
+        }
+    }
     for node in &mut item.nodes {
         node.pos = scale_point_around(node.pos, pivot, sx, sy);
         node.handle_in = scale_point_around(node.handle_in, pivot, sx, sy);
@@ -1372,6 +1885,26 @@ pub fn scale_vector_item_oriented(
         let scaled = scale_point_around(local, pivot, sx, sy);
         rotate_point_around(scaled, pivot, sin_pos, cos_pos)
     };
+    if let Some(live) = &mut item.live_shape {
+        match live {
+            LiveShapeParams::Rect {
+                center, half_size, ..
+            } => {
+                *center = transform_pt(*center);
+                half_size[0] = (half_size[0] * sx.abs()).max(0.5);
+                half_size[1] = (half_size[1] * sy.abs()).max(0.5);
+            }
+            LiveShapeParams::Polygon { center, rx, ry, .. }
+            | LiveShapeParams::Star { center, rx, ry, .. }
+            | LiveShapeParams::Ellipse { center, rx, ry, .. } => {
+                *center = transform_pt(*center);
+                *rx = (*rx * sx.abs()).max(0.5);
+                *ry = (*ry * sy.abs()).max(0.5);
+            }
+        }
+        item.rebuild_nodes_from_live_shape();
+        return;
+    }
     for node in &mut item.nodes {
         node.pos = transform_pt(node.pos);
         node.handle_in = transform_pt(node.handle_in);
@@ -1403,6 +1936,33 @@ pub fn rotate_vector_item(item: &mut VectorShapeItem, pivot: [f32; 2], angle_rad
         return;
     }
     item.angle_rad += angle_rad;
+    if let Some(live) = &mut item.live_shape {
+        match live {
+            LiveShapeParams::Rect {
+                center,
+                angle_rad: a,
+                ..
+            }
+            | LiveShapeParams::Polygon {
+                center,
+                angle_rad: a,
+                ..
+            }
+            | LiveShapeParams::Star {
+                center,
+                angle_rad: a,
+                ..
+            }
+            | LiveShapeParams::Ellipse {
+                center,
+                angle_rad: a,
+                ..
+            } => {
+                *center = rotate_point_around(*center, pivot, sin, cos);
+                *a += angle_rad;
+            }
+        }
+    }
     for node in &mut item.nodes {
         node.pos = rotate_point_around(node.pos, pivot, sin, cos);
         node.handle_in = rotate_point_around(node.handle_in, pivot, sin, cos);
@@ -1527,5 +2087,52 @@ mod layer_item_tests {
         let left_len2 = ((obb2[3][0] - obb2[0][0]).hypot(obb2[3][1] - obb2[0][1])).abs();
         assert!((top_len2 - 200.0).abs() < 1e-2, "top_len2={top_len2}");
         assert!((left_len2 - 40.0).abs() < 1e-2, "left_len2={left_len2}");
+    }
+
+    #[test]
+    fn live_shape_corner_widgets_and_independent_radii_rebuild_cleanly() {
+        let mut rect = VectorShapeItem::from_rect(
+            20,
+            0.0,
+            0.0,
+            100.0,
+            80.0,
+            0.0,
+            Some([0, 128, 255, 255]),
+            None,
+            0.0,
+        );
+        assert_eq!(rect.nodes.len(), 4);
+        let widgets = rect.live_corner_widgets();
+        assert_eq!(widgets.len(), 4);
+        assert!((widgets[0].max_radius - 40.0).abs() < 1e-3);
+
+        // Round only corner 0 (TL) to 15px -> 5 nodes (2 for rounded corner + 3 sharp corners)
+        assert!(rect.set_live_corner_radius(Some(0), 15.0));
+        assert_eq!(rect.nodes.len(), 5);
+        assert_eq!(
+            rect.shape_kind,
+            Some(painter_protocol::ShapeKind::RoundedRect)
+        );
+
+        // Round all 4 corners to 10px -> 8 nodes
+        assert!(rect.set_live_corner_radius(None, 10.0));
+        assert_eq!(rect.nodes.len(), 8);
+
+        // Polygon live corner rounding
+        let mut poly = VectorShapeItem::from_polygon(
+            21,
+            50.0,
+            50.0,
+            40.0,
+            40.0,
+            6,
+            Some([255, 200, 0, 255]),
+            None,
+            0.0,
+        );
+        assert_eq!(poly.live_corner_widgets().len(), 6);
+        assert!(poly.set_live_corner_radius(None, 8.0));
+        assert_eq!(poly.nodes.len(), 12);
     }
 }

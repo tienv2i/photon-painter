@@ -5,8 +5,8 @@ use egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use painter_core::engine::{
-    BezierNode, SymmetryMode, VectorShapeItem, combined_vector_obb, flatten_bezier_path,
-    point_in_vector_item_fill,
+    BezierNode, LiveCornerWidget, SymmetryMode, VectorShapeItem, combined_vector_obb,
+    flatten_bezier_path, point_in_vector_item_fill,
 };
 use painter_protocol::{
     BlendMode, GradientKind, GradientParams, GradientRepeat, GradientStop, ShapeKind, ToolId,
@@ -854,6 +854,7 @@ impl PenToolState {
             stroke,
             stroke_width: self.stroke_width.clamp(1.0, 64.0),
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         })
     }
@@ -939,6 +940,8 @@ pub enum DirectSelectHoverTarget {
     HandleIn(u64, usize),
     HandleOut(u64, usize),
     Anchor(u64, usize),
+    /// Live Corner Widget `(item_id, corner_idx)` for parametric shapes (only in `DirectSelection`).
+    CornerWidget(u64, usize),
     /// Segment between `(node_a, node_b)` on `item_id` (dragging moves both endpoints).
     Segment(u64, usize, usize),
 }
@@ -951,6 +954,7 @@ pub enum DirectSelectDragMode {
     MoveNodes,
     HandleIn,
     HandleOut,
+    CornerRadius,
     MarqueeNodes,
 }
 
@@ -1000,6 +1004,12 @@ pub struct SelectShapeToolState {
     pub direct_marquee_additive: bool,
     pub direct_active_handle: Option<(u64, usize)>,
     pub direct_hover_target: DirectSelectHoverTarget,
+    /// Active Live Corner Widget drag state `(item_id, corner_idx)`.
+    pub direct_active_corner: Option<(u64, usize)>,
+    pub direct_corner_start_radius: f32,
+    pub direct_corner_single: bool,
+    pub direct_corner_live_radius: Option<f32>,
+    pub direct_last_nonzero_radius: f32,
 }
 
 impl SelectShapeToolState {
@@ -1017,6 +1027,9 @@ impl SelectShapeToolState {
         self.direct_marquee = None;
         self.direct_marquee_additive = false;
         self.direct_active_handle = None;
+        self.direct_active_corner = None;
+        self.direct_corner_single = false;
+        self.direct_corner_live_radius = None;
     }
 
     /// Drop ids/nodes that no longer exist on the layer (e.g. after Undo/Redo or deletion).
@@ -1964,6 +1977,7 @@ pub fn paint_pen_draft_overlay(
             stroke: Some([255, 255, 255, 255]),
             stroke_width: 1.0,
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         };
         paint_vector_item_preview(painter, tf, &tmp, accent);
@@ -2132,10 +2146,24 @@ pub fn render_direct_select_options(
     action
 }
 
+/// Compute the screen-space position of a [`LiveCornerWidget`] along its inward bisector at
+/// `max(14px_screen, current_radius_screen)`.
+pub fn corner_widget_screen_pos(tf: &CanvasViewTransform, w: &LiveCornerWidget) -> Pos2 {
+    let v_scr = tf.map_to_widget(Pos2::new(w.vertex_doc[0], w.vertex_doc[1]));
+    let tip_scr = tf.map_to_widget(Pos2::new(
+        w.vertex_doc[0] + w.inward_dir[0],
+        w.vertex_doc[1] + w.inward_dir[1],
+    ));
+    let dir_scr = (tip_scr - v_scr).normalized();
+    let dist_scr = (w.current_radius * tf.zoom() as f32).max(14.0);
+    v_scr + dir_scr * dist_scr
+}
+
 /// Generous, closest-wins hit-test for `Direct Selection`:
 /// 1. Bézier handles (`14px` radius) of visible handles (selected nodes + adjacent curve endpoints)
 /// 2. Anchor nodes (`13px` radius)
-/// 3. Path segments (`9px` radius) so clicking/dragging a segment moves both endpoints cleanly!
+/// 3. Live Corner Widgets (`11px` radius) for parametric shapes
+/// 4. Path segments (`9px` radius) so clicking/dragging a segment moves both endpoints cleanly!
 pub fn hit_test_direct_select(
     tf: &CanvasViewTransform,
     items: &[VectorShapeItem],
@@ -2212,7 +2240,28 @@ pub fn hit_test_direct_select(
         return target;
     }
 
-    // 3. Closest path segment within 9px
+    // 3. Closest Live Corner Widget within 11px (parametric shapes only)
+    let mut best_corner: Option<(f32, DirectSelectHoverTarget)> = None;
+    for item in items.iter().rev() {
+        if item.is_text() || !item.is_editable() || item.live_shape.is_none() {
+            continue;
+        }
+        for w in item.live_corner_widgets() {
+            let pos = corner_widget_screen_pos(tf, &w);
+            let d = pointer_screen.distance(pos);
+            if d <= 11.0 && best_corner.is_none_or(|b| d < b.0) {
+                best_corner = Some((
+                    d,
+                    DirectSelectHoverTarget::CornerWidget(item.id, w.corner_idx),
+                ));
+            }
+        }
+    }
+    if let Some((_, target)) = best_corner {
+        return target;
+    }
+
+    // 4. Closest path segment within 9px
     let mut best_seg: Option<(f32, DirectSelectHoverTarget)> = None;
     for item in items.iter().rev() {
         if item.is_text() || item.nodes.len() < 2 {
@@ -2253,14 +2302,17 @@ pub fn hit_test_direct_select(
     DirectSelectHoverTarget::None
 }
 
-/// Paint the `Direct Selection` multi-node & Bézier handle overlay over all editable paths
-/// on the active Vector layer, with generous high-contrast nodes, live hover glow, and marquee.
+/// Paint the `Direct Selection` multi-node, Bézier handle & Live Corner Widget overlay over all
+/// editable paths on the active Vector layer, with generous high-contrast nodes, live hover glow,
+/// corner radius badge (`R: …px`), and marquee.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_direct_select_overlay(
     painter: &Painter,
     tf: &CanvasViewTransform,
     items: &[VectorShapeItem],
     selected_nodes: &[(u64, usize)],
     hover_target: DirectSelectHoverTarget,
+    active_corner_hud: Option<(u64, usize, f32)>,
     marquee: Option<[f32; 4]>,
     accent: Color32,
 ) {
@@ -2389,6 +2441,63 @@ pub fn paint_direct_select_overlay(
             );
             painter.rect_filled(rect, CornerRadius::ZERO, fill);
             painter.rect_stroke(rect, CornerRadius::ZERO, border, StrokeKind::Inside);
+        }
+
+        // Live Corner Widgets (only rendered in DirectSelection for parametric shapes)
+        if item.is_editable() && item.live_shape.is_some() {
+            let p = sharp_palette(painter.ctx());
+            let dark_halo = Color32::from_rgba_unmultiplied(0, 0, 0, 175);
+            for w in item.live_corner_widgets() {
+                let pos = corner_widget_screen_pos(tf, &w);
+                let is_hovered =
+                    hover_target == DirectSelectHoverTarget::CornerWidget(item.id, w.corner_idx);
+                let is_active = active_corner_hud
+                    .is_some_and(|(aid, aci, _)| aid == item.id && aci == w.corner_idx);
+                let r = if is_hovered || is_active { 6.0 } else { 5.0 };
+                let ring_col = if is_active || is_hovered {
+                    Color32::from_rgb(56, 189, 248)
+                } else {
+                    accent
+                };
+                painter.circle_filled(pos, r + 1.0, dark_halo);
+                painter.circle_filled(pos, r, Color32::WHITE);
+                painter.circle_stroke(pos, r, Stroke::new(1.5, ring_col));
+                painter.circle_filled(pos, 1.8, ring_col);
+
+                if let Some((aid, aci, rad)) = active_corner_hud
+                    && aid == item.id
+                    && aci == w.corner_idx
+                {
+                    let v_scr = tf.map_to_widget(Pos2::new(w.vertex_doc[0], w.vertex_doc[1]));
+                    painter.line_segment([v_scr, pos], Stroke::new(1.2, ring_col));
+                    let label = format!("R: {rad:.1}px");
+                    let galley = painter.layout_no_wrap(
+                        label,
+                        egui::FontId::proportional(11.0),
+                        p.text_primary,
+                    );
+                    let pad_x = 6.0;
+                    let pad_y = 3.0;
+                    let bsize =
+                        Vec2::new(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
+                    let brect = Rect::from_min_size(pos + Vec2::new(12.0, -bsize.y - 8.0), bsize);
+                    painter.rect_filled(brect, CornerRadius::same(2), p.bg_surface);
+                    painter.rect_stroke(
+                        brect,
+                        CornerRadius::same(2),
+                        Stroke::new(1.0, p.accent),
+                        StrokeKind::Inside,
+                    );
+                    painter.galley(
+                        Pos2::new(
+                            brect.left() + pad_x,
+                            brect.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        p.text_primary,
+                    );
+                }
+            }
         }
     }
 
@@ -2608,6 +2717,9 @@ pub fn move_vector_node_or_handle(
     doc_pt: [f32; 2],
     alt_down: bool,
 ) {
+    if target != PenNodeDragTarget::None {
+        item.live_shape = None;
+    }
     match target {
         PenNodeDragTarget::None => {}
         PenNodeDragTarget::Anchor(idx) => {
@@ -2646,6 +2758,7 @@ pub fn toggle_node_smooth(item: &mut VectorShapeItem, idx: usize) {
     if idx >= n {
         return;
     }
+    item.live_shape = None;
     let next_smooth = !item.nodes[idx].smooth;
     item.nodes[idx].smooth = next_smooth;
     if next_smooth {

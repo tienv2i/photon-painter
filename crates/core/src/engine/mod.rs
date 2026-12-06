@@ -113,13 +113,13 @@ pub use transform::{
     warp_grid_for_preset, warp_grid_from_quad,
 };
 pub use vector::{
-    BezierNode, RasterizedTextBitmap, VectorShapeItem, VectorTextAlign, VectorTextData,
-    combined_vector_bounds, combined_vector_obb, flatten_bezier_path, item_intersects_rect,
-    point_in_vector_item_fill, rasterize_vector_item_rgba,
-    rasterize_vector_items_to_selection_mask, rasterize_vector_items_to_selection_mask_with_text,
-    render_vector_layer_rgba, render_vector_layer_rgba_with_text, rotate_vector_item,
-    scale_vector_item, scale_vector_item_oriented, split_segment_at_midpoint,
-    translate_vector_item,
+    BezierNode, LiveCornerWidget, LiveShapeParams, RasterizedTextBitmap, VectorShapeItem,
+    VectorTextAlign, VectorTextData, combined_vector_bounds, combined_vector_obb,
+    flatten_bezier_path, item_intersects_rect, point_in_vector_item_fill,
+    rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask,
+    rasterize_vector_items_to_selection_mask_with_text, render_vector_layer_rgba,
+    render_vector_layer_rgba_with_text, rotate_vector_item, scale_vector_item,
+    scale_vector_item_oriented, split_segment_at_midpoint, translate_vector_item,
 };
 
 #[cfg(test)]
@@ -1982,6 +1982,7 @@ mod tests {
             stroke: None,
             stroke_width: 0.0,
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         };
         assert_eq!(empty.bounds(), None);

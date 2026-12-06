@@ -295,6 +295,7 @@ pub fn selection_to_vector_paths<F: FnMut() -> u64>(
             stroke: Some([stroke_rgb[0], stroke_rgb[1], stroke_rgb[2], 255]),
             stroke_width: 2.0,
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         });
     }
@@ -762,6 +763,7 @@ pub fn boolean_vector_paths(
             stroke: template.stroke,
             stroke_width: template.stroke_width,
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         });
     }
@@ -833,6 +835,7 @@ pub fn rasterized_text_to_vector_paths(
             stroke: None,
             stroke_width: 0.0,
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         });
     }
@@ -921,6 +924,7 @@ mod tests {
             stroke: Some([0, 0, 0, 255]),
             stroke_width: 2.0,
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         };
         assert!(simplify_vector_path(&mut item, 1.0));
@@ -958,6 +962,7 @@ mod tests {
             stroke: Some([0, 0, 0, 255]),
             stroke_width: 2.0,
             angle_rad: 0.0,
+            live_shape: None,
             text: None,
         };
         let orig_pts = flatten_bezier_path(&item, 16);

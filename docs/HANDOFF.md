@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **159 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **160 passed**).
 
 ---
 
@@ -177,4 +177,8 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
   - Visual top Rotation Handle (`rot_knob` at 22px), Live Angle HUD (`±deg°`), pivot-to-pointer guide ray, and `15° / 45° / 90°` snap tick ring in `paint_transform_overlay_ex` (`crates/ui-components/src/size_ui.rs`).
   - Free draggable Pivot reticle (with `Double-Click` / `Alt+Click` reset to center and `Shift` 9-anchor snapping) + compact `22×22px` 3×3 Reference Point picker (`compact_anchor_3x3`) on the Transform toolbar; rotation & `Alt+R` orbit cleanly around the active pivot.
   - Persistent Oriented Bounding Box (OBB) for Vector items (`VectorShapeItem::angle_rad`, `oriented_bounds`, `combined_vector_obb`, `scale_vector_item_oriented`) wired into `SelectShape` overlay, hit-testing, cursor orientation, and custom pivot dragging.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**97** `painter-core`, **33** `painter-ui-components`, **26** `painter-gui`, **3** `painter-plugin-runtime` = **159 passed**, 0 failed).
+- [x] **Gói 2 — Parametric Live Shapes & Live Corner Widgets**:
+  - Added `LiveShapeParams` (`Rect` with independent 4-corner radii `[TL, TR, BR, BL]`, `Polygon`, `Star`, `Ellipse`) + `rebuild_nodes_from_live_shape()` + `live_corner_widgets()` + `set_live_corner_radius()` in Tier 1 (`crates/core/src/engine/vector.rs`), kept synced across translate/rotate/OBB-scale and automatically cleared on freeform Bézier node edits.
+  - Added live `↑`/`↓` key adjustments in `ShapeTool` while dragging (corner radius on Rectangle/RoundedRect, sides/points on Polygon/Star).
+  - Rendered and hit-tested Live Corner Widgets strictly in `DirectSelection` (`Handle` → `Anchor` → `CornerWidget` → `Segment`) with uniform drag, `Alt+Drag` single-corner drag, double-click `0 ↔ last radius` toggle, live `R: …px` HUD badge, and single-step Undo.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**98** `painter-core`, **33** `painter-ui-components`, **26** `painter-gui`, **3** `painter-plugin-runtime` = **160 passed**, 0 failed).
