@@ -852,6 +852,7 @@ impl PenToolState {
             closed,
             nodes: self.draft_nodes.clone(),
             fill,
+            fill_gradient: None,
             fill_rule: VectorFillRule::NonZero,
             stroke,
             stroke_width: self.stroke_width.clamp(1.0, 64.0),
@@ -1067,6 +1068,7 @@ impl SelectShapeToolState {
 pub enum SelectShapeInspectorAction {
     /// `Some(rgba)` enables / recolors fill, `None` disables it.
     SetFill(Option<[u8; 4]>),
+    ToggleGradientFill([u8; 4], [u8; 4]),
     /// `Some(rgba)` enables / recolors stroke, `None` disables it.
     SetStroke(Option<[u8; 4]>),
     SetStrokeWidth(f32),
@@ -1158,6 +1160,20 @@ pub fn render_select_shape_options(
     }
     if vector_quick_color_button(ui, fg_color, s.fill_fg).clicked() {
         action = Some(SelectShapeInspectorAction::SetFill(Some(fg_rgba)));
+    }
+    let grad_on = selected.iter().any(|item| item.fill_gradient.is_some());
+    if sharp_icon_button(
+        ui,
+        PainterIcon::Gradient,
+        Vec2::splat(22.0),
+        grad_on,
+        s.vector_tip_grad_fill,
+    )
+    .clicked()
+    {
+        action = Some(SelectShapeInspectorAction::ToggleGradientFill(
+            fg_rgba, bg_rgba,
+        ));
     }
 
     toolbar_divider(ui);
@@ -2062,6 +2078,7 @@ pub fn paint_pen_draft_overlay(
             closed: false,
             nodes: nodes.to_vec(),
             fill: None,
+            fill_gradient: None,
             fill_rule: VectorFillRule::NonZero,
             stroke: Some([255, 255, 255, 255]),
             stroke_width: 1.0,

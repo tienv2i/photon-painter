@@ -58,7 +58,7 @@ Install a `.photon-plugin` archive through **Plugins → Plugin Manager → Inst
 - [Handoff & Progress Tracker](docs/HANDOFF.md)
 - [Plugin packages and API](docs/PLUGINS.md)
 - [Plugin API quick reference](docs/PLUGIN_API_QUICKREF.md)
-- [Active Roadmap (UI Sync, Vector, Live Transform, Layer Blend & Preview Engine)](docs/plans/vector-transform-and-layer-blend-roadmap.md)
+- [Active Roadmap (UI Dialog Polish, Canvas Context Menu & Plugin Engine v2)](docs/plans/ui-polish-context-menu-and-plugin-engine-v2.md)
 
 ## Quick Commands
 

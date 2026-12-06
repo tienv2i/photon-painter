@@ -207,6 +207,17 @@ pub enum VectorStrokeAlign {
     Outside,
 }
 
+/// Optional linear or radial gradient fill directly on a [`VectorShapeItem`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct VectorGradientFill {
+    pub start_color: [u8; 4],
+    pub end_color: [u8; 4],
+    #[serde(default)]
+    pub angle_deg: f32,
+    #[serde(default)]
+    pub radial: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VectorShapeItem {
     pub id: u64,
@@ -225,6 +236,9 @@ pub struct VectorShapeItem {
     pub closed: bool,
     pub nodes: Vec<BezierNode>,
     pub fill: Option<[u8; 4]>,
+    /// Optional linear/radial gradient fill (takes precedence over solid `fill` when `Some`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_gradient: Option<VectorGradientFill>,
     pub stroke: Option<[u8; 4]>,
     pub stroke_width: f32,
     /// Fill rule (`NonZero` default, or `EvenOdd`).
@@ -307,6 +321,7 @@ impl VectorShapeItem {
             stroke: Some(stroke),
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
+            fill_gradient: None,
             stroke_dash: Vec::new(),
             stroke_cap: VectorLineCap::Round,
             stroke_join: VectorLineJoin::Round,
@@ -429,6 +444,7 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
+            fill_gradient: None,
             stroke_dash: Vec::new(),
             stroke_cap: VectorLineCap::Round,
             stroke_join: VectorLineJoin::Round,
@@ -515,6 +531,7 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
+            fill_gradient: None,
             stroke_dash: Vec::new(),
             stroke_cap: VectorLineCap::Round,
             stroke_join: VectorLineJoin::Round,
@@ -566,6 +583,7 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
+            fill_gradient: None,
             stroke_dash: Vec::new(),
             stroke_cap: VectorLineCap::Round,
             stroke_join: VectorLineJoin::Round,
@@ -629,6 +647,7 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
+            fill_gradient: None,
             stroke_dash: Vec::new(),
             stroke_cap: VectorLineCap::Round,
             stroke_join: VectorLineJoin::Round,
@@ -669,6 +688,7 @@ impl VectorShapeItem {
             stroke,
             stroke_width,
             fill_rule: VectorFillRule::NonZero,
+            fill_gradient: None,
             stroke_dash: Vec::new(),
             stroke_cap: VectorLineCap::Round,
             stroke_join: VectorLineJoin::Round,
@@ -1283,7 +1303,11 @@ fn rasterize_vector_item_into(
         return None;
     }
 
-    let do_fill = item.fill.is_some_and(|c| c[3] > 0) && item.closed;
+    let do_fill = item.closed
+        && (item.fill.is_some_and(|c| c[3] > 0)
+            || item
+                .fill_gradient
+                .is_some_and(|g| g.start_color[3] > 0 || g.end_color[3] > 0));
     let do_stroke = item.stroke.is_some_and(|c| c[3] > 0) && item.stroke_width > 0.0;
     if !do_fill && !do_stroke {
         return None;
@@ -1481,6 +1505,18 @@ fn rasterize_vector_item_into(
     // 3. Composite fill then stroke onto dst_rgba respecting selection & alpha_locked
     let fill_rgba = item.fill.unwrap_or([0, 0, 0, 0]);
     let fill_alpha = fill_rgba[3] as f32 / 255.0;
+    let grad_ctx = item.fill_gradient.map(|g| {
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+        let hw = ((max_x - min_x) * 0.5).max(0.5);
+        let hh = ((max_y - min_y) * 0.5).max(0.5);
+        let rad = g.angle_deg.to_radians();
+        let dx = rad.cos();
+        let dy = rad.sin();
+        let proj_half = (hw * dx.abs() + hh * dy.abs()).max(0.5);
+        let rad_max = hw.hypot(hh).max(0.5);
+        (g, cx, cy, dx, dy, proj_half, rad_max)
+    });
     let stroke_rgba = item.stroke.unwrap_or([0, 0, 0, 0]);
     let stroke_alpha = stroke_rgba[3] as f32 / 255.0;
     let wu = w as usize;
@@ -1517,15 +1553,36 @@ fn rasterize_vector_item_into(
             let mut cur = orig;
 
             if fc > 1e-5 {
-                let fa = (fc * fill_alpha * sel_a).clamp(0.0, 1.0);
-                cur = composite_stroke_pixel(
-                    cur,
-                    [fill_rgba[0], fill_rgba[1], fill_rgba[2]],
-                    fa,
-                    BlendMode::Normal,
-                    alpha_locked,
-                    false,
-                );
+                let (frgb, fa_base) =
+                    if let Some((g, cx, cy, dx, dy, proj_half, rad_max)) = grad_ctx {
+                        let px = x as f32 + 0.5;
+                        let py = y as f32 + 0.5;
+                        let t = if g.radial {
+                            ((px - cx).hypot(py - cy) / rad_max).clamp(0.0, 1.0)
+                        } else {
+                            let proj = (px - cx) * dx + (py - cy) * dy;
+                            (0.5 + proj / (2.0 * proj_half)).clamp(0.0, 1.0)
+                        };
+                        let inv = 1.0 - t;
+                        let rgb = [
+                            (f32::from(g.start_color[0]) * inv + f32::from(g.end_color[0]) * t)
+                                .round()
+                                .clamp(0.0, 255.0) as u8,
+                            (f32::from(g.start_color[1]) * inv + f32::from(g.end_color[1]) * t)
+                                .round()
+                                .clamp(0.0, 255.0) as u8,
+                            (f32::from(g.start_color[2]) * inv + f32::from(g.end_color[2]) * t)
+                                .round()
+                                .clamp(0.0, 255.0) as u8,
+                        ];
+                        let a = (f32::from(g.start_color[3]) * inv + f32::from(g.end_color[3]) * t)
+                            / 255.0;
+                        (rgb, a)
+                    } else {
+                        ([fill_rgba[0], fill_rgba[1], fill_rgba[2]], fill_alpha)
+                    };
+                let fa = (fc * fa_base * sel_a).clamp(0.0, 1.0);
+                cur = composite_stroke_pixel(cur, frgb, fa, BlendMode::Normal, alpha_locked, false);
             }
             if sc > 1e-5 {
                 let sa = (sc * stroke_alpha * sel_a).clamp(0.0, 1.0);
@@ -1571,7 +1628,11 @@ pub fn rasterize_vector_item_rgba(
     }
 
     // Pre-compute tight AABB to snapshot `before` before mutating `dst_rgba`.
-    let do_fill = item.fill.is_some_and(|c| c[3] > 0) && item.closed;
+    let do_fill = item.closed
+        && (item.fill.is_some_and(|c| c[3] > 0)
+            || item
+                .fill_gradient
+                .is_some_and(|g| g.start_color[3] > 0 || g.end_color[3] > 0));
     let do_stroke = item.stroke.is_some_and(|c| c[3] > 0) && item.stroke_width > 0.0;
     if !do_fill && !do_stroke {
         return None;
@@ -2411,5 +2472,21 @@ mod layer_item_tests {
         // Outside boundary (8, 20) has stroke; inside (12, 20) is transparent
         assert!(rgba_out[(20 * 40 + 8) * 4 + 3] > 200);
         assert_eq!(rgba_out[(20 * 40 + 12) * 4 + 3], 0);
+    }
+
+    #[test]
+    fn vector_gradient_fill_renders_smooth_transition() {
+        let mut rect = VectorShapeItem::from_rect(33, 4.0, 4.0, 36.0, 20.0, 0.0, None, None, 0.0);
+        rect.fill_gradient = Some(VectorGradientFill {
+            start_color: [255, 0, 0, 255],
+            end_color: [0, 0, 255, 255],
+            angle_deg: 0.0,
+            radial: false,
+        });
+        let rgba = render_vector_layer_rgba(&[rect], 40, 24);
+        let left = (12 * 40 + 6) * 4;
+        let right = (12 * 40 + 33) * 4;
+        assert!(rgba[left] > rgba[left + 2]);
+        assert!(rgba[right + 2] > rgba[right]);
     }
 }

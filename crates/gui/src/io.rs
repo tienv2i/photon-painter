@@ -585,7 +585,33 @@ pub fn export_vector_svg_atomic(
             if item.closed {
                 d.push_str(" Z");
             }
-            let (fill, fill_alpha) = paint(item.fill.filter(|_| item.closed));
+            let (mut fill, mut fill_alpha) = paint(item.fill.filter(|_| item.closed));
+            let mut defs = String::new();
+            if item.closed
+                && let Some(g) = item.fill_gradient
+            {
+                let gid = format!("vgrad_{}", item.id);
+                let [r0, g0, b0, a0] = g.start_color;
+                let [r1, g1, b1, a1] = g.end_color;
+                let o0 = f32::from(a0) / 255.0;
+                let o1 = f32::from(a1) / 255.0;
+                if g.radial {
+                    defs = format!(
+                        r##"<defs><radialGradient id="{gid}" cx="50%" cy="50%" r="70%"><stop offset="0%" stop-color="#{r0:02x}{g0:02x}{b0:02x}" stop-opacity="{o0}"/><stop offset="100%" stop-color="#{r1:02x}{g1:02x}{b1:02x}" stop-opacity="{o1}"/></radialGradient></defs>"##
+                    );
+                } else {
+                    let rad = g.angle_deg.to_radians();
+                    let x1 = 50.0 - 50.0 * rad.cos();
+                    let y1 = 50.0 - 50.0 * rad.sin();
+                    let x2 = 50.0 + 50.0 * rad.cos();
+                    let y2 = 50.0 + 50.0 * rad.sin();
+                    defs = format!(
+                        r##"<defs><linearGradient id="{gid}" x1="{x1:.1}%" y1="{y1:.1}%" x2="{x2:.1}%" y2="{y2:.1}%"><stop offset="0%" stop-color="#{r0:02x}{g0:02x}{b0:02x}" stop-opacity="{o0}"/><stop offset="100%" stop-color="#{r1:02x}{g1:02x}{b1:02x}" stop-opacity="{o1}"/></linearGradient></defs>"##
+                    );
+                }
+                fill = format!("url(#{gid})");
+                fill_alpha = 1.0;
+            }
             let (stroke, stroke_alpha) = paint(item.stroke);
             let stroke_width = item.stroke_width.max(0.0);
             let fill_rule = match item.fill_rule {
@@ -610,7 +636,7 @@ pub fn export_vector_svg_atomic(
                 format!(r#" stroke-dasharray="{}""#, list.join(","))
             };
             format!(
-                r#"<path d="{d}" fill="{fill}" fill-rule="{fill_rule}" fill-opacity="{fill_alpha}" stroke="{stroke}" stroke-opacity="{stroke_alpha}" stroke-width="{stroke_width}" stroke-linecap="{linecap}" stroke-linejoin="{linejoin}"{dash_attr}/>"#
+                r#"{defs}<path d="{d}" fill="{fill}" fill-rule="{fill_rule}" fill-opacity="{fill_alpha}" stroke="{stroke}" stroke-opacity="{stroke_alpha}" stroke-width="{stroke_width}" stroke-linecap="{linecap}" stroke-linejoin="{linejoin}"{dash_attr}/>"#
             )
         } else {
             continue;
@@ -744,6 +770,7 @@ pub fn import_svg_to_vector_items(
                             closed,
                             nodes: std::mem::take(nodes),
                             fill: if closed { fill } else { None },
+                            fill_gradient: None,
                             fill_rule,
                             stroke,
                             stroke_width,

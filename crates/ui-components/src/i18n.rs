@@ -559,6 +559,7 @@ pub struct Strings {
     pub menu_fill_path: &'static str,
     pub menu_stroke_path: &'static str,
     pub menu_stroke_path_brush: &'static str,
+    pub menu_stroke_path_pressure: &'static str,
     pub menu_path_close: &'static str,
     pub menu_path_open: &'static str,
     pub menu_path_reverse: &'static str,
@@ -730,6 +731,7 @@ pub struct Strings {
     pub vector_tip_fill_rule: &'static str,
     pub vector_tip_duplicate: &'static str,
     pub vector_tip_delete: &'static str,
+    pub vector_tip_grad_fill: &'static str,
 }
 
 impl Strings {
@@ -1250,6 +1252,7 @@ impl Strings {
         menu_fill_path: "Fill Path (Foreground)",
         menu_stroke_path: "Stroke Path (Line)",
         menu_stroke_path_brush: "Stroke Path with Brush",
+        menu_stroke_path_pressure: "Stroke Path (Simulate Pressure)",
         menu_path_close: "Close Path",
         menu_path_open: "Open Path",
         menu_path_reverse: "Reverse Path",
@@ -1415,6 +1418,7 @@ impl Strings {
         vector_tip_fill_rule: "Fill Rule (NonZero Winding / EvenOdd Parity)",
         vector_tip_duplicate: "Duplicate selected vector/text objects (Ctrl+D)",
         vector_tip_delete: "Delete selected vector/text objects (Del)",
+        vector_tip_grad_fill: "Toggle FG → BG Gradient Fill on selected shapes",
     };
 
     pub const VI: Self = Self {
@@ -1927,6 +1931,7 @@ impl Strings {
         menu_fill_path: "Tô đường dẫn (Màu chính)",
         menu_stroke_path: "Vẽ viền đường dẫn (Nét đều)",
         menu_stroke_path_brush: "Vẽ viền bằng cọ hiện tại",
+        menu_stroke_path_pressure: "Vẽ viền đường dẫn (Mô phỏng lực nhấn)",
         menu_path_close: "Khép kín đường dẫn",
         menu_path_open: "Mở đường dẫn",
         menu_path_reverse: "Đảo chiều đường dẫn",
@@ -2092,5 +2097,6 @@ impl Strings {
         vector_tip_fill_rule: "Quy tắc tô kín (NonZero / EvenOdd)",
         vector_tip_duplicate: "Nhân bản đối tượng Vector/Chữ đang chọn (Ctrl+D)",
         vector_tip_delete: "Xóa đối tượng Vector/Chữ đang chọn (Del)",
+        vector_tip_grad_fill: "Bật/tắt tô Gradient (FG → BG) cho hình đang chọn",
     };
 }

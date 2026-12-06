@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **178 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **179 passed**).
 
 ---
 
@@ -168,9 +168,9 @@ Full checklist: [master-roadmap-and-tech-debt.md](plans/master-roadmap-and-tech-
 
 ---
 
-## Upgrade Wave 10 — Live Transform, Vector OBB & Refined UI Consistency (In Progress)
+## Upgrade Wave 10 — Live Transform, Vector OBB, Layer Style & Refined UI Consistency (Completed)
 
-Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-and-layer-blend-roadmap.md)
+Roadmap (archived): [archive/vector-transform-and-layer-blend-roadmap.md](plans/archive/vector-transform-and-layer-blend-roadmap.md)
 
 - [x] **Refined UI Guidelines**: Updated `AGENTS.md`, `docs/UI_GUIDELINES.md`, and `docs/ARCHITECTURE.md` to emphasize clean, refined, consistent token-based UI rather than dogmatic zero-rounding everywhere.
 - [x] **Gói 1 — Live Rotate, Free Pivot & Vector OBB**:
@@ -222,4 +222,18 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
   - Added atomic `load_active_brush_style` / `save_active_brush_style` (`active_brush_style.json` via `.tmp` + `rename` in `crates/gui/src/brush_bridge.rs`) + unit test `active_brush_style_persists_atomically_across_sessions` so the active brush style persists across app restarts.
   - Added **Copy Layer Style**, **Paste Layer Style**, and **Clear Layer Style** to the Layers Panel right-click context menu (`crates/gui/src/app.rs`) with atomic `UndoDelta::LayerStyle` undo/redo and EN/VI labels.
   - Localized all remaining `SelectShape` Options Bar tooltips (`Dash`, `Stroke Align`, `Fill Rule`, `Duplicate`, `Delete`) in `crates/ui-components/src/i18n.rs` & `crates/gui/src/drawing_tools.rs`; verified 100% pure 3-Tier crate boundaries.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**109** `painter-core`, **37** `painter-ui-components`, **29** `painter-gui`, **3** `painter-plugin-runtime` = **178 passed**, 0 failed).
+- [x] **Vector Gradient Fill & Stroke Path Simulate Pressure**:
+  - Added `VectorGradientFill` (linear & radial) on `VectorShapeItem` (`crates/core/src/engine/vector.rs`) with per-pixel bbox gradient evaluation, SVG `<defs><linearGradient/radialGradient>` export (`crates/gui/src/io.rs`), `SelectShape` Options Bar `Grad` toggle button, and unit test `vector_gradient_fill_renders_smooth_transition`.
+  - Added **`Path → Stroke Path (Simulate Pressure)`** (`crates/gui/src/app.rs`, EN/VI `i18n.rs`) enabling dual-end brush taper along Bézier paths.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**110** `painter-core`, **37** `painter-ui-components`, **29** `painter-gui`, **3** `painter-plugin-runtime` = **179 passed**, 0 failed).
+
+---
+
+## Upgrade Wave 11 — UI Dialog Polish, Unified Canvas Context Menu & Plugin Engine v2 (Planned)
+
+Active Roadmap: [ui-polish-context-menu-and-plugin-engine-v2.md](plans/ui-polish-context-menu-and-plugin-engine-v2.md)
+- [ ] **Gói A (P0)**: Unified `p.bg_elevated` dialog surface, zero phantom scrollbars on `with_viewport_height()` dialogs, thin scrollbars, clean `Unsaved Changes`/`About`, `Liquify...` layout polish.
+- [ ] **Gói B (P0)**: Standardized `CanvasStudio` (Canvas top Brush Bar, `Reset`/`Show Preview` footer, `MaskTool::Rect` bugfix, Before/After) + `Dialog::left_sidebar` & `Dialog::toolbar_actions` mechanisms.
+- [ ] **Gói C (P1)**: Unified 5-tier Canvas Context Menu (Modal → Guide & Ruler → Paint/Retouch Quick Brush Popover → Selection → Move/Vector/View).
+- [ ] **Gói D (P2)**: Plugin Engine v2 Level 2 (Interactive Real-Time Canvas Session: `BeginSession`, `mmap` dirty-rect, `CanvasEvent`, `OverlayPrimitive`, `SessionUndo`).
+- [ ] **Gói E (P3)**: Plugin Engine v2 Level 3 (Camera Raw / HDR Studio: `RgbaF32`, `RawFile`, bidirectional `SettingsPatch`, Live `Histogram`, `Float`/`Accordion`/`Curve`/`ColorWheel`, Presets & Smart Filter `.ora`).

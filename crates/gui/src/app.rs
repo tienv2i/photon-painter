@@ -3249,7 +3249,26 @@ impl PainterGuiApp {
                 });
             }
             SelectShapeInspectorAction::SetFill(fill) => {
-                self.apply_selected_vector_style(doc, lid, "Vector Fill", |item| item.fill = fill);
+                self.apply_selected_vector_style(doc, lid, "Vector Fill", |item| {
+                    item.fill = fill;
+                    if fill.is_none() {
+                        item.fill_gradient = None;
+                    }
+                });
+            }
+            SelectShapeInspectorAction::ToggleGradientFill(start, end) => {
+                self.apply_selected_vector_style(doc, lid, "Vector Gradient Fill", |item| {
+                    if item.fill_gradient.is_some() {
+                        item.fill_gradient = None;
+                    } else {
+                        item.fill_gradient = Some(painter_core::engine::VectorGradientFill {
+                            start_color: start,
+                            end_color: end,
+                            angle_deg: 0.0,
+                            radial: false,
+                        });
+                    }
+                });
             }
             SelectShapeInspectorAction::SetStroke(stroke) => {
                 self.apply_selected_vector_style(doc, lid, "Vector Stroke", |item| {
@@ -5015,7 +5034,12 @@ impl PainterGuiApp {
         }
     }
 
-    fn stroke_active_path(&mut self, state: &AppState, use_current_brush: bool) {
+    fn stroke_active_path(
+        &mut self,
+        state: &AppState,
+        use_current_brush: bool,
+        simulate_pressure: bool,
+    ) {
         let Some(doc) = state.active_document().cloned() else {
             return;
         };
@@ -5043,7 +5067,13 @@ impl PainterGuiApp {
         };
         let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
         let brush_params = if use_current_brush {
-            self.build_active_brush_params(state, alpha_locked, false)
+            let mut bp = self.build_active_brush_params(state, alpha_locked, false);
+            if simulate_pressure {
+                bp.style.shape_dynamics_enabled = true;
+                bp.style.start_taper_pct = bp.style.start_taper_pct.max(30);
+                bp.style.end_taper_pct = bp.style.end_taper_pct.max(30);
+            }
+            bp
         } else {
             let mut bp = self.build_active_brush_params(state, alpha_locked, false);
             bp.tip_shape = painter_protocol::BrushTipShape::Round;
@@ -12267,11 +12297,15 @@ impl PainterGuiApp {
                         ui.close();
                     }
                     if sharp_menu_item(ui, s.menu_stroke_path, None) {
-                        self.stroke_active_path(state, false);
+                        self.stroke_active_path(state, false, false);
                         ui.close();
                     }
                     if sharp_menu_item(ui, s.menu_stroke_path_brush, None) {
-                        self.stroke_active_path(state, true);
+                        self.stroke_active_path(state, true, false);
+                        ui.close();
+                    }
+                    if sharp_menu_item(ui, s.menu_stroke_path_pressure, None) {
+                        self.stroke_active_path(state, true, true);
                         ui.close();
                     }
                     sharp_menu_separator(ui);
