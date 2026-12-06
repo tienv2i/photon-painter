@@ -434,7 +434,10 @@ pub fn load_brush_presets(config_dir: &Path) -> Vec<UserBrushPreset> {
 pub fn save_brush_presets(config_dir: &Path, presets: &[UserBrushPreset]) {
     let _ = std::fs::create_dir_all(config_dir);
     let path = config_dir.join("brush_presets.json");
-    if let Ok(json) = serde_json::to_string_pretty(presets) {
-        let _ = std::fs::write(path, json);
+    let tmp = config_dir.join(".brush_presets.json.tmp");
+    if let Ok(json) = serde_json::to_string_pretty(presets)
+        && std::fs::write(&tmp, json).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &path);
     }
 }

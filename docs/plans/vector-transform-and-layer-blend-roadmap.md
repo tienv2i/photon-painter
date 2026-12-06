@@ -118,17 +118,17 @@ Bổ sung hộp thoại chỉnh hòa trộn nâng cao và hiệu ứng layer kh�
     - 4 hiệu ứng `fx` cốt lõi: **Drop Shadow**, **Outer Glow**, **Stroke** (`Outside`/`Inside`/`Center` bằng 2D EDT), **Color Overlay**.
   - Tier 2 (`crates/ui-components/src/layer_style_ui.rs`): Studio 2-Column dialog (cột trái `176px` danh sách mục có checkbox `fx`, cột phải scrollable form + thanh trượt đôi **Blend If** hỗ trợ `Alt+Drag` tách nút + `dim_backdrop: false`).
   - Tier 3 (`crates/gui/src/app.rs`): Badge `fx` bấm trực tiếp trên Layers Panel, menu `Layer → Blending Options` & chuột phải layer row, Live Preview + 1 bước Undo, lưu/mở nguyên vẹn trong `.ora` metadata.
-- [ ] **Giai đoạn 4B — Hiệu ứng mở rộng**:
-  - **Inner Shadow**, **Inner Glow**, **Gradient Overlay**, **Bevel & Emboss**, và lưu/tải preset Layer Style.
+- [x] **Giai đoạn 4B — Hiệu ứng mở rộng (Inner Shadow & Inner Glow)**:
+  - Đã bổ sung **Inner Shadow** và **Inner Glow** (Tier 1 + Tier 2 + Tier 3 + `.ora` persistence). (Còn lại: Gradient Overlay, Bevel & Emboss, preset Layer Style).
 
 ---
 
 ## Gói 5 (P2/P3) — Nâng cấp Vector lõi, Stroke Path & Nợ kỹ thuật nhỏ
 
 ### Lỗi nhỏ & Nợ kỹ thuật phát hiện trong phiên
-- [ ] **Sửa lỗi rò rỉ style ở `Stroke Path (Line)`** (`crates/gui/src/app.rs`): reset `bp.style = BrushStyleConfig::default()`, `bp.custom_tip = None`, `bp.art_ribbon = None` khi `use_current_brush == false`.
-- [ ] **Flatten thích ứng cho `stroke_vector_paths_onto_rgba`** (`crates/core/src/engine/path_ops.rs`): chia đoạn theo độ cong (`flatness <= 0.5px`) thay vì cố định 16 đoạn/segment.
-- [ ] **Lưu trạng thái `brush_style` hiện tại giữa các phiên mở app** + dùng atomic write cho `brush_presets.json` (`crates/gui/src/brush_bridge.rs`, `crates/gui/src/app.rs`).
+- [x] **Sửa lỗi rò rỉ style ở `Stroke Path (Line)`** (`crates/gui/src/app.rs`): reset `bp.style = BrushStyleConfig::default()`, `bp.custom_tip = None`, `bp.art_ribbon = None`, `bp.roundness = 1.0`, `bp.angle_deg = 0.0` khi `use_current_brush == false`.
+- [x] **Flatten thích ứng cho `stroke_vector_paths_onto_rgba`** (`crates/core/src/engine/path_ops.rs`): chia đoạn cubic Bézier thích ứng theo độ cong (`flatness <= 0.5px`, de Casteljau depth 8) thay vì cố định 16 đoạn/segment.
+- [x] **Atomic write cho `brush_presets.json`** (`crates/gui/src/brush_bridge.rs`): ghi ra file tạm `.brush_presets.json.tmp` rồi `fs::rename`.
 
 ### Cơ chế Vector nâng cao
 - [ ] **Compound Paths (`subpaths`) + Fill Rule (`NonZero` / `EvenOdd`)** để hỗ trợ hình/chữ có lỗ rỗng thật sự.

@@ -532,6 +532,71 @@ pub fn fill_vector_paths_onto_rgba(
 
 /// Stroke each vector item in `items` onto `dst_rgba` using [`stroke_polyline_with_brush`],
 /// accumulating a single atomic [`PixelPatchUndo`] across all items.
+/// Adaptive cubic Bézier flattening via de Casteljau subdivision until chord deviation
+/// `<= flatness_px` (capped at recursion depth 8 so huge curves never explode).
+fn flatten_cubic_adaptive(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+    flatness_sq: f32,
+    depth: u8,
+    out: &mut Vec<[f32; 2]>,
+) {
+    // Check max squared distance of control points p1, p2 from line segment p0..p3
+    let dx = p3[0] - p0[0];
+    let dy = p3[1] - p0[1];
+    let len_sq = dx * dx + dy * dy;
+    let flat = if len_sq <= 1e-6 {
+        let d1 = (p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2);
+        let d2 = (p2[0] - p0[0]).powi(2) + (p2[1] - p0[1]).powi(2);
+        d1.max(d2) <= flatness_sq
+    } else {
+        let c1 = (p1[0] - p0[0]) * dy - (p1[1] - p0[1]) * dx;
+        let c2 = (p2[0] - p0[0]) * dy - (p2[1] - p0[1]) * dx;
+        (c1 * c1).max(c2 * c2) <= flatness_sq * len_sq
+    };
+    if flat || depth >= 8 {
+        out.push(p3);
+        return;
+    }
+    let m01 = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5];
+    let m12 = [(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5];
+    let m23 = [(p2[0] + p3[0]) * 0.5, (p2[1] + p3[1]) * 0.5];
+    let m012 = [(m01[0] + m12[0]) * 0.5, (m01[1] + m12[1]) * 0.5];
+    let m123 = [(m12[0] + m23[0]) * 0.5, (m12[1] + m23[1]) * 0.5];
+    let mid = [(m012[0] + m123[0]) * 0.5, (m012[1] + m123[1]) * 0.5];
+    flatten_cubic_adaptive(p0, m01, m012, mid, flatness_sq, depth + 1, out);
+    flatten_cubic_adaptive(mid, m123, m23, p3, flatness_sq, depth + 1, out);
+}
+
+fn flatten_bezier_path_adaptive(item: &VectorShapeItem, flatness_px: f32) -> Vec<[f32; 2]> {
+    let n = item.nodes.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![item.nodes[0].pos];
+    if n == 1 {
+        return out;
+    }
+    let flatness_sq = flatness_px.max(0.05).powi(2);
+    let seg_count = if item.closed { n } else { n - 1 };
+    for i in 0..seg_count {
+        let a = &item.nodes[i];
+        let b = &item.nodes[(i + 1) % n];
+        flatten_cubic_adaptive(
+            a.pos,
+            a.handle_out,
+            b.handle_in,
+            b.pos,
+            flatness_sq,
+            0,
+            &mut out,
+        );
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn stroke_vector_paths_onto_rgba(
     doc_id: u64,
@@ -557,7 +622,7 @@ pub fn stroke_vector_paths_onto_rgba(
     let mut total_rect: Option<PixelRect> = None;
 
     for item in items {
-        let raw_pts = flatten_bezier_path(item, 16);
+        let raw_pts = flatten_bezier_path_adaptive(item, 0.5);
         if raw_pts.is_empty() {
             continue;
         }

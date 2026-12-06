@@ -307,6 +307,73 @@ fn composite_styled_layer(
         }
     }
 
+    // 3b. Inner Shadow (over layer content, clipped to original layer alpha)
+    if style.inner_shadow.enabled && style.inner_shadow.opacity_pct > 0 {
+        let is = style.inner_shadow;
+        let rad = f32::from(is.angle_deg).to_radians();
+        let dx = (f32::from(is.distance_px) * rad.cos()).round() as i32;
+        let dy = (f32::from(is.distance_px) * rad.sin()).round() as i32;
+        let mut shifted_inv = vec![255u8; n];
+        for y in 0..h {
+            let sy = y as i32 - dy;
+            if sy < 0 || sy >= h as i32 {
+                continue;
+            }
+            for x in 0..w {
+                let sx = x as i32 - dx;
+                if sx >= 0 && sx < w as i32 {
+                    shifted_inv[y * w + x] = 255 - alpha_buf[sy as usize * w + sx as usize];
+                }
+            }
+        }
+        let mask = if is.size_px > 0 {
+            let mut blurred = vec![0u8; n];
+            let r = (f32::from(is.size_px) * 0.5).clamp(0.5, 64.0);
+            let blur = GaussianBlurFilter {
+                radius_x: r,
+                radius_y: r,
+            };
+            blur.apply_mask(&shifted_inv, &mut blurred, width, height, full_roi);
+            blurred
+        } else {
+            shifted_inv
+        };
+        let eff_op = (f32::from(is.opacity_pct.min(100)) / 100.0) * layer_op;
+        for ((dst, &ma), &oa) in destination.iter_mut().zip(&mask).zip(&alpha_buf) {
+            if ma == 0 || oa == 0 {
+                continue;
+            }
+            let cov = (f32::from(ma) / 255.0) * (f32::from(oa) / 255.0) * eff_op;
+            if cov > 1e-4 {
+                *dst = composite_stroke_pixel(*dst, is.color, cov, is.blend_mode, false, false);
+            }
+        }
+    }
+
+    // 3c. Inner Glow (over layer content, clipped to original layer alpha)
+    if style.inner_glow.enabled && style.inner_glow.opacity_pct > 0 && style.inner_glow.size_px > 0
+    {
+        let ig = style.inner_glow;
+        let inv_alpha: Vec<u8> = alpha_buf.iter().map(|&a| 255 - a).collect();
+        let mut blurred = vec![0u8; n];
+        let r = (f32::from(ig.size_px) * 0.5).clamp(0.5, 64.0);
+        let blur = GaussianBlurFilter {
+            radius_x: r,
+            radius_y: r,
+        };
+        blur.apply_mask(&inv_alpha, &mut blurred, width, height, full_roi);
+        let eff_op = (f32::from(ig.opacity_pct.min(100)) / 100.0) * layer_op;
+        for ((dst, &ga), &oa) in destination.iter_mut().zip(&blurred).zip(&alpha_buf) {
+            if ga == 0 || oa == 0 {
+                continue;
+            }
+            let cov = (f32::from(ga) / 255.0) * (f32::from(oa) / 255.0) * eff_op;
+            if cov > 1e-4 {
+                *dst = composite_stroke_pixel(*dst, ig.color, cov, ig.blend_mode, false, false);
+            }
+        }
+    }
+
     // 4. Stroke (Outside / Inside / Center)
     if style.stroke.enabled && style.stroke.opacity_pct > 0 && style.stroke.size_px > 0 {
         let st = style.stroke;

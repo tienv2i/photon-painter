@@ -20,7 +20,9 @@ pub enum LayerStyleTab {
     #[default]
     BlendingOptions,
     DropShadow,
+    InnerShadow,
     OuterGlow,
+    InnerGlow,
     Stroke,
     ColorOverlay,
 }
@@ -90,12 +92,26 @@ pub struct LayerStyleDialogState {
     pub ds_distance_px: f32,
     pub ds_size_px: f32,
     pub ds_blend_idx: usize,
+    // Inner Shadow
+    pub is_enabled: bool,
+    pub is_color: [u8; 3],
+    pub is_opacity_pct: f32,
+    pub is_angle_deg: f32,
+    pub is_distance_px: f32,
+    pub is_size_px: f32,
+    pub is_blend_idx: usize,
     // Outer Glow
     pub og_enabled: bool,
     pub og_color: [u8; 3],
     pub og_opacity_pct: f32,
     pub og_size_px: f32,
     pub og_blend_idx: usize,
+    // Inner Glow
+    pub ig_enabled: bool,
+    pub ig_color: [u8; 3],
+    pub ig_opacity_pct: f32,
+    pub ig_size_px: f32,
+    pub ig_blend_idx: usize,
     // Stroke
     pub st_enabled: bool,
     pub st_color: [u8; 3],
@@ -133,11 +149,23 @@ impl Default for LayerStyleDialogState {
             ds_distance_px: 8.0,
             ds_size_px: 10.0,
             ds_blend_idx: 2, // Multiply
+            is_enabled: false,
+            is_color: [0, 0, 0],
+            is_opacity_pct: 60.0,
+            is_angle_deg: 120.0,
+            is_distance_px: 6.0,
+            is_size_px: 8.0,
+            is_blend_idx: 2, // Multiply
             og_enabled: false,
             og_color: [255, 240, 160],
             og_opacity_pct: 75.0,
             og_size_px: 12.0,
             og_blend_idx: 6, // Screen
+            ig_enabled: false,
+            ig_color: [255, 250, 210],
+            ig_opacity_pct: 65.0,
+            ig_size_px: 10.0,
+            ig_blend_idx: 6, // Screen
             st_enabled: false,
             st_color: [0, 0, 0],
             st_opacity_pct: 100.0,
@@ -412,7 +440,7 @@ pub fn show_layer_style_dialog(
                     Vec2::new(left_w, 0.0),
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
-                        let rows: [(LayerStyleTab, &str, Option<bool>); 5] = [
+                        let rows: [(LayerStyleTab, &str, Option<bool>); 7] = [
                             (LayerStyleTab::BlendingOptions, s.ls_blending_options, None),
                             (
                                 LayerStyleTab::DropShadow,
@@ -420,9 +448,19 @@ pub fn show_layer_style_dialog(
                                 Some(state.ds_enabled),
                             ),
                             (
+                                LayerStyleTab::InnerShadow,
+                                s.ls_inner_shadow,
+                                Some(state.is_enabled),
+                            ),
+                            (
                                 LayerStyleTab::OuterGlow,
                                 s.ls_outer_glow,
                                 Some(state.og_enabled),
+                            ),
+                            (
+                                LayerStyleTab::InnerGlow,
+                                s.ls_inner_glow,
+                                Some(state.ig_enabled),
                             ),
                             (LayerStyleTab::Stroke, s.ls_stroke, Some(state.st_enabled)),
                             (
@@ -470,7 +508,9 @@ pub fn show_layer_style_dialog(
                                     val = !val;
                                     match tab {
                                         LayerStyleTab::DropShadow => state.ds_enabled = val,
+                                        LayerStyleTab::InnerShadow => state.is_enabled = val,
                                         LayerStyleTab::OuterGlow => state.og_enabled = val,
+                                        LayerStyleTab::InnerGlow => state.ig_enabled = val,
                                         LayerStyleTab::Stroke => state.st_enabled = val,
                                         LayerStyleTab::ColorOverlay => state.co_enabled = val,
                                         LayerStyleTab::BlendingOptions => {}
@@ -720,6 +760,148 @@ pub fn show_layer_style_dialog(
                                         },
                                     );
                                 }
+                                LayerStyleTab::InnerShadow => {
+                                    sharp_titled_section(
+                                        ui,
+                                        s.ls_inner_shadow,
+                                        Some(PainterIcon::Layers),
+                                        |ui| {
+                                            if sharp_checkbox(
+                                                ui,
+                                                &mut state.is_enabled,
+                                                s.ls_enabled,
+                                            )
+                                            .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            setting_row(ui, s.layer_blend_mode, |ui| {
+                                                if blend_mode_dropdown(
+                                                    ui,
+                                                    "ls_is_blend",
+                                                    &mut state.is_blend_idx,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.layer_opacity, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.is_opacity_pct,
+                                                    0.0..=100.0,
+                                                    "%",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.te_angle, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.is_angle_deg,
+                                                    -180.0..=180.0,
+                                                    "°",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.ls_distance, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.is_distance_px,
+                                                    0.0..=200.0,
+                                                    "px",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.ls_size, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.is_size_px,
+                                                    0.0..=128.0,
+                                                    "px",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            ui.add_space(4.0);
+                                            if inline_color_picker(ui, &mut state.is_color) {
+                                                state.is_enabled = true;
+                                                changed = true;
+                                            }
+                                        },
+                                    );
+                                }
+                                LayerStyleTab::InnerGlow => {
+                                    sharp_titled_section(
+                                        ui,
+                                        s.ls_inner_glow,
+                                        Some(PainterIcon::Layers),
+                                        |ui| {
+                                            if sharp_checkbox(
+                                                ui,
+                                                &mut state.ig_enabled,
+                                                s.ls_enabled,
+                                            )
+                                            .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            setting_row(ui, s.layer_blend_mode, |ui| {
+                                                if blend_mode_dropdown(
+                                                    ui,
+                                                    "ls_ig_blend",
+                                                    &mut state.ig_blend_idx,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.layer_opacity, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.ig_opacity_pct,
+                                                    0.0..=100.0,
+                                                    "%",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            setting_row(ui, s.ls_size, |ui| {
+                                                let w = ui.available_width();
+                                                if sharp_scrubber(
+                                                    ui,
+                                                    "",
+                                                    &mut state.ig_size_px,
+                                                    1.0..=128.0,
+                                                    "px",
+                                                    w,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            });
+                                            ui.add_space(4.0);
+                                            if inline_color_picker(ui, &mut state.ig_color) {
+                                                state.ig_enabled = true;
+                                                changed = true;
+                                            }
+                                        },
+                                    );
+                                }
                                 LayerStyleTab::OuterGlow => {
                                     sharp_titled_section(
                                         ui,
@@ -948,7 +1130,9 @@ mod tests {
         for tab in [
             LayerStyleTab::BlendingOptions,
             LayerStyleTab::DropShadow,
+            LayerStyleTab::InnerShadow,
             LayerStyleTab::OuterGlow,
+            LayerStyleTab::InnerGlow,
             LayerStyleTab::Stroke,
             LayerStyleTab::ColorOverlay,
         ] {

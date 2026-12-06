@@ -56,9 +56,10 @@ use painter_protocol::{
     AntiAliasingPref, AppCommand, AppState, BackgroundMode, BitDepth, BlendIfRange, BlendMode,
     BrushSmoothingMode, BrushStyleConfig, BrushTipShape, ColorModel, ColorOverlayStyle,
     ColorProfile, DocumentTab, DropShadowStyle, FontPreset, GridConfig, GridStyle, GuideLine,
-    GuideOrientation, LayerColorLabel, LayerItem, LayerNodeKind, LayerStyleConfig, Locale,
-    MeasurementUnit, OuterGlowStyle, PreferencesState, ResampleFilter, SelectionOp, ShapeKind,
-    ShortcutPreset, SnapConfig, StrokeStyle, StrokeStylePosition, ThemePref, ToolId,
+    GuideOrientation, InnerGlowStyle, InnerShadowStyle, LayerColorLabel, LayerItem, LayerNodeKind,
+    LayerStyleConfig, Locale, MeasurementUnit, OuterGlowStyle, PreferencesState, ResampleFilter,
+    SelectionOp, ShapeKind, ShortcutPreset, SnapConfig, StrokeStyle, StrokeStylePosition,
+    ThemePref, ToolId,
 };
 
 use crate::brush_bridge::{
@@ -4835,6 +4836,11 @@ impl PainterGuiApp {
                 .map(|it| it.stroke_width.max(1.0))
                 .unwrap_or(2.0);
             bp.blend_mode = BlendMode::Normal;
+            bp.style = BrushStyleConfig::default();
+            bp.custom_tip = None;
+            bp.art_ribbon = None;
+            bp.roundness = 1.0;
+            bp.angle_deg = 0.0;
             bp
         };
         let undo_opt = {
@@ -21445,11 +21451,23 @@ impl PainterGuiApp {
         d.ds_distance_px = f32::from(st.drop_shadow.distance_px);
         d.ds_size_px = f32::from(st.drop_shadow.size_px);
         d.ds_blend_idx = Self::blend_mode_to_idx(st.drop_shadow.blend_mode);
+        d.is_enabled = st.inner_shadow.enabled;
+        d.is_color = st.inner_shadow.color;
+        d.is_opacity_pct = f32::from(st.inner_shadow.opacity_pct);
+        d.is_angle_deg = f32::from(st.inner_shadow.angle_deg);
+        d.is_distance_px = f32::from(st.inner_shadow.distance_px);
+        d.is_size_px = f32::from(st.inner_shadow.size_px);
+        d.is_blend_idx = Self::blend_mode_to_idx(st.inner_shadow.blend_mode);
         d.og_enabled = st.outer_glow.enabled;
         d.og_color = st.outer_glow.color;
         d.og_opacity_pct = f32::from(st.outer_glow.opacity_pct);
         d.og_size_px = f32::from(st.outer_glow.size_px);
         d.og_blend_idx = Self::blend_mode_to_idx(st.outer_glow.blend_mode);
+        d.ig_enabled = st.inner_glow.enabled;
+        d.ig_color = st.inner_glow.color;
+        d.ig_opacity_pct = f32::from(st.inner_glow.opacity_pct);
+        d.ig_size_px = f32::from(st.inner_glow.size_px);
+        d.ig_blend_idx = Self::blend_mode_to_idx(st.inner_glow.blend_mode);
         d.st_enabled = st.stroke.enabled;
         d.st_color = st.stroke.color;
         d.st_opacity_pct = f32::from(st.stroke.opacity_pct);
@@ -21495,12 +21513,28 @@ impl PainterGuiApp {
                 size_px: d.ds_size_px.round().clamp(0.0, 128.0) as u16,
                 blend_mode: Self::blend_mode_from_idx(d.ds_blend_idx),
             },
+            inner_shadow: InnerShadowStyle {
+                enabled: d.is_enabled,
+                color: d.is_color,
+                opacity_pct: d.is_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                angle_deg: d.is_angle_deg.round().clamp(-180.0, 180.0) as i16,
+                distance_px: d.is_distance_px.round().clamp(0.0, 200.0) as u16,
+                size_px: d.is_size_px.round().clamp(0.0, 128.0) as u16,
+                blend_mode: Self::blend_mode_from_idx(d.is_blend_idx),
+            },
             outer_glow: OuterGlowStyle {
                 enabled: d.og_enabled,
                 color: d.og_color,
                 opacity_pct: d.og_opacity_pct.round().clamp(0.0, 100.0) as u8,
                 size_px: d.og_size_px.round().clamp(0.0, 128.0) as u16,
                 blend_mode: Self::blend_mode_from_idx(d.og_blend_idx),
+            },
+            inner_glow: InnerGlowStyle {
+                enabled: d.ig_enabled,
+                color: d.ig_color,
+                opacity_pct: d.ig_opacity_pct.round().clamp(0.0, 100.0) as u8,
+                size_px: d.ig_size_px.round().clamp(0.0, 128.0) as u16,
+                blend_mode: Self::blend_mode_from_idx(d.ig_blend_idx),
             },
             stroke: StrokeStyle {
                 enabled: d.st_enabled,

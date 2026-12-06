@@ -657,6 +657,52 @@ impl Default for StrokeStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct InnerShadowStyle {
+    pub enabled: bool,
+    pub color: [u8; 3],
+    pub opacity_pct: u8,
+    pub angle_deg: i16,
+    pub distance_px: u16,
+    pub size_px: u16,
+    pub blend_mode: BlendMode,
+}
+
+impl Default for InnerShadowStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: [0, 0, 0],
+            opacity_pct: 60,
+            angle_deg: 120,
+            distance_px: 6,
+            size_px: 8,
+            blend_mode: BlendMode::Multiply,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct InnerGlowStyle {
+    pub enabled: bool,
+    pub color: [u8; 3],
+    pub opacity_pct: u8,
+    pub size_px: u16,
+    pub blend_mode: BlendMode,
+}
+
+impl Default for InnerGlowStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: [255, 250, 210],
+            opacity_pct: 65,
+            size_px: 10,
+            blend_mode: BlendMode::Screen,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ColorOverlayStyle {
     pub enabled: bool,
     pub color: [u8; 3],
@@ -685,7 +731,9 @@ pub struct LayerStyleConfig {
     pub blend_if_this: BlendIfRange,
     pub blend_if_under: BlendIfRange,
     pub drop_shadow: DropShadowStyle,
+    pub inner_shadow: InnerShadowStyle,
     pub outer_glow: OuterGlowStyle,
+    pub inner_glow: InnerGlowStyle,
     pub stroke: StrokeStyle,
     pub color_overlay: ColorOverlayStyle,
 }
@@ -699,7 +747,9 @@ impl Default for LayerStyleConfig {
             blend_if_this: BlendIfRange::default(),
             blend_if_under: BlendIfRange::default(),
             drop_shadow: DropShadowStyle::default(),
+            inner_shadow: InnerShadowStyle::default(),
             outer_glow: OuterGlowStyle::default(),
+            inner_glow: InnerGlowStyle::default(),
             stroke: StrokeStyle::default(),
             color_overlay: ColorOverlayStyle::default(),
         }
@@ -710,7 +760,9 @@ impl LayerStyleConfig {
     /// True when any visible `fx` effect is enabled (controls the `fx` badge on Layers Panel).
     pub const fn has_fx(&self) -> bool {
         self.drop_shadow.enabled
+            || self.inner_shadow.enabled
             || self.outer_glow.enabled
+            || self.inner_glow.enabled
             || self.stroke.enabled
             || self.color_overlay.enabled
     }
