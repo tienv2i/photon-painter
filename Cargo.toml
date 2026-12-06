@@ -52,6 +52,7 @@ clap = { version = "4", features = ["derive", "env"] }
 eframe = { version = "0.37.0", default-features = false, features = ["clipboard", "glow", "wayland", "x11"] }
 egui = { version = "0.37.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "qoi"] }
+rayon = "1"
 resvg = "0.45"
 rhai = { version = "1", default-features = false, features = ["std", "sync", "serde"] }
 roxmltree = "0.20.0"

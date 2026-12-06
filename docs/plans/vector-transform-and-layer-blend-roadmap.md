@@ -148,11 +148,10 @@ Bổ sung hộp thoại chỉnh hòa trộn nâng cao và hiệu ứng layer kh�
 Giữ **60fps+ ổn định** trên ảnh 2K–4K khi kéo Vector, kéo slider Filter/Layer Style, vẽ trên file nhiều layer có Blend Mode/Group/Mask, và không để tác vụ nặng làm đơ UI thread.
 
 ### Hạng mục
-- [ ] **Vector Live Edit tăng tốc (Backdrop Cache + Partial Texture Upload)**:
-  - Khi bắt đầu kéo `SelectShape` / `DirectSelection` / `CornerWidget`, render 1 lần các shape *không bị chọn* vào `backdrop`; trong lúc kéo chỉ phục hồi `prev_dirty_rect`, rasterize lại **đúng** shape đang sửa (có thể hạ AA `4×4` → `1×1`/`2×2` lúc kéo rồi render `4×4` khi nhả chuột) và đẩy GPU bằng `update_layer_texture_partial` thay vì `reupload_layer_texture_full`.
-  - Cache bitmap từng `VectorShapeItem` theo `(item.id, geometry_hash)` để tránh rasterize lại các shape không đổi.
-- [ ] **Đa luồng CPU với `rayon` ở Tier 1 (`crates/core`)**:
-  - Song song hóa theo hàng/tile (`par_chunks_mut`, giữ 100% deterministic) cho `composite_with_layer_effects`, các filter nặng (`Gaussian / Box / Motion / Surface Blur`, `Unsharp Mask`, `High Pass`, `Color Balance`, `Levels`, `Curves`, `HSL`), và `FloatingTransformSession` (Affine / Homography / 4×4 Warp).
+- [x] **Vector Live Edit tăng tốc (Backdrop Cache + Partial Texture Upload)**:
+  - Khi bắt đầu kéo `SelectShape` / `DirectSelection` / `CornerWidget`, render 1 lần các shape *bên dưới shape đang chọn* vào `below_backdrop` (`VectorLiveEditCache`); trong lúc kéo chỉ phục hồi `prev_dirty` ∪ `new_dirty`, rasterize lại phần trên cần thiết qua `render_vector_items_onto_rgba_with_text` và đẩy GPU bằng `update_layer_texture_partial` thay vì `reupload_layer_texture_full`.
+- [x] **Đa luồng CPU với `rayon` ở Tier 1 (`crates/core`)**:
+  - Song song hóa theo hàng/chunk (`par_chunks_mut`, giữ 100% deterministic) cho `composite_with_layer_effects`, các filter nặng (`Gaussian / Box / Motion / Surface Blur`, `Unsharp Mask`, `High Pass`, `Sharpen`), và `FloatingTransformSession` (Affine / Homography).
 - [ ] **Dirty-Rect Incremental Compositing & 3-Layer Split Cache**:
   - Thêm `composite_with_layer_effects_in_rect(..., dirty_rect)` + `tex.set_partial(...)` cho `doc_display_composite_texture` khi tài liệu có Blend Mode / Group / Mask / `fx`.
   - Cache tách 3 lớp (`below_cache` + `active_layer` + `above_cache`) khi vẽ hoặc live-edit 1 layer trên tài liệu nhiều layer (30–50+ layer).

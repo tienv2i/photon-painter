@@ -2565,6 +2565,7 @@ dependencies = [
  "fw-protocol",
  "fw-runtime",
  "painter-protocol",
+ "rayon",
  "serde",
  "serde_json",
 ]

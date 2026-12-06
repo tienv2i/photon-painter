@@ -5,6 +5,7 @@
 use std::f32::consts::PI;
 
 use painter_protocol::ResampleFilter;
+use rayon::prelude::*;
 
 use crate::engine::history::{HistoryTransaction, UndoDelta};
 use crate::engine::selection::{ContourSegment, SelectionMask};
@@ -1866,10 +1867,17 @@ impl FloatingTransformSession {
         };
 
         if let Some(rect) = aabb {
-            for y in rect.y0..rect.y1 {
+            let row_bytes = cw * 4;
+            let x0 = rect.x0;
+            let x1 = rect.x1;
+            let y0 = rect.y0;
+            let y1 = rect.y1;
+            let floating_rgba = &self.floating_rgba;
+            let process_row = |rel_y: usize, row_dst: &mut [u8]| {
+                let y = y0 + rel_y as u32;
                 let doc_y = y as f32 + 0.5;
                 let row_base = y as usize * cw;
-                for x in rect.x0..rect.x1 {
+                for x in x0..x1 {
                     let idx = row_base + x as usize;
                     let clip_a = if let Some(cm) = clip_mask {
                         let v = cm[idx];
@@ -1882,21 +1890,27 @@ impl FloatingTransformSession {
                     };
                     let doc_x = x as f32 + 0.5;
                     if let Some((sx, sy)) = map_src(doc_x, doc_y) {
-                        let mut sampled = sample_patch_rgba(
-                            &self.floating_rgba,
-                            pw,
-                            ph,
-                            sx,
-                            sy,
-                            effective_filter,
-                        );
+                        let mut sampled =
+                            sample_patch_rgba(floating_rgba, pw, ph, sx, sy, effective_filter);
                         if clip_a < 1.0 {
                             sampled[3] = (sampled[3] as f32 * clip_a).round() as u8;
                         }
-                        let off = idx * 4;
-                        source_over_rgba(&mut dst_layer_rgba[off..off + 4], sampled);
+                        let off = x as usize * 4;
+                        source_over_rgba(&mut row_dst[off..off + 4], sampled);
                     }
                 }
+            };
+            let dst_slice = &mut dst_layer_rgba[y0 as usize * row_bytes..y1 as usize * row_bytes];
+            if (rect.width() as usize * rect.height() as usize) >= 16_384 {
+                dst_slice
+                    .par_chunks_mut(row_bytes)
+                    .enumerate()
+                    .for_each(|(rel_y, row_dst)| process_row(rel_y, row_dst));
+            } else {
+                dst_slice
+                    .chunks_mut(row_bytes)
+                    .enumerate()
+                    .for_each(|(rel_y, row_dst)| process_row(rel_y, row_dst));
             }
         }
 

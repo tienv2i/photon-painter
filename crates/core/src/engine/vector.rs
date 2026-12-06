@@ -1566,21 +1566,21 @@ fn composite_bitmap_onto_buf(buf: &mut [u8], w: u32, h: u32, bmp: &RasterizedTex
     }
 }
 
-/// Render all [`VectorShapeItem`]s cleanly onto a fresh transparent RGBA8 buffer for
-/// `LayerNodeKind::Vector` display, invoking `rasterize_text` for Text Objects in exact z-order.
-pub fn render_vector_layer_rgba_with_text<F>(
+/// Composite `items` in z-order onto an existing RGBA8 buffer `buf` (`w × h`), invoking
+/// `rasterize_text` for Text Objects. Used by both full vector layer rendering and incremental
+/// backdrop-cached live editing.
+pub fn render_vector_items_onto_rgba_with_text<F>(
+    buf: &mut [u8],
     items: &[VectorShapeItem],
     w: u32,
     h: u32,
     mut rasterize_text: F,
-) -> Vec<u8>
-where
+) where
     F: FnMut(&VectorShapeItem) -> Option<RasterizedTextBitmap>,
 {
     let len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-    let mut buf = vec![0u8; len];
-    if w == 0 || h == 0 {
-        return buf;
+    if w == 0 || h == 0 || buf.len() < len {
+        return;
     }
     let mut scratch = Vec::new();
     for item in items
@@ -1589,12 +1589,12 @@ where
     {
         let direct =
             item.opacity_pct >= 100 && item.blend_mode == painter_protocol::BlendMode::Normal;
-        let target = if direct {
-            &mut buf
+        let target: &mut [u8] = if direct {
+            &mut buf[..len]
         } else {
             scratch.resize(len, 0);
             scratch.fill(0);
-            &mut scratch
+            &mut scratch[..len]
         };
         if item.is_text() {
             if let Some(bmp) = rasterize_text(item) {
@@ -1605,13 +1605,16 @@ where
         }
         if !direct {
             let opacity = f32::from(item.opacity_pct.min(100)) / 100.0;
-            for (dst, src) in buf
+            for (dst, src) in buf[..len]
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
-                .zip(scratch.as_chunks::<4>().0)
+                .zip(scratch[..len].as_chunks::<4>().0)
             {
                 let [r, g, b, a] = *src;
+                if a == 0 {
+                    continue;
+                }
                 *dst = super::blend::composite_stroke_pixel(
                     *dst,
                     [r, g, b],
@@ -1623,6 +1626,22 @@ where
             }
         }
     }
+}
+
+/// Render all [`VectorShapeItem`]s cleanly onto a fresh transparent RGBA8 buffer for
+/// `LayerNodeKind::Vector` display, invoking `rasterize_text` for Text Objects in exact z-order.
+pub fn render_vector_layer_rgba_with_text<F>(
+    items: &[VectorShapeItem],
+    w: u32,
+    h: u32,
+    rasterize_text: F,
+) -> Vec<u8>
+where
+    F: FnMut(&VectorShapeItem) -> Option<RasterizedTextBitmap>,
+{
+    let len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    let mut buf = vec![0u8; len];
+    render_vector_items_onto_rgba_with_text(&mut buf, items, w, h, rasterize_text);
     buf
 }
 

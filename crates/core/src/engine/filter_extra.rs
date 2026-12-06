@@ -2,6 +2,7 @@
 
 use crate::engine::filter::{GaussianBlurFilter, PixelFilter};
 use crate::engine::surface::PixelRect;
+use rayon::prelude::*;
 
 #[inline]
 fn sanitize_f32(val: f32, min: f32, max: f32, fallback: f32) -> f32 {
@@ -445,8 +446,10 @@ impl PixelFilter for MotionBlurFilter {
         let full_w = width as usize;
         let premul = load_premul_rgba_rect(src, full_w, ext);
         let inv_n = 1.0 / (offsets.len() as f32);
-
-        for y in roi.y0..roi.y1 {
+        let row_bytes = full_w * 4;
+        let dst_slice = &mut dst[roi.y0 as usize * row_bytes..roi.y1 as usize * row_bytes];
+        let process_row = |rel_y: usize, row_dst: &mut [u8]| {
+            let y = roi.y0 + rel_y as u32;
             let yf = y as f32;
             for x in roi.x0..roi.x1 {
                 let xf = x as f32;
@@ -467,9 +470,20 @@ impl PixelFilter for MotionBlurFilter {
                     acc[2] * inv_n,
                     acc[3] * inv_n,
                 ];
-                let off = ((y as usize) * full_w + (x as usize)) * 4;
-                unpremul_to_rgba(avg, &mut dst[off..off + 4]);
+                let off = (x as usize) * 4;
+                unpremul_to_rgba(avg, &mut row_dst[off..off + 4]);
             }
+        };
+        if (roi.width() as usize * roi.height() as usize) >= 16_384 {
+            dst_slice
+                .par_chunks_mut(row_bytes)
+                .enumerate()
+                .for_each(|(rel_y, row_dst)| process_row(rel_y, row_dst));
+        } else {
+            dst_slice
+                .chunks_mut(row_bytes)
+                .enumerate()
+                .for_each(|(rel_y, row_dst)| process_row(rel_y, row_dst));
         }
     }
 
@@ -554,14 +568,18 @@ impl PixelFilter for SurfaceBlurFilter {
         let max_x = width as i32 - 1;
         let max_y = height as i32 - 1;
 
-        for y in roi.y0..roi.y1 {
+        let row_bytes = w * 4;
+        let dst_slice = &mut dst[roi.y0 as usize * row_bytes..roi.y1 as usize * row_bytes];
+        let process_row = |rel_y: usize, row_dst: &mut [u8]| {
+            let y = roi.y0 + rel_y as u32;
             let yi = y as i32;
             let ny_start = (yi - r).max(0);
             let ny_end = (yi + r).min(max_y);
             for x in roi.x0..roi.x1 {
                 let c_off = ((y as usize) * w + (x as usize)) * 4;
+                let dst_off = (x as usize) * 4;
                 if src[c_off + 3] == 0 {
-                    dst[c_off..c_off + 4].copy_from_slice(&src[c_off..c_off + 4]);
+                    row_dst[dst_off..dst_off + 4].copy_from_slice(&src[c_off..c_off + 4]);
                     continue;
                 }
                 let center = [
@@ -595,14 +613,25 @@ impl PixelFilter for SurfaceBlurFilter {
                 }
 
                 for c in 0..3 {
-                    dst[c_off + c] = if w_sum[c] > 0.0 {
+                    row_dst[dst_off + c] = if w_sum[c] > 0.0 {
                         (sum[c] / w_sum[c]).round().clamp(0.0, 255.0) as u8
                     } else {
                         src[c_off + c]
                     };
                 }
-                dst[c_off + 3] = src[c_off + 3];
+                row_dst[dst_off + 3] = src[c_off + 3];
             }
+        };
+        if (roi.width() as usize * roi.height() as usize) >= 4_096 {
+            dst_slice
+                .par_chunks_mut(row_bytes)
+                .enumerate()
+                .for_each(|(rel_y, row_dst)| process_row(rel_y, row_dst));
+        } else {
+            dst_slice
+                .chunks_mut(row_bytes)
+                .enumerate()
+                .for_each(|(rel_y, row_dst)| process_row(rel_y, row_dst));
         }
     }
 

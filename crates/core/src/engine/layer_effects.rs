@@ -1,6 +1,7 @@
 //! Non-destructive mask evaluation on temporary layer buffers.
 
 use painter_protocol::{LayerItem, LayerMaskEffect, LayerNodeKind};
+use rayon::prelude::*;
 
 use super::{
     blend::{composite_layer_pixel_u8, composite_stroke_pixel},
@@ -257,29 +258,41 @@ pub fn composite_with_layer_effects<'a>(
                 let exact_opacity_u8 = (opacity_num * 255).is_multiple_of(10_000);
                 let opacity_u8 = ((opacity_num * 255) / 10_000) as u8;
                 let is_normal = layer.blend_mode == painter_protocol::BlendMode::Normal;
-                for (dst, &[r, g, b, a]) in destination.iter_mut().zip(source.as_chunks::<4>().0) {
-                    if a == 0 && (is_normal || dst[3] == 0) {
-                        continue;
+                let blend_mode = layer.blend_mode;
+                let blend_chunk = |dst_chunk: &mut [[u8; 4]], src_chunk: &[[u8; 4]]| {
+                    for (dst, &[r, g, b, a]) in dst_chunk.iter_mut().zip(src_chunk) {
+                        if a == 0 && (is_normal || dst[3] == 0) {
+                            continue;
+                        }
+                        if is_normal && a == 255 {
+                            *dst = composite_opaque_weighted(*dst, [r, g, b, 255], opacity);
+                        } else if exact_opacity_u8 {
+                            *dst = composite_layer_pixel_u8(
+                                *dst,
+                                [r, g, b, a],
+                                opacity_u8,
+                                blend_mode,
+                            );
+                        } else {
+                            *dst = composite_stroke_pixel(
+                                *dst,
+                                [r, g, b],
+                                f32::from(a) / 255.0 * opacity,
+                                blend_mode,
+                                false,
+                                false,
+                            );
+                        }
                     }
-                    if is_normal && a == 255 {
-                        *dst = composite_opaque_weighted(*dst, [r, g, b, 255], opacity);
-                    } else if exact_opacity_u8 {
-                        *dst = composite_layer_pixel_u8(
-                            *dst,
-                            [r, g, b, a],
-                            opacity_u8,
-                            layer.blend_mode,
-                        );
-                    } else {
-                        *dst = composite_stroke_pixel(
-                            *dst,
-                            [r, g, b],
-                            f32::from(a) / 255.0 * opacity,
-                            layer.blend_mode,
-                            false,
-                            false,
-                        );
-                    }
+                };
+                let src_px = source.as_chunks::<4>().0;
+                if destination.len() >= 16_384 {
+                    destination
+                        .par_chunks_mut(4096)
+                        .zip(src_px.par_chunks(4096))
+                        .for_each(|(d, s)| blend_chunk(d, s));
+                } else {
+                    blend_chunk(destination, src_px);
                 }
             }
         }

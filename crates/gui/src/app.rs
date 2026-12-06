@@ -40,7 +40,8 @@ use painter_core::engine::{
     proportional_brush_size, push_history_transaction, quick_transform_mask, quick_transform_rgba,
     rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask_with_text,
     rasterized_text_to_vector_paths, render_channel_view_rgba, render_gradient_mask,
-    render_gradient_rgba, render_saved_channel_overlay_rgba, render_vector_layer_rgba_with_text,
+    render_gradient_rgba, render_saved_channel_overlay_rgba,
+    render_vector_items_onto_rgba_with_text, render_vector_layer_rgba_with_text,
     reorder_vector_items, resize_canvas_mask, resize_canvas_rgba, resize_image_mask,
     resize_image_rgba, resolve_apply_targets, reverse_vector_path, rotate_vector_item,
     sample_color_average, scale_vector_item, scale_vector_item_oriented, selection_to_vector_paths,
@@ -274,6 +275,19 @@ fn ui_shortcut_preset(state: &AppState) -> UiShortcutPreset {
     }
 }
 
+/// Backdrop + dirty-rect cache accelerating live Vector edits (`SelectShape` / `DirectSelection`
+/// / `CornerRadius`) by caching items below the lowest active item and uploading only the dirty
+/// pixel rect to the GPU via `update_layer_texture_partial`.
+struct VectorLiveEditCache {
+    layer_id: u64,
+    width: u32,
+    height: u32,
+    split_idx: usize,
+    active_ids: Vec<u64>,
+    below_backdrop: Vec<u8>,
+    prev_dirty: Option<PixelRect>,
+}
+
 /// Active interactive `Select → Transform Selection` session (transforms the selection mask
 /// geometry without touching layer pixels).
 #[derive(Debug, Clone)]
@@ -479,6 +493,7 @@ pub struct PainterGuiApp {
     move_drag: Option<MoveToolDragState>,
     move_tool: MoveToolState,
     vector_layers: HashMap<u64, Vec<VectorShapeItem>>,
+    vector_live_edit_cache: Option<VectorLiveEditCache>,
     next_vector_item_id: u64,
     eyedropper_tool: EyedropperToolState,
     fill_tool: FillToolState,
@@ -845,6 +860,7 @@ impl PainterGuiApp {
             move_drag: None,
             move_tool: MoveToolState::default(),
             vector_layers: HashMap::new(),
+            vector_live_edit_cache: None,
             next_vector_item_id: 1,
             eyedropper_tool: EyedropperToolState::default(),
             fill_tool: FillToolState::default(),
@@ -1967,6 +1983,7 @@ impl PainterGuiApp {
         before_items: Option<Vec<VectorShapeItem>>,
         undo_label: Option<&str>,
     ) {
+        self.vector_live_edit_cache = None;
         let after_items = self
             .vector_layers
             .get(&layer_id)
@@ -2506,14 +2523,136 @@ impl PainterGuiApp {
         self.rerender_vector_layer(doc, layer_id, before_items, undo_label);
     }
 
-    /// Live preview during a SelectShape drag: re-render without touching history.
+    /// Live preview during a SelectShape / DirectSelection / CornerWidget drag: uses
+    /// [`VectorLiveEditCache`] (static backdrop below the lowest active item + dirty-rect partial
+    /// GPU upload) so 2K–4K vector layers stay smooth at 60fps+ without touching history.
+    fn preview_vector_items_fast(
+        &mut self,
+        doc: &DocumentTab,
+        layer_id: u64,
+        items: Vec<VectorShapeItem>,
+        active_ids: &[u64],
+    ) {
+        let w = doc.width;
+        let h = doc.height;
+        if w == 0 || h == 0 || active_ids.is_empty() || self.text_tool.editing_target.is_some() {
+            self.vector_layers.insert(layer_id, items);
+            self.rerender_vector_layer(doc, layer_id, None, None);
+            return;
+        }
+        let Some(split_idx) = items.iter().position(|it| active_ids.contains(&it.id)) else {
+            self.vector_layers.insert(layer_id, items);
+            self.rerender_vector_layer(doc, layer_id, None, None);
+            return;
+        };
+
+        let compute_dirty = |list: &[VectorShapeItem], ids: &[u64]| -> Option<PixelRect> {
+            let b = combined_vector_bounds(list, ids)?;
+            PixelRect::from_clamped(
+                b[0].floor() as i32 - 4,
+                b[1].floor() as i32 - 4,
+                b[2].ceil() as i32 + 4,
+                b[3].ceil() as i32 + 4,
+                w,
+                h,
+            )
+        };
+
+        let new_dirty = compute_dirty(&items, active_ids);
+        let cache_valid = self.vector_live_edit_cache.as_ref().is_some_and(|c| {
+            c.layer_id == layer_id
+                && c.width == w
+                && c.height == h
+                && c.split_idx == split_idx
+                && c.active_ids == active_ids
+        });
+
+        let upload_rect = if cache_valid {
+            let cache = self.vector_live_edit_cache.as_mut().unwrap();
+            let restore_rect = match (cache.prev_dirty, new_dirty) {
+                (Some(a), Some(b)) => Some(a.union(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            if let Some(rect) = restore_rect {
+                let expected = (w as usize) * (h as usize) * 4;
+                let entry = self
+                    .layer_pixels
+                    .entry(layer_id)
+                    .or_insert_with(|| (w, h, cache.below_backdrop.clone()));
+                if entry.0 != w || entry.1 != h || entry.2.len() != expected {
+                    entry.0 = w;
+                    entry.1 = h;
+                    entry.2 = cache.below_backdrop.clone();
+                } else {
+                    let row_bytes = (rect.width() as usize) * 4;
+                    let stride = (w as usize) * 4;
+                    for y in rect.y0..rect.y1 {
+                        let off = (y as usize) * stride + (rect.x0 as usize) * 4;
+                        entry.2[off..off + row_bytes]
+                            .copy_from_slice(&cache.below_backdrop[off..off + row_bytes]);
+                    }
+                }
+                let upper = &items[split_idx..];
+                render_vector_items_onto_rgba_with_text(
+                    &mut entry.2,
+                    upper,
+                    w,
+                    h,
+                    rasterize_vector_text_item,
+                );
+            }
+            cache.prev_dirty = new_dirty;
+            restore_rect
+        } else {
+            let below_backdrop = render_vector_layer_rgba_with_text(
+                &items[..split_idx],
+                w,
+                h,
+                rasterize_vector_text_item,
+            );
+            let mut full_buf = below_backdrop.clone();
+            render_vector_items_onto_rgba_with_text(
+                &mut full_buf,
+                &items[split_idx..],
+                w,
+                h,
+                rasterize_vector_text_item,
+            );
+            self.layer_pixels.insert(layer_id, (w, h, full_buf));
+            self.vector_live_edit_cache = Some(VectorLiveEditCache {
+                layer_id,
+                width: w,
+                height: h,
+                split_idx,
+                active_ids: active_ids.to_vec(),
+                below_backdrop,
+                prev_dirty: new_dirty,
+            });
+            Some(PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: w,
+                y1: h,
+            })
+        };
+
+        self.vector_layers.insert(layer_id, items);
+        if let Some(dirty) = upload_rect {
+            self.update_layer_texture_partial(layer_id, dirty);
+        }
+    }
+
+    /// Live preview during a SelectShape drag: re-render via [`VectorLiveEditCache`] without touching history.
     fn preview_vector_items(
         &mut self,
         doc: &DocumentTab,
         layer_id: u64,
         items: Vec<VectorShapeItem>,
     ) {
-        self.commit_vector_items(doc, layer_id, items, None, None);
+        let active_ids = self.select_shape_tool.selected_ids.clone();
+        self.preview_vector_items_fast(doc, layer_id, items, &active_ids);
     }
 
     /// Delete every shape in `selected_ids` on the active Vector Layer as one Undo transaction.
@@ -18928,8 +19067,17 @@ impl PainterGuiApp {
                                                         node.handle_out[1] += dy;
                                                     }
                                                 }
-                                                self.vector_layers.insert(lid, next);
-                                                self.rerender_vector_layer(doc, lid, None, None);
+                                                let mut moved_ids: Vec<u64> = self
+                                                    .select_shape_tool
+                                                    .selected_nodes
+                                                    .iter()
+                                                    .map(|(iid, _)| *iid)
+                                                    .collect();
+                                                moved_ids.sort_unstable();
+                                                moved_ids.dedup();
+                                                self.preview_vector_items_fast(
+                                                    doc, lid, next, &moved_ids,
+                                                );
                                             }
                                         }
                                         DirectSelectDragMode::HandleIn
@@ -18958,8 +19106,12 @@ impl PainterGuiApp {
                                                         alt_down,
                                                     );
                                                 }
-                                                self.vector_layers.insert(lid, next);
-                                                self.rerender_vector_layer(doc, lid, None, None);
+                                                self.preview_vector_items_fast(
+                                                    doc,
+                                                    lid,
+                                                    next,
+                                                    &[iid],
+                                                );
                                             }
                                         }
                                         DirectSelectDragMode::CornerRadius => {
@@ -19002,9 +19154,11 @@ impl PainterGuiApp {
                                                             .direct_last_nonzero_radius = next_r;
                                                     }
                                                     it.set_live_corner_radius(single, next_r);
-                                                    self.vector_layers.insert(lid, next);
-                                                    self.rerender_vector_layer(
-                                                        doc, lid, None, None,
+                                                    self.preview_vector_items_fast(
+                                                        doc,
+                                                        lid,
+                                                        next,
+                                                        &[iid],
                                                     );
                                                 }
                                             }

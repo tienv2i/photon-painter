@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use crate::engine::history::{HistoryTransaction, UndoDelta};
 use crate::engine::selection::SelectionMask;
 use crate::engine::surface::{PixelPatchUndo, PixelRect, extract_rgba_patch};
+use rayon::prelude::*;
 
 /// Pure pixel-level filter interface operating over a `PixelRect` ROI.
 pub trait PixelFilter {
@@ -55,28 +56,36 @@ fn box_blur_h_f32x4(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, 
     let inv = 1.0 / (2 * radius + 1) as f32;
     let r = radius as isize;
     let wi = w as isize;
-    for y in 0..h {
-        let row = y * w;
+    let blur_row = |src_row: &[[f32; 4]], dst_row: &mut [[f32; 4]]| {
         let mut acc = [0.0f32; 4];
         for k in -r..=r {
             let sx = k.clamp(0, wi - 1) as usize;
-            let p = src[row + sx];
+            let p = src_row[sx];
             acc[0] += p[0];
             acc[1] += p[1];
             acc[2] += p[2];
             acc[3] += p[3];
         }
-        for x in 0..w {
-            dst[row + x] = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
+        for (x, dst_px) in dst_row.iter_mut().enumerate().take(w) {
+            *dst_px = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
             let out_x = (x as isize - r).clamp(0, wi - 1) as usize;
             let in_x = (x as isize + r + 1).clamp(0, wi - 1) as usize;
-            let po = src[row + out_x];
-            let pi = src[row + in_x];
+            let po = src_row[out_x];
+            let pi = src_row[in_x];
             acc[0] += pi[0] - po[0];
             acc[1] += pi[1] - po[1];
             acc[2] += pi[2] - po[2];
             acc[3] += pi[3] - po[3];
         }
+    };
+    if w * h >= 16_384 {
+        dst.par_chunks_mut(w)
+            .zip(src.par_chunks(w))
+            .for_each(|(dst_row, src_row)| blur_row(src_row, dst_row));
+    } else {
+        dst.chunks_mut(w)
+            .zip(src.chunks(w))
+            .for_each(|(dst_row, src_row)| blur_row(src_row, dst_row));
     }
 }
 
@@ -122,19 +131,27 @@ fn box_blur_h_f32(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usiz
     let inv = 1.0 / (2 * radius + 1) as f32;
     let r = radius as isize;
     let wi = w as isize;
-    for y in 0..h {
-        let row = y * w;
+    let blur_row = |src_row: &[f32], dst_row: &mut [f32]| {
         let mut acc = 0.0f32;
         for k in -r..=r {
             let sx = k.clamp(0, wi - 1) as usize;
-            acc += src[row + sx];
+            acc += src_row[sx];
         }
-        for x in 0..w {
-            dst[row + x] = acc * inv;
+        for (x, dst_px) in dst_row.iter_mut().enumerate().take(w) {
+            *dst_px = acc * inv;
             let out_x = (x as isize - r).clamp(0, wi - 1) as usize;
             let in_x = (x as isize + r + 1).clamp(0, wi - 1) as usize;
-            acc += src[row + in_x] - src[row + out_x];
+            acc += src_row[in_x] - src_row[out_x];
         }
+    };
+    if w * h >= 16_384 {
+        dst.par_chunks_mut(w)
+            .zip(src.par_chunks(w))
+            .for_each(|(dst_row, src_row)| blur_row(src_row, dst_row));
+    } else {
+        dst.chunks_mut(w)
+            .zip(src.chunks(w))
+            .for_each(|(dst_row, src_row)| blur_row(src_row, dst_row));
     }
 }
 
