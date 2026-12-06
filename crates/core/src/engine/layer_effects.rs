@@ -740,6 +740,129 @@ pub fn composite_with_layer_effects<'a>(
     result
 }
 
+/// Incremental dirty-rect compositor for fast partial updates (`O(dirty_area)`) when no spatial
+/// effect (`GaussianBlur` / `TransformMask` / `fx`) extends beyond `dirty_rect`.
+/// Falls back transparently to full compositing + rect copy when spatial effects are active,
+/// guaranteeing byte-identical results in all cases.
+pub fn composite_with_layer_effects_in_rect<'a>(
+    width: u32,
+    height: u32,
+    layers: &[LayerItem],
+    pixels: impl Fn(u64) -> Option<&'a [u8]>,
+    dirty_rect: PixelRect,
+    dst_rgba: &mut [u8],
+) -> Option<PixelRect> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if dst_rgba.len() != expected || width == 0 || height == 0 {
+        return None;
+    }
+    let rect = PixelRect::from_clamped(
+        dirty_rect.x0 as i32,
+        dirty_rect.y0 as i32,
+        dirty_rect.x1 as i32,
+        dirty_rect.y1 as i32,
+        width,
+        height,
+    )?;
+
+    let has_spatial = layers.iter().any(|l| {
+        l.visible
+            && l.opacity_pct > 0
+            && (effect(l).is_some()
+                || l.kind.is_group()
+                || l.kind == LayerNodeKind::TransparencyMask
+                || l.style
+                    .as_ref()
+                    .is_some_and(LayerStyleConfig::has_any_effect))
+    });
+
+    let cw = width as usize;
+    let rw = rect.width() as usize;
+    if has_spatial {
+        let full = composite_with_layer_effects(width, height, layers, pixels);
+        for y in rect.y0..rect.y1 {
+            let off = ((y as usize) * cw + (rect.x0 as usize)) * 4;
+            dst_rgba[off..off + rw * 4].copy_from_slice(&full[off..off + rw * 4]);
+        }
+        return Some(rect);
+    }
+
+    // Fast path: clear & composite strictly within `rect`!
+    for y in rect.y0..rect.y1 {
+        let off = ((y as usize) * cw + (rect.x0 as usize)) * 4;
+        dst_rgba[off..off + rw * 4].fill(0);
+    }
+    for layer in layers.iter().rev().filter(|layer| {
+        layer.parent_id.is_none() && layer.visible && layer.opacity_pct > 0 && !layer.kind.is_mask()
+    }) {
+        let opacity_num =
+            u32::from(layer.opacity_pct.min(100)) * u32::from(layer.fill_pct.min(100));
+        let opacity = opacity_num as f32 / 10_000.0;
+        let exact_opacity_u8 = (opacity_num * 255).is_multiple_of(10_000);
+        let opacity_u8 = ((opacity_num * 255) / 10_000) as u8;
+        let blend_mode = layer.blend_mode;
+
+        if layer.kind == LayerNodeKind::Fill {
+            let [r, g, b, a] = layer.fill_rgba.unwrap_or_default();
+            if a == 0 {
+                continue;
+            }
+            for y in rect.y0..rect.y1 {
+                let row_off = ((y as usize) * cw + (rect.x0 as usize)) * 4;
+                let row = dst_rgba[row_off..row_off + rw * 4].as_chunks_mut::<4>().0;
+                for dst in row {
+                    *dst = if exact_opacity_u8 {
+                        composite_layer_pixel_u8(*dst, [r, g, b, a], opacity_u8, blend_mode)
+                    } else {
+                        composite_stroke_pixel(
+                            *dst,
+                            [r, g, b],
+                            f32::from(a) / 255.0 * opacity,
+                            blend_mode,
+                            false,
+                            false,
+                        )
+                    };
+                }
+            }
+            continue;
+        }
+
+        let Some(src_rgba) = pixels(layer.clone_source_id.unwrap_or(layer.id)) else {
+            continue;
+        };
+        if src_rgba.len() != expected {
+            continue;
+        }
+        let is_normal = blend_mode == painter_protocol::BlendMode::Normal;
+        for y in rect.y0..rect.y1 {
+            let row_off = ((y as usize) * cw + (rect.x0 as usize)) * 4;
+            let dst_row = dst_rgba[row_off..row_off + rw * 4].as_chunks_mut::<4>().0;
+            let src_row = src_rgba[row_off..row_off + rw * 4].as_chunks::<4>().0;
+            for (dst, &[r, g, b, a]) in dst_row.iter_mut().zip(src_row) {
+                if a == 0 && (is_normal || dst[3] == 0) {
+                    continue;
+                }
+                *dst = if exact_opacity_u8 {
+                    composite_layer_pixel_u8(*dst, [r, g, b, a], opacity_u8, blend_mode)
+                } else {
+                    composite_stroke_pixel(
+                        *dst,
+                        [r, g, b],
+                        f32::from(a) / 255.0 * opacity,
+                        blend_mode,
+                        false,
+                        false,
+                    )
+                };
+            }
+        }
+    }
+    Some(rect)
+}
+
 fn interpolate_rgba(before: [u8; 4], after: [u8; 4], t: f32) -> [u8; 4] {
     if t >= 1.0 {
         return after;
@@ -1078,5 +1201,50 @@ mod tests {
         assert_eq!(evaluate_blend_if_factor(175, range), 1.0);
         assert!((evaluate_blend_if_factor(225, range) - 0.5).abs() < 1e-4);
         assert_eq!(evaluate_blend_if_factor(255, range), 0.0);
+    }
+
+    #[test]
+    fn dirty_rect_compositor_matches_full_composite_and_preserves_outside() {
+        let w = 16u32;
+        let h = 16u32;
+        let mut l1_px = vec![0u8; (w * h * 4) as usize];
+        let mut l2_px = vec![0u8; (w * h * 4) as usize];
+        for px in l1_px.as_chunks_mut::<4>().0 {
+            *px = [100, 150, 200, 255];
+        }
+        for px in l2_px.as_chunks_mut::<4>().0 {
+            *px = [200, 80, 40, 180];
+        }
+        let l1 = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "L1", None);
+        let mut l2 = LayerItem::new_of_kind(2, LayerNodeKind::Paint, "L2", None);
+        l2.blend_mode = painter_protocol::BlendMode::Multiply;
+        let layers = [l2, l1];
+        let get = |id: u64| match id {
+            1 => Some(l1_px.as_slice()),
+            2 => Some(l2_px.as_slice()),
+            _ => None,
+        };
+        let full = composite_with_layer_effects(w, h, &layers, get);
+        let mut partial = vec![99u8; (w * h * 4) as usize];
+        let rect = PixelRect {
+            x0: 4,
+            y0: 4,
+            x1: 12,
+            y1: 12,
+        };
+        assert_eq!(
+            composite_with_layer_effects_in_rect(w, h, &layers, get, rect, &mut partial),
+            Some(rect)
+        );
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                if (4..12).contains(&x) && (4..12).contains(&y) {
+                    assert_eq!(&partial[off..off + 4], &full[off..off + 4]);
+                } else {
+                    assert_eq!(&partial[off..off + 4], &[99, 99, 99, 99]);
+                }
+            }
+        }
     }
 }

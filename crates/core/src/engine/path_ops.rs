@@ -20,7 +20,7 @@ use crate::engine::selection::SelectionMask;
 use crate::engine::stroke_selection::extract_contour_loops;
 use crate::engine::surface::{PixelPatchUndo, PixelRect, apply_rgba_patch, extract_rgba_patch};
 use crate::engine::vector::{
-    BezierNode, RasterizedTextBitmap, VectorShapeItem, flatten_bezier_path,
+    BezierNode, RasterizedTextBitmap, VectorFillRule, VectorShapeItem, flatten_bezier_path,
     rasterize_vector_items_to_selection_mask, split_segment_at_midpoint,
 };
 
@@ -294,6 +294,8 @@ pub fn selection_to_vector_paths<F: FnMut() -> u64>(
             fill: fill_rgb.map(|c| [c[0], c[1], c[2], 255]),
             stroke: Some([stroke_rgb[0], stroke_rgb[1], stroke_rgb[2], 255]),
             stroke_width: 2.0,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -827,6 +829,8 @@ pub fn boolean_vector_paths(
             fill: template.fill,
             stroke: template.stroke,
             stroke_width: template.stroke_width,
+            fill_rule: template.fill_rule,
+            stroke_dash: template.stroke_dash.clone(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -899,6 +903,8 @@ pub fn rasterized_text_to_vector_paths(
             fill: item.fill,
             stroke: None,
             stroke_width: 0.0,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -988,6 +994,8 @@ mod tests {
             fill: None,
             stroke: Some([0, 0, 0, 255]),
             stroke_width: 2.0,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -1026,6 +1034,8 @@ mod tests {
             fill: None,
             stroke: Some([0, 0, 0, 255]),
             stroke_width: 2.0,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,

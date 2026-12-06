@@ -131,9 +131,9 @@ Bổ sung hộp thoại chỉnh hòa trộn nâng cao và hiệu ứng layer kh�
 - [x] **Atomic write cho `brush_presets.json`** (`crates/gui/src/brush_bridge.rs`): ghi ra file tạm `.brush_presets.json.tmp` rồi `fs::rename`.
 
 ### Cơ chế Vector nâng cao
-- [ ] **Compound Paths (`subpaths`) + Fill Rule (`NonZero` / `EvenOdd`)** để hỗ trợ hình/chữ có lỗ rỗng thật sự.
-- [ ] **Thuộc tính Stroke vector đầy đủ**: `Line Cap` (`Butt`/`Round`/`Square`), `Line Join` (`Miter`/`Round`/`Bevel`), `Stroke Align` (`Center`/`Inside`/`Outside`), `Dash Pattern`, `Arrowheads`.
-- [ ] **Chế độ Handle Bézier (`NodeKind`: `Corner` / `Smooth` / `Symmetric`)** + kéo uốn cong trực tiếp đoạn (`Direct Curve Drag`) trong `DirectSelection`.
+- [ ] **Compound Paths (`subpaths`)** + [x] **Fill Rule (`NonZero` / `EvenOdd`)** để hỗ trợ hình/chữ có lỗ rỗng thật sự.
+- [ ] **Thuộc tính Stroke vector đầy đủ**: `Line Cap` (`Butt`/`Round`/`Square`), `Line Join` (`Miter`/`Round`/`Bevel`), `Stroke Align` (`Center`/`Inside`/`Outside`), [x] **`Dash Pattern` (`stroke_dash`)**, `Arrowheads`.
+- [ ] **Chế độ Handle Bézier (`NodeKind`: `Corner` / `Smooth` / `Symmetric`)** + [x] **kéo uốn cong trực tiếp đoạn (`Direct Curve Drag`)** trong `DirectSelection`.
 - [ ] **Gradient Fill / Gradient Stroke** trực tiếp trên `VectorShapeItem`.
 - [ ] **Expand Stroke (Outline Stroke)**, **Offset Path**, **Join / Cut Path (Scissors)**.
 - [ ] **Vector Group & Isolation Mode**, **Smart Snapping cho Vector**, **Import SVG thành Vector chỉnh sửa được**, và **Text on Path**.
@@ -152,8 +152,8 @@ Giữ **60fps+ ổn định** trên ảnh 2K–4K khi kéo Vector, kéo slider F
 - [x] **Đa luồng CPU với `rayon` ở Tier 1 (`crates/core`)**:
   - Song song hóa theo hàng/chunk (`par_chunks_mut`, giữ 100% deterministic) cho `composite_with_layer_effects`, các filter nặng (`Gaussian / Box / Motion / Surface Blur`, `Unsharp Mask`, `High Pass`, `Sharpen`), và `FloatingTransformSession` (Affine / Homography).
 - [ ] **Dirty-Rect Incremental Compositing & 3-Layer Split Cache**:
-  - Thêm `composite_with_layer_effects_in_rect(..., dirty_rect)` + `tex.set_partial(...)` cho `doc_display_composite_texture` khi tài liệu có Blend Mode / Group / Mask / `fx`.
-  - Cache tách 3 lớp (`below_cache` + `active_layer` + `above_cache`) khi vẽ hoặc live-edit 1 layer trên tài liệu nhiều layer (30–50+ layer).
+  - [x] Thêm `composite_with_layer_effects_in_rect(..., dirty_rect)` ở Tier 1 (`crates/core/src/engine/layer_effects.rs`) + unit test kiểm chứng pixel-exact; còn nối `tex.set_partial(...)` cho `doc_display_composite_texture` khi tài liệu có Blend Mode / Group / Mask / `fx`.
+  - [ ] Cache tách 3 lớp (`below_cache` + `active_layer` + `above_cache`) khi vẽ hoặc live-edit 1 layer trên tài liệu nhiều layer (30–50+ layer).
 - [ ] **Filter & Layer Style (`fx`) Live Preview không đơ UI**:
   - **Viewport-ROI / Proxy Preview** khi đang kéo slider filter nặng hoặc `fx`, tự render full-res khi thả chuột.
   - **Async Background Preview Worker (Latest-Wins)** dùng `AtomicU64` generation token: hủy kết quả job cũ nếu người dùng tiếp tục kéo slider, giữ UI thread luôn phản hồi mượt.

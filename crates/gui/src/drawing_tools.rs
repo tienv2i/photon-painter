@@ -5,8 +5,8 @@ use egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use painter_core::engine::{
-    BezierNode, LiveCornerWidget, SymmetryMode, VectorShapeItem, combined_vector_obb,
-    flatten_bezier_path, point_in_vector_item_fill,
+    BezierNode, LiveCornerWidget, SymmetryMode, VectorFillRule, VectorShapeItem,
+    combined_vector_obb, flatten_bezier_path, point_in_vector_item_fill,
 };
 use painter_protocol::{
     BlendMode, GradientKind, GradientParams, GradientRepeat, GradientStop, ShapeKind, ToolId,
@@ -851,8 +851,10 @@ impl PenToolState {
             closed,
             nodes: self.draft_nodes.clone(),
             fill,
+            fill_rule: VectorFillRule::NonZero,
             stroke,
             stroke_width: self.stroke_width.clamp(1.0, 64.0),
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -954,6 +956,7 @@ pub enum DirectSelectDragMode {
     MoveNodes,
     HandleIn,
     HandleOut,
+    BendSegment,
     CornerRadius,
     MarqueeNodes,
 }
@@ -1003,6 +1006,7 @@ pub struct SelectShapeToolState {
     pub direct_marquee: Option<[f32; 4]>,
     pub direct_marquee_additive: bool,
     pub direct_active_handle: Option<(u64, usize)>,
+    pub direct_active_segment: Option<(u64, usize, usize)>,
     pub direct_hover_target: DirectSelectHoverTarget,
     /// Active Live Corner Widget drag state `(item_id, corner_idx)`.
     pub direct_active_corner: Option<(u64, usize)>,
@@ -1027,6 +1031,7 @@ impl SelectShapeToolState {
         self.direct_marquee = None;
         self.direct_marquee_additive = false;
         self.direct_active_handle = None;
+        self.direct_active_segment = None;
         self.direct_active_corner = None;
         self.direct_corner_single = false;
         self.direct_corner_live_radius = None;
@@ -1986,8 +1991,10 @@ pub fn paint_pen_draft_overlay(
             closed: false,
             nodes: nodes.to_vec(),
             fill: None,
+            fill_rule: VectorFillRule::NonZero,
             stroke: Some([255, 255, 255, 255]),
             stroke_width: 1.0,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,

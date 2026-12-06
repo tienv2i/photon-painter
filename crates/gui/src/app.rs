@@ -2972,16 +2972,17 @@ impl PainterGuiApp {
             DirectSelectDragMode::MoveNodes
             | DirectSelectDragMode::HandleIn
             | DirectSelectDragMode::HandleOut
+            | DirectSelectDragMode::BendSegment
             | DirectSelectDragMode::CornerRadius => {
                 if let Some(before) = before_opt
                     && let Ok(lid) = self.check_vector_edit_target(doc)
                 {
                     let after = self.snapshot_vector_items(lid);
                     if before != after {
-                        let label = if mode == DirectSelectDragMode::CornerRadius {
-                            "Edit Corner Radius"
-                        } else {
-                            "Edit Path Nodes"
+                        let label = match mode {
+                            DirectSelectDragMode::CornerRadius => "Edit Corner Radius",
+                            DirectSelectDragMode::BendSegment => "Bend Curve Segment",
+                            _ => "Edit Path Nodes",
                         };
                         self.rerender_vector_layer(doc, lid, Some(before), Some(label));
                     }
@@ -19157,12 +19158,16 @@ impl PainterGuiApp {
                                                             .push(k);
                                                     }
                                                 }
+                                                self.select_shape_tool.direct_drag_mode =
+                                                    DirectSelectDragMode::MoveNodes;
                                             } else {
                                                 self.select_shape_tool.selected_nodes =
                                                     vec![ka, kb];
+                                                self.select_shape_tool.direct_active_segment =
+                                                    Some((iid, a_idx, b_idx));
+                                                self.select_shape_tool.direct_drag_mode =
+                                                    DirectSelectDragMode::BendSegment;
                                             }
-                                            self.select_shape_tool.direct_drag_mode =
-                                                DirectSelectDragMode::MoveNodes;
                                             self.select_shape_tool.direct_drag_before =
                                                 Some(before);
                                             self.select_shape_tool.direct_drag_start_doc =
@@ -19263,6 +19268,39 @@ impl PainterGuiApp {
                                                         [doc_pt.x, doc_pt.y],
                                                         alt_down,
                                                     );
+                                                }
+                                                self.preview_vector_items_fast(
+                                                    doc,
+                                                    lid,
+                                                    next,
+                                                    &[iid],
+                                                );
+                                            }
+                                        }
+                                        DirectSelectDragMode::BendSegment => {
+                                            if let Some(before) =
+                                                self.select_shape_tool.direct_drag_before.clone()
+                                                && let Some((iid, a_idx, b_idx)) =
+                                                    self.select_shape_tool.direct_active_segment
+                                            {
+                                                let s0 =
+                                                    self.select_shape_tool.direct_drag_start_doc;
+                                                // Scale by 4/3 so the cubic Bézier midpoint tracks the cursor 1:1.
+                                                let bx = (doc_pt.x - s0[0]) * (4.0 / 3.0);
+                                                let by = (doc_pt.y - s0[1]) * (4.0 / 3.0);
+                                                let mut next = before;
+                                                if let Some(it) =
+                                                    next.iter_mut().find(|it| it.id == iid)
+                                                {
+                                                    it.live_shape = None;
+                                                    if let Some(a) = it.nodes.get_mut(a_idx) {
+                                                        a.handle_out[0] += bx;
+                                                        a.handle_out[1] += by;
+                                                    }
+                                                    if let Some(b) = it.nodes.get_mut(b_idx) {
+                                                        b.handle_in[0] += bx;
+                                                        b.handle_in[1] += by;
+                                                    }
                                                 }
                                                 self.preview_vector_items_fast(
                                                     doc,

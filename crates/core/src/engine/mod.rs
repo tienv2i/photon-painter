@@ -78,6 +78,10 @@ pub use healing::{PatternStampParams, PatternStampSession, SpotHealingParams, Sp
 pub use history::{
     HistoryTransaction, MAX_HISTORY_TRANSACTIONS, UndoDelta, push_history_transaction,
 };
+pub use layer_effects::{
+    composite_with_layer_effects, composite_with_layer_effects_in_rect, has_live_layer_effects,
+    is_plain_stack,
+};
 pub use liquify::{LiquifyMesh, LiquifyTool};
 pub use path_ops::{
     BooleanPathOp, PathOrderOp, boolean_vector_paths, fill_vector_paths_onto_rgba,
@@ -117,8 +121,8 @@ pub use transform_each::{
     TransformEachParams, apply_transform_each_raster, apply_transform_each_vector,
 };
 pub use vector::{
-    BezierNode, LiveCornerWidget, LiveShapeParams, RasterizedTextBitmap, VectorShapeItem,
-    VectorTextAlign, VectorTextData, combined_vector_bounds, combined_vector_obb,
+    BezierNode, LiveCornerWidget, LiveShapeParams, RasterizedTextBitmap, VectorFillRule,
+    VectorShapeItem, VectorTextAlign, VectorTextData, combined_vector_bounds, combined_vector_obb,
     flatten_bezier_path, item_intersects_rect, point_in_vector_item_fill,
     rasterize_vector_item_rgba, rasterize_vector_items_to_selection_mask,
     rasterize_vector_items_to_selection_mask_with_text, render_vector_items_onto_rgba_with_text,
@@ -1988,6 +1992,8 @@ mod tests {
             fill: None,
             stroke: None,
             stroke_width: 0.0,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,

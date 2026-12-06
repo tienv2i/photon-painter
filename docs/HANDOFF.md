@@ -2,7 +2,7 @@
 
 - **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **168 passed**).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **170 passed**).
 
 ---
 
@@ -199,4 +199,8 @@ Roadmap: [vector-transform-and-layer-blend-roadmap.md](plans/vector-transform-an
 - [x] **Gói 4B (Inner Shadow & Inner Glow) + Gói 5 Tech Debt & Adaptive Flattening**:
   - Added `InnerShadowStyle` and `InnerGlowStyle` to `LayerStyleConfig`, rendered in `layer_effects.rs` (clipped to original layer alpha), exposed as tabs/checkboxes in `show_layer_style_dialog`, and wired into `app.rs` & `.ora` metadata.
   - Fixed `Stroke Path (Line)` brush style leak (`use_current_brush == false` resets `style`, `custom_tip`, `art_ribbon`, `roundness`, `angle_deg`), upgraded `stroke_vector_paths_onto_rgba` to adaptive de Casteljau flattening (`flatness <= 0.5px`), and made `save_brush_presets` atomic via `.tmp` + `rename`.
-- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**101** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **168 passed**, 0 failed).
+- [x] **Gói 6B (Dirty-Rect Incremental Compositor) + Gói 5 Vector Core (Fill Rule, Dashed Stroke, Direct Curve Drag)**:
+  - Added `composite_with_layer_effects_in_rect` (`crates/core/src/engine/layer_effects.rs`) + unit test `dirty_rect_compositor_matches_full_composite_and_preserves_outside` for ROI-scoped multi-layer/fx compositing.
+  - Added `VectorFillRule` (`NonZero` / `EvenOdd`) and `stroke_dash: Vec<f32>` (with `dash_polyline_segments` + unit test `dashed_vector_stroke_leaves_transparent_gaps`) on `VectorShapeItem` (`crates/core/src/engine/vector.rs`).
+  - Added **Direct Curve Drag** (`DirectSelectDragMode::BendSegment`) in `DirectSelection` (`crates/gui/src/drawing_tools.rs`, `crates/gui/src/app.rs`): dragging a Bézier segment bends its handles 1:1 (`4/3` midpoint pull factor) with `preview_vector_items_fast` and 1-step Undo `"Bend Curve Segment"`, while `Shift+Drag` retains rigid endpoint translation.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**103** `painter-core`, **37** `painter-ui-components`, **27** `painter-gui`, **3** `painter-plugin-runtime` = **170 passed**, 0 failed).

@@ -168,6 +168,15 @@ pub struct LiveCornerWidget {
     pub max_radius: f32,
 }
 
+/// Fill rule for closed vector paths (`NonZero` winding default, or `EvenOdd` parity).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorFillRule {
+    #[default]
+    NonZero,
+    EvenOdd,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VectorShapeItem {
     pub id: u64,
@@ -188,6 +197,12 @@ pub struct VectorShapeItem {
     pub fill: Option<[u8; 4]>,
     pub stroke: Option<[u8; 4]>,
     pub stroke_width: f32,
+    /// Fill rule (`NonZero` default, or `EvenOdd`).
+    #[serde(default)]
+    pub fill_rule: VectorFillRule,
+    /// Optional alternating dash/gap pattern in document pixels (empty = solid stroke).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stroke_dash: Vec<f32>,
     /// Accumulated rotation angle in radians for Oriented Bounding Box (OBB) persistence in
     /// `SelectShape` (synced with `text.rotation_rad` when `text.is_some()`).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
@@ -252,6 +267,8 @@ impl VectorShapeItem {
             fill: None,
             stroke: Some(stroke),
             stroke_width,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: None,
             text: None,
@@ -369,6 +386,8 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: Some(LiveShapeParams::Rect {
                 center: [cx, cy],
@@ -450,6 +469,8 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: Some(LiveShapeParams::Ellipse {
                 center: [cx, cy],
@@ -496,6 +517,8 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: Some(LiveShapeParams::Polygon {
                 center: [cx, cy],
@@ -554,6 +577,8 @@ impl VectorShapeItem {
             fill,
             stroke,
             stroke_width,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: 0.0,
             live_shape: Some(LiveShapeParams::Star {
                 center: [cx, cy],
@@ -589,6 +614,8 @@ impl VectorShapeItem {
             fill: Some(fill),
             stroke,
             stroke_width,
+            fill_rule: VectorFillRule::NonZero,
+            stroke_dash: Vec::new(),
             angle_rad: text.rotation_rad,
             live_shape: None,
             text: Some(text),
@@ -1287,13 +1314,19 @@ fn rasterize_vector_item_into(
                 crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
 
                 let mut winding = 0i32;
+                let mut parity = 0usize;
                 let mut span_start = 0.0f32;
+                let mut was_inside = false;
                 for &(ix, dir) in &crossings {
-                    let prev_winding = winding;
                     winding += dir;
-                    if prev_winding == 0 && winding != 0 {
+                    parity += 1;
+                    let is_inside = match item.fill_rule {
+                        VectorFillRule::NonZero => winding != 0,
+                        VectorFillRule::EvenOdd => (parity & 1) != 0,
+                    };
+                    if !was_inside && is_inside {
                         span_start = ix;
-                    } else if prev_winding != 0 && winding == 0 {
+                    } else if was_inside && !is_inside {
                         let sx0 = span_start.max(x0_f);
                         let sx1 = ix.min(x1_f);
                         if sx1 > sx0 {
@@ -1314,6 +1347,7 @@ fn rasterize_vector_item_into(
                             }
                         }
                     }
+                    was_inside = is_inside;
                 }
             }
         }
@@ -1322,15 +1356,20 @@ fn rasterize_vector_item_into(
         None
     };
 
-    // 2. Anti-aliased capsule SDF stroke along polyline segments
+    // 2. Anti-aliased capsule SDF stroke along polyline segments (supporting optional dash pattern)
     let stroke_cov: Option<Vec<f32>> = if do_stroke {
         let mut cov = vec![0.0f32; area];
         let half_w = item.stroke_width * 0.5;
         let seg_pad = half_w + 1.5;
 
-        for seg in pts.windows(2) {
-            let a = seg[0];
-            let b = seg[1];
+        let segments: Vec<([f32; 2], [f32; 2])> =
+            if item.stroke_dash.is_empty() || item.stroke_dash.iter().all(|&d| d <= 0.0) {
+                pts.windows(2).map(|seg| (seg[0], seg[1])).collect()
+            } else {
+                dash_polyline_segments(&pts, &item.stroke_dash)
+            };
+
+        for (a, b) in segments {
             let sx0 = (a[0].min(b[0]) - seg_pad).floor().max(rect.x0 as f32) as u32;
             let sy0 = (a[1].min(b[1]) - seg_pad).floor().max(rect.y0 as f32) as u32;
             let sx1 = (a[0].max(b[0]) + seg_pad).ceil().min(rect.x1 as f32) as u32;
@@ -2033,6 +2072,48 @@ pub fn rasterize_vector_items_to_selection_mask(
     rasterize_vector_items_to_selection_mask_with_text(items, w, h, |_| None)
 }
 
+/// Split a polyline into visible dashed `(a, b)` sub-segments according to `pattern` (alternating
+/// dash/gap lengths in document pixels).
+fn dash_polyline_segments(pts: &[[f32; 2]], pattern: &[f32]) -> Vec<([f32; 2], [f32; 2])> {
+    let mut pat: Vec<f32> = pattern.iter().copied().filter(|&v| v > 1e-3).collect();
+    if pat.is_empty() {
+        return pts.windows(2).map(|s| (s[0], s[1])).collect();
+    }
+    if pat.len() % 2 == 1 {
+        let copy = pat.clone();
+        pat.extend(copy);
+    }
+    let mut out = Vec::new();
+    let mut pat_idx = 0usize;
+    let mut rem = pat[0];
+    let mut draw = true;
+    for seg in pts.windows(2) {
+        let mut a = seg[0];
+        let b = seg[1];
+        let mut seg_len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if seg_len <= 1e-5 {
+            continue;
+        }
+        let dir = [(b[0] - a[0]) / seg_len, (b[1] - a[1]) / seg_len];
+        while seg_len > 1e-5 {
+            let take = seg_len.min(rem);
+            let next = [a[0] + dir[0] * take, a[1] + dir[1] * take];
+            if draw {
+                out.push((a, next));
+            }
+            a = next;
+            seg_len -= take;
+            rem -= take;
+            if rem <= 1e-5 {
+                pat_idx = (pat_idx + 1) % pat.len();
+                rem = pat[pat_idx];
+                draw = !draw;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod layer_item_tests {
     use super::*;
@@ -2153,5 +2234,18 @@ mod layer_item_tests {
         assert_eq!(poly.live_corner_widgets().len(), 6);
         assert!(poly.set_live_corner_radius(None, 8.0));
         assert_eq!(poly.nodes.len(), 12);
+    }
+
+    #[test]
+    fn dashed_vector_stroke_leaves_transparent_gaps() {
+        let mut line =
+            VectorShapeItem::from_line(30, [2.0, 8.0], [62.0, 8.0], [255, 0, 0, 255], 2.0);
+        line.stroke_dash = vec![10.0, 10.0];
+        let rgba = render_vector_layer_rgba(&[line], 64, 16);
+        // x=6 is inside first dash [2..12] -> red; x=17 is inside first gap [12..22] -> transparent
+        let dash_off = (8 * 64 + 6) * 4;
+        let gap_off = (8 * 64 + 17) * 4;
+        assert!(rgba[dash_off + 3] > 200);
+        assert_eq!(rgba[gap_off + 3], 0);
     }
 }
