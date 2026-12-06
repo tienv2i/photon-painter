@@ -110,6 +110,9 @@
 
 - [x] **Recent Files** — Home and File use the same list of up to ten paths in the active profile’s `recent_files.json`. Successful opens and native saves update it. Clear Recent writes an empty list. Missing entries are removed on selection.
 - [x] **Flatten Image** — Composites visible layers, masks and effects into a single Paint layer. Keeps document size, DPI, background and pixel transparency. Undo restores the original tree, including hidden layers.
+- [x] **Merge Down** — Rasterizes the source subtree with its own opacity, masks and effects, then applies its blend mode against the target. The target’s masks/effects are baked into the merged pixels while its opacity/fill/blend stay on the resulting Paint layer. Locked and non-rasterizable layers are rejected, and one undo step restores both subtrees.
+- [x] **Merge Visible** — Collapses visible raster roots into one Paint layer while preserving hidden, zero-opacity and non-rasterizable (Filter/File) subtrees. One undo step restores the original stack.
+- [x] **Narrow-window toolbars** — Tool option bars scroll horizontally with a thin scrollbar instead of clipping trailing controls at the 760 px minimum window width.
 - [x] **Rasterize Layer** — Converts the active visible, unlocked Vector layer in place at document resolution. Renders shapes and text through the existing vector renderer and preserves layer metadata and masks. Undo restores the vector objects.
 - [x] **Liquify and Advanced plugin dialogs** — Use their own resizable viewport height. Parent-window resize clamps the dialog to fit and restores its requested height when space returns.
 - **Verification** — Workspace tests cover recent-file persistence and tab reuse, layer compositing and Undo/Redo, canvas movement, and studio height across parent-window resizes. Manual desktop resize and drag remain to be checked.

@@ -284,9 +284,27 @@ pub fn toolbar_strip(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
                 .inner_margin(Margin::symmetric(8, 0)),
         )
         .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                add_contents(ui);
-            });
+            // Tool option bars can be wider than the minimum window. Keep every control reachable
+            // with a thin horizontal scrollbar instead of clipping the trailing options.
+            let mut scroll_style = ui.spacing().scroll;
+            scroll_style.floating = false;
+            scroll_style.foreground_color = false;
+            scroll_style.bar_width = 4.0;
+            scroll_style.bar_inner_margin = 0.0;
+            scroll_style.bar_outer_margin = 0.0;
+            scroll_style.content_margin = Margin::ZERO;
+            ui.spacing_mut().scroll = scroll_style;
+            // A horizontal-only strip: let a plain wheel scroll it instead of requiring Shift.
+            ui.style_mut().always_scroll_the_only_direction = true;
+            egui::ScrollArea::horizontal()
+                .id_salt("painter_toolbar_scroll")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        add_contents(ui);
+                    });
+                });
             let r = ui.max_rect();
             ui.painter().line_segment(
                 [

@@ -3633,16 +3633,73 @@ impl PainterGuiApp {
         let Some(doc) = state.active_document() else {
             return;
         };
-        let comp = self.composite_doc_buffer(doc);
-        self.dispatch(AppCommand::AddLayer {
-            name: Some("Merged Visible".to_owned()),
-        });
-        let updated = self.host.core.latest_snapshot();
-        if let Some(doc) = updated.active_document() {
-            self.layer_pixels
-                .insert(doc.active_layer_id, (doc.width, doc.height, comp));
-            self.reupload_layer_texture_full(doc.active_layer_id);
-            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        // Hidden and zero-opacity top-level subtrees contribute nothing to the composite, so keep
+        // them instead of silently discarding content the user cannot currently see.
+        let is_visible_root = |layer: &LayerItem| {
+            layer.parent_id.is_none()
+                && is_merge_raster_kind(layer.kind)
+                && layer.visible
+                && layer.opacity_pct > 0
+        };
+        let Some(top_visible_id) = doc
+            .layers
+            .iter()
+            .find(|layer| is_visible_root(layer))
+            .map(|layer| layer.id)
+        else {
+            return;
+        };
+        let pixels = self.layer_effect_composite(doc);
+        let mut merged_layers: Vec<LayerItem> = Vec::with_capacity(doc.layers.len());
+        let mut merged_inserted = false;
+        for root in doc
+            .layers
+            .iter()
+            .filter(|layer| layer.parent_id.is_none() && !layer.kind.is_mask())
+        {
+            if is_visible_root(root) {
+                if !merged_inserted {
+                    // Reuse the topmost visible root id; its subtree is removed below, so no
+                    // surviving layer can collide with it.
+                    merged_layers.push(LayerItem::new_of_kind(
+                        top_visible_id,
+                        LayerNodeKind::Paint,
+                        "Merged Visible",
+                        None,
+                    ));
+                    merged_inserted = true;
+                }
+                continue;
+            }
+            let ids = painter_protocol::layer_subtree_ids(&doc.layers, root.id);
+            merged_layers.extend(
+                doc.layers
+                    .iter()
+                    .filter(|layer| ids.contains(&layer.id))
+                    .cloned(),
+            );
+        }
+        let layer = merged_layers
+            .iter()
+            .find(|layer| layer.id == top_visible_id)
+            .cloned()
+            .expect("merged visible layer inserted");
+        let before = self.snapshot_layer_stack(doc);
+        let after = LayerStackSnapshot {
+            layers: merged_layers,
+            active_layer_id: layer.id,
+            content: vec![AddedLayerContent {
+                layer,
+                pixels: Some((doc.width, doc.height, pixels)),
+                vector_items: None,
+            }],
+        };
+        if self.restore_layer_stack(doc, &after) {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: "Merge Visible".into(),
+                deltas: vec![UndoDelta::LayerStack { before, after }],
+            });
         }
     }
 
@@ -3733,7 +3790,13 @@ impl PainterGuiApp {
     fn flatten_image(&mut self, doc: &DocumentTab, label: &str, layer_name: &str) {
         let pixels = self.layer_effect_composite(doc);
         let id = doc.active_layer_id;
-        let layer = LayerItem::new_of_kind(id, LayerNodeKind::Paint, layer_name, None);
+        let mut layer = LayerItem::new_of_kind(id, LayerNodeKind::Paint, layer_name, None);
+        // The flattened result is opaque raster; refresh mask/effect badges from the new stack.
+        layer.has_mask = false;
+        layer.mask_effect = None;
+        layer.clone_source_id = None;
+        layer.fill_rgba = None;
+        layer.inherit_alpha = false;
         let before = self.snapshot_layer_stack(doc);
         let after = LayerStackSnapshot {
             layers: vec![layer.clone()],
@@ -7403,6 +7466,13 @@ impl PainterGuiApp {
         Some(root_id)
     }
 
+    /// Merge the source layer into the layer directly below it in the same parent.
+    ///
+    /// The target's masks/effects are baked into its pixels (so they do not mask or blur the
+    /// incoming source), while its opacity/fill/blend stay on the merged layer to preserve how it
+    /// interacts with the layers below. The source subtree is rasterized with its own opacity,
+    /// masks and effects, then blended into the target using the source blend mode. The result is
+    /// a plain Paint layer and the whole operation is a single undo step.
     fn merge_layer_down_with_pixels(&mut self, state: &AppState, layer_id: u64) {
         let Some(doc) = state.active_document() else {
             return;
@@ -7410,71 +7480,120 @@ impl PainterGuiApp {
         let Some(pos) = doc.layers.iter().position(|l| l.id == layer_id) else {
             return;
         };
-        let src_layer = &doc.layers[pos];
-        let Some(below_pos) = ((pos + 1)..doc.layers.len()).find(|&idx| {
-            doc.layers[idx].parent_id == src_layer.parent_id && !doc.layers[idx].kind.is_mask()
-        }) else {
+        let source = &doc.layers[pos];
+        if source.kind.is_mask() {
+            return;
+        }
+        let parent = source.parent_id;
+        let Some(below_pos) = ((pos + 1)..doc.layers.len())
+            .find(|&idx| doc.layers[idx].parent_id == parent && !doc.layers[idx].kind.is_mask())
+        else {
             return;
         };
-        let target_layer = &doc.layers[below_pos];
-        let byte_len = (doc.width as usize) * (doc.height as usize) * 4;
-        let before_full = self
-            .layer_pixels
-            .get(&target_layer.id)
-            .map(|(_, _, p)| p.clone())
-            .unwrap_or_else(|| vec![0u8; byte_len]);
-        let mut merged = before_full.clone();
-        if let Some((_, _, src_buf)) = self.layer_pixels.get(&src_layer.id)
-            && src_buf.len() == merged.len()
+        let target = &doc.layers[below_pos];
+        if !is_merge_raster_kind(source.kind) || !is_merge_raster_kind(target.kind) {
+            return;
+        }
+        if Self::is_layer_effectively_locked_in(&doc.layers, source)
+            || Self::is_layer_effectively_locked_in(&doc.layers, target)
         {
-            let op = src_layer.opacity_pct as f32 / 100.0;
-            for (dst, src) in merged
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(src_buf.as_chunks::<4>().0.iter())
-            {
-                let sa = (src[3] as f32 / 255.0) * op;
-                if sa <= 0.0001 {
-                    continue;
-                }
-                let da = dst[3] as f32 / 255.0;
-                let out_a = sa + da * (1.0 - sa);
-                if out_a <= 0.0001 {
-                    continue;
-                }
-                for c in 0..3 {
-                    let sc = src[c] as f32 / 255.0;
-                    let dc = dst[c] as f32 / 255.0;
-                    dst[c] = (((sc * sa + dc * da * (1.0 - sa)) / out_a) * 255.0)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                }
-                dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            return;
+        }
+        let source_ids = painter_protocol::layer_subtree_ids(&doc.layers, layer_id);
+        let target_ids = painter_protocol::layer_subtree_ids(&doc.layers, target.id);
+
+        let before = self.snapshot_layer_stack(doc);
+
+        // Bake the target subtree's masks/effects at neutral opacity/blend; the merged layer keeps
+        // the target's opacity/blend metadata.
+        let target_pixels = self.render_isolated_subtree(doc, target.id, &target_ids, true);
+        // Render the source subtree isolated with its own opacity, masks and effects. Its blend
+        // mode is applied against the target rather than against transparency.
+        let source_pixels = self.render_isolated_subtree(doc, layer_id, &source_ids, false);
+
+        let clip_alpha = source.inherit_alpha.then_some(target_pixels.as_slice());
+        let merged_pixels = composite_layers_below_with_source(
+            &target_pixels,
+            &source_pixels,
+            clip_alpha,
+            source.blend_mode,
+        );
+
+        let insert_at = doc.layers[..below_pos]
+            .iter()
+            .filter(|layer| !source_ids.contains(&layer.id) && !target_ids.contains(&layer.id))
+            .count();
+        let mut merged_layers: Vec<LayerItem> = doc
+            .layers
+            .iter()
+            .filter(|layer| !source_ids.contains(&layer.id) && !target_ids.contains(&layer.id))
+            .cloned()
+            .collect();
+        let merged_layer = LayerItem {
+            kind: LayerNodeKind::Paint,
+            mask_effect: None,
+            clone_source_id: None,
+            fill_rgba: None,
+            has_mask: false,
+            ..target.clone()
+        };
+        let merged_id = merged_layer.id;
+        merged_layers.insert(insert_at.min(merged_layers.len()), merged_layer.clone());
+        let after = LayerStackSnapshot {
+            layers: merged_layers,
+            active_layer_id: merged_id,
+            content: vec![AddedLayerContent {
+                layer: merged_layer,
+                pixels: Some((doc.width, doc.height, merged_pixels)),
+                vector_items: None,
+            }],
+        };
+        if self.restore_layer_stack(doc, &after) {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: format!("Merge Down: {}", source.name),
+                deltas: vec![UndoDelta::LayerStack { before, after }],
+            });
+        }
+    }
+
+    /// Composite a layer subtree in isolation, lifting its root to the top level and optionally
+    /// neutralizing the root's opacity/fill/blend so callers can bake only masks/effects.
+    fn render_isolated_subtree(
+        &self,
+        doc: &DocumentTab,
+        root_id: u64,
+        ids: &[u64],
+        neutralize_root: bool,
+    ) -> Vec<u8> {
+        let mut stack: Vec<LayerItem> = doc
+            .layers
+            .iter()
+            .filter(|layer| ids.contains(&layer.id))
+            .cloned()
+            .collect();
+        for layer in &mut stack {
+            if layer.parent_id.is_some_and(|pid| !ids.contains(&pid)) {
+                layer.parent_id = None;
+            }
+            if neutralize_root && layer.id == root_id {
+                layer.opacity_pct = 100;
+                layer.fill_pct = 100;
+                layer.blend_mode = BlendMode::Normal;
+                layer.inherit_alpha = false;
             }
         }
-        let full_rect = PixelRect {
-            x0: 0,
-            y0: 0,
-            x1: doc.width,
-            y1: doc.height,
-        };
-        self.layer_pixels
-            .insert(target_layer.id, (doc.width, doc.height, merged.clone()));
-        self.layer_textures.remove(&target_layer.id);
-        self.layer_pixels.remove(&layer_id);
-        self.layer_textures.remove(&layer_id);
-        self.push_pixel_undo(
-            "Merge Down",
-            PixelPatchUndo {
-                doc_id: doc.id,
-                layer_id: target_layer.id,
-                rect: full_rect,
-                before: before_full,
-                after: merged,
+        painter_core::engine::layer_effects::composite_with_layer_effects(
+            doc.width,
+            doc.height,
+            &stack,
+            |id| {
+                self.layer_pixels
+                    .get(&id)
+                    .filter(|(w, h, _)| (*w, *h) == (doc.width, doc.height))
+                    .map(|(_, _, pixels)| pixels.as_slice())
             },
-        );
-        self.dispatch(AppCommand::MergeLayerDown { id: layer_id });
+        )
     }
 
     fn handle_shortcuts(&mut self, ctx: &Context, state: &AppState, s: &Strings) {
@@ -16743,6 +16862,18 @@ impl PainterGuiApp {
             }
             ("edit", "paste") => self.paste_from_clipboard(state, false, s),
             ("edit", "clear") => self.clear_active_layer_pixels(state, s),
+            ("edit", "merge_down") => {
+                if let Some(doc) = state.active_document() {
+                    let id = doc.active_layer_id;
+                    self.merge_layer_down_with_pixels(state, id);
+                }
+            }
+            ("edit", "merge_visible") => self.merge_visible_layers(state),
+            ("edit", "flatten") => {
+                if let Some(doc) = state.active_document() {
+                    self.flatten_image(doc, "Flatten Image", "Flattened");
+                }
+            }
             ("view", "zoom_in") => self.step_active_zoom(ctx, state, true),
             ("view", "zoom_out") => self.step_active_zoom(ctx, state, false),
             ("view", "fit") => self.fit_active_doc(ctx, state),
@@ -17812,6 +17943,18 @@ fn map_layer_kind_icon(kind: LayerNodeKind) -> PainterIcon {
     }
 }
 
+/// Layer kinds whose content the effect compositor can rasterize into a merged layer.
+fn is_merge_raster_kind(kind: LayerNodeKind) -> bool {
+    matches!(
+        kind,
+        LayerNodeKind::Paint
+            | LayerNodeKind::Vector
+            | LayerNodeKind::Group
+            | LayerNodeKind::Fill
+            | LayerNodeKind::Clone
+    )
+}
+
 fn is_layer_effectively_visible(layers: &[LayerItem], layer: &LayerItem) -> bool {
     if !layer.visible {
         return false;
@@ -18000,6 +18143,39 @@ fn save_user_patterns(config_dir: &Path, patterns: &[PatternTile]) {
     }
 }
 
+/// Composite the fully-evaluated `source` RGBA over the raw `target` layer buffer.
+///
+/// The target's masks/effects have already been baked into `target`; its opacity/blend stay in
+/// the merged layer metadata. `clip_alpha` applies a clipped source's inherited alpha, and
+/// `blend_mode` is the source layer's blend mode against the target (not transparency).
+fn composite_layers_below_with_source(
+    target: &[u8],
+    source: &[u8],
+    clip_alpha: Option<&[u8]>,
+    blend_mode: BlendMode,
+) -> Vec<u8> {
+    use painter_core::engine::blend::composite_stroke_pixel;
+
+    let mut merged = target.to_vec();
+    for (index, (dst, src)) in merged
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(source.as_chunks::<4>().0)
+        .enumerate()
+    {
+        let mut sa = f32::from(src[3]) / 255.0;
+        if let Some(clip) = clip_alpha {
+            sa *= f32::from(clip.get(index * 4 + 3).copied().unwrap_or(0)) / 255.0;
+        }
+        if sa <= 0.0001 {
+            continue;
+        }
+        *dst = composite_stroke_pixel(*dst, [src[0], src[1], src[2]], sa, blend_mode, false, false);
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -18103,6 +18279,394 @@ mod tests {
             flat.layers
         );
         assert_eq!(app.layer_pixels[&id].2, original_composite);
+        drop(app);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn flatten_clears_mask_badge_and_is_single_undo() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "photon_painter_flatten_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (identity, paths) =
+            default_identity(Some("sandbox"), Some(tmp.clone()), Some("flatten")).unwrap();
+        let host =
+            start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+        let ctx = Context::default();
+        let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+
+        let mut base = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Base", None);
+        base.has_mask = true;
+        let mask = LayerItem::new_of_kind(2, LayerNodeKind::TransparencyMask, "Mask", Some(1));
+        app.dispatch(AppCommand::OpenDocument {
+            title: "Flatten".into(),
+            width: 8,
+            height: 8,
+            dpi: 72,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some([0; 4]),
+            layers: vec![base, mask],
+        });
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        let [base, mask] = &doc.layers[..] else {
+            panic!("expected base and mask");
+        };
+        app.layer_pixels
+            .insert(base.id, (8, 8, [10, 20, 30, 255].repeat(64)));
+        app.layer_pixels
+            .insert(mask.id, (8, 8, [128, 128, 128, 255].repeat(64)));
+        let expected = app.layer_effect_composite(doc);
+
+        app.flatten_image(doc, "Flatten Image", "Flattened");
+        let flat_state = app.host.core.latest_snapshot();
+        let flat = flat_state.active_document().unwrap();
+        assert_eq!(flat.layers.len(), 1);
+        assert_eq!(flat.layers[0].kind, LayerNodeKind::Paint);
+        assert!(!flat.layers[0].has_mask);
+        assert!(flat.layers[0].mask_effect.is_none());
+        assert_eq!(app.layer_pixels[&flat.layers[0].id].2, expected);
+
+        app.undo_active_doc(&flat_state);
+        let restored = app.host.core.latest_snapshot();
+        assert_eq!(restored.active_document().unwrap().layers, doc.layers);
+        assert!(restored.active_document().unwrap().layers[0].has_mask);
+        drop(app);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn merge_down_rasterizes_vector_sources_and_round_trips_history() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "photon_painter_merge_down_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (identity, paths) =
+            default_identity(Some("sandbox"), Some(tmp.clone()), Some("merge-down")).unwrap();
+        let host =
+            start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+        let ctx = Context::default();
+        let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+
+        let mut target = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Base", None);
+        target.opacity_pct = 80;
+        target.has_mask = true;
+        target.blend_mode = BlendMode::Multiply;
+        let mut mask = LayerItem::new_of_kind(2, LayerNodeKind::TransparencyMask, "Mask", Some(1));
+        mask.opacity_pct = 50;
+        let vector = LayerItem::new_of_kind(3, LayerNodeKind::Vector, "Vector", None);
+        app.dispatch(AppCommand::OpenDocument {
+            title: "Merge down".into(),
+            width: 8,
+            height: 8,
+            dpi: 72,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some([0; 4]),
+            layers: vec![vector, target, mask],
+        });
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        let [vector, target, mask] = &doc.layers[..] else {
+            panic!("expected vector, target and mask");
+        };
+        let shape = VectorShapeItem::from_rect(
+            9,
+            1.0,
+            1.0,
+            6.0,
+            6.0,
+            0.0,
+            Some([255, 0, 0, 255]),
+            None,
+            0.0,
+        );
+        // Target shows a mask badge while the mask row exists; merging bakes the mask into the
+        // target pixels and removes the mask row, so the badge must not linger as a phantom.
+        app.restore_vector_layer_snapshot(vector.id, 8, 8, vec![shape.clone()]);
+        app.layer_pixels
+            .insert(target.id, (8, 8, [0, 0, 255, 255].repeat(64)));
+        app.layer_pixels
+            .insert(mask.id, (8, 8, [128, 128, 128, 255].repeat(64)));
+        let expected = app.layer_effect_composite(doc);
+        assert_eq!(&expected[(3 * 8 + 3) * 4..][..4], &[255, 0, 0, 255]);
+        assert_eq!(&expected[(7 * 8 + 7) * 4..][..4], &[0, 0, 255, 154]);
+
+        app.merge_layer_down_with_pixels(&state, vector.id);
+        let merged_state = app.host.core.latest_snapshot();
+        let merged = merged_state.active_document().unwrap();
+        // The target's mask row is baked into the merged pixels and removed with the source.
+        assert_eq!(merged.layers.len(), 1);
+        assert_eq!(merged.layers[0].id, target.id);
+        assert_eq!(merged.layers[0].kind, LayerNodeKind::Paint);
+        assert_eq!(merged.layers[0].name, "Base");
+        assert_eq!(merged.layers[0].opacity_pct, 80);
+        assert_eq!(merged.layers[0].blend_mode, BlendMode::Multiply);
+        assert!(!merged.layers[0].has_mask);
+        assert_eq!(merged.active_layer_id, target.id);
+        let merged_composite = app.layer_effect_composite(merged);
+        // The source is no longer masked by the target's mask; it only inherits the target's
+        // opacity (80%), which stays on the merged layer.
+        assert_eq!(&merged_composite[(3 * 8 + 3) * 4..][..4], &[255, 0, 0, 204]);
+        assert_eq!(&merged_composite[(7 * 8 + 7) * 4..][..4], &[0, 0, 255, 154]);
+        assert!(!app.vector_layers.contains_key(&vector.id));
+        assert!(!app.layer_pixels.contains_key(&mask.id));
+
+        app.undo_active_doc(&merged_state);
+        let restored = app.host.core.latest_snapshot();
+        assert_eq!(restored.active_document().unwrap().layers, doc.layers);
+        assert_eq!(app.vector_layers[&vector.id], vec![shape]);
+        assert_eq!(
+            app.layer_effect_composite(restored.active_document().unwrap()),
+            expected
+        );
+
+        app.redo_active_doc(&restored);
+        let redone = app.host.core.latest_snapshot();
+        assert_eq!(redone.active_document().unwrap().layers, merged.layers);
+        assert_eq!(
+            app.layer_effect_composite(redone.active_document().unwrap()),
+            merged_composite
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn merge_visible_is_one_undoable_step_and_keeps_vectors() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "photon_painter_merge_visible_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (identity, paths) =
+            default_identity(Some("sandbox"), Some(tmp.clone()), Some("merge-visible")).unwrap();
+        let host =
+            start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+        let ctx = Context::default();
+        let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+        let paint = LayerItem::new_of_kind(1, LayerNodeKind::Paint, "Bars", None);
+        let hidden = {
+            let mut layer = LayerItem::new_of_kind(2, LayerNodeKind::Paint, "Hidden", None);
+            layer.visible = false;
+            layer
+        };
+        let vector = LayerItem::new_of_kind(3, LayerNodeKind::Vector, "Shapes", None);
+        app.dispatch(AppCommand::OpenDocument {
+            title: "Merge visible".into(),
+            width: 8,
+            height: 8,
+            dpi: 72,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some([0; 4]),
+            layers: vec![paint, hidden, vector],
+        });
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        let [paint, hidden, vector] = &doc.layers[..] else {
+            panic!("expected three source layers");
+        };
+        let mut bars = vec![0u8; 8 * 8 * 4];
+        for y in 0..8 {
+            for x in 0..4 {
+                let off = (y * 8 + x) * 4;
+                bars[off..off + 4].copy_from_slice(&[0, 200, 0, 255]);
+            }
+        }
+        app.layer_pixels.insert(paint.id, (8, 8, bars));
+        app.layer_pixels
+            .insert(hidden.id, (8, 8, [255, 255, 0, 255].repeat(64)));
+        let shape = VectorShapeItem::from_rect(
+            5,
+            5.0,
+            5.0,
+            2.0,
+            2.0,
+            0.0,
+            Some([255, 0, 0, 255]),
+            None,
+            0.0,
+        );
+        app.restore_vector_layer_snapshot(vector.id, 8, 8, vec![shape.clone()]);
+        let expected = app.layer_effect_composite(doc);
+        assert_eq!(&expected[..4], &[0, 200, 0, 255]);
+
+        app.merge_visible_layers(&state);
+        let merged_state = app.host.core.latest_snapshot();
+        let merged = merged_state.active_document().unwrap();
+        // Hidden layers survive Merge Visible; only the visible roots are collapsed.
+        assert_eq!(merged.layers.len(), 2);
+        assert_eq!(merged.layers[0].id, paint.id);
+        assert_eq!(merged.layers[0].kind, LayerNodeKind::Paint);
+        assert_eq!(merged.layers[0].name, "Merged Visible");
+        assert_eq!(merged.layers[1].id, hidden.id);
+        assert_eq!(merged.active_layer_id, merged.layers[0].id);
+        assert_eq!(app.layer_pixels[&merged.layers[0].id].2, expected);
+        assert_eq!(
+            app.layer_pixels[&hidden.id].2,
+            [255, 255, 0, 255].repeat(64)
+        );
+        assert!(!app.vector_layers.contains_key(&vector.id));
+
+        app.undo_active_doc(&merged_state);
+        let restored = app.host.core.latest_snapshot();
+        assert_eq!(restored.active_document().unwrap().layers, doc.layers);
+        assert_eq!(app.vector_layers[&vector.id], vec![shape]);
+        assert_eq!(
+            app.layer_effect_composite(restored.active_document().unwrap()),
+            expected
+        );
+
+        app.redo_active_doc(&restored);
+        let redone = app.host.core.latest_snapshot();
+        assert_eq!(redone.active_document().unwrap().layers, merged.layers);
+        assert_eq!(app.layer_pixels[&merged.layers[0].id].2, expected);
+        drop(app);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn merge_down_handles_nested_group_fill_and_group_targets() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "photon_painter_merge_down_targets_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (identity, paths) = default_identity(
+            Some("sandbox"),
+            Some(tmp.clone()),
+            Some("merge-down-targets"),
+        )
+        .unwrap();
+        let host =
+            start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+        let ctx = Context::default();
+        let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+
+        // 1) Nested group: the source's Multiply blend is applied against the target, not lost
+        //    against transparency, and the merged layer stays inside the group.
+        let group = LayerItem::new_of_kind(1, LayerNodeKind::Group, "Group", None);
+        let mut source = LayerItem::new_of_kind(3, LayerNodeKind::Paint, "Source", Some(1));
+        source.blend_mode = BlendMode::Multiply;
+        let target = LayerItem::new_of_kind(2, LayerNodeKind::Paint, "Target", Some(1));
+        app.dispatch(AppCommand::OpenDocument {
+            title: "Nested".into(),
+            width: 8,
+            height: 8,
+            dpi: 72,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some([0; 4]),
+            layers: vec![group, source, target],
+        });
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        let [group, source, target] = &doc.layers[..] else {
+            panic!("expected group, source and target");
+        };
+        app.layer_pixels
+            .insert(source.id, (8, 8, [255, 0, 0, 255].repeat(64)));
+        app.layer_pixels
+            .insert(target.id, (8, 8, [0, 0, 255, 255].repeat(64)));
+        assert_eq!(&app.layer_effect_composite(doc)[..4], &[0, 0, 0, 255]);
+
+        app.merge_layer_down_with_pixels(&state, source.id);
+        let merged_state = app.host.core.latest_snapshot();
+        let merged_doc = merged_state.active_document().unwrap();
+        assert_eq!(merged_doc.layers.len(), 2);
+        assert_eq!(merged_doc.layers[0].id, group.id);
+        let merged = &merged_doc.layers[1];
+        assert_eq!(merged.id, target.id);
+        assert_eq!(merged.parent_id, Some(group.id));
+        assert_eq!(merged.kind, LayerNodeKind::Paint);
+        assert_eq!(&app.layer_pixels[&merged.id].2[..4], &[0, 0, 0, 255]);
+        assert!(!app.layer_pixels.contains_key(&source.id));
+
+        // 2) Fill target: its generated pixels are rasterized instead of being read as transparent.
+        let mut fill = LayerItem::new_of_kind(10, LayerNodeKind::Fill, "Fill", None);
+        fill.fill_rgba = Some([0, 255, 0, 255]);
+        let src = LayerItem::new_of_kind(11, LayerNodeKind::Paint, "Src", None);
+        app.dispatch(AppCommand::OpenDocument {
+            title: "Fill".into(),
+            width: 8,
+            height: 8,
+            dpi: 72,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some([0; 4]),
+            layers: vec![src, fill],
+        });
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        let [src, _fill] = &doc.layers[..] else {
+            panic!("expected src and fill");
+        };
+        app.layer_pixels
+            .insert(src.id, (8, 8, [255, 0, 0, 255].repeat(64)));
+        app.merge_layer_down_with_pixels(&state, src.id);
+        let merged_state = app.host.core.latest_snapshot();
+        let merged_doc = merged_state.active_document().unwrap();
+        assert_eq!(merged_doc.layers.len(), 1);
+        assert_eq!(merged_doc.layers[0].kind, LayerNodeKind::Paint);
+        assert!(merged_doc.layers[0].fill_rgba.is_none());
+        assert_eq!(
+            &app.layer_pixels[&merged_doc.layers[0].id].2[..4],
+            &[255, 0, 0, 255]
+        );
+
+        // 3) Group target: the group's children are rasterized with the source instead of lost.
+        let group = LayerItem::new_of_kind(20, LayerNodeKind::Group, "Target Group", None);
+        let child = LayerItem::new_of_kind(21, LayerNodeKind::Paint, "Child", Some(20));
+        let src = LayerItem::new_of_kind(22, LayerNodeKind::Paint, "Src", None);
+        app.dispatch(AppCommand::OpenDocument {
+            title: "Group target".into(),
+            width: 8,
+            height: 8,
+            dpi: 72,
+            file_path: None,
+            import_path: None,
+            background_rgba: Some([0; 4]),
+            layers: vec![src, group, child],
+        });
+        let state = app.host.core.latest_snapshot();
+        let doc = state.active_document().unwrap();
+        let [src, _group, child] = &doc.layers[..] else {
+            panic!("expected src, group and child");
+        };
+        app.layer_pixels
+            .insert(src.id, (8, 8, [255, 0, 0, 255].repeat(64)));
+        app.layer_pixels
+            .insert(child.id, (8, 8, [0, 0, 255, 255].repeat(64)));
+        app.merge_layer_down_with_pixels(&state, src.id);
+        let merged_state = app.host.core.latest_snapshot();
+        let merged_doc = merged_state.active_document().unwrap();
+        assert_eq!(merged_doc.layers.len(), 1);
+        assert_eq!(merged_doc.layers[0].kind, LayerNodeKind::Paint);
+        assert_eq!(
+            &app.layer_pixels[&merged_doc.layers[0].id].2[..4],
+            &[255, 0, 0, 255]
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(tmp);
     }

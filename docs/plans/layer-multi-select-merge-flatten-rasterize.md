@@ -1,6 +1,6 @@
 # Plan: Layer Multi-Select, Merge, Flatten & Rasterize
 
-**Partially implemented.** Flatten Image and Rasterize Layer are available in the Layer menu with one-step Undo/Redo. Flatten uses the visible composite and retains the document background and transparency. Rasterize converts the active visible, unlocked Vector layer, including any text objects it contains. Object-level Rasterize Text, panel multi-select and the remaining merge work are open.
+**Partially implemented.** Flatten Image, Rasterize Layer, Merge Down and Merge Visible are available in the Layer menu with one-step Undo/Redo. Merge Down bakes the target’s masks/effects and applies the source blend mode; Merge Visible preserves hidden subtrees. Flatten uses the visible composite and retains the document background and transparency. Rasterize converts the active visible, unlocked Vector layer, including any text objects it contains. Multi-select Merge Layers, object-level Rasterize Text and panel multi-select remain open.
 
 ## Goal
 

@@ -626,23 +626,43 @@ impl AppCore for PainterCore {
                 }
             }
             AppCommand::MergeLayerDown { id } => {
-                let mut merged_name: Option<String> = None;
+                // Metadata-only merge: no rasterized content travels through this protocol
+                // command, so only accept it when the source is a plain Paint layer with no
+                // masks, effects, children or lock. The GUI composites pixel-exact merges
+                // client-side through `replace_layers`; this path is only for headless clients
+                // operating on the paintable model.
+                let mut merged: Option<(String, String)> = None;
                 if let Some(doc) = self.state.active_document_mut()
                     && let Some(pos) = doc.layers.iter().position(|l| l.id == id)
                 {
-                    let parent = doc.layers[pos].parent_id;
-                    if let Some(below_pos) = ((pos + 1)..doc.layers.len()).find(|&idx| {
-                        doc.layers[idx].parent_id == parent && !doc.layers[idx].kind.is_mask()
-                    }) {
+                    let source = &doc.layers[pos];
+                    let parent = source.parent_id;
+                    let is_plain_paint = source.kind == LayerNodeKind::Paint
+                        && !source.kind.is_mask()
+                        && source.mask_effect.is_none()
+                        && !source.has_mask
+                        && !source.locked
+                        && !doc
+                            .layers
+                            .iter()
+                            .any(|layer| layer.parent_id == Some(source.id));
+                    if is_plain_paint
+                        && let Some(below_pos) = ((pos + 1)..doc.layers.len()).find(|&idx| {
+                            let below = &doc.layers[idx];
+                            below.parent_id == parent && !below.kind.is_mask() && !below.locked
+                        })
+                    {
                         let below_id = doc.layers[below_pos].id;
-                        let removed = doc.layers.remove(pos);
+                        let below_name = doc.layers[below_pos].name.clone();
+                        let source_name = source.name.clone();
+                        doc.layers.remove(pos);
                         doc.active_layer_id = below_id;
                         doc.dirty = true;
-                        merged_name = Some(removed.name);
+                        merged = Some((source_name, below_name));
                     }
                 }
-                if let Some(name) = merged_name {
-                    self.push_history(format!("Merge Down: {name}"));
+                if let Some((source_name, target_name)) = merged {
+                    self.push_history(format!("Merge Down: {source_name} into {target_name}"));
                 }
             }
             AppCommand::GroupSelectedLayer { id, clipping } => {
