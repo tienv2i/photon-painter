@@ -11,7 +11,8 @@ use egui::{
 };
 use painter_core::engine::{
     BlurBrushMode, BlurBrushSession, CloneStampSession, DodgeBurnMode, DodgeBurnSession,
-    RasterizedTextBitmap, ToneRange, VectorShapeItem, VectorTextData,
+    PatternStampSession, RasterizedTextBitmap, SpotHealingSession, ToneRange, VectorShapeItem,
+    VectorTextData, builtin_patterns,
 };
 use painter_ui_components::{
     ButtonVariant, CanvasViewTransform, EmbeddedFont, PainterIcon, Strings, sharp_button,
@@ -22,10 +23,33 @@ use painter_ui_components::{
 pub use painter_core::engine::VectorTextAlign as TextAlign;
 
 // ---------------------------------------------------------------------------
-// 1. Clone Stamp Tool State (`S`)
+// 1. Clone Stamp / Pattern Stamp / Spot Healing Tool State (`S`)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CloneToolMode {
+    #[default]
+    CloneStamp,
+    PatternStamp,
+    SpotHealing,
+}
+
+fn builtin_pattern_options() -> &'static [(usize, &'static str)] {
+    static OPTS: OnceLock<Vec<(usize, &'static str)>> = OnceLock::new();
+    OPTS.get_or_init(|| {
+        builtin_patterns()
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let name: &'static str = Box::leak(p.name.into_boxed_str());
+                (i, name)
+            })
+            .collect()
+    })
+}
+
 pub struct CloneToolState {
+    pub mode: CloneToolMode,
     pub aligned: bool,
     pub sample_all_layers: bool,
     /// Document-space source anchor set via `Alt + Click`.
@@ -35,17 +59,31 @@ pub struct CloneToolState {
     pub active_session: Option<CloneStampSession>,
     /// Live source cursor position in document space while stroking.
     pub live_source_pos: Option<[f32; 2]>,
+    /// Index into `builtin_patterns()` for `CloneToolMode::PatternStamp`.
+    pub pattern_index: usize,
+    /// Pattern tile scale percentage (`10.0..=500.0`) for `CloneToolMode::PatternStamp`.
+    pub pattern_scale_pct: f32,
+    pub active_pattern_session: Option<PatternStampSession>,
+    pub active_healing_session: Option<SpotHealingSession>,
+    /// Document-space stroke path points for live translucent overlay while painting Spot Healing.
+    pub healing_stroke_points: Vec<[f32; 2]>,
 }
 
 impl Default for CloneToolState {
     fn default() -> Self {
         Self {
+            mode: CloneToolMode::CloneStamp,
             aligned: true,
             sample_all_layers: false,
             source_pos: None,
             aligned_offset: None,
             active_session: None,
             live_source_pos: None,
+            pattern_index: 0,
+            pattern_scale_pct: 100.0,
+            active_pattern_session: None,
+            active_healing_session: None,
+            healing_stroke_points: Vec::new(),
         }
     }
 }
@@ -58,24 +96,111 @@ pub fn render_clone_toolbar(
     brush_hardness: &mut f32,
     brush_opacity: &mut f32,
 ) -> (bool, bool, bool) {
+    let mode_opts = [
+        (CloneToolMode::CloneStamp, s.tool_clone),
+        (CloneToolMode::PatternStamp, s.tool_pattern_stamp),
+        (CloneToolMode::SpotHealing, s.tool_spot_healing),
+    ];
+    sharp_dropdown_tipped(
+        ui,
+        "clone_mode_dd",
+        &mut clone.mode,
+        &mode_opts,
+        132.0,
+        "Retouch stamp mode: Clone Stamp, Pattern Stamp, or Spot Healing",
+    );
+    toolbar_divider(ui);
     let sz_c = sharp_scrubber(ui, s.opt_size, brush_size, 1.0..=500.0, " px", 104.0);
     let hd_c = sharp_scrubber(ui, s.opt_hardness, brush_hardness, 0.0..=100.0, "%", 104.0);
     let op_c = sharp_scrubber(ui, s.opt_opacity, brush_opacity, 1.0..=100.0, "%", 104.0);
-    toolbar_divider(ui);
-    sharp_checkbox(ui, &mut clone.aligned, s.clone_aligned)
-        .on_hover_text("Keep constant offset from Alt+Click source across strokes");
-    ui.add_space(6.0);
-    sharp_checkbox(ui, &mut clone.sample_all_layers, s.eyedropper_all_layers)
-        .on_hover_text("Sample clone source from all visible layers");
-    toolbar_divider(ui);
-    let p = sharp_palette(ui.ctx());
-    let hint = if let Some([sx, sy]) = clone.source_pos {
-        format!("Source: ({:.0}, {:.0}) · {}", sx, sy, s.clone_hint)
-    } else {
-        s.clone_hint.to_owned()
-    };
-    ui.label(egui::RichText::new(hint).small().color(p.text_muted));
+    match clone.mode {
+        CloneToolMode::CloneStamp => {
+            toolbar_divider(ui);
+            sharp_checkbox(ui, &mut clone.aligned, s.clone_aligned)
+                .on_hover_text("Keep constant offset from Alt+Click source across strokes");
+            ui.add_space(6.0);
+            sharp_checkbox(ui, &mut clone.sample_all_layers, s.eyedropper_all_layers)
+                .on_hover_text("Sample clone source from all visible layers");
+            toolbar_divider(ui);
+            let p = sharp_palette(ui.ctx());
+            let hint = if let Some([sx, sy]) = clone.source_pos {
+                format!("Source: ({:.0}, {:.0}) · {}", sx, sy, s.clone_hint)
+            } else {
+                s.clone_hint.to_owned()
+            };
+            ui.label(egui::RichText::new(hint).small().color(p.text_muted));
+        }
+        CloneToolMode::PatternStamp => {
+            toolbar_divider(ui);
+            let pat_opts = builtin_pattern_options();
+            if clone.pattern_index >= pat_opts.len() {
+                clone.pattern_index = 0;
+            }
+            sharp_dropdown_tipped(
+                ui,
+                "pattern_stamp_dd",
+                &mut clone.pattern_index,
+                pat_opts,
+                128.0,
+                "Seamless pattern tile to stamp",
+            );
+            ui.add_space(4.0);
+            sharp_scrubber(
+                ui,
+                s.layer_mask_scale,
+                &mut clone.pattern_scale_pct,
+                10.0..=500.0,
+                "%",
+                104.0,
+            );
+            ui.add_space(6.0);
+            sharp_checkbox(ui, &mut clone.aligned, s.clone_aligned)
+                .on_hover_text("Keep pattern tiling aligned to canvas coordinates across strokes");
+        }
+        CloneToolMode::SpotHealing => {
+            toolbar_divider(ui);
+            let p = sharp_palette(ui.ctx());
+            ui.label(
+                egui::RichText::new("Paint over blemish to heal")
+                    .small()
+                    .color(p.text_muted),
+            );
+        }
+    }
     (sz_c, hd_c, op_c)
+}
+
+/// Draw semi-transparent reddish-coral mask stroke while painting Spot Healing.
+pub fn paint_spot_healing_overlay(
+    painter: &Painter,
+    xform: &CanvasViewTransform,
+    points: &[[f32; 2]],
+    brush_size: f32,
+) {
+    if points.is_empty() {
+        return;
+    }
+    let color = Color32::from_rgba_unmultiplied(230, 72, 72, 95);
+    let radius = (brush_size * 0.5 * xform.zoom() as f32).max(1.5);
+    let mut widget_pts: Vec<Pos2> = Vec::with_capacity(points.len());
+    for &[x, y] in points {
+        let p = xform.map_to_widget(Pos2::new(x, y));
+        if widget_pts
+            .last()
+            .is_none_or(|prev| prev.distance_sq(p) >= 0.25)
+        {
+            widget_pts.push(p);
+        }
+    }
+    if widget_pts.len() <= 1 {
+        let p = widget_pts
+            .first()
+            .copied()
+            .unwrap_or_else(|| xform.map_to_widget(Pos2::new(points[0][0], points[0][1])));
+        painter.circle_filled(p, radius, color);
+    } else {
+        painter.line(widget_pts, Stroke::new(radius * 2.0, color));
+    }
 }
 
 /// Draw Clone Stamp source crosshair on the canvas.

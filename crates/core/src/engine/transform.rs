@@ -7,7 +7,7 @@ use std::f32::consts::PI;
 use painter_protocol::ResampleFilter;
 
 use crate::engine::history::{HistoryTransaction, UndoDelta};
-use crate::engine::selection::SelectionMask;
+use crate::engine::selection::{ContourSegment, SelectionMask};
 use crate::engine::surface::{PixelPatchUndo, PixelRect, extract_rgba_patch};
 
 /// Lossless orthogonal rotation or mirror flip.
@@ -1206,7 +1206,11 @@ pub struct FloatingTransformSession {
     backdrop_layer_rgba: Vec<u8>,
     floating_rgba: Vec<u8>,
     original_selection: Option<Vec<u8>>,
+    original_contours: Option<Vec<ContourSegment>>,
     floating_selection: Option<Vec<u8>>,
+    /// Tracks the last rendered dirty region on `dst_layer_rgba` so incremental preview updates
+    /// restore only the previous bounding box from `backdrop_layer_rgba` instead of copying the full canvas.
+    last_rendered_rect: Option<PixelRect>,
     /// Optional static clipping mask (e.g. for Paste Into Selection): pasted pixels float and
     /// transform freely, while preview/commit output is clipped inside this mask.
     clip_mask: Option<Vec<u8>>,
@@ -1216,6 +1220,9 @@ pub struct FloatingTransformSession {
     /// Active 4×4 bicubic Bézier control mesh when in Warp mode.
     pub warp_grid: Option<[[f32; 2]; 16]>,
     pub filter: ResampleFilter,
+    /// When `true` (during interactive mouse drag in Free Transform / Warp), downgrade heavy
+    /// multi-tap filters (Bicubic / Lanczos / Gaussian) to fast 4-tap `Bilinear` preview.
+    pub interactive_preview: bool,
 }
 
 impl FloatingTransformSession {
@@ -1251,6 +1258,38 @@ impl FloatingTransformSession {
         self.clip_mask.is_some()
     }
 
+    /// True if the floating session has been translated, scaled, rotated, flipped, or warped
+    /// away from its initial placement.
+    pub fn is_modified(&self) -> bool {
+        let init_cx = self.base_rect.x0 as f32 + self.floating_w as f32 * 0.5;
+        let init_cy = self.base_rect.y0 as f32 + self.floating_h as f32 * 0.5;
+        self.custom_quad.is_some()
+            || self.warp_grid.is_some()
+            || self.transform.flip_h
+            || self.transform.flip_v
+            || (self.transform.center_x - init_cx).abs() > 1e-3
+            || (self.transform.center_y - init_cy).abs() > 1e-3
+            || (self.transform.scale_x - 1.0).abs() > 1e-4
+            || (self.transform.scale_y - 1.0).abs() > 1e-4
+            || self.transform.angle_rad.abs() > 1e-4
+    }
+
+    /// Current axis-aligned bounding box `[min_x, min_y, max_x, max_y]` in document coordinates.
+    pub fn current_bounds(&self) -> [f32; 4] {
+        let corners = self.current_corners();
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for &[cx, cy] in &corners {
+            min_x = min_x.min(cx);
+            min_y = min_y.min(cy);
+            max_x = max_x.max(cx);
+            max_y = max_y.max(cy);
+        }
+        [min_x, min_y, max_x, max_y]
+    }
+
     /// Begin a floating transform session on either the active selection cutout or the layer's
     /// non-transparent content bounds. Returns `None` if there is nothing to transform.
     pub fn begin(
@@ -1270,59 +1309,66 @@ impl FloatingTransformSession {
         let original_layer_rgba = layer_rgba.to_vec();
         let mut backdrop_layer_rgba = layer_rgba.to_vec();
 
-        let (base_rect, floating_rgba, original_selection, floating_selection) = match selection {
-            Some(sel) if !sel.is_empty() => {
-                let rect = sel.bounds()?;
-                let pw = rect.width() as usize;
-                let ph = rect.height() as usize;
-                let mut f_rgba = vec![0u8; pw * ph * 4];
-                let mut f_sel = vec![0u8; pw * ph];
-                let raw_sel = sel.raw_mask();
+        let (base_rect, floating_rgba, original_selection, original_contours, floating_selection) =
+            match selection {
+                Some(sel) if !sel.is_empty() => {
+                    let rect = sel.bounds()?;
+                    let pw = rect.width() as usize;
+                    let ph = rect.height() as usize;
+                    let mut f_rgba = vec![0u8; pw * ph * 4];
+                    let mut f_sel = vec![0u8; pw * ph];
+                    let raw_sel = sel.raw_mask();
 
-                for ly in 0..ph {
-                    let cy = rect.y0 as usize + ly;
-                    for lx in 0..pw {
-                        let cx = rect.x0 as usize + lx;
-                        let sel_idx = cy * cw + cx;
-                        let sel_u8 = raw_sel[sel_idx];
-                        f_sel[ly * pw + lx] = sel_u8;
-                        if sel_u8 == 0 {
-                            continue;
-                        }
-                        let sel_a = sel.alpha_at(cx as u32, cy as u32);
-                        let src_off = sel_idx * 4;
-                        let dst_off = (ly * pw + lx) * 4;
-                        let src_a = layer_rgba[src_off + 3];
-                        if src_a > 0 {
-                            f_rgba[dst_off] = layer_rgba[src_off];
-                            f_rgba[dst_off + 1] = layer_rgba[src_off + 1];
-                            f_rgba[dst_off + 2] = layer_rgba[src_off + 2];
-                            f_rgba[dst_off + 3] =
-                                (src_a as f32 * sel_a).round().clamp(0.0, 255.0) as u8;
-                        }
-                        if sel_u8 == 255 {
-                            backdrop_layer_rgba[src_off..src_off + 4]
-                                .copy_from_slice(&[0, 0, 0, 0]);
-                        } else {
-                            let keep = (1.0 - sel_a).clamp(0.0, 1.0);
-                            backdrop_layer_rgba[src_off + 3] =
-                                (src_a as f32 * keep).round().clamp(0.0, 255.0) as u8;
+                    for ly in 0..ph {
+                        let cy = rect.y0 as usize + ly;
+                        for lx in 0..pw {
+                            let cx = rect.x0 as usize + lx;
+                            let sel_idx = cy * cw + cx;
+                            let sel_u8 = raw_sel[sel_idx];
+                            f_sel[ly * pw + lx] = sel_u8;
+                            if sel_u8 == 0 {
+                                continue;
+                            }
+                            let sel_a = sel.alpha_at(cx as u32, cy as u32);
+                            let src_off = sel_idx * 4;
+                            let dst_off = (ly * pw + lx) * 4;
+                            let src_a = layer_rgba[src_off + 3];
+                            if src_a > 0 {
+                                f_rgba[dst_off] = layer_rgba[src_off];
+                                f_rgba[dst_off + 1] = layer_rgba[src_off + 1];
+                                f_rgba[dst_off + 2] = layer_rgba[src_off + 2];
+                                f_rgba[dst_off + 3] =
+                                    (src_a as f32 * sel_a).round().clamp(0.0, 255.0) as u8;
+                            }
+                            if sel_u8 == 255 {
+                                backdrop_layer_rgba[src_off..src_off + 4]
+                                    .copy_from_slice(&[0, 0, 0, 0]);
+                            } else {
+                                let keep = (1.0 - sel_a).clamp(0.0, 1.0);
+                                backdrop_layer_rgba[src_off + 3] =
+                                    (src_a as f32 * keep).round().clamp(0.0, 255.0) as u8;
+                            }
                         }
                     }
+                    (
+                        rect,
+                        f_rgba,
+                        Some(raw_sel.to_vec()),
+                        Some(sel.contour_edges().to_vec()),
+                        Some(f_sel),
+                    )
                 }
-                (rect, f_rgba, Some(raw_sel.to_vec()), Some(f_sel))
-            }
-            _ => {
-                let rect = non_transparent_bounds(layer_rgba, canvas_w, canvas_h)?;
-                let f_rgba = extract_rgba_patch(layer_rgba, canvas_w, rect);
-                for cy in rect.y0..rect.y1 {
-                    let row_start = (cy as usize * cw + rect.x0 as usize) * 4;
-                    let row_end = (cy as usize * cw + rect.x1 as usize) * 4;
-                    backdrop_layer_rgba[row_start..row_end].fill(0);
+                _ => {
+                    let rect = non_transparent_bounds(layer_rgba, canvas_w, canvas_h)?;
+                    let f_rgba = extract_rgba_patch(layer_rgba, canvas_w, rect);
+                    for cy in rect.y0..rect.y1 {
+                        let row_start = (cy as usize * cw + rect.x0 as usize) * 4;
+                        let row_end = (cy as usize * cw + rect.x1 as usize) * 4;
+                        backdrop_layer_rgba[row_start..row_end].fill(0);
+                    }
+                    (rect, f_rgba, None, None, None)
                 }
-                (rect, f_rgba, None, None)
-            }
-        };
+            };
 
         let floating_w = base_rect.width();
         let floating_h = base_rect.height();
@@ -1348,12 +1394,15 @@ impl FloatingTransformSession {
             backdrop_layer_rgba,
             floating_rgba,
             original_selection,
+            original_contours,
             floating_selection,
+            last_rendered_rect: Some(base_rect),
             clip_mask: None,
             transform,
             custom_quad: None,
             warp_grid: None,
             filter: ResampleFilter::Bicubic,
+            interactive_preview: false,
         })
     }
 
@@ -1433,12 +1482,15 @@ impl FloatingTransformSession {
             backdrop_layer_rgba,
             floating_rgba,
             original_selection: None,
+            original_contours: None,
             floating_selection: None,
+            last_rendered_rect: None,
             clip_mask,
             transform,
             custom_quad: None,
             warp_grid: None,
             filter: ResampleFilter::Bicubic,
+            interactive_preview: false,
         })
     }
 
@@ -1465,41 +1517,170 @@ impl FloatingTransformSession {
             return self.base_rect;
         }
         dst_layer_rgba.copy_from_slice(&self.backdrop_layer_rgba);
-        self.composite_floating_onto(dst_layer_rgba, dst_selection)
+        let new_aabb = self.composite_floating_onto_ex(dst_layer_rgba, dst_selection, None);
+        match new_aabb {
+            Some(r) => self.base_rect.union(r),
+            None => self.base_rect,
+        }
+    }
+
+    /// Incrementally render the current transform onto `dst_layer_rgba` (and optional `dst_selection`),
+    /// restoring only the previously rendered dirty rectangle from `backdrop_layer_rgba` instead of
+    /// copying the entire canvas. Returns the exact changed `PixelRect` for partial GPU texture upload.
+    pub fn render_preview_incremental(
+        &mut self,
+        dst_layer_rgba: &mut [u8],
+        dst_selection: Option<&mut SelectionMask>,
+    ) -> PixelRect {
+        if dst_layer_rgba.len() != self.backdrop_layer_rgba.len() {
+            return self.base_rect;
+        }
+        let prev_rect = self.last_rendered_rect;
+        if let Some(prev) = prev_rect {
+            let cw = self.canvas_w as usize;
+            let x0 = prev.x0.min(self.canvas_w) as usize;
+            let x1 = prev.x1.min(self.canvas_w) as usize;
+            let y0 = prev.y0.min(self.canvas_h) as usize;
+            let y1 = prev.y1.min(self.canvas_h) as usize;
+            if x0 < x1 && y0 < y1 {
+                let row_bytes = (x1 - x0) * 4;
+                for y in y0..y1 {
+                    let off = (y * cw + x0) * 4;
+                    dst_layer_rgba[off..off + row_bytes]
+                        .copy_from_slice(&self.backdrop_layer_rgba[off..off + row_bytes]);
+                }
+            }
+        }
+        let new_aabb = self.composite_floating_onto_ex(dst_layer_rgba, dst_selection, prev_rect);
+        self.last_rendered_rect = new_aabb;
+        match (prev_rect, new_aabb) {
+            (Some(a), Some(b)) => a.union(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => self.base_rect,
+        }
     }
 
     /// Render only the transformed floating pixels onto a fresh transparent `(canvas_w × canvas_h)`
     /// buffer (respecting any active `clip_mask`), used when promoting a floating paste to a new layer.
     pub fn render_transformed_isolated(&self) -> Vec<u8> {
         let mut dst = vec![0u8; (self.canvas_w as usize) * (self.canvas_h as usize) * 4];
-        let _ = self.composite_floating_onto(&mut dst, None);
+        let _ = self.composite_floating_onto_ex(&mut dst, None, None);
         dst
     }
 
-    fn composite_floating_onto(
+    /// Returns `Some((dst_x0, dst_y0))` when the current transform is a pure integer pixel translation
+    /// (scale 1, angle 0, no flip/quad/warp), enabling lossless O(patch) direct compositing without resampling.
+    fn pure_integer_translation(&self) -> Option<(i32, i32)> {
+        if self.warp_grid.is_some()
+            || self.custom_quad.is_some()
+            || self.transform.flip_h
+            || self.transform.flip_v
+            || (self.transform.scale_x - 1.0).abs() > 1e-5
+            || (self.transform.scale_y - 1.0).abs() > 1e-5
+            || self.transform.angle_rad.abs() > 1e-5
+        {
+            return None;
+        }
+        let fx = self.transform.center_x - self.floating_w as f32 * 0.5;
+        let fy = self.transform.center_y - self.floating_h as f32 * 0.5;
+        let ix = fx.round();
+        let iy = fy.round();
+        if (fx - ix).abs() <= 1e-4 && (fy - iy).abs() <= 1e-4 {
+            Some((ix as i32, iy as i32))
+        } else {
+            None
+        }
+    }
+
+    fn composite_floating_onto_ex(
         &self,
         dst_layer_rgba: &mut [u8],
         dst_selection: Option<&mut SelectionMask>,
-    ) -> PixelRect {
+        prev_rect: Option<PixelRect>,
+    ) -> Option<PixelRect> {
         let cw = self.canvas_w as usize;
         let pw = self.floating_w;
         let ph = self.floating_h;
         let base_w = pw as f32;
         let base_h = ph as f32;
-        let effective_filter = match self.filter {
-            ResampleFilter::BicubicAutomatic => {
-                let avg_scale = (self.transform.scale_x + self.transform.scale_y) * 0.5;
-                if avg_scale > 1.05 {
-                    ResampleFilter::BicubicSmoother
-                } else if avg_scale < 0.95 {
-                    ResampleFilter::BicubicSharper
-                } else {
-                    ResampleFilter::Bicubic
+        let clip_mask = self.clip_mask.as_deref();
+
+        // 0. Fast lossless path for pure integer translation (Move tool / pixel nudge):
+        //    zero resampling, zero full-canvas mask zeroing, O(edges) contour shift.
+        if let Some((dst_x0, dst_y0)) = self.pure_integer_translation() {
+            let aabb = PixelRect::from_clamped(
+                dst_x0,
+                dst_y0,
+                dst_x0.saturating_add(pw as i32),
+                dst_y0.saturating_add(ph as i32),
+                self.canvas_w,
+                self.canvas_h,
+            );
+            if let Some(rect) = aabb {
+                let f_w = pw as usize;
+                for y in rect.y0..rect.y1 {
+                    let ly = (y as i32 - dst_y0) as usize;
+                    let dst_row = y as usize * cw;
+                    let src_row = ly * f_w;
+                    for x in rect.x0..rect.x1 {
+                        let lx = (x as i32 - dst_x0) as usize;
+                        let s_off = (src_row + lx) * 4;
+                        let sa = self.floating_rgba[s_off + 3];
+                        if sa == 0 {
+                            continue;
+                        }
+                        let idx = dst_row + x as usize;
+                        let mut sampled = [
+                            self.floating_rgba[s_off],
+                            self.floating_rgba[s_off + 1],
+                            self.floating_rgba[s_off + 2],
+                            sa,
+                        ];
+                        if let Some(cm) = clip_mask {
+                            let cv = cm[idx];
+                            if cv == 0 {
+                                continue;
+                            }
+                            if cv < 255 {
+                                sampled[3] = ((sa as u16 * cv as u16 + 127) / 255) as u8;
+                            }
+                        }
+                        let d_off = idx * 4;
+                        source_over_rgba(&mut dst_layer_rgba[d_off..d_off + 4], sampled);
+                    }
                 }
             }
-            other => other,
+            if let (Some(fmask), Some(sel)) = (&self.floating_selection, dst_selection) {
+                let shift_x = dst_x0 - self.base_rect.x0 as i32;
+                let shift_y = dst_y0 - self.base_rect.y0 as i32;
+                let orig_contours = self
+                    .original_contours
+                    .as_deref()
+                    .map(|c| (c, shift_x, shift_y));
+                sel.set_from_shifted_patch(prev_rect, fmask, pw, ph, dst_x0, dst_y0, orig_contours);
+            }
+            return aabb;
+        }
+
+        let effective_filter = if self.interactive_preview && self.filter != ResampleFilter::Nearest
+        {
+            ResampleFilter::Bilinear
+        } else {
+            match self.filter {
+                ResampleFilter::BicubicAutomatic => {
+                    let avg_scale = (self.transform.scale_x + self.transform.scale_y) * 0.5;
+                    if avg_scale > 1.05 {
+                        ResampleFilter::BicubicSmoother
+                    } else if avg_scale < 0.95 {
+                        ResampleFilter::BicubicSharper
+                    } else {
+                        ResampleFilter::Bicubic
+                    }
+                }
+                other => other,
+            }
         };
-        let clip_mask = self.clip_mask.as_deref();
 
         // 1. 4×4 Bicubic Bézier Warp rendering (16×16 subdivided triangle mesh)
         if let Some(grid) = self.warp_grid {
@@ -1629,10 +1810,6 @@ impl FloatingTransformSession {
                     );
                 }
             }
-            if let (Some(sbuf), Some(sel)) = (sel_raw, dst_selection) {
-                sel.raw_mask_mut().copy_from_slice(&sbuf);
-                sel.rebuild_cache();
-            }
             let aabb = PixelRect::from_clamped(
                 min_x.floor() as i32,
                 min_y.floor() as i32,
@@ -1641,10 +1818,11 @@ impl FloatingTransformSession {
                 self.canvas_w,
                 self.canvas_h,
             );
-            return match aabb {
-                Some(r) => self.base_rect.union(r),
-                None => self.base_rect,
-            };
+            if let (Some(sbuf), Some(sel)) = (sel_raw, dst_selection) {
+                sel.raw_mask_mut().copy_from_slice(&sbuf);
+                sel.rebuild_cache_in_rect(aabb);
+            }
+            return aabb;
         }
 
         // 2. Projective Homography (Skew / Distort / Perspective) or Affine Free Transform
@@ -1722,8 +1900,12 @@ impl FloatingTransformSession {
         }
 
         if let (Some(fmask), Some(sel)) = (&self.floating_selection, dst_selection) {
+            if let Some(prev) = prev_rect.or_else(|| sel.bounds()) {
+                sel.clear_mask_rect(prev);
+            } else {
+                sel.raw_mask_mut().fill(0);
+            }
             let raw = sel.raw_mask_mut();
-            raw.fill(0);
             if let Some(rect) = aabb {
                 for y in rect.y0..rect.y1 {
                     let doc_y = y as f32 + 0.5;
@@ -1737,13 +1919,10 @@ impl FloatingTransformSession {
                     }
                 }
             }
-            sel.rebuild_cache();
+            sel.rebuild_cache_in_rect(aabb);
         }
 
-        match aabb {
-            Some(r) => self.base_rect.union(r),
-            None => self.base_rect,
-        }
+        aabb
     }
 
     /// Restore the layer (and selection mask, if any) back to its exact pre-session state.

@@ -215,12 +215,45 @@ pub fn sharp_modal_dialog_with_left_footer(
     sharp_modal_dialog_with_controls(ctx, state, spec, false, add_content, add_footer_left)
 }
 
+/// Like [`sharp_modal_dialog_with_left_footer`], with explicit control over whether the primary
+/// OK/Apply button is enabled.
+pub fn sharp_modal_dialog_with_left_footer_enabled(
+    ctx: &Context,
+    state: &mut SharpDialogState,
+    spec: &SharpDialogSpec<'_>,
+    ok_enabled: bool,
+    add_content: impl FnOnce(&mut Ui),
+    add_footer_left: impl FnOnce(&mut Ui),
+) -> SharpDialogOutcome {
+    sharp_modal_dialog_impl(
+        ctx,
+        state,
+        spec,
+        false,
+        ok_enabled,
+        add_content,
+        add_footer_left,
+    )
+}
+
 /// Busy dialogs expose cancellation and keep the workspace outside the dialog inert.
 pub fn sharp_modal_dialog_with_controls(
     ctx: &Context,
     state: &mut SharpDialogState,
     spec: &SharpDialogSpec<'_>,
     busy: bool,
+    add_content: impl FnOnce(&mut Ui),
+    add_footer_left: impl FnOnce(&mut Ui),
+) -> SharpDialogOutcome {
+    sharp_modal_dialog_impl(ctx, state, spec, busy, true, add_content, add_footer_left)
+}
+
+fn sharp_modal_dialog_impl(
+    ctx: &Context,
+    state: &mut SharpDialogState,
+    spec: &SharpDialogSpec<'_>,
+    busy: bool,
+    ok_enabled: bool,
     add_content: impl FnOnce(&mut Ui),
     add_footer_left: impl FnOnce(&mut Ui),
 ) -> SharpDialogOutcome {
@@ -393,17 +426,24 @@ pub fn sharp_modal_dialog_with_controls(
                     {
                         outcome.cancel = true;
                     }
-                    if !busy
-                        && sharp_button(
-                            ui,
-                            spec.ok_label,
-                            None,
-                            ButtonVariant::Primary,
-                            Vec2::new(76.0, 26.0),
-                        )
-                        .clicked()
-                    {
-                        outcome.ok = true;
+                    if !busy {
+                        let mut ok_clicked = false;
+                        ui.add_enabled_ui(ok_enabled, |ui| {
+                            if sharp_button(
+                                ui,
+                                spec.ok_label,
+                                None,
+                                ButtonVariant::Primary,
+                                Vec2::new(76.0, 26.0),
+                            )
+                            .clicked()
+                            {
+                                ok_clicked = true;
+                            }
+                        });
+                        if ok_clicked {
+                            outcome.ok = true;
+                        }
                     }
                 });
             });

@@ -5,7 +5,7 @@ use egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use painter_core::engine::{
-    BezierNode, VectorShapeItem, combined_vector_bounds, flatten_bezier_path,
+    BezierNode, SymmetryMode, VectorShapeItem, combined_vector_bounds, flatten_bezier_path,
     point_in_vector_item_fill,
 };
 use painter_protocol::{
@@ -109,15 +109,94 @@ pub fn shape_kind_label(s: &Strings, kind: ShapeKind) -> &'static str {
     }
 }
 
-/// Eyedropper / Quick Color Sampler state.
+/// Active sub-mode for the Eyedropper / Measure tool slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EyedropperSubMode {
+    #[default]
+    Eyedropper,
+    Measure,
+}
+
+/// Display units for the Measure / Ruler tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MeasureUnit {
+    #[default]
+    Px,
+    Mm,
+    In,
+}
+
+impl MeasureUnit {
+    /// Short unit suffix for toolbar and canvas badge readouts.
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Px => "px",
+            Self::Mm => "mm",
+            Self::In => "in",
+        }
+    }
+
+    /// Multiplicative conversion factor from document pixels to this unit.
+    pub fn scale_from_px(self, dpi: f32) -> f32 {
+        match self {
+            Self::Px => 1.0,
+            Self::In => 1.0 / dpi.max(1.0),
+            Self::Mm => 25.4 / dpi.max(1.0),
+        }
+    }
+}
+
+struct MeasureMetrics {
+    dist: f32,
+    dx: f32,
+    dy: f32,
+    angle_deg: f32,
+    unit_str: &'static str,
+}
+
+fn compute_measure_metrics(
+    start: [f32; 2],
+    end: [f32; 2],
+    dpi: f32,
+    unit: MeasureUnit,
+) -> MeasureMetrics {
+    let dx_px = end[0] - start[0];
+    let dy_px = end[1] - start[1];
+    let dist_px = dx_px.hypot(dy_px);
+    let mut angle_deg = if dist_px <= 1e-4 {
+        0.0
+    } else {
+        (-dy_px).atan2(dx_px).to_degrees()
+    };
+    if angle_deg.abs() < 0.05 {
+        angle_deg = 0.0;
+    }
+    let scale = unit.scale_from_px(dpi);
+    let clean_zero = |v: f32| if v.abs() < 0.05 { 0.0 } else { v };
+    MeasureMetrics {
+        dist: dist_px * scale,
+        dx: clean_zero(dx_px * scale),
+        dy: clean_zero(dy_px * scale),
+        angle_deg,
+        unit_str: unit.suffix(),
+    }
+}
+
+/// Eyedropper / Quick Color Sampler & Measure tool state.
 pub struct EyedropperToolState {
     /// Sample kernel radius: 0 = 1×1, 1 = 3×3, 2 = 5×5.
     pub sample_radius: u32,
     pub sample_all_layers: bool,
     /// Live sampling ring HUD `(cursor_screen_pos, sampled_rgb)` while clicking/dragging.
     pub active_sample: Option<(Pos2, [u8; 3])>,
-    /// Cached flattened document composite during a continuous eyedropper drag.
-    pub cached_composite: Option<(u64, Vec<u8>)>,
+    /// Cached flattened document composite during a continuous eyedropper drag:
+    /// `(doc_id, pixel revision, rgba)`.
+    pub cached_composite: Option<(u64, u64, Vec<u8>)>,
+    pub sub_mode: EyedropperSubMode,
+    pub measure_start: Option<[f32; 2]>,
+    pub measure_end: Option<[f32; 2]>,
+    pub measure_unit: MeasureUnit,
+    pub measure_dragging: bool,
 }
 
 impl Default for EyedropperToolState {
@@ -127,6 +206,11 @@ impl Default for EyedropperToolState {
             sample_all_layers: true,
             active_sample: None,
             cached_composite: None,
+            sub_mode: EyedropperSubMode::Eyedropper,
+            measure_start: None,
+            measure_end: None,
+            measure_unit: MeasureUnit::Px,
+            measure_dragging: false,
         }
     }
 }
@@ -568,7 +652,7 @@ impl ShapeToolState {
             None
         };
         let stroke_col = if self.fill_enabled && self.kind != ShapeKind::Line {
-            [bg[0], bg[1], bg[2], 255]
+            visible_filled_stroke_color(fg, bg)
         } else {
             [fg[0], fg[1], fg[2], 255]
         };
@@ -747,7 +831,7 @@ impl PenToolState {
             None
         };
         let stroke_col = if self.fill_enabled && closed {
-            [bg[0], bg[1], bg[2], 255]
+            visible_filled_stroke_color(fg, bg)
         } else {
             [fg[0], fg[1], fg[2], 255]
         };
@@ -1186,6 +1270,58 @@ pub fn render_eyedropper_options(ui: &mut Ui, tool: &mut EyedropperToolState, s:
         .on_hover_text("Sample composite color across all visible layers");
 }
 
+/// Options bar for the Measure / Ruler sub-mode of `ToolId::Eyedropper`.
+pub fn render_measure_options(ui: &mut Ui, tool: &mut EyedropperToolState, dpi: f32, s: &Strings) {
+    let p = sharp_palette(ui.ctx());
+    let unit_opts = [
+        (MeasureUnit::Px, "px"),
+        (MeasureUnit::Mm, "mm"),
+        (MeasureUnit::In, "in"),
+    ];
+    let unit_tip = format!("{} ({})", s.tool_measure, s.new_doc_unit);
+    sharp_dropdown_tipped(
+        ui,
+        "measure_unit_dd",
+        &mut tool.measure_unit,
+        &unit_opts,
+        64.0,
+        &unit_tip,
+    );
+    toolbar_divider(ui);
+    if let (Some(a), Some(b)) = (tool.measure_start, tool.measure_end) {
+        let m = compute_measure_metrics(a, b, dpi, tool.measure_unit);
+        let readout = format!(
+            "D: {:.1} {}  Δx: {:.1}  Δy: {:.1}  ∠: {:.1}°",
+            m.dist, m.unit_str, m.dx, m.dy, m.angle_deg
+        );
+        ui.label(
+            egui::RichText::new(readout)
+                .monospace()
+                .color(p.text_primary),
+        );
+        ui.add_space(4.0);
+        if sharp_icon_button(
+            ui,
+            PainterIcon::Close,
+            Vec2::new(24.0, 22.0),
+            false,
+            "Clear measurement",
+        )
+        .clicked()
+        {
+            tool.measure_start = None;
+            tool.measure_end = None;
+            tool.measure_dragging = false;
+        }
+    } else {
+        ui.label(
+            egui::RichText::new("Drag on canvas to measure distance and angle")
+                .small()
+                .color(p.text_muted),
+        );
+    }
+}
+
 /// Options bar for `ToolId::Fill`.
 pub fn render_fill_options(ui: &mut Ui, tool: &mut FillToolState, s: &Strings) {
     let mut tol = tool.tolerance as f32;
@@ -1382,8 +1518,36 @@ pub fn render_gradient_options(
     out
 }
 
+/// Where newly drawn Shape / Pen items are committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VectorDrawTarget {
+    /// Prefer a Vector layer: append if active layer is Vector, otherwise auto-create a new Vector layer above it.
+    #[default]
+    VectorLayer,
+    /// Rasterize / flatten directly onto the active Paint layer (or append if active layer is Vector).
+    FlattenToLayer,
+}
+
 /// Options bar for `ToolId::Shape`.
-pub fn render_shape_options(ui: &mut Ui, tool: &mut ShapeToolState, s: &Strings) {
+pub fn render_shape_options(
+    ui: &mut Ui,
+    tool: &mut ShapeToolState,
+    target: &mut VectorDrawTarget,
+    s: &Strings,
+) {
+    let target_opts = [
+        (VectorDrawTarget::VectorLayer, "Vector Layer"),
+        (VectorDrawTarget::FlattenToLayer, "Flatten Layer"),
+    ];
+    sharp_dropdown_tipped(
+        ui,
+        "shape_target_dd",
+        target,
+        &target_opts,
+        108.0,
+        "Vector Layer: auto-create/use a Vector layer; Flatten Layer: rasterize directly onto active layer",
+    );
+    toolbar_divider(ui);
     let kind_opts: Vec<(ShapeKind, &str)> = ShapeKind::ALL
         .iter()
         .map(|&k| (k, shape_kind_label(s, k)))
@@ -1432,9 +1596,52 @@ pub fn render_shape_options(ui: &mut Ui, tool: &mut ShapeToolState, s: &Strings)
     }
 }
 
+/// Choose a visible stroke/border color when both Fill and Stroke are enabled.
+///
+/// If the user picked a non-white BG color, honor it directly; when BG is still the default
+/// pure white `[255, 255, 255]` (which would be invisible on a white canvas), fall back to a
+/// high-contrast dark or mid-gray outline so the border is always immediately visible.
+fn visible_filled_stroke_color(fg: [u8; 3], bg: [u8; 3]) -> [u8; 4] {
+    if bg != [255, 255, 255] {
+        return [bg[0], bg[1], bg[2], 255];
+    }
+    let luma = (u16::from(fg[0]) * 77 + u16::from(fg[1]) * 150 + u16::from(fg[2]) * 29) >> 8;
+    if luma < 48 {
+        [110, 110, 110, 255]
+    } else {
+        [24, 24, 24, 255]
+    }
+}
+
+/// Outcome returned by [`render_pen_options`] when the user finishes or cancels an active curve.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PenOptionsOutcome {
+    pub commit_draft: bool,
+    pub cancel_draft: bool,
+}
+
 /// Options bar for `ToolId::Pen`.
-pub fn render_pen_options(ui: &mut Ui, tool: &mut PenToolState, s: &Strings) {
+pub fn render_pen_options(
+    ui: &mut Ui,
+    tool: &mut PenToolState,
+    target: &mut VectorDrawTarget,
+    s: &Strings,
+) -> PenOptionsOutcome {
+    let mut outcome = PenOptionsOutcome::default();
     let p = sharp_palette(ui.ctx());
+    let target_opts = [
+        (VectorDrawTarget::VectorLayer, "Vector Layer"),
+        (VectorDrawTarget::FlattenToLayer, "Flatten Layer"),
+    ];
+    sharp_dropdown_tipped(
+        ui,
+        "pen_target_dd",
+        target,
+        &target_opts,
+        108.0,
+        "Vector Layer: auto-create/use a Vector layer; Flatten Layer: rasterize directly onto active layer",
+    );
+    toolbar_divider(ui);
     let prev_mode = tool.mode;
     let mode_opts = [
         (PenToolMode::DrawCurve, s.pen_draw_mode),
@@ -1449,7 +1656,11 @@ pub fn render_pen_options(ui: &mut Ui, tool: &mut PenToolState, s: &Strings) {
         "Pen mode: Draw new Bézier curve or Edit existing anchor nodes",
     );
     if tool.mode != prev_mode {
-        tool.clear_draft();
+        if prev_mode == PenToolMode::DrawCurve && tool.draft_nodes.len() >= 2 {
+            outcome.commit_draft = true;
+        } else {
+            tool.clear_draft();
+        }
         tool.drag_target = PenNodeDragTarget::None;
         tool.node_menu = None;
     }
@@ -1468,12 +1679,38 @@ pub fn render_pen_options(ui: &mut Ui, tool: &mut PenToolState, s: &Strings) {
         " px",
         104.0,
     );
+    if tool.mode == PenToolMode::DrawCurve && tool.draft_nodes.len() >= 2 {
+        toolbar_divider(ui);
+        if sharp_icon_button(
+            ui,
+            PainterIcon::Check,
+            Vec2::new(24.0, 22.0),
+            false,
+            "Finish path (Enter / Double-click)",
+        )
+        .clicked()
+        {
+            outcome.commit_draft = true;
+        }
+        if sharp_icon_button(
+            ui,
+            PainterIcon::Close,
+            Vec2::new(24.0, 22.0),
+            false,
+            "Cancel draft path (Esc)",
+        )
+        .clicked()
+        {
+            outcome.cancel_draft = true;
+        }
+    }
     toolbar_divider(ui);
     ui.label(
         egui::RichText::new(s.pen_node_hint)
             .small()
             .color(p.text_muted),
     );
+    outcome
 }
 
 /// Paint crisp `start -> end` gradient vector overlay on canvas.
@@ -1501,6 +1738,166 @@ pub fn paint_gradient_drag_preview(
         Stroke::new(1.5, Color32::BLACK),
         StrokeKind::Outside,
     );
+}
+
+/// Paint Measure / Ruler tool overlay on canvas with endpoints, horizontal angle reference,
+/// and a sharp dark-background distance/angle badge near the midpoint.
+pub fn paint_measure_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    start: [f32; 2],
+    end: [f32; 2],
+    dpi: f32,
+    unit: MeasureUnit,
+    accent: Color32,
+) {
+    let a = tf.map_to_widget(Pos2::new(start[0], start[1]));
+    let b = tf.map_to_widget(Pos2::new(end[0], end[1]));
+    let halo = Color32::from_rgba_unmultiplied(0, 0, 0, 200);
+
+    // Horizontal reference tick from `a` (24px) so angle is visually clear
+    let ref_end = a + Vec2::new(24.0, 0.0);
+    painter.line_segment(
+        [a, ref_end],
+        Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150)),
+    );
+    painter.line_segment(
+        [a, ref_end],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 170)),
+    );
+
+    // Primary measurement segment
+    painter.line_segment([a, b], Stroke::new(2.5, halo));
+    painter.line_segment([a, b], Stroke::new(1.25, accent));
+
+    // Crisp 6px crosshairs at `a` and `b`
+    let arm = 6.0_f32;
+    let halo_stroke = Stroke::new(2.5, halo);
+    let fg_stroke = Stroke::new(1.25, accent);
+    for pt in [a, b] {
+        let h = [Pos2::new(pt.x - arm, pt.y), Pos2::new(pt.x + arm, pt.y)];
+        let v = [Pos2::new(pt.x, pt.y - arm), Pos2::new(pt.x, pt.y + arm)];
+        painter.line_segment(h, halo_stroke);
+        painter.line_segment(v, halo_stroke);
+        painter.line_segment(h, fg_stroke);
+        painter.line_segment(v, fg_stroke);
+    }
+
+    // Sharp dark-background badge near midpoint
+    let m = compute_measure_metrics(start, end, dpi, unit);
+    let badge_text = format!("{:.1} {} ({:.1}°)", m.dist, m.unit_str, m.angle_deg);
+    let galley = painter.layout_no_wrap(badge_text, egui::FontId::monospace(11.0), Color32::WHITE);
+    let pad = Vec2::new(6.0, 3.0);
+    let badge_size = galley.size() + pad * 2.0;
+    let mid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    let badge_rect = Rect::from_center_size(
+        Pos2::new(mid.x, mid.y - badge_size.y * 0.5 - 8.0),
+        badge_size,
+    );
+    painter.rect_filled(
+        badge_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(16, 18, 22, 225),
+    );
+    painter.rect_stroke(
+        badge_rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, accent),
+        StrokeKind::Inside,
+    );
+    painter.galley(
+        Pos2::new(
+            badge_rect.left() + pad.x,
+            badge_rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        Color32::WHITE,
+    );
+}
+
+fn draw_dashed_segment(painter: &Painter, p0: Pos2, p1: Pos2, stroke: Stroke) {
+    let delta = p1 - p0;
+    let len = delta.length();
+    if len <= 1.0 {
+        return;
+    }
+    let dir = delta / len;
+    let dash = 6.0_f32;
+    let gap = 4.0_f32;
+    let step = dash + gap;
+    let mut t = 0.0_f32;
+    while t < len {
+        let t_end = (t + dash).min(len);
+        painter.line_segment([p0 + dir * t, p0 + dir * t_end], stroke);
+        t += step;
+    }
+}
+
+/// Paint Symmetry axis guide lines (Vertical, Horizontal, DualAxis, or N-fold Radial)
+/// and a crisp 8×8 center diamond marker at `(cfg.axis_x, cfg.axis_y)`.
+pub fn paint_symmetry_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    doc_w: u32,
+    doc_h: u32,
+    cfg: &painter_core::engine::SymmetryConfig,
+    accent: Color32,
+) {
+    if !cfg.is_active() {
+        return;
+    }
+    let w = doc_w as f32;
+    let h = doc_h as f32;
+    let halo_stroke = Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+    let line_stroke = Stroke::new(1.25, accent);
+    let draw_guide = |doc_p0: Pos2, doc_p1: Pos2| {
+        let p0 = tf.map_to_widget(doc_p0);
+        let p1 = tf.map_to_widget(doc_p1);
+        draw_dashed_segment(painter, p0, p1, halo_stroke);
+        draw_dashed_segment(painter, p0, p1, line_stroke);
+    };
+
+    match cfg.mode {
+        SymmetryMode::Off => return,
+        SymmetryMode::Vertical => {
+            draw_guide(Pos2::new(cfg.axis_x, 0.0), Pos2::new(cfg.axis_x, h));
+        }
+        SymmetryMode::Horizontal => {
+            draw_guide(Pos2::new(0.0, cfg.axis_y), Pos2::new(w, cfg.axis_y));
+        }
+        SymmetryMode::DualAxis => {
+            draw_guide(Pos2::new(cfg.axis_x, 0.0), Pos2::new(cfg.axis_x, h));
+            draw_guide(Pos2::new(0.0, cfg.axis_y), Pos2::new(w, cfg.axis_y));
+        }
+        SymmetryMode::Radial => {
+            let n = cfg.clamped_radial_segments();
+            let radius = w.max(h);
+            let origin = Pos2::new(cfg.axis_x, cfg.axis_y);
+            for k in 0..n {
+                let angle = f32::from(k) * std::f32::consts::TAU / f32::from(n);
+                let (sin_a, cos_a) = angle.sin_cos();
+                draw_guide(
+                    origin,
+                    Pos2::new(cfg.axis_x + radius * cos_a, cfg.axis_y + radius * sin_a),
+                );
+            }
+        }
+    }
+
+    // Crisp 8×8 diamond center marker at (axis_x, axis_y)
+    let center = tf.map_to_widget(Pos2::new(cfg.axis_x, cfg.axis_y));
+    let r = 4.0_f32;
+    let diamond = vec![
+        Pos2::new(center.x, center.y - r),
+        Pos2::new(center.x + r, center.y),
+        Pos2::new(center.x, center.y + r),
+        Pos2::new(center.x - r, center.y),
+    ];
+    painter.add(Shape::convex_polygon(
+        diamond,
+        Color32::from_rgba_unmultiplied(16, 18, 22, 220),
+        Stroke::new(1.5, accent),
+    ));
 }
 
 /// Paint a flattened cubic Bézier [`VectorShapeItem`] preview polyline in screen space.

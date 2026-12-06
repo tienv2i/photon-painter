@@ -109,6 +109,9 @@ pub struct UiSmartGuideSegment {
 }
 
 /// Paint configurable document Grid (Major + Subdivisions in Lines, Dashed, or Dots mode).
+///
+/// Only the visible viewport is iterated: at 30000 px with a 100 px grid the whole document would
+/// emit 90000 dots per frame, while a typical viewport covers a few hundred.
 pub fn paint_configurable_grid(
     painter: &Painter,
     tf: &CanvasViewTransform,
@@ -137,64 +140,79 @@ pub fn paint_configurable_grid(
         return;
     }
 
+    // Visible document rectangle in document space (clamped to the document).
+    let clip = painter.clip_rect().intersect(tf.document_widget_bounds());
+    if clip.width() <= 0.0 || clip.height() <= 0.0 {
+        return;
+    }
+    let doc_tl = tf.map_to_document(clip.left_top());
+    let doc_br = tf.map_to_document(clip.right_bottom());
+    let visible_x0 = doc_tl.x.min(doc_br.x).max(0.0);
+    let visible_x1 = doc_tl.x.max(doc_br.x).min(doc_size.x);
+    let visible_y0 = doc_tl.y.min(doc_br.y).max(0.0);
+    let visible_y1 = doc_tl.y.max(doc_br.y).min(doc_size.y);
+    if visible_x1 <= visible_x0 || visible_y1 <= visible_y0 {
+        return;
+    }
+
+    /// First multiple of `step` strictly greater than `value`, plus the index of that multiple.
+    fn first_multiple_after(value: f32, step: f32) -> (f32, u32) {
+        let idx = (value / step).floor() as u32 + 1;
+        (idx as f32 * step, idx)
+    }
+
     match cfg.style {
         UiGridStyle::Lines => {
             if sub_n > 1 && (major / sub_n as f32) * zoom >= 6.0 {
                 let step = major / sub_n as f32;
                 let sub_stroke = Stroke::new(1.0, sub_col);
-                let mut i = 1u32;
-                loop {
-                    let gx = i as f32 * step;
-                    if gx >= doc_size.x {
-                        break;
-                    }
-                    if !i.is_multiple_of(sub_n as u32) {
+                let (mut gx, mut ix) = first_multiple_after(visible_x0, step);
+                while gx < visible_x1 {
+                    if !ix.is_multiple_of(sub_n as u32) {
                         painter.line_segment(
                             [
-                                tf.map_to_widget(Pos2::new(gx, 0.0)),
-                                tf.map_to_widget(Pos2::new(gx, doc_size.y)),
+                                tf.map_to_widget(Pos2::new(gx, visible_y0)),
+                                tf.map_to_widget(Pos2::new(gx, visible_y1)),
                             ],
                             sub_stroke,
                         );
                     }
-                    i += 1;
+                    gx += step;
+                    ix += 1;
                 }
-                let mut j = 1u32;
-                loop {
-                    let gy = j as f32 * step;
-                    if gy >= doc_size.y {
-                        break;
-                    }
-                    if !j.is_multiple_of(sub_n as u32) {
+                let (mut gy, mut iy) = first_multiple_after(visible_y0, step);
+                while gy < visible_y1 {
+                    if !iy.is_multiple_of(sub_n as u32) {
                         painter.line_segment(
                             [
-                                tf.map_to_widget(Pos2::new(0.0, gy)),
-                                tf.map_to_widget(Pos2::new(doc_size.x, gy)),
+                                tf.map_to_widget(Pos2::new(visible_x0, gy)),
+                                tf.map_to_widget(Pos2::new(visible_x1, gy)),
                             ],
                             sub_stroke,
                         );
                     }
-                    j += 1;
+                    gy += step;
+                    iy += 1;
                 }
             }
             let major_stroke = Stroke::new(1.0, major_col);
-            let mut gx = major;
-            while gx < doc_size.x {
+            let (mut gx, _) = first_multiple_after(visible_x0, major);
+            while gx < visible_x1 {
                 painter.line_segment(
                     [
-                        tf.map_to_widget(Pos2::new(gx, 0.0)),
-                        tf.map_to_widget(Pos2::new(gx, doc_size.y)),
+                        tf.map_to_widget(Pos2::new(gx, visible_y0)),
+                        tf.map_to_widget(Pos2::new(gx, visible_y1)),
                     ],
                     major_stroke,
                 );
                 gx += major;
             }
-            let mut gy = major;
-            while gy < doc_size.y {
+            let (mut gy, _) = first_multiple_after(visible_y0, major);
+            while gy < visible_y1 {
                 painter.line_segment(
                     [
-                        tf.map_to_widget(Pos2::new(0.0, gy)),
-                        tf.map_to_widget(Pos2::new(doc_size.x, gy)),
+                        tf.map_to_widget(Pos2::new(visible_x0, gy)),
+                        tf.map_to_widget(Pos2::new(visible_x1, gy)),
                     ],
                     major_stroke,
                 );
@@ -203,26 +221,26 @@ pub fn paint_configurable_grid(
         }
         UiGridStyle::Dashed => {
             let major_stroke = Stroke::new(1.0, major_col);
-            let mut gx = major;
-            while gx < doc_size.x {
-                let a = tf.map_to_widget(Pos2::new(gx, 0.0));
-                let b = tf.map_to_widget(Pos2::new(gx, doc_size.y));
+            let (mut gx, _) = first_multiple_after(visible_x0, major);
+            while gx < visible_x1 {
+                let a = tf.map_to_widget(Pos2::new(gx, visible_y0));
+                let b = tf.map_to_widget(Pos2::new(gx, visible_y1));
                 paint_dashed_segment(painter, a, b, 4.0, 4.0, major_stroke);
                 gx += major;
             }
-            let mut gy = major;
-            while gy < doc_size.y {
-                let a = tf.map_to_widget(Pos2::new(0.0, gy));
-                let b = tf.map_to_widget(Pos2::new(doc_size.x, gy));
+            let (mut gy, _) = first_multiple_after(visible_y0, major);
+            while gy < visible_y1 {
+                let a = tf.map_to_widget(Pos2::new(visible_x0, gy));
+                let b = tf.map_to_widget(Pos2::new(visible_x1, gy));
                 paint_dashed_segment(painter, a, b, 4.0, 4.0, major_stroke);
                 gy += major;
             }
         }
         UiGridStyle::Dots => {
-            let mut gx = major;
-            while gx < doc_size.x {
-                let mut gy = major;
-                while gy < doc_size.y {
+            let (mut gx, _) = first_multiple_after(visible_x0, major);
+            while gx < visible_x1 {
+                let (mut gy, _) = first_multiple_after(visible_y0, major);
+                while gy < visible_y1 {
                     let pt = tf.map_to_widget(Pos2::new(gx, gy));
                     painter.rect_filled(
                         Rect::from_center_size(pt, Vec2::splat(2.0)),

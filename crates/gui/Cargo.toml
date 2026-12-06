@@ -18,8 +18,10 @@ comp-image = { workspace = true }
 comp-open = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
+fw-ipc = { workspace = true, features = ["client"] }
 fw-observe = { workspace = true, features = ["router"] }
 fw-protocol = { workspace = true }
+fw-shell = { workspace = true }
 image = { workspace = true }
 painter-core = { workspace = true }
 painter-host = { workspace = true }

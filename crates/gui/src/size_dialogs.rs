@@ -1034,11 +1034,6 @@ pub fn hit_test_transform_handle(pointer: Pos2, corners: [Pos2; 4]) -> Transform
     hit_test_transform_handle_ex(pointer, corners, true)
 }
 
-/// Hit-test transform handles for passive `Show Transform Controls` in Move (`V`) tool.
-pub fn hit_test_passive_transform_handle(pointer: Pos2, corners: [Pos2; 4]) -> TransformDragMode {
-    hit_test_transform_handle_ex(pointer, corners, false)
-}
-
 pub fn cursor_for_transform_mode(mode: TransformDragMode) -> CursorIcon {
     match mode {
         TransformDragMode::Translate => CursorIcon::Grab,

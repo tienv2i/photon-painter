@@ -17,6 +17,7 @@ pub mod button;
 pub mod canvas_view;
 pub mod chrome;
 pub mod color_picker;
+pub mod color_range_ui;
 pub mod dialog;
 pub mod filter_ui;
 pub mod fonts;
@@ -31,6 +32,7 @@ pub mod plugin_canvas;
 pub mod plugin_ui;
 pub mod sidebar;
 pub mod size_ui;
+pub mod stroke_selection_ui;
 pub mod studio_dialogs;
 pub mod theme;
 
@@ -53,7 +55,7 @@ pub use canvas_view::{
     CanvasViewState, CanvasViewTransform, FIT_MARGIN_PX, PIXEL_GRID_MIN_ZOOM_PCT,
     StatusZoomOutcome, ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, display_texture_filter,
     format_zoom_pct, next_zoom_ladder_step, normalized_angle, paint_compass_hud, paint_doc_quad,
-    paint_dynamic_rulers, paint_pixel_grid, status_zoom_control,
+    paint_dynamic_rulers, paint_full_texture_mesh, paint_pixel_grid, status_zoom_control,
 };
 pub use chrome::{
     ColorPickResult, ColorPickTarget, ColorWellOutcome, DocTabItem, KritaLayerRowOutcome,
@@ -62,16 +64,20 @@ pub use chrome::{
     layer_row_tinted, menubar_strip, rgb_to_hsv, sharp_dropdown, sharp_dropdown_tipped,
     sharp_inline_slider_row, sharp_menu, sharp_menu_item, sharp_menu_selectable_item,
     sharp_menu_selectable_item_shortcut, sharp_menu_separator, sharp_popup_frame, sharp_scrubber,
-    sharp_section_frame, sharp_text_input, sharp_value_toggle_button, status_bar_strip,
-    toolbar_divider, toolbar_strip,
+    sharp_section_frame, sharp_text_input, sharp_titled_section, sharp_toggle_section,
+    sharp_value_toggle_button, status_bar_strip, toolbar_divider, toolbar_strip,
 };
 pub use color_picker::{
     ColorPickerDialogState, ColorPickerOutcome, ColorPickerPalette, ColorPickerTab,
     PATCHY_BASIC_COLORS, parse_picker_hex, show_color_picker_dialog,
 };
+pub use color_range_ui::{
+    ColorRangeDialogOutcome, ColorRangeDialogState, ColorRangeLabels, show_color_range_dialog,
+};
 pub use dialog::{
     SharpDialogOutcome, SharpDialogSpec, SharpDialogState, setting_row, sharp_checkbox,
     sharp_modal_dialog, sharp_modal_dialog_with_left_footer,
+    sharp_modal_dialog_with_left_footer_enabled,
 };
 pub use filter_ui::{
     ApplyTargetLabels, UiApplyTarget, UiChannelTarget, apply_target_bar, curves_editor_widget,
@@ -120,6 +126,10 @@ pub use size_ui::{
     SizeBinding, SizeField, SizePresetItem, SizeUnit, UiAnchor3x3, UiBgChoice, anchor_3x3_grid,
     color_preset_dropdown, fit_ratio_to_grid, format_ratio, paint_crop_overlay,
     paint_transform_overlay, parse_ratio_text, width_height_ratio_ui,
+};
+pub use stroke_selection_ui::{
+    StrokeSelectionDialogState, StrokeSelectionOutcome, UiStrokeColorSource, UiStrokeDrawMode,
+    UiStrokeFillMode, UiStrokePosition, show_stroke_selection_dialog,
 };
 pub use studio_dialogs::{
     CrashLogOutcome, UnsavedCloseOutcome, show_about_dialog, show_crash_log_dialog,

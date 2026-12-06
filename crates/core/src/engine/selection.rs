@@ -580,22 +580,137 @@ impl SelectionMask {
         self.rebuild_cache();
     }
 
+    /// Zero out only `rect` in the selection mask (clamped to canvas bounds).
+    pub fn clear_mask_rect(&mut self, rect: PixelRect) {
+        let x0 = rect.x0.min(self.width) as usize;
+        let x1 = rect.x1.min(self.width) as usize;
+        let y0 = rect.y0.min(self.height) as usize;
+        let y1 = rect.y1.min(self.height) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let w = self.width as usize;
+        for y in y0..y1 {
+            let row = y * w;
+            self.mask[row + x0..row + x1].fill(0);
+        }
+    }
+
+    /// Replace the selection mask with `patch` (`pw × ph`) placed at `(dst_x0, dst_y0)`,
+    /// clearing only `prev_rect` (or the previous cached bounds) instead of zeroing the entire canvas.
+    /// When the shifted patch stays completely within canvas bounds and `orig_contours` is provided,
+    /// contour segments are shifted directly in `O(edges)` without rescanning pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_from_shifted_patch(
+        &mut self,
+        prev_rect: Option<PixelRect>,
+        patch: &[u8],
+        pw: u32,
+        ph: u32,
+        dst_x0: i32,
+        dst_y0: i32,
+        orig_contours: Option<(&[ContourSegment], i32, i32)>,
+    ) {
+        if let Some(prev) = prev_rect.or(self.bounds) {
+            self.clear_mask_rect(prev);
+        } else {
+            self.mask.fill(0);
+        }
+
+        let clipped = PixelRect::from_clamped(
+            dst_x0,
+            dst_y0,
+            dst_x0.saturating_add(pw as i32),
+            dst_y0.saturating_add(ph as i32),
+            self.width,
+            self.height,
+        );
+        let Some(rect) = clipped else {
+            self.bounds = None;
+            self.contour_edges.clear();
+            return;
+        };
+
+        let w = self.width as usize;
+        let f_w = pw as usize;
+        let copy_w = rect.width() as usize;
+        let src_x0 = (rect.x0 as i32 - dst_x0) as usize;
+        for y in rect.y0..rect.y1 {
+            let ly = (y as i32 - dst_y0) as usize;
+            let src_start = ly * f_w + src_x0;
+            let dst_start = y as usize * w + rect.x0 as usize;
+            self.mask[dst_start..dst_start + copy_w]
+                .copy_from_slice(&patch[src_start..src_start + copy_w]);
+        }
+
+        let fully_inside = dst_x0 >= 0
+            && dst_y0 >= 0
+            && dst_x0 + pw as i32 <= self.width as i32
+            && dst_y0 + ph as i32 <= self.height as i32;
+        if fully_inside && let Some((edges, shift_x, shift_y)) = orig_contours {
+            self.bounds = Some(rect);
+            self.contour_edges.clear();
+            self.contour_edges.reserve(edges.len());
+            for seg in edges {
+                self.contour_edges.push(ContourSegment {
+                    x0: seg.x0 + shift_x,
+                    y0: seg.y0 + shift_y,
+                    x1: seg.x1 + shift_x,
+                    y1: seg.y1 + shift_y,
+                });
+            }
+        } else {
+            self.rebuild_cache_in_rect(Some(rect));
+        }
+    }
+
     /// Recompute tight `bounds` and Marching Ants `contour_edges` (merged horizontal/vertical runs).
     pub fn rebuild_cache(&mut self) {
+        let full = if self.width > 0 && self.height > 0 {
+            Some(PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: self.width,
+                y1: self.height,
+            })
+        } else {
+            None
+        };
+        self.rebuild_cache_in_rect(full);
+    }
+
+    /// Recompute tight `bounds` and Marching Ants `contour_edges`, scanning only within `search_rect`
+    /// (caller guarantees all non-zero mask pixels lie inside `search_rect`).
+    pub fn rebuild_cache_in_rect(&mut self, search_rect: Option<PixelRect>) {
+        let Some(sr) = search_rect else {
+            self.bounds = None;
+            self.contour_edges.clear();
+            return;
+        };
+        let sx0 = sr.x0.min(self.width) as usize;
+        let sx1 = sr.x1.min(self.width) as usize;
+        let sy0 = sr.y0.min(self.height) as usize;
+        let sy1 = sr.y1.min(self.height) as usize;
+        if sx0 >= sx1 || sy0 >= sy1 {
+            self.bounds = None;
+            self.contour_edges.clear();
+            return;
+        }
+
         let w = self.width as usize;
-        let h = self.height as usize;
         let mut min_x = u32::MAX;
         let mut min_y = u32::MAX;
         let mut max_x = 0u32;
         let mut max_y = 0u32;
 
-        for y in 0..h {
-            let row = &self.mask[y * w..(y + 1) * w];
-            for (x, &v) in row.iter().enumerate() {
+        for y in sy0..sy1 {
+            let row = &self.mask[y * w + sx0..y * w + sx1];
+            for (dx, &v) in row.iter().enumerate() {
                 if v > 0 {
-                    min_x = min_x.min(x as u32);
+                    let x = (sx0 + dx) as u32;
+                    min_x = min_x.min(x);
                     min_y = min_y.min(y as u32);
-                    max_x = max_x.max(x as u32 + 1);
+                    max_x = max_x.max(x + 1);
                     max_y = max_y.max(y as u32 + 1);
                 }
             }

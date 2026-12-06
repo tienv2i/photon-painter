@@ -7,6 +7,7 @@
 //!   8 built-in Krita/Patchy presets.
 //! - **Direct Quick Mask painting**: can also paint directly into a `SelectionMask` (`Q` mode).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use painter_protocol::{
@@ -19,6 +20,52 @@ use crate::engine::gradient::sample_gradient_ramp;
 use crate::engine::history::UndoDelta;
 use crate::engine::selection::SelectionMask;
 use crate::engine::surface::{PixelPatchUndo, PixelRect, extract_rgba_patch};
+
+const STROKE_TILE_SIZE: u32 = 64;
+const STROKE_TILE_PIXELS: usize = (STROKE_TILE_SIZE as usize) * (STROKE_TILE_SIZE as usize);
+const STROKE_TILE_RGBA_LEN: usize = STROKE_TILE_PIXELS * 4;
+
+fn alloc_zeroed_snapshot_tile() -> Box<[u8; STROKE_TILE_RGBA_LEN]> {
+    vec![0u8; STROKE_TILE_RGBA_LEN]
+        .into_boxed_slice()
+        .try_into()
+        .expect("snapshot tile byte length matches")
+}
+
+fn alloc_zeroed_coverage_tile() -> Box<[f32; STROKE_TILE_PIXELS]> {
+    vec![0.0_f32; STROKE_TILE_PIXELS]
+        .into_boxed_slice()
+        .try_into()
+        .expect("coverage tile pixel count matches")
+}
+
+fn capture_snapshot_tile(
+    width: u32,
+    height: u32,
+    target_rgba: &[u8],
+    tx: u32,
+    ty: u32,
+) -> Box<[u8; STROKE_TILE_RGBA_LEN]> {
+    let mut tile = alloc_zeroed_snapshot_tile();
+    let tile_x0 = tx * STROKE_TILE_SIZE;
+    let tile_y0 = ty * STROKE_TILE_SIZE;
+    let copy_x1 = (tile_x0 + STROKE_TILE_SIZE).min(width);
+    let copy_y1 = (tile_y0 + STROKE_TILE_SIZE).min(height);
+    if copy_x1 <= tile_x0 || copy_y1 <= tile_y0 {
+        return tile;
+    }
+    let row_bytes = (copy_x1 - tile_x0) as usize * 4;
+    let doc_stride = width as usize;
+    let tile_stride_bytes = STROKE_TILE_SIZE as usize * 4;
+    for py in tile_y0..copy_y1 {
+        let local_y = (py - tile_y0) as usize;
+        let src_off = (py as usize * doc_stride + tile_x0 as usize) * 4;
+        let dst_off = local_y * tile_stride_bytes;
+        tile[dst_off..dst_off + row_bytes]
+            .copy_from_slice(&target_rgba[src_off..src_off + row_bytes]);
+    }
+    tile
+}
 
 /// Captured 8-bit grayscale alpha mask for a custom image brush tip (0 = transparent, 255 = opaque).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -726,8 +773,8 @@ pub struct BrushStrokeSession {
     width: u32,
     height: u32,
     params: BrushStrokeParams,
-    snapshot_rgba: Vec<u8>,
-    coverage_acc: Vec<f32>,
+    snapshot_tiles: HashMap<(u32, u32), Box<[u8; STROKE_TILE_RGBA_LEN]>>,
+    coverage_tiles: HashMap<(u32, u32), Box<[f32; STROKE_TILE_PIXELS]>>,
     total_dirty: Option<PixelRect>,
     last_raw: (f32, f32),
     last_smooth: (f32, f32),
@@ -790,8 +837,8 @@ impl BrushStrokeSession {
             width,
             height,
             params,
-            snapshot_rgba: target_rgba.to_vec(),
-            coverage_acc: vec![0.0; (width as usize) * (height as usize)],
+            snapshot_tiles: HashMap::new(),
+            coverage_tiles: HashMap::new(),
             total_dirty: None,
             last_raw: (x, y),
             last_smooth: (x, y),
@@ -886,7 +933,41 @@ impl BrushStrokeSession {
     /// Finish the stroke and produce a lightweight `PixelPatchUndo` containing only `total_dirty`.
     pub fn finish(self, target_rgba: &[u8]) -> Option<PixelPatchUndo> {
         let rect = self.total_dirty?;
-        let before = extract_rgba_patch(&self.snapshot_rgba, self.width, rect);
+        if rect.is_empty() {
+            return None;
+        }
+        let pw = rect.width() as usize;
+        let ph = rect.height() as usize;
+        let mut before = vec![0u8; pw * ph * 4];
+        let tx0 = rect.x0 / STROKE_TILE_SIZE;
+        let tx1 = (rect.x1 - 1) / STROKE_TILE_SIZE;
+        let stride = self.width as usize;
+
+        for py in rect.y0..rect.y1 {
+            let ty = py / STROKE_TILE_SIZE;
+            let local_y = (py - ty * STROKE_TILE_SIZE) as usize;
+            let row_dst_base = (py - rect.y0) as usize * pw;
+
+            for tx in tx0..=tx1 {
+                let tile_x0 = tx * STROKE_TILE_SIZE;
+                let seg_x0 = tile_x0.max(rect.x0);
+                let seg_x1 = (tile_x0 + STROKE_TILE_SIZE).min(rect.x1);
+                let seg_bytes = (seg_x1 - seg_x0) as usize * 4;
+                let dst_off = (row_dst_base + (seg_x0 - rect.x0) as usize) * 4;
+
+                if let Some(tile) = self.snapshot_tiles.get(&(tx, ty)) {
+                    let local_x = (seg_x0 - tile_x0) as usize;
+                    let src_off = (local_y * (STROKE_TILE_SIZE as usize) + local_x) * 4;
+                    before[dst_off..dst_off + seg_bytes]
+                        .copy_from_slice(&tile[src_off..src_off + seg_bytes]);
+                } else {
+                    let src_off = (py as usize * stride + seg_x0 as usize) * 4;
+                    before[dst_off..dst_off + seg_bytes]
+                        .copy_from_slice(&target_rgba[src_off..src_off + seg_bytes]);
+                }
+            }
+        }
+
         let after = extract_rgba_patch(target_rgba, self.width, rect);
         if before == after {
             return None;
@@ -1182,100 +1263,162 @@ impl BrushStrokeSession {
         let bounds = PixelRect::from_clamped(bx0, by0, bx1, by1, self.width, self.height)?;
 
         let w = self.width as usize;
+        let width = self.width;
+        let height = self.height;
         let hardness = self.params.hardness.clamp(0.0, 1.0);
         let snap_px_x = cx.floor() as u32;
         let snap_px_y = cy.floor() as u32;
         let custom_tip = self.params.custom_tip.as_deref();
+        let tip_shape = self.params.tip_shape;
+        let alpha_locked = self.params.alpha_locked;
+        let eraser_mode = self.params.eraser_mode;
+
+        let sample_pixel_cov = |px: u32, py: u32, dy: f32| -> f32 {
+            if let Some(mask) = custom_tip {
+                let dx = px as f32 + 0.5 - cx;
+                let lx = dx * cos_a - dy * sin_a;
+                let ly = (dx * sin_a + dy * cos_a) / eff_roundness;
+                let u = (lx / (radius * 2.0)) + 0.5;
+                let v = (ly / (radius * 2.0)) + 0.5;
+                mask.sample_bilinear(u, v)
+            } else {
+                eval_dab_coverage(
+                    tip_shape,
+                    is_one_px,
+                    snap_px_x,
+                    snap_px_y,
+                    px,
+                    py,
+                    cx,
+                    dy,
+                    cos_a,
+                    sin_a,
+                    eff_roundness,
+                    radius,
+                    hardness,
+                )
+            }
+        };
 
         let mut mod_x0 = u32::MAX;
         let mut mod_y0 = u32::MAX;
         let mut mod_x1 = 0u32;
         let mut mod_y1 = 0u32;
 
-        for py in bounds.y0..bounds.y1 {
-            let dy = py as f32 + 0.5 - cy;
-            for px in bounds.x0..bounds.x1 {
-                let sel_a = selection.map_or(1.0, |s| s.alpha_at(px, py));
-                if sel_a <= 1e-4 {
-                    continue;
+        let tx0 = bounds.x0 / STROKE_TILE_SIZE;
+        let ty0 = bounds.y0 / STROKE_TILE_SIZE;
+        let tx1 = (bounds.x1 - 1) / STROKE_TILE_SIZE;
+        let ty1 = (bounds.y1 - 1) / STROKE_TILE_SIZE;
+
+        for ty in ty0..=ty1 {
+            let tile_origin_y = ty * STROKE_TILE_SIZE;
+            let tile_y0 = tile_origin_y.max(bounds.y0);
+            let tile_y1 = (tile_origin_y + STROKE_TILE_SIZE).min(bounds.y1);
+
+            for tx in tx0..=tx1 {
+                let tile_origin_x = tx * STROKE_TILE_SIZE;
+                let tile_x0 = tile_origin_x.max(bounds.x0);
+                let tile_x1 = (tile_origin_x + STROKE_TILE_SIZE).min(bounds.x1);
+
+                // Skip allocating a sparse tile if no pixel inside this tile is actually hit.
+                if !self.snapshot_tiles.contains_key(&(tx, ty))
+                    || !self.coverage_tiles.contains_key(&(tx, ty))
+                {
+                    let mut any_hit = false;
+                    'probe: for py in tile_y0..tile_y1 {
+                        let dy = py as f32 + 0.5 - cy;
+                        for px in tile_x0..tile_x1 {
+                            let sel_a = selection.map_or(1.0, |s| s.alpha_at(px, py));
+                            if sel_a <= 1e-4 {
+                                continue;
+                            }
+                            if sample_pixel_cov(px, py, dy) > 1e-4 {
+                                any_hit = true;
+                                break 'probe;
+                            }
+                        }
+                    }
+                    if !any_hit {
+                        continue;
+                    }
                 }
 
-                let dab_cov = if let Some(mask) = custom_tip {
-                    let dx = px as f32 + 0.5 - cx;
-                    let lx = dx * cos_a - dy * sin_a;
-                    let ly = (dx * sin_a + dy * cos_a) / eff_roundness;
-                    let u = (lx / (radius * 2.0)) + 0.5;
-                    let v = (ly / (radius * 2.0)) + 0.5;
-                    mask.sample_bilinear(u, v)
-                } else {
-                    eval_dab_coverage(
-                        self.params.tip_shape,
-                        is_one_px,
-                        snap_px_x,
-                        snap_px_y,
-                        px,
-                        py,
-                        cx,
-                        dy,
-                        cos_a,
-                        sin_a,
-                        eff_roundness,
-                        radius,
-                        hardness,
-                    )
-                };
+                // Lazily capture the pre-stroke snapshot and zeroed coverage tile before any
+                // pixel in `(tx, ty)` is mutated in `target_rgba`.
+                let snap_tile = self
+                    .snapshot_tiles
+                    .entry((tx, ty))
+                    .or_insert_with(|| capture_snapshot_tile(width, height, target_rgba, tx, ty));
+                let cov_tile = self
+                    .coverage_tiles
+                    .entry((tx, ty))
+                    .or_insert_with(alloc_zeroed_coverage_tile);
 
-                if dab_cov <= 1e-4 {
-                    continue;
-                }
+                for py in tile_y0..tile_y1 {
+                    let dy = py as f32 + 0.5 - cy;
+                    let local_y = (py - tile_origin_y) as usize;
+                    for px in tile_x0..tile_x1 {
+                        let sel_a = selection.map_or(1.0, |s| s.alpha_at(px, py));
+                        if sel_a <= 1e-4 {
+                            continue;
+                        }
 
-                let pidx = (py as usize) * w + (px as usize);
-                let off = pidx * 4;
-                let out = if per_dab_color_mode {
-                    let dst = [
-                        target_rgba[off],
-                        target_rgba[off + 1],
-                        target_rgba[off + 2],
-                        target_rgba[off + 3],
-                    ];
-                    let dab_alpha = (dab_cov * flow * opacity * sel_a).clamp(0.0, 1.0);
-                    composite_stroke_pixel(
-                        dst,
-                        dab_color,
-                        dab_alpha,
-                        eff_blend,
-                        self.params.alpha_locked,
-                        false,
-                    )
-                } else {
-                    let eff_dab = dab_cov * flow * sel_a;
-                    let acc = self.coverage_acc[pidx];
-                    let next_acc = (acc + eff_dab * (1.0 - acc)).min(1.0);
-                    self.coverage_acc[pidx] = next_acc;
+                        let dab_cov = sample_pixel_cov(px, py, dy);
+                        if dab_cov <= 1e-4 {
+                            continue;
+                        }
 
-                    let stroke_alpha = next_acc.min(opacity * sel_a);
-                    let snap = [
-                        self.snapshot_rgba[off],
-                        self.snapshot_rgba[off + 1],
-                        self.snapshot_rgba[off + 2],
-                        self.snapshot_rgba[off + 3],
-                    ];
-                    composite_stroke_pixel(
-                        snap,
-                        dab_color,
-                        stroke_alpha,
-                        eff_blend,
-                        self.params.alpha_locked,
-                        self.params.eraser_mode,
-                    )
-                };
+                        let local_x = (px - tile_origin_x) as usize;
+                        let tile_pidx = local_y * (STROKE_TILE_SIZE as usize) + local_x;
+                        let tile_off = tile_pidx * 4;
+                        let off = ((py as usize) * w + (px as usize)) * 4;
+                        let out = if per_dab_color_mode {
+                            let dst = [
+                                target_rgba[off],
+                                target_rgba[off + 1],
+                                target_rgba[off + 2],
+                                target_rgba[off + 3],
+                            ];
+                            let dab_alpha = (dab_cov * flow * opacity * sel_a).clamp(0.0, 1.0);
+                            composite_stroke_pixel(
+                                dst,
+                                dab_color,
+                                dab_alpha,
+                                eff_blend,
+                                alpha_locked,
+                                false,
+                            )
+                        } else {
+                            let eff_dab = dab_cov * flow * sel_a;
+                            let acc = cov_tile[tile_pidx];
+                            let next_acc = (acc + eff_dab * (1.0 - acc)).min(1.0);
+                            cov_tile[tile_pidx] = next_acc;
 
-                if target_rgba[off..off + 4] != out {
-                    target_rgba[off..off + 4].copy_from_slice(&out);
-                    mod_x0 = mod_x0.min(px);
-                    mod_y0 = mod_y0.min(py);
-                    mod_x1 = mod_x1.max(px + 1);
-                    mod_y1 = mod_y1.max(py + 1);
+                            let stroke_alpha = next_acc.min(opacity * sel_a);
+                            let snap = [
+                                snap_tile[tile_off],
+                                snap_tile[tile_off + 1],
+                                snap_tile[tile_off + 2],
+                                snap_tile[tile_off + 3],
+                            ];
+                            composite_stroke_pixel(
+                                snap,
+                                dab_color,
+                                stroke_alpha,
+                                eff_blend,
+                                alpha_locked,
+                                eraser_mode,
+                            )
+                        };
+
+                        if target_rgba[off..off + 4] != out {
+                            target_rgba[off..off + 4].copy_from_slice(&out);
+                            mod_x0 = mod_x0.min(px);
+                            mod_y0 = mod_y0.min(py);
+                            mod_x1 = mod_x1.max(px + 1);
+                            mod_y1 = mod_y1.max(py + 1);
+                        }
+                    }
                 }
             }
         }
@@ -1925,5 +2068,110 @@ impl BrushMaskStrokeSession {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::surface::apply_rgba_patch;
+
+    fn test_brush_params(size: f32, opacity: f32, flow: f32) -> BrushStrokeParams {
+        BrushStrokeParams {
+            color: [240, 48, 32],
+            bg_color: [24, 96, 220],
+            tip_shape: BrushTipShape::Round,
+            size,
+            hardness: 0.85,
+            opacity,
+            flow,
+            spacing: 0.2,
+            roundness: 1.0,
+            angle_deg: 0.0,
+            smoothing_mode: BrushSmoothingMode::Off,
+            smoothing_amount: 0.0,
+            blend_mode: BlendMode::Normal,
+            alpha_locked: false,
+            eraser_mode: false,
+            style: BrushStyleConfig::default(),
+            custom_tip: None,
+            art_ribbon: None,
+        }
+    }
+
+    #[test]
+    fn sparse_brush_session_uses_minimal_tiles_on_large_canvas() {
+        let (w, h) = (2048u32, 2048u32);
+        let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                buf[off] = (x & 0xFF) as u8;
+                buf[off + 1] = (y & 0xFF) as u8;
+                buf[off + 2] = ((x ^ y) & 0xFF) as u8;
+                buf[off + 3] = 200;
+            }
+        }
+        let original = buf.clone();
+
+        // Stroke straddling a single 64x64 tile intersection at (128, 128) touches at most 4 tiles.
+        let params = test_brush_params(12.0, 0.7, 0.6);
+        let (mut sess, initial_dirty) =
+            BrushStrokeSession::begin(1, 1, w, h, &mut buf, None, params, 128.0, 128.0);
+        assert!(initial_dirty.is_some());
+        sess.move_to(&mut buf, None, 132.0, 130.0);
+
+        assert!(
+            !sess.snapshot_tiles.is_empty() && sess.snapshot_tiles.len() <= 4,
+            "expected 1..=4 snapshot tiles, got {}",
+            sess.snapshot_tiles.len()
+        );
+        assert_eq!(sess.coverage_tiles.len(), sess.snapshot_tiles.len());
+
+        let center_off = (129 * w as usize + 130) * 4;
+        assert_ne!(
+            &buf[center_off..center_off + 4],
+            &original[center_off..center_off + 4]
+        );
+
+        let undo = sess.finish(&buf).expect("expected dirty PixelPatchUndo");
+        assert_ne!(undo.before, undo.after);
+
+        apply_rgba_patch(&mut buf, w, undo.rect, &undo.before);
+        assert_eq!(buf, original, "undo must restore exact original pixels");
+    }
+
+    #[test]
+    fn sparse_brush_session_handles_untouched_rect_tiles_and_per_dab_color_mode() {
+        let (w, h) = (256u32, 256u32);
+        let mut buf = vec![42u8; (w as usize) * (h as usize) * 4];
+        let original = buf.clone();
+
+        let mut params = test_brush_params(8.0, 0.85, 0.75);
+        params.spacing = 2.0;
+        params.style.color_dynamics_enabled = true;
+        params.style.color_source = BrushColorSource::FgBgJitter;
+        params.style.hue_jitter_pct = 25;
+
+        // Paint diagonal dabs across multiple tiles with large spacing so interior bounding-box
+        // tiles remain untouched (testing `finish()` fallback to `target_rgba`), while also
+        // exercising `per_dab_color_mode`.
+        let (mut sess, _) =
+            BrushStrokeSession::begin(1, 1, w, h, &mut buf, None, params, 10.0, 10.0);
+        sess.move_to(&mut buf, None, 200.0, 200.0);
+
+        assert!(
+            sess.snapshot_tiles.contains_key(&(0, 0)),
+            "start tile should be captured"
+        );
+        assert!(
+            !sess.snapshot_tiles.contains_key(&(3, 0)),
+            "off-diagonal corner tile inside total_dirty should remain untouched"
+        );
+
+        let undo = sess.finish(&buf).expect("expected dirty PixelPatchUndo");
+        assert_ne!(buf, original);
+        apply_rgba_patch(&mut buf, w, undo.rect, &undo.before);
+        assert_eq!(buf, original);
     }
 }

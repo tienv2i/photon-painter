@@ -7,6 +7,7 @@ use egui::{
 };
 
 use crate::button::sharp_icon_button;
+use crate::dialog::sharp_checkbox;
 use crate::icons::{PainterIcon, paint_svg_icon};
 use crate::theme::sharp_palette;
 
@@ -1370,6 +1371,7 @@ pub struct KritaLayerRowSpec<'a> {
     pub alpha_locked: bool,
     pub inherit_alpha: bool,
     pub selected: bool,
+    pub multi_selected: bool,
     pub color_label: Option<[u8; 3]>,
     pub thumb_fill: Option<Color32>,
     pub alpha_lock_tip: &'a str,
@@ -1379,6 +1381,7 @@ pub struct KritaLayerRowSpec<'a> {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct KritaLayerRowOutcome {
     pub selected: bool,
+    pub thumb_clicked: bool,
     pub double_clicked: bool,
     pub toggle_expand: bool,
     pub toggle_visible: bool,
@@ -1443,6 +1446,10 @@ pub fn krita_layer_row(
         Pos2::new(chev_rect.right(), rect.top()),
         Pos2::new(alpha_rect.left(), rect.bottom()),
     );
+    let thumb = Rect::from_center_size(
+        Pos2::new(body_rect.left() + 12.0, body_rect.center().y),
+        Vec2::splat(20.0),
+    );
     let body_resp = ui.interact(
         body_rect,
         ui.scope_id().with(("krita_layer_sel", spec.id)),
@@ -1453,11 +1460,17 @@ pub fn krita_layer_row(
         out.selected = true;
     } else if body_resp.clicked() {
         out.selected = true;
+        if body_resp
+            .interact_pointer_pos()
+            .is_some_and(|pos| thumb.contains(pos))
+        {
+            out.thumb_clicked = true;
+        }
     }
 
     let bg = if spec.selected {
         p.bg_selected
-    } else if body_resp.hovered() {
+    } else if spec.multi_selected || body_resp.hovered() {
         p.bg_hover
     } else {
         p.bg_surface
@@ -1474,6 +1487,13 @@ pub fn krita_layer_row(
             Rect::from_min_size(rect.min, Vec2::new(3.0, row_h)),
             CornerRadius::ZERO,
             Color32::from_rgb(lr, lg, lb),
+        );
+    }
+    if !spec.selected && spec.multi_selected {
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.min, Vec2::new(2.0, row_h)),
+            CornerRadius::ZERO,
+            p.accent,
         );
     }
 
@@ -1530,10 +1550,6 @@ pub fn krita_layer_row(
     }
 
     // Thumbnail square + node kind SVG icon
-    let thumb = Rect::from_center_size(
-        Pos2::new(body_rect.left() + 12.0, body_rect.center().y),
-        Vec2::splat(20.0),
-    );
     ui.painter().rect_filled(
         thumb,
         CornerRadius::ZERO,
@@ -2102,6 +2118,121 @@ pub fn sharp_section_frame(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
                 add_contents(ui);
             });
         });
+}
+
+/// Shared outer shell for [`sharp_titled_section`] and [`sharp_toggle_section`]:
+/// `1px` `p.border`, `24px` `p.bg_surface` header bar, `1px` edge-to-edge divider,
+/// and `p.bg_elevated` body with `10×8px` padding and `6px` vertical item spacing.
+fn sharp_section_shell<R>(
+    ui: &mut Ui,
+    add_header: impl FnOnce(&mut Ui) -> R,
+    add_body: impl FnOnce(&mut Ui, R),
+) {
+    let p = sharp_palette(ui.ctx());
+    egui::Frame::NONE
+        .fill(p.bg_elevated)
+        .stroke(Stroke::new(1.0, p.border))
+        .inner_margin(Margin::ZERO)
+        .corner_radius(CornerRadius::ZERO)
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let full_w = ui.available_width();
+                ui.set_width(full_w);
+
+                let (header_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(full_w, 24.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(header_rect, CornerRadius::ZERO, p.bg_surface);
+                let header_inner = header_rect.shrink2(Vec2::new(10.0, 4.0));
+                let header_clip = header_rect.shrink2(Vec2::new(10.0, 1.0));
+                let mut header_out = None;
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(header_inner)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.set_clip_rect(header_clip);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        header_out = Some(add_header(ui));
+                    },
+                );
+                let header_out = header_out.expect("section header always rendered");
+
+                let (div_rect, _) = ui.allocate_exact_size(Vec2::new(full_w, 1.0), Sense::hover());
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(div_rect.left(), div_rect.center().y),
+                        Pos2::new(div_rect.right(), div_rect.center().y),
+                    ],
+                    Stroke::new(1.0, p.border),
+                );
+
+                egui::Frame::NONE
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            ui.set_width(ui.available_width());
+                            add_body(ui, header_out);
+                        });
+                    });
+            });
+        });
+}
+
+/// Crisp Tier 2 titled section card (`1px` border, `24px` header bar with optional `13px` SVG icon
+/// + `11.5px` strong title, `1px` divider, and `10×8px` padded body).
+pub fn sharp_titled_section(
+    ui: &mut Ui,
+    title: &str,
+    icon: Option<PainterIcon>,
+    add_body: impl FnOnce(&mut Ui),
+) {
+    let p = sharp_palette(ui.ctx());
+    sharp_section_shell(
+        ui,
+        |ui| {
+            if let Some(ic) = icon {
+                let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                paint_svg_icon(ui.painter(), ic_rect, ic, p.text_secondary);
+            }
+            ui.label(
+                egui::RichText::new(title)
+                    .size(11.5)
+                    .strong()
+                    .color(p.text_primary),
+            );
+        },
+        |ui, ()| add_body(ui),
+    );
+}
+
+/// Crisp Tier 2 toggleable section card with a `sharp_checkbox` in the header bar.
+/// Returns `true` if the header checkbox changed; body is rendered inside `add_enabled_ui(*enabled, ...)`.
+pub fn sharp_toggle_section(
+    ui: &mut Ui,
+    title: &str,
+    enabled: &mut bool,
+    add_body: impl FnOnce(&mut Ui),
+) -> bool {
+    let mut toggled = false;
+    sharp_section_shell(
+        ui,
+        |ui| {
+            if sharp_checkbox(ui, enabled, title).changed() {
+                toggled = true;
+            }
+            *enabled
+        },
+        |ui, is_enabled| {
+            ui.add_enabled_ui(is_enabled, |ui| {
+                ui.set_width(ui.available_width());
+                add_body(ui);
+            });
+        },
+    );
+    toggled
 }
 
 /// Crisp Tier 2 popup/dropdown frame (`bg_surface`, `1px` `border_strong`, `6px` inner margin)

@@ -18,8 +18,8 @@ flowchart TD
 | Module | Responsibility |
 |---|---|
 | `surface.rs` | `PixelRect`, `PixelPatchUndo`, minimal dirty-region RGBA patch extraction & restoration. |
-| `blend.rs` | Blend mode math (`blend_channel`, `composite_stroke_pixel`). |
-| `brush.rs` | `BrushStrokeSession` (Snapshot Compositor + `coverage_acc`), 8 built-in presets, Stabilizer, `BrushMaskStrokeSession` for Quick Mask (`Q`), and 3-Slice `ArtRibbonImage` engine. |
+| `blend.rs` | Blend mode math (`blend_channel`, `composite_stroke_pixel`) and integer `u8`/`u32` fast paths (`blend_channel_u8`, `composite_layer_pixel_u8`). |
+| `brush.rs` | `BrushStrokeSession` (sparse `64×64` tile snapshot & coverage compositor), 8 built-in presets, Stabilizer, `BrushMaskStrokeSession` for Quick Mask (`Q`), and 3-Slice `ArtRibbonImage` engine. |
 | `selection.rs` | 8-bit `SelectionMask`, cached Marching Ants contours, `apply_rect`, `apply_ellipse`, `apply_polygon_ex` (4×4 AA), `apply_magic_wand_ex` (contiguous/global/AA), `apply_layer_alpha`, `feather`/`expand`/`contract`/`border`/`smooth`. |
 | `apply.rs` | Unified 2-axis target resolver (`ApplyTarget` + `clip_to_selection`) enforcing `Paint`, `Group` subtree, `Vector` non-destructive guard, `Locked`, `Hidden`, and `QuickMask` rules. |
 | `history.rs` | `HistoryTransaction` (capped at 64 transactions) unifying `UndoDelta::PixelPatch`, `UndoDelta::VectorLayerPatch`, `UndoDelta::SelectionPatch`, `UndoDelta::DocumentGeometry`, added layer subtrees, and layer mask effect edits. |
@@ -37,6 +37,14 @@ flowchart TD
 | `clipboard.rs` | Internal + OS RGBA clipboard (`copy_region_rgba` tight-cropping to `non_transparent_bounds`, `paste_rgba_onto_layer`) and selection-masked `Cut` / `Copy` / `Copy Merged` / Floating `Paste` / `Paste into Selection`. |
 | `layer_effects.rs` | Non-destructive Transparency Mask, Gaussian Blur Filter Mask and affine Transform Mask compositing on layer and Group buffers. |
 | `liquify.rs` | Interactive mesh-warp engine (`Push`, `Bloat`, `Pucker`, `Twirl`, `Freeze`, `Reconstruct`). |
+| `stroke_selection.rs` | 2D Euclidean SDF (Felzenszwalb–Huttenlocher) `Line` (`Inside`/`Center`/`Outside`, AA), contour-loop `CurrentBrush` stroking, and combined `Fill + Stroke` preview/commit (`StrokeSelectionPreviewSession`). |
+| `path_ops.rs` | `selection_to_vector_paths` (RDP + Catmull–Rom), path editing (`simplify`, `reverse`, `close/open`, `subdivide`, `smooth/corner`), `reorder_vector_items`, `fill`/`stroke` path onto RGBA, `boolean_vector_paths` (`Union`/`Subtract`/`Intersect`/`Exclude`), and `rasterized_text_to_vector_paths`. |
+| `filter_extra.rs` | Extended spatial filters: `MotionBlurFilter`, `BoxBlurFilter`, `SurfaceBlurFilter`, `UnsharpMaskFilter`, `HighPassFilter`, `AddNoiseFilter`. |
+| `adjust_extra.rs` | Extended color adjustments: `ColorBalanceFilter`, `ThresholdFilter`, `PosterizeFilter`, `GradientMapFilter`. |
+| `smart_select.rs` | `QuickSelectParams` + `apply_quick_select_dab` (edge-barrier region growing), `SobelEdgeMap` (Magnetic Lasso snap + Dijkstra livewire), `build_color_range_mask`, and `transform_selection_mask`. |
+| `healing.rs` | `PatternStampSession` (tiling `PatternTile` stamp) and `SpotHealingSession` (harmonic diffusion + local texture transfer). |
+| `symmetry.rs` | `SymmetryMode` (`Off`, `Vertical`, `Horizontal`, `DualAxis`, `Radial`) and `SymmetryConfig` point/segment mirroring for brush strokes. |
+| `tiled_surface.rs` | Sparse `64×64` `TiledSurface` with `(offset_x, offset_y)` preserving out-of-bounds pixels on translation, plus `TileDiffEntry` / `TileDiffUndo`. |
 
 ---
 
@@ -45,7 +53,7 @@ flowchart TD
 - **Global Selection belongs to Document**: Stored in `selections_by_doc: HashMap<u64, SelectionMask>` so switching layers preserves the active selection (e.g., Magic Wand on Lineart → paint/fill/filter on Color Layer).
 - **Paint vs Vector Layers**:
   - Destructive raster tools (`Brush`, `Eraser`, `Fill`, `Gradient`, `Filter` on `ActiveLayer`, `Move`, `Free Transform`) are gated by `resolve_apply_targets` and blocked on `Vector`, `Locked`, `Hidden`, and `Group` (except `PixelFilter` which recurses into visible unlocked `Paint` children of a `Group`).
-  - `Shape (U)` and `Pen (P)` auto-route: on a `Vector` layer they store & edit non-destructive `VectorShapeItem` Bézier geometry; on a `Paint` layer they rasterize anti-aliased pixels clipped by `SelectionMask` and `AlphaLock`.
+  - `Shape (U)` and `Pen (P)` support `VectorDrawTarget` (`VectorLayer` default: appends to active editable `Vector` layer or auto-creates a new `Vector` layer above the active layer in 1 atomic undo step; `FlattenLayer`: rasterizes anti-aliased pixels onto the active `Paint` layer clipped by `SelectionMask` and `AlphaLock`).
   - Document-level geometry operations transform Paint layers and selection atomically. Image Size, Canvas Size and Crop also update vector geometry through `VectorLayerPatch` entries in the same transaction.
 
 - **Duplicate Layer** clones a layer subtree, assigns new layer/object IDs, and keeps source pixel and vector data separate. `AddedLayerSubtree` records the duplicate’s tree and content together for Undo/Redo.
@@ -62,7 +70,7 @@ See the full standard in [UI Component & Layout Guidelines](UI_GUIDELINES.md). K
 - **Zero corner radius (`CornerRadius::ZERO`)** across all panels, buttons, dialogs, and canvas widgets.
 - **100% SVG icons** (`resvg` DPI-aware rasterization) — zero Unicode/emoji UI glyphs.
 - **Single-active embedded font** (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, full Vietnamese support, 0 OS font scans).
-- **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `new_document`, `gradient_ui`, `brush_studio`, `guides_ui`, `pattern_fill_ui`, `studio_dialogs`).
+- **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_titled_section`, `sharp_toggle_section`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `color_range_ui`, `new_document`, `gradient_ui`, `brush_studio`, `guides_ui`, `pattern_fill_ui`, `stroke_selection_ui`, `studio_dialogs`).
 - **True-color Live Preview**: Filter, Adjustment, Image Size, and Canvas Size dialogs set `dim_backdrop: false` on `SharpDialogSpec` so canvas colors are never dimmed while editing.
 
 - **Studio height** — `SharpDialogState::with_viewport_height()` keeps a resizable dialog’s requested height independent of the measured content. Use it for viewports that fill the dialog, as Liquify and Canvas Studio do.

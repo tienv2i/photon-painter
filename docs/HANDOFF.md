@@ -1,8 +1,8 @@
 # Photon Painter — Progress & Handoff
 
-- **Last Updated**: 2026-12-05
+- **Last Updated**: 2026-12-06
 - **Repository**: `git@github.com:tienv2i/photon-painter.git` (branch `main`)
-- **Workspace Status**: All checks green (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **72 passed**, `cargo build -p painter-gui`).
+- **Workspace Status**: All checks green (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` **157 passed**).
 
 ---
 
@@ -118,3 +118,50 @@
 - **Verification** — Workspace tests cover recent-file persistence and tab reuse, layer compositing and Undo/Redo, canvas movement, and studio height across parent-window resizes. Manual desktop resize and drag remain to be checked.
 
 [Remaining layer operations](plans/layer-multi-select-merge-flatten-rasterize.md)
+
+---
+
+## Desktop Integration — Open With, MIME Scope and Canvas Plan
+
+- [x] **Open from the file manager** — The GUI accepts positional file arguments (`[FILE]...`), so the desktop entry's `Exec=… %F` no longer fails clap parsing and the process no longer exits. `file://` URIs and relative paths are normalized to absolute paths; missing or duplicate paths are dropped.
+- [x] **Single instance** — When an instance is already live for the same profile/instance, the new process forwards `AppCommand::OpenExternalFile` over IPC, the host queues the path, and the GUI opens it in the running window. The launching process exits with success. The core only acknowledges the command; decoding and document creation stay in the GUI.
+- [x] **MIME scope only** — The installers no longer call `xdg-mime default`, so they never reassign the user's image defaults. Desktop entries now declare the full supported image set (`image/openraster;image/png;…;image/svg+xml;`), so Photon Painter appears in *Open With* without taking over. The `image/openraster` MIME XML is installed only when the system database lacks it.
+- [x] **Stale defaults cleanup** — `python3 scripts/install_dev.py unset-default` (also run by both uninstallers) removes only this project's entries from `mimeapps.list`, leaving every other application untouched.
+- [x] **Installer noise** — Cache refreshes run quietly and report failures as warnings instead of dumping `xdg-mime`/`qtpaths` errors into the install log.
+- [x] **Canvas performance plan** — Analysis and a three-phase optimization plan for large images live in `docs/plans/canvas-large-image-performance.md`. Phase 1 has landed; Phase 2/3 remain.
+
+---
+
+## Canvas Large-Image Performance — Phase 1
+
+- [x] **GPU texture-size guard** — `max_texture_side` is queried from the GL context at startup (`query_max_texture_side`), matching the `egui_glow` assertion. Documents past the limit draw a notice over the checkerboard instead of panicking; layer texture uploads are guarded too. Previously a 30000px document (which the UI allows) crashed.
+- [x] **Blend modes, groups and fills render correctly** — The per-layer GPU mesh only set a tint alpha and silently dropped `blend_mode`, so a Multiply layer over blue drew pure red. The display path now picks per document: oversized → notice, live effects → effect composite, plain stack (`is_plain_stack`) → per-layer GPU, anything else → cached flattened composite.
+- [x] **Pixel revision counter** — `doc_pixel_revisions` is bumped at every pixel mutation (`note_doc_pixels_changed`). Effect, display and Channel View textures key on it plus a cheap `doc_style_key`, replacing full-buffer `DefaultHasher` hashing (~17 ms/frame for five 2048² layers).
+- [x] **Channel View cached** — No longer recomposites and re-uploads the document every frame; marching-ants repaints reuse the texture.
+- [x] **Composite fast paths** — `composite_with_layer_effects` borrows layer buffers via `Cow`, uses a memcpy-equivalent path for Normal + opaque, u8 math instead of three f32 divisions per pixel, skips empty rows and caches mask-effect outputs. Byte-identical output is enforced by a test against a reference copy of the original loop.
+- [x] **Viewport-clamped grid** — `paint_configurable_grid` iterates only the visible document rect; Dots mode on a 30000px document no longer emits ~90k rectangles per frame.
+- [x] **Cleanup on close** — `release_document_resources` drops views, selections, saved channels, quick-mask textures, history and cached composites; `prune_layer_resources` removes buffers for vanished layers. Wired into every `CloseDocument` dispatch.
+- [x] **Eyedropper cache** — Keyed by pixel revision, so it no longer returns stale colour after an edit.
+- [x] **`composite_doc_buffer` borrows** — No longer clones every layer through `build_doc_layer_buffers`, and uses the shared compositor so copy-merged / eyedropper / magic-wand / flatten match the screen.
+
+### Verification
+- `cargo test -p painter-gui --bin photon-painter` covers positional CLI parsing, path normalization, the display-path selector, cache reuse on idle frames, and resource release on close.
+- `cargo test -p painter-core layer_effects` includes `fast_paths_match_reference_pixel_for_pixel` (byte-exact against the old implementation) and `plain_stack_detection_matches_gpu_safe_criteria`.
+- Optimized benchmark: Normal/opaque composite 4096² dropped from 434 ms to 68.5 ms (~27 → ~3.5 ms/MP).
+- Live: a real 4096×4096 PNG opened at full resolution in an isolated sandbox instance with no panics, and the process consumed **0 CPU ticks over 10 s** while idle (previously a full recomposite every 60 ms).
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` all pass (91 tests).
+- Manually verified in an isolated sandbox instance: `photon-painter <file>` opens the image on startup, and a second launch with another file forwards it into the running window (`exit=0`, new document appears and becomes active).
+- Installer dry-run in a temporary HOME leaves `mimeapps.list` byte-identical; `unset-default` removes only Photon Painter entries.
+
+---
+
+## Upgrade Wave 9 — Master Roadmap Completion (P0 Fixes, Path Suite, Tool Rail Flyouts, Filters, Performance & Multi-Select Layers)
+
+Full checklist: [master-roadmap-and-tech-debt.md](plans/master-roadmap-and-tech-debt.md) (100% completed).
+
+- [x] **Compositor & Move/Pen Bug Fixes**: Fixed inverted Porter–Duff alpha (`layers OVER background`) in `composite_doc_buffer` + regression test; split Move Tool into pure Move (default) vs Transform (`Ctrl+T` / 5 buttons) with Bilinear interactive preview; fixed Pen curve auto-commit on tool/mode switch, double-click, and Finish button; fixed Vector border visibility on default white BG and zero-width stroke toggle; added `VectorDrawTarget` (`Vector Layer` auto-create vs `Flatten Layer`) on Shape & Pen options bars.
+- [x] **Titled Dialog Sections & `Edit → Stroke Selection...`**: Added `sharp_titled_section`, `sharp_toggle_section`, `sharp_modal_dialog_with_left_footer_enabled` (`chrome.rs`, `dialog.rs`, `UI_GUIDELINES.md`), Tier 1 SDF/Brush/Fill `stroke_selection.rs`, and Tier 2 `stroke_selection_ui.rs` with Live Preview.
+- [x] **Complete `Path` Menu (Phase 2A & 2B) & Menu Bar Cleanup**: `path_ops.rs` (`Selection ↔ Path`, `Fill/Stroke Path`, `Close/Open`, `Reverse`, `Simplify`, `Subdivide`, `Smooth/Corner`, `Order`, `Boolean Union/Subtract/Intersect/Exclude`, `Convert Text to Path`); `Edit → Paste in Place`; `File → Place Image as Layer...`; `Select → Color Range...` (`color_range_ui.rs` + live canvas sampling); `Select → Transform Selection`; context-aware `add_enabled_ui` and complete EN/VI localization.
+- [x] **Tool Rail Flyouts, Dynamic Saved Icons & Filter Expansion**: `Similar Color`, `Quick Selection`, `Magnetic Lasso`, `Bézier Selection`, `Pattern Stamp`, `Spot Healing Brush`, `Measure / Ruler Tool` (flyout on `Eyedropper`), `Symmetry / Mirror Painting` (`symmetry.rs` on Brush Options Bar), 15 new SVG flyout icons (`icons.rs`) that auto-swap on the Tool Rail and persist in `tool_flyouts.json`; 10 new filters (`Motion/Box/Surface Blur`, `Unsharp Mask`, `High Pass`, `Add Noise`, `Color Balance`, `Threshold`, `Posterize`, `Gradient Map`).
+- [x] **Large-Image Performance Phase 2–3 & Advanced Layer Ops**: Sparse `64×64` `TiledSurface` + `TileDiffUndo` (`tiled_surface.rs`); sparse tile-backed `BrushStrokeSession`; integer `u8`/`u32` blend fast paths (`blend.rs`, `layer_effects.rs`); `ensure_layer_texture` partial upload; premultiplied-safe `doc_display_proxy` for zoom `< 50%`; multi-select layers (`Ctrl/Shift+Click` row body vs `Ctrl+Click` thumbnail alpha select), `Layer → Merge Layers` (`Ctrl+E`), and object-level `Layer → Rasterize Text`.
+- **Verification**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (**96** `painter-core`, **33** `painter-ui-components`, **25** `painter-gui`, **3** `painter-plugin-runtime` = **157 passed**, 0 failed).

@@ -32,8 +32,14 @@ pub enum PainterIcon {
     // Painting & Selection Tools (Patchy-style Tool Rail)
     Move,
     MarqueeRect,
+    MarqueeEllipse,
     Lasso,
+    LassoPolygonal,
+    LassoMagnetic,
+    LassoBezier,
     MagicWand,
+    QuickSelect,
+    SimilarColor,
     Crop,
     Eyedropper,
     Brush,
@@ -41,13 +47,22 @@ pub enum PainterIcon {
     FillBucket,
     Gradient,
     CloneStamp,
+    PatternStamp,
+    SpotHealing,
     BlurDrop,
+    SharpenTriangle,
+    SmudgeFinger,
     DodgeSun,
+    BurnMoon,
+    Sponge,
     SelectShape,
     DirectSelect,
     PenTool,
     TextTool,
     ShapeTool,
+    ShapeEllipse,
+    ShapeLine,
+    ShapePolygon,
     HandPan,
     RotateView,
     ZoomLens,
@@ -167,11 +182,29 @@ impl PainterIcon {
             Self::MarqueeRect => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-dasharray="3 2.5"><rect x="4" y="4" width="16" height="16"/></svg>"##
             }
+            Self::MarqueeEllipse => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-dasharray="3 2.5"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg>"##
+            }
             Self::Lasso => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><ellipse cx="12" cy="10" rx="7" ry="5.5"/><circle cx="8" cy="15.5" r="2"/><path d="M8 17.5c0 2 1.5 3.5 3.5 3.5"/></svg>"##
             }
+            Self::LassoPolygonal => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="miter"><path d="M5 7.5 14 4l6 6-6 5-7-1Z"/><circle cx="8" cy="16.2" r="1.8"/><path d="M8 18c0 1.6 1.5 2.8 3.5 2.8"/></svg>"##
+            }
+            Self::LassoMagnetic => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><ellipse cx="12" cy="7.5" rx="7" ry="4" stroke-dasharray="2.5 2"/><path d="M8 12v4.5a4 4 0 0 0 8 0V12"/><path d="M7 12h2.5M14.5 12H17"/></svg>"##
+            }
+            Self::LassoBezier => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><path d="M5.5 16.5C5.5 8.5 18.5 15.5 18.5 7.5"/><rect x="3.5" y="16.5" width="4" height="4" fill="#ffffff" stroke="none"/><rect x="16.5" y="3.5" width="4" height="4" fill="#ffffff" stroke="none"/></svg>"##
+            }
             Self::MagicWand => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="square"><path d="M4 20 15 9"/><path d="M15 4v3M15 11v3M10 9h3M17 9h3M11.5 5.5l2 2M18.5 12.5l-2-2"/></svg>"##
+            }
+            Self::QuickSelect => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><circle cx="10" cy="14" r="6" stroke-dasharray="2.8 2"/><path d="m19 3 2 2-7.5 7.5-2.5.5.5-2.5L19 3Z"/></svg>"##
+            }
+            Self::SimilarColor => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="square"><circle cx="7.5" cy="16.5" r="2.1" fill="#ffffff"/><circle cx="14.5" cy="16.5" r="2.1"/><circle cx="7.5" cy="9.5" r="2.1"/><path d="M16.5 4v6M13.5 7h6M14.5 5l4 4M18.5 5l-4 4"/></svg>"##
             }
             Self::Crop => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="square"><path d="M6 2v16h16M2 6h16v16"/></svg>"##
@@ -194,11 +227,29 @@ impl PainterIcon {
             Self::CloneStamp => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><path d="M5 17h14v3H5v-3Z"/><path d="M9 17v-3l1-4a3 3 0 1 1 4 0l1 4v3"/></svg>"##
             }
+            Self::PatternStamp => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><path d="M9.5 12v-1l.8-3a2.5 2.5 0 1 1 3.4 0l.8 3v1"/><rect x="5" y="12" width="14" height="8"/><rect x="5" y="12" width="7" height="4" fill="#ffffff" stroke="none"/><rect x="12" y="16" width="7" height="4" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::SpotHealing => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><path d="M14.5 4.5a3.6 3.6 0 0 1 5 5l-10 10a3.6 3.6 0 0 1-5-5l10-10Z"/><path d="M7.5 11.5 12.5 16.5M11.5 7.5 16.5 12.5"/><path d="M12 10.4v3.2M10.4 12h3.2"/></svg>"##
+            }
             Self::BlurDrop => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><path d="M12 3.5 6.5 12a6.5 6.5 0 1 0 11 0L12 3.5Z"/></svg>"##
             }
+            Self::SharpenTriangle => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="miter"><path d="M12 4 4 19h16L12 4Z"/></svg>"##
+            }
+            Self::SmudgeFinger => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"><path d="M12 8H5.5a2 2 0 0 0 0 4H10v4a2 2 0 0 0 2 2h2.5a4 4 0 0 0 4-4v-3.5A2.5 2.5 0 0 0 16 8h-4Z"/><path d="M13.5 11.5h2M13.5 14.5h2"/><path d="M3.5 17.5c2-1.8 3.5 1.8 5.5 0"/></svg>"##
+            }
             Self::DodgeSun => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg>"##
+            }
+            Self::BurnMoon => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>"##
+            }
+            Self::Sponge => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><rect x="4" y="6" width="16" height="12" rx="2"/><circle cx="8.5" cy="9.5" r="1.1" fill="#ffffff" stroke="none"/><circle cx="14.5" cy="9.5" r="1" fill="#ffffff" stroke="none"/><circle cx="11.5" cy="12" r="1.1" fill="#ffffff" stroke="none"/><circle cx="8" cy="14.5" r="0.9" fill="#ffffff" stroke="none"/><circle cx="15.5" cy="14.5" r="1.1" fill="#ffffff" stroke="none"/></svg>"##
             }
             Self::SelectShape => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff" stroke="#ffffff" stroke-width="0.6" stroke-linejoin="round"><path d="M3.5 2.5v17.2l4.7-4.6 3.1 6.5 3-1.4-3.1-6.4h6.7L3.5 2.5Z"/></svg>"##
@@ -214,6 +265,15 @@ impl PainterIcon {
             }
             Self::ShapeTool => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><rect x="4" y="4" width="11" height="11"/><circle cx="15.5" cy="15.5" r="4.5"/></svg>"##
+            }
+            Self::ShapeEllipse => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><circle cx="12" cy="12" r="8"/></svg>"##
+            }
+            Self::ShapeLine => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="square"><path d="M5.5 18.5 18.5 5.5"/><circle cx="5.5" cy="18.5" r="2.2" fill="#ffffff" stroke="none"/><circle cx="18.5" cy="5.5" r="2.2" fill="#ffffff" stroke="none"/></svg>"##
+            }
+            Self::ShapePolygon => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="miter"><polygon points="12,3.5 19.4,7.8 19.4,16.2 12,20.5 4.6,16.2 4.6,7.8"/></svg>"##
             }
             Self::HandPan => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v5M11 10V4a1.5 1.5 0 0 1 3 0v6M14 10V6a1.5 1.5 0 0 1 3 0v7M17 11a1.5 1.5 0 0 1 3 0v4a6 6 0 0 1-6 6h-2a6 6 0 0 1-5-2.7L4.5 14a1.5 1.5 0 0 1 2.4-1.8L8 13.5"/></svg>"##
@@ -481,8 +541,14 @@ mod tests {
             PainterIcon::Export,
             PainterIcon::Move,
             PainterIcon::MarqueeRect,
+            PainterIcon::MarqueeEllipse,
             PainterIcon::Lasso,
+            PainterIcon::LassoPolygonal,
+            PainterIcon::LassoMagnetic,
+            PainterIcon::LassoBezier,
             PainterIcon::MagicWand,
+            PainterIcon::QuickSelect,
+            PainterIcon::SimilarColor,
             PainterIcon::Crop,
             PainterIcon::Eyedropper,
             PainterIcon::Brush,
@@ -490,13 +556,22 @@ mod tests {
             PainterIcon::FillBucket,
             PainterIcon::Gradient,
             PainterIcon::CloneStamp,
+            PainterIcon::PatternStamp,
+            PainterIcon::SpotHealing,
             PainterIcon::BlurDrop,
+            PainterIcon::SharpenTriangle,
+            PainterIcon::SmudgeFinger,
             PainterIcon::DodgeSun,
+            PainterIcon::BurnMoon,
+            PainterIcon::Sponge,
             PainterIcon::SelectShape,
             PainterIcon::DirectSelect,
             PainterIcon::PenTool,
             PainterIcon::TextTool,
             PainterIcon::ShapeTool,
+            PainterIcon::ShapeEllipse,
+            PainterIcon::ShapeLine,
+            PainterIcon::ShapePolygon,
             PainterIcon::HandPan,
             PainterIcon::RotateView,
             PainterIcon::ZoomLens,

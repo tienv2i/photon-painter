@@ -565,6 +565,35 @@ pub fn paint_doc_quad(painter: &Painter, corners: [Pos2; 4], fill: Color32, stro
     }
 }
 
+/// Draw one texture across the document quad.
+///
+/// Shared by the per-layer, flattened and channel-view display paths so every path uses the same
+/// vertex order and UV mapping.
+pub fn paint_full_texture_mesh(
+    painter: &Painter,
+    texture: egui::TextureId,
+    corners: &[Pos2; 4],
+    tint: Color32,
+) {
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let uvs = [
+        Pos2::new(0.0, 0.0),
+        Pos2::new(1.0, 0.0),
+        Pos2::new(1.0, 1.0),
+        Pos2::new(0.0, 1.0),
+    ];
+    for (pos, uv) in corners.iter().zip(uvs.iter()) {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: *pos,
+            uv: *uv,
+            color: tint,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Paint crisp `1px` pixel grid lines when `view_zoom_pct >= 600%` and upright.
 pub fn paint_pixel_grid(
     painter: &Painter,

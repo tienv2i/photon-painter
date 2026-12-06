@@ -4,7 +4,7 @@
 
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
 use painter_core::engine::{
-    AlignEdge, DistributeMode, FloatingTransformSession, TransformMode, VectorShapeItem,
+    AlignEdge, DistributeMode, FloatingTransformSession, RectF, TransformMode, VectorShapeItem,
 };
 use painter_ui_components::{
     CanvasViewTransform, PainterIcon, Strings, sharp_checkbox, sharp_dropdown_tipped,
@@ -59,6 +59,10 @@ pub struct MultiLayerMoveDrag {
     pub start_doc: Pos2,
     pub paint_sessions: Vec<(FloatingTransformSession, (f32, f32))>,
     pub vector_layers: Vec<(u64, Vec<VectorShapeItem>, Vec<u64>)>,
+    /// Precomputed sibling layer bounds for Smart Guides (cached once on drag start).
+    pub cached_sibling_rects: Vec<RectF>,
+    /// Last applied integer pixel delta for paint sessions to avoid redundant redraws.
+    pub last_paint_offset: Option<(i32, i32)>,
     /// True once pointer moved past drag threshold (prevents bare click from emitting no-op undo).
     pub moved: bool,
 }
@@ -66,7 +70,6 @@ pub struct MultiLayerMoveDrag {
 pub struct MoveToolState {
     pub auto_select: bool,
     pub auto_select_target: MoveAutoSelectTarget,
-    pub show_transform_controls: bool,
     pub align_to_canvas: bool,
     /// Document scope for `selected_targets` / `selected_layer_ids`.
     pub active_doc_id: Option<u64>,
@@ -85,6 +88,10 @@ pub struct MoveToolState {
     pub pending_collapse_target: Option<MoveTarget>,
     /// Active multi-target drag session (Paint layers + individual Vector objects together).
     pub multi_drag: Option<MultiLayerMoveDrag>,
+    /// Persistent non-destructive floating pixel selection session for the Move Tool (`V`).
+    /// Kept alive across repeated drags / nudges until the user deselects, switches tools/layers,
+    /// starts Free Transform, or commits explicitly.
+    pub floating_selection: Option<FloatingTransformSession>,
 }
 
 impl Default for MoveToolState {
@@ -92,7 +99,6 @@ impl Default for MoveToolState {
         Self {
             auto_select: true,
             auto_select_target: MoveAutoSelectTarget::Object,
-            show_transform_controls: true,
             align_to_canvas: false,
             active_doc_id: None,
             selected_targets: Vec::new(),
@@ -102,6 +108,7 @@ impl Default for MoveToolState {
             context_menu: None,
             pending_collapse_target: None,
             multi_drag: None,
+            floating_selection: None,
         }
     }
 }
@@ -346,12 +353,6 @@ pub fn render_move_toolbar(
             }
         });
 
-    toolbar_divider(ui);
-
-    // 6. Transform Controls toggle
-    sharp_checkbox(ui, &mut state.show_transform_controls, "Transform Controls")
-        .on_hover_text("Show bounding box and transform handles around selected layer(s)");
-
     if state.selected_targets.len() >= 2 {
         let p = sharp_palette(ui.ctx());
         ui.add_space(6.0);
@@ -414,46 +415,4 @@ pub fn paint_move_marquee_overlay(
         Stroke::new(1.0, accent),
         StrokeKind::Inside,
     );
-}
-
-/// Paint passive Photoshop/Patchy `Show Transform Controls` box (8 handles + top rotation stem)
-/// around the selected layer(s) while Move (`V`) is idle.
-pub fn paint_passive_transform_controls(
-    painter: &Painter,
-    tf: &CanvasViewTransform,
-    bounds: [f32; 4],
-    accent: Color32,
-) {
-    let corners = passive_transform_screen_corners(tf, bounds);
-    let stroke = Stroke::new(1.0, accent);
-    for i in 0..4 {
-        painter.line_segment([corners[i], corners[(i + 1) % 4]], stroke);
-    }
-
-    // 4 corners + 4 edge midpoints
-    let mut handles = Vec::with_capacity(8);
-    for i in 0..4 {
-        handles.push(corners[i]);
-        let next = corners[(i + 1) % 4];
-        handles.push(Pos2::new(
-            (corners[i].x + next.x) * 0.5,
-            (corners[i].y + next.y) * 0.5,
-        ));
-    }
-
-    // Top rotation stem + handle (22px above top-mid, matching `hit_test_transform_handle`)
-    let top_mid = handles[1];
-    let top_vec = corners[1] - corners[0];
-    let top_len = top_vec.length().max(1e-3);
-    let normal = Vec2::new(top_vec.y / top_len, -top_vec.x / top_len);
-    let rot_pos = top_mid + normal * 22.0;
-    painter.line_segment([top_mid, rot_pos], stroke);
-    painter.circle_filled(rot_pos, 4.0, Color32::WHITE);
-    painter.circle_stroke(rot_pos, 4.0, stroke);
-
-    for h in handles {
-        let r = Rect::from_center_size(h, Vec2::splat(7.0));
-        painter.rect_filled(r, CornerRadius::ZERO, Color32::WHITE);
-        painter.rect_stroke(r, CornerRadius::ZERO, stroke, StrokeKind::Inside);
-    }
 }

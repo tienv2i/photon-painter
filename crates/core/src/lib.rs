@@ -123,6 +123,7 @@ impl AppCore for PainterCore {
                     dirty: false,
                     layers,
                     active_layer_id,
+                    selected_layer_ids: std::collections::BTreeSet::new(),
                     guides: Vec::new(),
                 };
                 self.state.documents.push(doc);
@@ -211,6 +212,7 @@ impl AppCore for PainterCore {
                     dirty: false,
                     layers: assigned_layers,
                     active_layer_id,
+                    selected_layer_ids: std::collections::BTreeSet::new(),
                     guides: Vec::new(),
                 };
                 self.state.documents.push(doc);
@@ -258,6 +260,7 @@ impl AppCore for PainterCore {
                         None,
                     ));
                     doc.active_layer_id = next_lid;
+                    doc.selected_layer_ids.clear();
                     doc.dirty = true;
                     created_name = Some(name);
                 }
@@ -447,6 +450,7 @@ impl AppCore for PainterCore {
                         ),
                     );
                     doc.active_layer_id = layer_id;
+                    doc.selected_layer_ids.clear();
                     doc.dirty = true;
                     self.push_history(format!("Add Layer: {layer_name}"));
                 }
@@ -509,6 +513,7 @@ impl AppCore for PainterCore {
                         .unwrap_or(0);
                     doc.layers.insert(insert_pos, item);
                     doc.active_layer_id = layer_id;
+                    doc.selected_layer_ids.clear();
                     doc.dirty = true;
                     self.push_history(format!("Add {kind:?}: {layer_name}"));
                 }
@@ -546,6 +551,7 @@ impl AppCore for PainterCore {
                     }
                     doc.layers.splice(pos..pos, clones);
                     doc.active_layer_id = replacements[&id];
+                    doc.selected_layer_ids.clear();
                     doc.dirty = true;
                     self.next_layer_id += ids.len() as u64;
                 }
@@ -588,6 +594,7 @@ impl AppCore for PainterCore {
                         }
                     }
                     doc.active_layer_id = active_layer_id;
+                    doc.selected_layer_ids.clear();
                     doc.dirty = true;
                 }
             }
@@ -622,6 +629,8 @@ impl AppCore for PainterCore {
                     }
                     doc.layers = layers;
                     doc.active_layer_id = active_layer_id;
+                    doc.selected_layer_ids
+                        .retain(|id| doc.layers.iter().any(|l| l.id == *id));
                     doc.dirty = true;
                 }
             }
@@ -657,6 +666,7 @@ impl AppCore for PainterCore {
                         let source_name = source.name.clone();
                         doc.layers.remove(pos);
                         doc.active_layer_id = below_id;
+                        doc.selected_layer_ids.clear();
                         doc.dirty = true;
                         merged = Some((source_name, below_name));
                     }
@@ -696,6 +706,7 @@ impl AppCore for PainterCore {
                     } else {
                         doc.active_layer_id = group_id;
                     }
+                    doc.selected_layer_ids.clear();
                     doc.dirty = true;
                     did_group = true;
                 }
@@ -769,10 +780,17 @@ impl AppCore for PainterCore {
                                 layer.has_mask = has_mask;
                             }
                         }
+                        doc.selected_layer_ids
+                            .retain(|lid| !to_remove.contains(lid));
                         if to_remove.contains(&doc.active_layer_id)
-                            && let Some(first) = doc.layers.first()
+                            && let Some(next_active) = doc
+                                .layers
+                                .iter()
+                                .find(|l| doc.selected_layer_ids.contains(&l.id))
+                                .or_else(|| doc.layers.first())
+                                .map(|l| l.id)
                         {
-                            doc.active_layer_id = first.id;
+                            doc.active_layer_id = next_active;
                         }
                         doc.dirty = true;
                     }
@@ -786,6 +804,76 @@ impl AppCore for PainterCore {
                     && doc.layers.iter().any(|l| l.id == id)
                 {
                     doc.active_layer_id = id;
+                    doc.selected_layer_ids.clear();
+                }
+            }
+            AppCommand::SetLayerSelection {
+                ids,
+                active_layer_id,
+            } => {
+                if let Some(doc) = self.state.active_document_mut() {
+                    let valid_ids: Vec<u64> = ids
+                        .into_iter()
+                        .filter(|id| doc.layers.iter().any(|l| l.id == *id))
+                        .collect();
+                    doc.selected_layer_ids = valid_ids.iter().copied().collect();
+                    if let Some(aid) = active_layer_id
+                        && doc.layers.iter().any(|l| l.id == aid)
+                    {
+                        doc.active_layer_id = aid;
+                    } else if !doc.selected_layer_ids.is_empty()
+                        && !doc.selected_layer_ids.contains(&doc.active_layer_id)
+                        && let Some(&first_id) = valid_ids.first()
+                    {
+                        doc.active_layer_id = first_id;
+                    }
+                }
+            }
+            AppCommand::ToggleLayerSelection { id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && doc.layers.iter().any(|l| l.id == id)
+                {
+                    if doc.selected_layer_ids.is_empty()
+                        && doc.layers.iter().any(|l| l.id == doc.active_layer_id)
+                    {
+                        doc.selected_layer_ids.insert(doc.active_layer_id);
+                    }
+                    if doc.selected_layer_ids.contains(&id) {
+                        if doc.selected_layer_ids.len() > 1 {
+                            doc.selected_layer_ids.remove(&id);
+                            if doc.active_layer_id == id
+                                && let Some(next_id) = doc
+                                    .layers
+                                    .iter()
+                                    .find(|l| doc.selected_layer_ids.contains(&l.id))
+                                    .map(|l| l.id)
+                            {
+                                doc.active_layer_id = next_id;
+                            }
+                        }
+                    } else {
+                        doc.selected_layer_ids.insert(id);
+                        doc.active_layer_id = id;
+                    }
+                }
+            }
+            AppCommand::SelectLayerRange { to_id } => {
+                if let Some(doc) = self.state.active_document_mut()
+                    && let Some(anchor_pos) =
+                        doc.layers.iter().position(|l| l.id == doc.active_layer_id)
+                    && let Some(target_pos) = doc.layers.iter().position(|l| l.id == to_id)
+                {
+                    let (lo, hi) = if anchor_pos <= target_pos {
+                        (anchor_pos, target_pos)
+                    } else {
+                        (target_pos, anchor_pos)
+                    };
+                    let anchor_id = doc.active_layer_id;
+                    doc.selected_layer_ids = doc.layers[lo..=hi]
+                        .iter()
+                        .filter(|l| !l.kind.is_mask() || l.id == anchor_id || l.id == to_id)
+                        .map(|l| l.id)
+                        .collect();
                 }
             }
             AppCommand::ToggleLayerVisibility { id } => {
@@ -994,6 +1082,9 @@ impl AppCore for PainterCore {
             AppCommand::ResetPreferences => {
                 self.state.preferences = PreferencesState::default();
             }
+            // The GUI decodes files and creates the document; acknowledging here keeps the
+            // forwarded request idempotent and visible in the journal.
+            AppCommand::OpenExternalFile { .. } => {}
         }
         self.state.revision += 1;
         CommandResponse::completed(envelope.id, self.state.revision)
@@ -1228,5 +1319,184 @@ mod tests {
         assert_eq!(doc2.width, 1);
         assert_eq!(doc2.height, 16_384);
         assert_eq!(doc2.background_rgba, [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn layer_multi_select_toggle_range_set_and_clear() {
+        let mut core = PainterCore::default();
+        let l1 = core.snapshot().active_document().unwrap().active_layer_id;
+
+        core.dispatch(Envelope::new(
+            "add-2",
+            ClientKind::Gui,
+            AppCommand::AddLayer {
+                name: Some("Layer 2".to_owned()),
+            },
+        ));
+        let l2 = core.snapshot().active_document().unwrap().active_layer_id;
+
+        // Add a mask on Layer 2 to verify range skips intermediate masks unless endpoint.
+        core.dispatch(Envelope::new(
+            "add-mask",
+            ClientKind::Gui,
+            AppCommand::AddLayerOfKind {
+                kind: LayerNodeKind::TransparencyMask,
+                name: Some("Mask".to_owned()),
+                parent_id: Some(l2),
+            },
+        ));
+        let mask_id = core.snapshot().active_document().unwrap().active_layer_id;
+
+        // Select L2 before adding L3 and L4 at top.
+        core.dispatch(Envelope::new(
+            "sel-2",
+            ClientKind::Gui,
+            AppCommand::SelectLayer { id: l2 },
+        ));
+        core.dispatch(Envelope::new(
+            "add-3",
+            ClientKind::Gui,
+            AppCommand::AddLayer {
+                name: Some("Layer 3".to_owned()),
+            },
+        ));
+        let l3 = core.snapshot().active_document().unwrap().active_layer_id;
+        core.dispatch(Envelope::new(
+            "add-4",
+            ClientKind::Gui,
+            AppCommand::AddLayer {
+                name: Some("Layer 4".to_owned()),
+            },
+        ));
+        let l4 = core.snapshot().active_document().unwrap().active_layer_id;
+        // Stack order: [l4, l3, l2, mask_id, l1]
+        assert_eq!(
+            core.snapshot()
+                .active_document()
+                .unwrap()
+                .effective_selected_layer_ids(),
+            vec![l4]
+        );
+
+        // ToggleLayerSelection: adding l1 inserts anchor l4 and l1, updates active_layer_id to l1.
+        core.dispatch(Envelope::new(
+            "tog-1",
+            ClientKind::Gui,
+            AppCommand::ToggleLayerSelection { id: l1 },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.active_layer_id, l1);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l4, l1]);
+
+        // ToggleLayerSelection: toggling l1 off keeps l4 and moves active_layer_id to l4.
+        core.dispatch(Envelope::new(
+            "tog-1-off",
+            ClientKind::Gui,
+            AppCommand::ToggleLayerSelection { id: l1 },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.active_layer_id, l4);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l4]);
+
+        // ToggleLayerSelection: cannot deselect the last remaining selected layer.
+        core.dispatch(Envelope::new(
+            "tog-4-keep",
+            ClientKind::Gui,
+            AppCommand::ToggleLayerSelection { id: l4 },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.active_layer_id, l4);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l4]);
+
+        // SelectLayerRange from anchor l1 down/up to l4 skips intermediate mask_id.
+        core.dispatch(Envelope::new(
+            "sel-1",
+            ClientKind::Gui,
+            AppCommand::SelectLayer { id: l1 },
+        ));
+        core.dispatch(Envelope::new(
+            "range-1-to-4",
+            ClientKind::Gui,
+            AppCommand::SelectLayerRange { to_id: l4 },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.active_layer_id, l1);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l4, l3, l2, l1]);
+
+        // Repeated Shift+Click adjusts range cleanly while keeping anchor l1.
+        core.dispatch(Envelope::new(
+            "range-1-to-3",
+            ClientKind::Gui,
+            AppCommand::SelectLayerRange { to_id: l3 },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.active_layer_id, l1);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l3, l2, l1]);
+
+        // Range targeting mask_id explicitly includes mask_id as endpoint.
+        core.dispatch(Envelope::new(
+            "range-1-to-mask",
+            ClientKind::Gui,
+            AppCommand::SelectLayerRange { to_id: mask_id },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.effective_selected_layer_ids(), vec![mask_id, l1]);
+
+        // SetLayerSelection filters invalid IDs and updates active_layer_id if needed.
+        core.dispatch(Envelope::new(
+            "set-sel",
+            ClientKind::Gui,
+            AppCommand::SetLayerSelection {
+                ids: vec![999_999, l3, l2],
+                active_layer_id: None,
+            },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.active_layer_id, l3);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l3, l2]);
+
+        // SetLayerSelection with explicit valid active_layer_id.
+        core.dispatch(Envelope::new(
+            "set-sel-active",
+            ClientKind::Gui,
+            AppCommand::SetLayerSelection {
+                ids: vec![l4, l2],
+                active_layer_id: Some(l2),
+            },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert_eq!(doc.active_layer_id, l2);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l4, l2]);
+
+        // RemoveLayer prunes deleted IDs from selected_layer_ids.
+        core.dispatch(Envelope::new(
+            "rm-2",
+            ClientKind::Gui,
+            AppCommand::RemoveLayer { id: l2 },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert!(!doc.selected_layer_ids.contains(&l2));
+        assert!(!doc.selected_layer_ids.contains(&mask_id));
+        assert_eq!(doc.active_layer_id, l4);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l4]);
+
+        // SelectLayer clears multi-selection.
+        core.dispatch(Envelope::new(
+            "set-sel-2",
+            ClientKind::Gui,
+            AppCommand::SetLayerSelection {
+                ids: vec![l4, l3, l1],
+                active_layer_id: Some(l4),
+            },
+        ));
+        core.dispatch(Envelope::new(
+            "sel-3",
+            ClientKind::Gui,
+            AppCommand::SelectLayer { id: l3 },
+        ));
+        let doc = core.snapshot().active_document().unwrap().clone();
+        assert!(doc.selected_layer_ids.is_empty());
+        assert_eq!(doc.active_layer_id, l3);
+        assert_eq!(doc.effective_selected_layer_ids(), vec![l3]);
     }
 }

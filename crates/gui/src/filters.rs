@@ -2,17 +2,20 @@
 
 use std::collections::HashMap;
 
-use egui::{RichText, Ui, Vec2};
+use egui::{RichText, Stroke, Ui, Vec2};
 use painter_core::engine::{
-    ApplyOptions, ApplyTarget, BrightnessContrastFilter, ChannelTarget, CurvesFilter,
-    EditBlockReason, FilterPreviewSession, GaussianBlurFilter, Histogram256, HslFilter,
-    LevelsFilter, PixelFilter, ResolvedTargets, SharpenFilter,
+    AddNoiseFilter, ApplyOptions, ApplyTarget, BoxBlurFilter, BrightnessContrastFilter,
+    ChannelTarget, ColorBalanceFilter, CurvesFilter, EditBlockReason, FilterPreviewSession,
+    GaussianBlurFilter, GradientMapFilter, HighPassFilter, Histogram256, HslFilter, LevelsFilter,
+    MotionBlurFilter, PixelFilter, PosterizeFilter, ResolvedTargets, SharpenFilter,
+    SurfaceBlurFilter, ThresholdFilter, UnsharpMaskFilter,
 };
 use painter_protocol::DocumentTab;
 use painter_ui_components::{
-    ApplyTargetLabels, SharpDialogState, Strings, UiApplyTarget, UiChannelTarget, apply_target_bar,
-    curves_editor_widget, levels_histogram_widget, sharp_checkbox, sharp_inline_slider_row,
-    sharp_palette, sharp_segmented_control,
+    ApplyTargetLabels, SharpDialogState, Strings, UiApplyTarget, UiChannelTarget, UiGradientStop,
+    apply_target_bar, curves_editor_widget, levels_histogram_widget, paint_gradient_swatch,
+    setting_row, sharp_checkbox, sharp_dropdown, sharp_inline_slider_row, sharp_palette,
+    sharp_scrubber, sharp_segmented_control,
 };
 
 /// Map a structured `EditBlockReason` to its localized studio message.
@@ -72,6 +75,16 @@ pub enum FilterDialogKind {
     Curves,
     GaussianBlur,
     Sharpen,
+    BoxBlur,
+    MotionBlur,
+    SurfaceBlur,
+    UnsharpMask,
+    HighPass,
+    AddNoise,
+    ColorBalance,
+    Threshold,
+    Posterize,
+    GradientMap,
 }
 
 impl FilterDialogKind {
@@ -83,6 +96,16 @@ impl FilterDialogKind {
             Self::Curves => "filter_curves",
             Self::GaussianBlur => "filter_gaussian_blur",
             Self::Sharpen => "filter_sharpen",
+            Self::BoxBlur => "filter_box_blur",
+            Self::MotionBlur => "filter_motion_blur",
+            Self::SurfaceBlur => "filter_surface_blur",
+            Self::UnsharpMask => "filter_unsharp_mask",
+            Self::HighPass => "filter_high_pass",
+            Self::AddNoise => "filter_add_noise",
+            Self::ColorBalance => "filter_color_balance",
+            Self::Threshold => "filter_threshold",
+            Self::Posterize => "filter_posterize",
+            Self::GradientMap => "filter_gradient_map",
         }
     }
 
@@ -94,19 +117,39 @@ impl FilterDialogKind {
             Self::Curves => s.menu_curves,
             Self::GaussianBlur => s.menu_gaussian_blur,
             Self::Sharpen => s.menu_sharpen,
+            Self::BoxBlur => s.menu_box_blur,
+            Self::MotionBlur => s.menu_motion_blur,
+            Self::SurfaceBlur => s.menu_surface_blur,
+            Self::UnsharpMask => s.menu_unsharp_mask,
+            Self::HighPass => s.menu_high_pass,
+            Self::AddNoise => s.menu_add_noise,
+            Self::ColorBalance => s.menu_color_balance,
+            Self::Threshold => s.menu_threshold,
+            Self::Posterize => s.menu_posterize,
+            Self::GradientMap => s.menu_gradient_map,
         }
     }
 
     pub fn supports_selection_mask(self) -> bool {
-        !matches!(self, Self::Hsl)
+        !matches!(
+            self,
+            Self::Hsl | Self::AddNoise | Self::ColorBalance | Self::GradientMap
+        )
     }
 
     pub fn initial_size(self) -> Vec2 {
         match self {
-            Self::BrightnessContrast | Self::GaussianBlur | Self::Sharpen => {
-                Vec2::new(430.0, 260.0)
+            Self::HighPass | Self::Threshold | Self::Posterize => Vec2::new(430.0, 220.0),
+            Self::BrightnessContrast
+            | Self::GaussianBlur
+            | Self::Sharpen
+            | Self::MotionBlur
+            | Self::SurfaceBlur => Vec2::new(430.0, 260.0),
+            Self::Hsl | Self::BoxBlur | Self::AddNoise | Self::GradientMap => {
+                Vec2::new(430.0, 290.0)
             }
-            Self::Hsl => Vec2::new(430.0, 290.0),
+            Self::UnsharpMask => Vec2::new(430.0, 310.0),
+            Self::ColorBalance => Vec2::new(440.0, 350.0),
             Self::Levels => Vec2::new(450.0, 380.0),
             Self::Curves => Vec2::new(450.0, 420.0),
         }
@@ -115,6 +158,7 @@ impl FilterDialogKind {
     pub fn min_size(self) -> Vec2 {
         match self {
             Self::Levels | Self::Curves => Vec2::new(380.0, 320.0),
+            Self::ColorBalance => Vec2::new(380.0, 300.0),
             _ => Vec2::new(360.0, 220.0),
         }
     }
@@ -132,6 +176,34 @@ pub enum FilterDialogParams {
         link_axes: bool,
     },
     Sharpen(SharpenFilter),
+    BoxBlur {
+        filter: BoxBlurFilter,
+        link_axes: bool,
+    },
+    MotionBlur(MotionBlurFilter),
+    SurfaceBlur(SurfaceBlurFilter),
+    UnsharpMask(UnsharpMaskFilter),
+    HighPass(HighPassFilter),
+    AddNoise(AddNoiseFilter),
+    ColorBalance {
+        filter: ColorBalanceFilter,
+        active_tone: u8,
+    },
+    Threshold(ThresholdFilter),
+    Posterize(PosterizeFilter),
+    GradientMap {
+        filter: GradientMapFilter,
+        preset_idx: usize,
+    },
+}
+
+fn gradient_map_for_preset(idx: usize) -> GradientMapFilter {
+    match idx {
+        1 => GradientMapFilter::preset_black_white(),
+        2 => GradientMapFilter::preset_sepia(),
+        3 => GradientMapFilter::preset_cyber_teal(),
+        _ => GradientMapFilter::preset_duotone_sunset(),
+    }
 }
 
 impl FilterDialogParams {
@@ -155,6 +227,25 @@ impl FilterDialogParams {
                 radius: 1.0,
                 threshold: 0,
             }),
+            FilterDialogKind::BoxBlur => Self::BoxBlur {
+                filter: BoxBlurFilter::default(),
+                link_axes: true,
+            },
+            FilterDialogKind::MotionBlur => Self::MotionBlur(MotionBlurFilter::default()),
+            FilterDialogKind::SurfaceBlur => Self::SurfaceBlur(SurfaceBlurFilter::default()),
+            FilterDialogKind::UnsharpMask => Self::UnsharpMask(UnsharpMaskFilter::default()),
+            FilterDialogKind::HighPass => Self::HighPass(HighPassFilter::default()),
+            FilterDialogKind::AddNoise => Self::AddNoise(AddNoiseFilter::default()),
+            FilterDialogKind::ColorBalance => Self::ColorBalance {
+                filter: ColorBalanceFilter::default(),
+                active_tone: 1,
+            },
+            FilterDialogKind::Threshold => Self::Threshold(ThresholdFilter::default()),
+            FilterDialogKind::Posterize => Self::Posterize(PosterizeFilter::default()),
+            FilterDialogKind::GradientMap => Self::GradientMap {
+                filter: GradientMapFilter::preset_duotone_sunset(),
+                preset_idx: 0,
+            },
         }
     }
 
@@ -174,6 +265,44 @@ impl FilterDialogParams {
                 f.radius = 1.0;
                 f.threshold = 0;
             }
+            Self::BoxBlur { filter, link_axes } => {
+                filter.radius_x = 0.0;
+                filter.radius_y = 0.0;
+                filter.iterations = 1;
+                *link_axes = true;
+            }
+            Self::MotionBlur(f) => {
+                f.angle_deg = 0.0;
+                f.distance = 0.0;
+            }
+            Self::SurfaceBlur(f) => {
+                f.radius = 0;
+                f.threshold = 20;
+            }
+            Self::UnsharpMask(f) => {
+                f.amount = 0.0;
+                f.radius = 1.5;
+                f.threshold = 0;
+            }
+            Self::HighPass(f) => *f = HighPassFilter::default(),
+            Self::AddNoise(f) => {
+                f.amount = 0.0;
+                f.monochromatic = false;
+                f.seed = 1337;
+            }
+            Self::ColorBalance {
+                filter,
+                active_tone,
+            } => {
+                *filter = ColorBalanceFilter::default();
+                *active_tone = 1;
+            }
+            Self::Threshold(f) => *f = ThresholdFilter::default(),
+            Self::Posterize(f) => *f = PosterizeFilter::default(),
+            Self::GradientMap { filter, preset_idx } => {
+                *preset_idx = 0;
+                *filter = GradientMapFilter::preset_duotone_sunset();
+            }
         }
     }
 
@@ -185,6 +314,16 @@ impl FilterDialogParams {
             Self::Curves(f) => f,
             Self::GaussianBlur { filter, .. } => filter,
             Self::Sharpen(f) => f,
+            Self::BoxBlur { filter, .. } => filter,
+            Self::MotionBlur(f) => f,
+            Self::SurfaceBlur(f) => f,
+            Self::UnsharpMask(f) => f,
+            Self::HighPass(f) => f,
+            Self::AddNoise(f) => f,
+            Self::ColorBalance { filter, .. } => filter,
+            Self::Threshold(f) => f,
+            Self::Posterize(f) => f,
+            Self::GradientMap { filter, .. } => filter,
         }
     }
 }
@@ -556,6 +695,287 @@ pub fn render_filter_dialog_body(
                 "",
             ) {
                 f.threshold = threshold_f.round().clamp(0.0, 255.0) as u8;
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::BoxBlur { filter, link_axes } => {
+            let prev_x = filter.radius_x;
+            let prev_y = filter.radius_y;
+            if render_labeled_slider(
+                ui,
+                s.radius_x,
+                "box_blur_radius_x",
+                &mut filter.radius_x,
+                0.0..=100.0,
+                " px",
+            ) {
+                if *link_axes && (filter.radius_x - prev_x).abs() > 1e-4 {
+                    filter.radius_y = filter.radius_x;
+                }
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(
+                ui,
+                s.radius_y,
+                "box_blur_radius_y",
+                &mut filter.radius_y,
+                0.0..=100.0,
+                " px",
+            ) {
+                if *link_axes && (filter.radius_y - prev_y).abs() > 1e-4 {
+                    filter.radius_x = filter.radius_y;
+                }
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            let mut iters_f = filter.iterations as f32;
+            if render_labeled_slider(
+                ui,
+                s.filter_iterations,
+                "box_blur_iterations",
+                &mut iters_f,
+                1.0..=5.0,
+                "",
+            ) {
+                filter.iterations = iters_f.round().clamp(1.0, 5.0) as u8;
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, link_axes, s.link_axes).changed() && *link_axes {
+                filter.radius_y = filter.radius_x;
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::MotionBlur(f) => {
+            if render_labeled_slider(
+                ui,
+                s.filter_angle,
+                "motion_blur_angle",
+                &mut f.angle_deg,
+                -180.0..=180.0,
+                "°",
+            ) {
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(
+                ui,
+                s.filter_distance,
+                "motion_blur_distance",
+                &mut f.distance,
+                0.0..=200.0,
+                " px",
+            ) {
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::SurfaceBlur(f) => {
+            let mut radius_f = f.radius as f32;
+            if render_labeled_slider(
+                ui,
+                s.radius,
+                "surface_blur_radius",
+                &mut radius_f,
+                0.0..=25.0,
+                " px",
+            ) {
+                f.radius = radius_f.round().clamp(0.0, 25.0) as u32;
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            let mut threshold_f = f.threshold as f32;
+            if render_labeled_slider(
+                ui,
+                s.threshold,
+                "surface_blur_threshold",
+                &mut threshold_f,
+                1.0..=255.0,
+                "",
+            ) {
+                f.threshold = threshold_f.round().clamp(1.0, 255.0) as u8;
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::UnsharpMask(f) => {
+            let mut amount_pct = (f.amount * 100.0).clamp(0.0, 500.0);
+            if render_labeled_slider(
+                ui,
+                s.amount,
+                "usm_amount",
+                &mut amount_pct,
+                0.0..=500.0,
+                "%",
+            ) {
+                f.amount = amount_pct / 100.0;
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(ui, s.radius, "usm_radius", &mut f.radius, 0.1..=50.0, " px") {
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            let mut threshold_f = f.threshold as f32;
+            if render_labeled_slider(
+                ui,
+                s.threshold,
+                "usm_threshold",
+                &mut threshold_f,
+                0.0..=255.0,
+                "",
+            ) {
+                f.threshold = threshold_f.round().clamp(0.0, 255.0) as u8;
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::HighPass(f) => {
+            if render_labeled_slider(
+                ui,
+                s.radius,
+                "high_pass_radius",
+                &mut f.radius,
+                0.1..=100.0,
+                " px",
+            ) {
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::AddNoise(f) => {
+            if render_labeled_slider(
+                ui,
+                s.amount,
+                "add_noise_amount",
+                &mut f.amount,
+                0.0..=100.0,
+                "%",
+            ) {
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            let mut seed_f = (f.seed % 100_000) as f32;
+            setting_row(ui, s.filter_seed, |ui| {
+                let w = ui.available_width().max(80.0);
+                if sharp_scrubber(ui, "", &mut seed_f, 0.0..=99_999.0, "", w) {
+                    f.seed = seed_f.round().clamp(0.0, 99_999.0) as u32;
+                    params_changed = true;
+                }
+            });
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, &mut f.monochromatic, s.filter_monochromatic).changed() {
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::ColorBalance {
+            filter,
+            active_tone,
+        } => {
+            let tone_options = [
+                (0u8, s.filter_shadows),
+                (1u8, s.filter_midtones),
+                (2u8, s.filter_highlights),
+            ];
+            let seg_w = ui.available_width().max(180.0);
+            ui.allocate_ui(Vec2::new(seg_w, 22.0), |ui| {
+                ui.set_width(seg_w);
+                sharp_segmented_control(ui, active_tone, &tone_options, 22.0);
+            });
+            ui.add_space(6.0);
+            let (vals, id_cr, id_mg, id_yb) = match *active_tone {
+                0 => (&mut filter.shadows, "cb_s_cr", "cb_s_mg", "cb_s_yb"),
+                2 => (&mut filter.highlights, "cb_h_cr", "cb_h_mg", "cb_h_yb"),
+                _ => (&mut filter.midtones, "cb_m_cr", "cb_m_mg", "cb_m_yb"),
+            };
+            if render_labeled_slider(ui, "Cyan – Red", id_cr, &mut vals[0], -100.0..=100.0, "") {
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(
+                ui,
+                "Magenta – Green",
+                id_mg,
+                &mut vals[1],
+                -100.0..=100.0,
+                "",
+            ) {
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(ui, "Yellow – Blue", id_yb, &mut vals[2], -100.0..=100.0, "")
+            {
+                params_changed = true;
+            }
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, &mut filter.preserve_luminosity, s.filter_preserve_luma).changed()
+            {
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::Threshold(f) => {
+            let mut level_f = f.level as f32;
+            if render_labeled_slider(
+                ui,
+                s.filter_threshold_level,
+                "threshold_level",
+                &mut level_f,
+                0.0..=255.0,
+                "",
+            ) {
+                f.level = level_f.round().clamp(0.0, 255.0) as u8;
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::Posterize(f) => {
+            let mut levels_f = f.levels as f32;
+            if render_labeled_slider(
+                ui,
+                s.filter_posterize_levels,
+                "posterize_levels",
+                &mut levels_f,
+                2.0..=64.0,
+                "",
+            ) {
+                f.levels = levels_f.round().clamp(2.0, 64.0) as u8;
+                params_changed = true;
+            }
+        }
+        FilterDialogParams::GradientMap { filter, preset_idx } => {
+            let options = [
+                (0usize, "Sunset"),
+                (1usize, "Black & White"),
+                (2usize, "Sepia"),
+                (3usize, "Cyber Teal"),
+            ];
+            setting_row(ui, s.filter_gradient_preset, |ui| {
+                let w = ui.available_width().max(120.0);
+                if sharp_dropdown(ui, "gradient_map_preset", preset_idx, &options, w) {
+                    let reverse = filter.reverse;
+                    *filter = gradient_map_for_preset(*preset_idx);
+                    filter.reverse = reverse;
+                    params_changed = true;
+                }
+            });
+            ui.add_space(6.0);
+            let ui_stops: Vec<UiGradientStop> = filter
+                .stops
+                .iter()
+                .map(|&(pos, rgba)| UiGradientStop {
+                    pos,
+                    color: [rgba[0], rgba[1], rgba[2]],
+                    alpha: rgba[3] as f32 / 255.0,
+                })
+                .collect();
+            let preview_w = ui.available_width().max(120.0);
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(preview_w, 22.0), egui::Sense::hover());
+            paint_gradient_swatch(
+                ui.painter(),
+                rect,
+                &ui_stops,
+                filter.reverse,
+                Stroke::new(1.0, p.border_strong),
+            );
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, &mut filter.reverse, s.filter_reverse).changed() {
                 params_changed = true;
             }
         }

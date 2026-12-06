@@ -1,6 +1,7 @@
 //! Tier 1 Pure Pixel, Selection, Blend & Live Brush Engine (0% GUI dependencies).
 
 pub mod adjust;
+pub mod adjust_extra;
 pub mod align;
 pub mod apply;
 pub mod blend;
@@ -9,15 +10,22 @@ pub mod channel;
 pub mod clipboard;
 pub mod fill;
 pub mod filter;
+pub mod filter_extra;
 pub mod gradient;
 pub mod guides;
+pub mod healing;
 pub mod history;
 pub mod layer_effects;
 pub mod liquify;
+pub mod path_ops;
 pub mod pattern;
 pub mod retouch;
 pub mod selection;
+pub mod smart_select;
+pub mod stroke_selection;
 pub mod surface;
+pub mod symmetry;
+pub mod tiled_surface;
 pub mod transform;
 pub mod vector;
 
@@ -26,6 +34,7 @@ pub use adjust::{
     CurvesFilter, DesaturateFilter, Histogram256, HslFilter, InvertFilter, LevelsFilter,
     apply_gray_lut_mask, apply_rgb_lut_rgba, compute_histogram_mask, compute_histogram_rgba,
 };
+pub use adjust_extra::{ColorBalanceFilter, GradientMapFilter, PosterizeFilter, ThresholdFilter};
 pub use align::{
     AlignEdge, AlignmentOffset, AlignmentUnit, DistributeMode, compute_align_deltas,
     compute_distribute_deltas, union_alignment_bounds,
@@ -34,7 +43,9 @@ pub use apply::{
     ApplyOptions, ApplyTarget, EditBlockReason, OperationKind, ResolvedTargets,
     default_apply_options, resolve_apply_targets,
 };
-pub use blend::{blend_channel, composite_stroke_pixel};
+pub use blend::{
+    blend_channel, blend_channel_u8, composite_layer_pixel_u8, composite_stroke_pixel,
+};
 pub use brush::{
     ArtRibbonImage, BUILTIN_BRUSH_PRESETS, BrushMaskStrokeSession, BrushPresetSpec,
     BrushStrokeParams, BrushStrokeSession, CustomBrushTipMask, find_builtin_preset,
@@ -51,6 +62,10 @@ pub use filter::{
     FilterPreviewSession, GaussianBlurFilter, PixelFilter, SharpenFilter,
     apply_filter_to_rgba_with_mask,
 };
+pub use filter_extra::{
+    AddNoiseFilter, BoxBlurFilter, HighPassFilter, MotionBlurFilter, SurfaceBlurFilter,
+    UnsharpMaskFilter,
+};
 pub use gradient::{
     eval_gradient_t, render_gradient_mask, render_gradient_rgba, sample_gradient_ramp,
 };
@@ -58,10 +73,17 @@ pub use guides::{
     RectF, SmartGuideKind, SmartGuideSegment, SnapContext, SnapPointResult, SnapRectResult,
     generate_guide_layout, snap_point_2d, snap_rect_translation,
 };
+pub use healing::{PatternStampParams, PatternStampSession, SpotHealingParams, SpotHealingSession};
 pub use history::{
     HistoryTransaction, MAX_HISTORY_TRANSACTIONS, UndoDelta, push_history_transaction,
 };
 pub use liquify::{LiquifyMesh, LiquifyTool};
+pub use path_ops::{
+    BooleanPathOp, PathOrderOp, boolean_vector_paths, fill_vector_paths_onto_rgba,
+    rasterized_text_to_vector_paths, reorder_vector_items, reverse_vector_path,
+    selection_to_vector_paths, set_vector_path_closed, set_vector_path_nodes_smooth,
+    simplify_vector_path, stroke_vector_paths_onto_rgba, subdivide_vector_path,
+};
 pub use pattern::{
     EditFillContent, EditFillParams, PatternTile, apply_edit_fill_rgba, builtin_patterns,
 };
@@ -70,7 +92,19 @@ pub use retouch::{
     DodgeBurnMode, DodgeBurnParams, DodgeBurnSession, ToneRange,
 };
 pub use selection::{ContourSegment, SelectionMask, clear_surface_pixels};
+pub use smart_select::{
+    ColorRangeParams, QuickSelectParams, SobelEdgeMap, apply_quick_select_dab,
+    build_color_range_mask, transform_selection_mask,
+};
+pub use stroke_selection::{
+    StrokeColorSource, StrokeDrawMode, StrokeFillMode, StrokePosition, StrokeSelectionParams,
+    StrokeSelectionPreviewSession, apply_stroke_selection_rgba, extract_contour_loops,
+};
 pub use surface::{PixelPatchUndo, PixelRect, apply_rgba_patch, extract_rgba_patch};
+pub use symmetry::{SymmetryConfig, SymmetryMode};
+pub use tiled_surface::{
+    TILE_BYTES, TILE_PIXELS, TILE_SIZE, TileDiffEntry, TileDiffUndo, TiledSurface,
+};
 pub use transform::{
     FloatingTransformSession, QuickTransformKind, Transform2D, TransformMode, WarpPreset,
     apply_quick_transform_to_layer, canvas_anchor_offset, crop_mask, crop_rgba, eval_warp_grid,
@@ -557,6 +591,7 @@ mod tests {
             dirty: false,
             layers,
             active_layer_id,
+            selected_layer_ids: std::collections::BTreeSet::new(),
             guides: Vec::new(),
         }
     }
@@ -2429,5 +2464,107 @@ mod tests {
         // Restore cleanly reverts layer back to untouched original blue background
         sess.restore(&mut layer, None);
         assert_eq!(layer, orig_layer);
+    }
+
+    #[test]
+    fn incremental_floating_selection_move_preserves_underlying_pixels_across_moves() {
+        let (w, h) = (32u32, 32u32);
+        // Layer has green background everywhere, plus a 4x4 red square at (2..6, 2..6)
+        let mut layer = vec![0u8; (w * h * 4) as usize];
+        for px in layer.as_chunks_mut::<4>().0 {
+            *px = [0, 180, 0, 255];
+        }
+        for y in 2..6 {
+            for x in 2..6 {
+                let off = (y * w as usize + x) * 4;
+                layer[off..off + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        let orig_layer = layer.clone();
+
+        let mut sel = SelectionMask::new_empty(w, h);
+        sel.apply_rect(
+            PixelRect {
+                x0: 2,
+                y0: 2,
+                x1: 6,
+                y1: 6,
+            },
+            SelectionOp::Replace,
+        );
+        let orig_contours_len = sel.contour_edges().len();
+
+        let mut sess = FloatingTransformSession::begin(1, 10, w, h, &layer, Some(&sel))
+            .expect("floating selection session");
+        assert!(!sess.is_modified());
+
+        // Move #1: shift (+8, +4) -> red square now floats over green pixels at (10..14, 6..10)
+        sess.transform.center_x += 8.0;
+        sess.transform.center_y += 4.0;
+        assert!(sess.is_modified());
+        let dirty1 = sess.render_preview_incremental(&mut layer, Some(&mut sel));
+        assert_eq!(
+            dirty1,
+            PixelRect {
+                x0: 2,
+                y0: 2,
+                x1: 14,
+                y1: 10
+            }
+        );
+        // Original cutout is transparent, destination is red
+        assert_eq!(&layer[(3 * w as usize + 3) * 4..][..4], &[0, 0, 0, 0]);
+        assert_eq!(&layer[(7 * w as usize + 11) * 4..][..4], &[255, 0, 0, 255]);
+        assert_eq!(
+            sel.bounds(),
+            Some(PixelRect {
+                x0: 10,
+                y0: 6,
+                x1: 14,
+                y1: 10
+            })
+        );
+        assert_eq!(sel.contour_edges().len(), orig_contours_len);
+
+        // Move #2 (still floating, NOT committed): shift (+10, +10) -> (20..24, 16..20)
+        sess.transform.center_x += 10.0;
+        sess.transform.center_y += 10.0;
+        let dirty2 = sess.render_preview_incremental(&mut layer, Some(&mut sel));
+        assert_eq!(
+            dirty2,
+            PixelRect {
+                x0: 10,
+                y0: 6,
+                x1: 24,
+                y1: 20
+            }
+        );
+        // Underlying green pixels at Move #1's position (10..14, 6..10) MUST be intact, not erased!
+        assert_eq!(&layer[(7 * w as usize + 11) * 4..][..4], &[0, 180, 0, 255]);
+        // New destination (20..24, 16..20) has the red pixels
+        assert_eq!(&layer[(17 * w as usize + 21) * 4..][..4], &[255, 0, 0, 255]);
+        assert_eq!(sess.current_bounds(), [20.0, 16.0, 24.0, 20.0]);
+        assert_eq!(
+            sel.bounds(),
+            Some(PixelRect {
+                x0: 20,
+                y0: 16,
+                x1: 24,
+                y1: 20
+            })
+        );
+
+        // Restore cleanly reverts everything back to original state
+        sess.restore(&mut layer, Some(&mut sel));
+        assert_eq!(layer, orig_layer);
+        assert_eq!(
+            sel.bounds(),
+            Some(PixelRect {
+                x0: 2,
+                y0: 2,
+                x1: 6,
+                y1: 6
+            })
+        );
     }
 }

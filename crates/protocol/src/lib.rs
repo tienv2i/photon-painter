@@ -726,6 +726,8 @@ pub struct DocumentTab {
     pub dirty: bool,
     pub layers: Vec<LayerItem>,
     pub active_layer_id: u64,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub selected_layer_ids: std::collections::BTreeSet<u64>,
     #[serde(default)]
     pub guides: Vec<GuideLine>,
 }
@@ -754,6 +756,21 @@ impl DocumentTab {
             * (self.height as u64)
             * self.color_model.channels()
             * self.bit_depth.bytes_per_channel()
+    }
+
+    /// Returns the effective selected layer IDs in stack order.
+    /// Always includes existing layers from `selected_layer_ids`, falling back to `[active_layer_id]` if empty.
+    pub fn effective_selected_layer_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self
+            .layers
+            .iter()
+            .filter(|l| self.selected_layer_ids.contains(&l.id))
+            .map(|l| l.id)
+            .collect();
+        if ids.is_empty() && self.layers.iter().any(|l| l.id == self.active_layer_id) {
+            ids.push(self.active_layer_id);
+        }
+        ids
     }
 }
 
@@ -1260,6 +1277,7 @@ impl Default for AppState {
                 None,
             )],
             active_layer_id: 2,
+            selected_layer_ids: std::collections::BTreeSet::new(),
             guides: Vec::new(),
         };
         Self {
@@ -1460,6 +1478,17 @@ pub enum AppCommand {
     SelectLayer {
         id: u64,
     },
+    SetLayerSelection {
+        ids: Vec<u64>,
+        #[serde(default)]
+        active_layer_id: Option<u64>,
+    },
+    ToggleLayerSelection {
+        id: u64,
+    },
+    SelectLayerRange {
+        to_id: u64,
+    },
     ToggleLayerVisibility {
         id: u64,
     },
@@ -1546,6 +1575,12 @@ pub enum AppCommand {
         preferences: PreferencesState,
     },
     ResetPreferences,
+    /// Ask the GUI to open a file chosen by the OS (file manager, `xdg-open`, forwarded argv).
+    ///
+    /// The GUI owns decoding and document creation, so the core only acknowledges the request.
+    OpenExternalFile {
+        path: String,
+    },
 }
 
 impl ProtocolCommand for AppCommand {
@@ -1581,6 +1616,9 @@ impl ProtocolCommand for AppCommand {
             Self::RenameLayer { .. } => "rename_layer",
             Self::RemoveLayer { .. } => "remove_layer",
             Self::SelectLayer { .. } => "select_layer",
+            Self::SetLayerSelection { .. } => "set_layer_selection",
+            Self::ToggleLayerSelection { .. } => "toggle_layer_selection",
+            Self::SelectLayerRange { .. } => "select_layer_range",
             Self::ToggleLayerVisibility { .. } => "toggle_layer_visibility",
             Self::ToggleLayerLock { .. } => "toggle_layer_lock",
             Self::ToggleLayerAlphaLock { .. } => "toggle_layer_alpha_lock",
@@ -1613,6 +1651,7 @@ impl ProtocolCommand for AppCommand {
             Self::SetRightSidebarWidth { .. } => "set_right_sidebar_width",
             Self::UpdatePreferences { .. } => "update_preferences",
             Self::ResetPreferences => "reset_preferences",
+            Self::OpenExternalFile { .. } => "open_external_file",
         }
     }
 }

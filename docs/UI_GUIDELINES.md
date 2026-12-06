@@ -43,6 +43,7 @@ Kiến trúc 3 tầng là **bắt buộc**:
 | Chọn màu | `color_cube_picker` + `color_channel_slider` hoặc `show_color_picker_dialog` | `ui.color_edit_button_srgb` / `color_edit_button_rgba` |
 | Ô nhập chữ 1 dòng | `sharp_text_input` (`22px`/`24px`, padding ngang `8px`, viền `1px`) | `egui::TextEdit::singleline` trần |
 | Khung nhóm (Section Card) | `sharp_section_frame` (`bg_elevated`, viền `1px` `border`, padding `10×8px`) | `ui.group(...)` hoặc `Frame` tự chế không đồng nhất |
+| Khung nhóm có tiêu đề / bật-tắt | `sharp_titled_section`, `sharp_toggle_section` (Header Bar `24px` + divider `1px` + Body `10×8px`) | Tự vẽ header + divider thủ công hoặc lồng section |
 | Khung Popup / Dropdown | `sharp_popup_frame(ctx)` (`bg_surface`, viền `1px` `border_strong`, padding `6px`) | `egui::Popup::menu` trần bị dính `menu_margin = 0` |
 | Chọn / vẽ Gradient | `gradient_preset_dropdown`, `gradient_ramp_editor`, `paint_gradient_swatch`, `show_gradient_editor_dialog`, `show_gradient_manager_dialog` | Tự vẽ bằng `ComboBox` + mini-ramp ép chiều cao |
 | Hộp thoại modal | `sharp_modal_dialog` / `sharp_modal_dialog_with_left_footer` | `egui::Window::new(...)` trần |
@@ -64,6 +65,15 @@ Kiến trúc 3 tầng là **bắt buộc**:
 - **Nút trong thân dialog**: cao **`24px`** (nút footer `26px`).
 - **Khoảng cách nội bộ**: `item_spacing = Vec2::new(6.0, 6.0)` hoặc `(8.0, 6.0)`; giữa các section cách `8px` + `ui.separator()`.
 - **Chiều rộng control**: ưu tiên **`ui.available_width()`** hoặc chia tỷ lệ cột cố định rõ ràng — **tránh** hard-code hàng loạt width lẻ tẻ (`184`, `104`, `78`, `138`, `36`...) làm lệch trục dọc.
+
+### Khung nhóm có tiêu đề (`sharp_titled_section` & `sharp_toggle_section`)
+- Dùng `sharp_titled_section(ui, title, icon, add_body)` khi nhóm cần tiêu đề tách bạch (hoặc `sharp_toggle_section(ui, title, enabled, add_body)` khi nhóm có thể bật/tắt).
+- **Cấu trúc chuẩn**:
+  - Khung ngoài `CornerRadius::ZERO`, viền `1px` `p.border`, nền Body `p.bg_elevated`.
+  - **Header Bar** cao `24px`, nền `p.bg_surface`, padding `10×4px`: chứa tùy chọn SVG icon `13px` + tiêu đề `11.5px` đậm (`p.text_primary`), hoặc `sharp_checkbox(ui, enabled, title)` ở `sharp_toggle_section`.
+  - Ngăn cách giữa Header Bar và Body bằng đường **divider ngang `1px` `p.border`** chạy sát hai mép khung.
+  - **Body** có padding `10×8px`, `item_spacing.y = 6px`, full `ui.available_width()`; ở `sharp_toggle_section`, toàn bộ Body nằm trong `ui.add_enabled_ui(*enabled, ...)` để khóa/làm mờ đồng bộ mà giữ nguyên chiều cao layout.
+- **Khoảng cách & Chống lồng**: giữa hai section kế tiếp giữ khoảng cách **`8–10px`**; **cấm lồng** `sharp_titled_section`, `sharp_toggle_section` hoặc `sharp_section_frame` bên trong nhau.
 
 ---
 

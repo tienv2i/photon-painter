@@ -3,9 +3,51 @@
 //! `Contract`, `Border`, `Smooth`).
 
 use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
-use painter_core::engine::SelectionMask;
+use painter_core::engine::{BezierNode, BlurBrushMode, DodgeBurnMode, SelectionMask};
 use painter_protocol::ToolId;
 use painter_ui_components::{CanvasViewTransform, SharpDialogState, Strings, sharp_scrubber};
+
+use crate::retouch_text_tools::CloneToolMode;
+
+/// Active sub-mode for the `Lasso (L)` Tool Rail slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LassoToolMode {
+    #[default]
+    Freehand,
+    Polygonal,
+    Magnetic,
+    Bezier,
+}
+
+impl LassoToolMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Freehand => Self::Polygonal,
+            Self::Polygonal => Self::Magnetic,
+            Self::Magnetic => Self::Bezier,
+            Self::Bezier => Self::Freehand,
+        }
+    }
+}
+
+/// Active sub-mode for the `Magic Wand (W)` Tool Rail slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MagicWandToolMode {
+    #[default]
+    MagicWand,
+    SimilarColor,
+    QuickSelection,
+}
+
+impl MagicWandToolMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::MagicWand => Self::SimilarColor,
+            Self::SimilarColor => Self::QuickSelection,
+            Self::QuickSelection => Self::MagicWand,
+        }
+    }
+}
 
 /// Grouped Tool Rail layout separated by `tool_rail_group_divider`.
 pub const TOOL_RAIL_GROUPS: &[&[ToolId]] = &[
@@ -35,12 +77,18 @@ pub const TOOL_RAIL_GROUPS: &[&[ToolId]] = &[
     &[ToolId::Hand, ToolId::RotateView, ToolId::Zoom],
 ];
 
-/// Localized tooltip string `"<Name> (<Shortcut>)"` for any tool in the Tool Rail.
-pub fn tool_display_name(
+/// Localized tooltip string `"<Name> (<Shortcut>)"` for any tool in the Tool Rail,
+/// reflecting all active Tool Rail flyout sub-modes.
+#[allow(clippy::too_many_arguments)]
+pub fn tool_display_name_full(
     s: &Strings,
     tool: ToolId,
     marquee_ellipse: bool,
-    lasso_polygonal: bool,
+    lasso_mode: LassoToolMode,
+    wand_mode: MagicWandToolMode,
+    clone_mode: CloneToolMode,
+    blur_mode: BlurBrushMode,
+    dodge_mode: DodgeBurnMode,
 ) -> String {
     let label = match tool {
         ToolId::Move => s.tool_move,
@@ -51,23 +99,38 @@ pub fn tool_display_name(
                 s.tool_marquee_rect
             }
         }
-        ToolId::Lasso => {
-            if lasso_polygonal {
-                s.tool_lasso_poly
-            } else {
-                s.tool_lasso
-            }
-        }
-        ToolId::MagicWand => s.tool_magic_wand,
+        ToolId::Lasso => match lasso_mode {
+            LassoToolMode::Freehand => s.tool_lasso,
+            LassoToolMode::Polygonal => s.tool_lasso_poly,
+            LassoToolMode::Magnetic => s.tool_lasso_magnetic,
+            LassoToolMode::Bezier => s.tool_lasso_bezier,
+        },
+        ToolId::MagicWand => match wand_mode {
+            MagicWandToolMode::MagicWand => s.tool_magic_wand,
+            MagicWandToolMode::SimilarColor => s.tool_similar_color,
+            MagicWandToolMode::QuickSelection => s.tool_quick_selection,
+        },
         ToolId::Crop => s.tool_crop,
         ToolId::Eyedropper => s.tool_eyedropper,
         ToolId::Brush => s.tool_brush,
         ToolId::Eraser => s.tool_eraser,
         ToolId::Fill => s.tool_fill,
         ToolId::Gradient => s.tool_gradient,
-        ToolId::Clone => s.tool_clone,
-        ToolId::Blur => s.tool_blur,
-        ToolId::Dodge => s.tool_dodge,
+        ToolId::Clone => match clone_mode {
+            CloneToolMode::CloneStamp => s.tool_clone,
+            CloneToolMode::PatternStamp => s.tool_pattern_stamp,
+            CloneToolMode::SpotHealing => s.tool_spot_healing,
+        },
+        ToolId::Blur => match blur_mode {
+            BlurBrushMode::Blur => s.tool_blur,
+            BlurBrushMode::Sharpen => s.tool_sharpen,
+            BlurBrushMode::Smudge => s.tool_smudge,
+        },
+        ToolId::Dodge => match dodge_mode {
+            DodgeBurnMode::Dodge => s.tool_dodge,
+            DodgeBurnMode::Burn => s.tool_burn,
+            DodgeBurnMode::SpongeSaturate | DodgeBurnMode::SpongeDesaturate => s.tool_sponge,
+        },
         ToolId::SelectShape => s.tool_select_shape,
         ToolId::Pen => s.tool_pen,
         ToolId::Text => s.tool_text,
@@ -77,6 +140,90 @@ pub fn tool_display_name(
         ToolId::Zoom => s.tool_zoom,
     };
     format!("{label} ({})", tool.shortcut())
+}
+
+/// Draw a live Bézier Selection path preview with cubic segments, anchor squares, and control handles.
+pub fn paint_bezier_selection_preview(
+    painter: &egui::Painter,
+    tf: &CanvasViewTransform,
+    nodes: &[BezierNode],
+    cursor_doc: Option<Pos2>,
+    close_snap_radius_px: f32,
+) {
+    if nodes.is_empty() {
+        return;
+    }
+    let dark = Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 210));
+    let light = Stroke::new(1.0, Color32::WHITE);
+    let handle_stroke = Stroke::new(1.0, Color32::from_rgb(70, 175, 255));
+
+    // Sample cubic segments between consecutive anchors.
+    let mut poly: Vec<Pos2> = Vec::new();
+    for pair in nodes.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        let p0 = Pos2::new(a.pos[0], a.pos[1]);
+        let p1 = Pos2::new(a.handle_out[0], a.handle_out[1]);
+        let p3 = Pos2::new(b.pos[0], b.pos[1]);
+        let p2 = Pos2::new(b.handle_in[0], b.handle_in[1]);
+        const STEPS: usize = 20;
+        for s in 0..=STEPS {
+            let t = s as f32 / STEPS as f32;
+            let u = 1.0 - t;
+            let x = u * u * u * p0.x
+                + 3.0 * u * u * t * p1.x
+                + 3.0 * u * t * t * p2.x
+                + t * t * t * p3.x;
+            let y = u * u * u * p0.y
+                + 3.0 * u * u * t * p1.y
+                + 3.0 * u * t * t * p2.y
+                + t * t * t * p3.y;
+            poly.push(tf.map_to_widget(Pos2::new(x, y)));
+        }
+    }
+    if poly.len() >= 2 {
+        painter.add(egui::Shape::line(poly.clone(), dark));
+        painter.add(egui::Shape::line(poly, light));
+    }
+
+    // Rubber-band line from last anchor to cursor.
+    if let (Some(last), Some(cur)) = (nodes.last(), cursor_doc) {
+        let a = tf.map_to_widget(Pos2::new(last.pos[0], last.pos[1]));
+        let b = tf.map_to_widget(cur);
+        painter.line_segment([a, b], dark);
+        painter.line_segment([a, b], light);
+    }
+
+    // Draw control handles and anchor squares.
+    let first_screen = tf.map_to_widget(Pos2::new(nodes[0].pos[0], nodes[0].pos[1]));
+    let snap_close = nodes.len() >= 3
+        && cursor_doc
+            .is_some_and(|c| tf.map_to_widget(c).distance(first_screen) <= close_snap_radius_px);
+
+    for (idx, n) in nodes.iter().enumerate() {
+        let anchor = tf.map_to_widget(Pos2::new(n.pos[0], n.pos[1]));
+        for h in [n.handle_in, n.handle_out] {
+            if (h[0] - n.pos[0]).hypot(h[1] - n.pos[1]) > 0.5 {
+                let hp = tf.map_to_widget(Pos2::new(h[0], h[1]));
+                painter.line_segment([anchor, hp], handle_stroke);
+                painter.circle_filled(hp, 3.0, Color32::from_rgb(70, 175, 255));
+            }
+        }
+        let half = if idx == 0 && snap_close { 4.5 } else { 3.0 };
+        let fill = if idx == 0 && snap_close {
+            Color32::from_rgb(80, 220, 120)
+        } else {
+            Color32::WHITE
+        };
+        let rect = Rect::from_center_size(anchor, Vec2::splat(half * 2.0));
+        painter.rect_filled(rect, 0.0, fill);
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, Color32::BLACK),
+            egui::StrokeKind::Outside,
+        );
+    }
 }
 
 /// Compute marquee bounding corners `(p0, p1)` in document coordinates.
@@ -314,15 +461,69 @@ mod tests {
     #[test]
     fn localized_tool_names_switch_for_subtools() {
         let s = Strings::for_locale(UiLocale::En);
+        let name = |tool, ell, lasso, wand, clone, blur, dodge| {
+            tool_display_name_full(&s, tool, ell, lasso, wand, clone, blur, dodge)
+        };
         assert!(
-            tool_display_name(&s, ToolId::MarqueeRect, false, false).contains(s.tool_marquee_rect)
+            name(
+                ToolId::MarqueeRect,
+                false,
+                LassoToolMode::Freehand,
+                MagicWandToolMode::MagicWand,
+                CloneToolMode::CloneStamp,
+                BlurBrushMode::Blur,
+                DodgeBurnMode::Dodge,
+            )
+            .contains(s.tool_marquee_rect)
         );
         assert!(
-            tool_display_name(&s, ToolId::MarqueeRect, true, false)
-                .contains(s.tool_marquee_ellipse)
+            name(
+                ToolId::MarqueeRect,
+                true,
+                LassoToolMode::Freehand,
+                MagicWandToolMode::MagicWand,
+                CloneToolMode::CloneStamp,
+                BlurBrushMode::Blur,
+                DodgeBurnMode::Dodge,
+            )
+            .contains(s.tool_marquee_ellipse)
         );
-        assert!(tool_display_name(&s, ToolId::Lasso, false, false).contains(s.tool_lasso));
-        assert!(tool_display_name(&s, ToolId::Lasso, false, true).contains(s.tool_lasso_poly));
+        assert!(
+            name(
+                ToolId::Lasso,
+                false,
+                LassoToolMode::Magnetic,
+                MagicWandToolMode::MagicWand,
+                CloneToolMode::CloneStamp,
+                BlurBrushMode::Blur,
+                DodgeBurnMode::Dodge,
+            )
+            .contains(s.tool_lasso_magnetic)
+        );
+        assert!(
+            name(
+                ToolId::MagicWand,
+                false,
+                LassoToolMode::Freehand,
+                MagicWandToolMode::QuickSelection,
+                CloneToolMode::CloneStamp,
+                BlurBrushMode::Blur,
+                DodgeBurnMode::Dodge,
+            )
+            .contains(s.tool_quick_selection)
+        );
+        assert!(
+            name(
+                ToolId::Clone,
+                false,
+                LassoToolMode::Freehand,
+                MagicWandToolMode::MagicWand,
+                CloneToolMode::SpotHealing,
+                BlurBrushMode::Blur,
+                DodgeBurnMode::Dodge,
+            )
+            .contains(s.tool_spot_healing)
+        );
     }
 
     #[test]
