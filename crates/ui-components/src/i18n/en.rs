@@ -733,5 +733,8 @@ impl Strings {
         tool_edit_path_delete: "Delete Anchor Node (-)",
         tool_edit_path_slice: "Slice / Cut Path",
         tool_edit_path_convert: "Convert / Break Corner",
+        shape_move_to_layer: "Move to Vector Layer",
+        layer_ctx_move_to_group: "Move to Group",
+        layer_ctx_move_to_root: "Top Level (Root)",
     };
 }

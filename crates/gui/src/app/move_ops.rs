@@ -348,20 +348,27 @@ impl PainterGuiApp {
     }
 
     pub(super) fn move_alignment_units(&self, doc: &DocumentTab) -> Vec<AlignmentUnit> {
-        // If a single Vector Layer is active and >= 2 shapes are selected on it, align/distribute
-        // those vector/text objects directly; otherwise align/distribute selected root layers.
+        // When >= 2 vector/text objects are selected (within one or across multiple Vector layers),
+        // align/distribute those objects directly; otherwise align/distribute selected root layers.
         if self.move_tool.selected_layer_ids.len() <= 1
-            && self.select_shape_tool.selected_ids.len() >= 2
-            && let Some(active) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
-            && active.kind == LayerNodeKind::Vector
-            && let Some(items) = self.vector_layers.get(&active.id)
+            && self.select_shape_tool.selected_objects.len() >= 2
         {
-            return items
+            return self
+                .select_shape_tool
+                .selected_objects
                 .iter()
-                .filter(|it| self.select_shape_tool.selected_ids.contains(&it.id))
-                .filter_map(|it| {
-                    it.bounds()
-                        .map(|bounds| AlignmentUnit { id: it.id, bounds })
+                .enumerate()
+                .filter_map(|(idx, &(lid, iid))| {
+                    let layer = doc.layers.iter().find(|l| l.id == lid)?;
+                    if layer.kind != LayerNodeKind::Vector {
+                        return None;
+                    }
+                    let items = self.vector_layers.get(&lid)?;
+                    let it = items.iter().find(|it| it.id == iid)?;
+                    it.bounds().map(|bounds| AlignmentUnit {
+                        id: idx as u64,
+                        bounds,
+                    })
                 })
                 .collect();
         }
@@ -460,6 +467,52 @@ impl PainterGuiApp {
         }
     }
 
+    fn apply_vector_object_alignment_offsets(
+        &mut self,
+        doc: &DocumentTab,
+        pairs: &[(u64, f32, f32)],
+        undo_label: &str,
+    ) {
+        let mut by_layer: HashMap<u64, Vec<(u64, f32, f32)>> = HashMap::new();
+        for &(unit_idx, dx, dy) in pairs {
+            if let Some(&(lid, iid)) = self
+                .select_shape_tool
+                .selected_objects
+                .get(unit_idx as usize)
+            {
+                by_layer.entry(lid).or_default().push((iid, dx, dy));
+            }
+        }
+        let mut deltas = Vec::new();
+        for (lid, item_offsets) in by_layer {
+            let before = self.snapshot_vector_items(lid);
+            let mut after = before.clone();
+            for (iid, dx, dy) in item_offsets {
+                if let Some(it) = after.iter_mut().find(|it| it.id == iid) {
+                    translate_vector_item(it, dx, dy);
+                }
+            }
+            if before != after {
+                self.vector_layers.insert(lid, after.clone());
+                self.rerender_vector_layer(doc, lid, None, None);
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                });
+            }
+        }
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: undo_label.to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
+    }
+
     pub(super) fn apply_move_align(&mut self, doc: &DocumentTab, edge: AlignEdge) {
         let units = self.move_alignment_units(doc);
         if units.is_empty() {
@@ -488,23 +541,13 @@ impl PainterGuiApp {
         if offsets.is_empty() {
             return;
         }
-        // Check if we aligned vector shapes inside a single Vector Layer
+        let pairs: Vec<(u64, f32, f32)> = offsets.into_iter().map(|o| (o.id, o.dx, o.dy)).collect();
         if self.move_tool.selected_layer_ids.len() <= 1
-            && self.select_shape_tool.selected_ids.len() >= 2
-            && let Some(active) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
-            && active.kind == LayerNodeKind::Vector
+            && self.select_shape_tool.selected_objects.len() >= 2
         {
-            let before = self.snapshot_vector_items(active.id);
-            let mut after = before.clone();
-            for off in offsets {
-                if let Some(it) = after.iter_mut().find(|it| it.id == off.id) {
-                    translate_vector_item(it, off.dx, off.dy);
-                }
-            }
-            self.commit_vector_items(doc, active.id, after, Some(before), Some("Align Objects"));
+            self.apply_vector_object_alignment_offsets(doc, &pairs, "Align Objects");
             return;
         }
-        let pairs: Vec<(u64, f32, f32)> = offsets.into_iter().map(|o| (o.id, o.dx, o.dy)).collect();
         self.offset_root_layers_with_undo(doc, &pairs, "Align Layers");
     }
 
@@ -514,28 +557,13 @@ impl PainterGuiApp {
         if offsets.is_empty() {
             return;
         }
+        let pairs: Vec<(u64, f32, f32)> = offsets.into_iter().map(|o| (o.id, o.dx, o.dy)).collect();
         if self.move_tool.selected_layer_ids.len() <= 1
-            && self.select_shape_tool.selected_ids.len() >= 3
-            && let Some(active) = doc.layers.iter().find(|l| l.id == doc.active_layer_id)
-            && active.kind == LayerNodeKind::Vector
+            && self.select_shape_tool.selected_objects.len() >= 3
         {
-            let before = self.snapshot_vector_items(active.id);
-            let mut after = before.clone();
-            for off in offsets {
-                if let Some(it) = after.iter_mut().find(|it| it.id == off.id) {
-                    translate_vector_item(it, off.dx, off.dy);
-                }
-            }
-            self.commit_vector_items(
-                doc,
-                active.id,
-                after,
-                Some(before),
-                Some("Distribute Objects"),
-            );
+            self.apply_vector_object_alignment_offsets(doc, &pairs, "Distribute Objects");
             return;
         }
-        let pairs: Vec<(u64, f32, f32)> = offsets.into_iter().map(|o| (o.id, o.dx, o.dy)).collect();
         self.offset_root_layers_with_undo(doc, &pairs, "Distribute Layers");
     }
 

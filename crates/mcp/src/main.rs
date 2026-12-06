@@ -57,7 +57,7 @@ fn code_mode_tools() -> Vec<McpToolDef> {
             name: "painter_execute".to_owned(),
             description: concat!(
                 "Execute a Rhai script inside a bounded sandbox with IPC bindings to Photon Painter. ",
-                "Available functions: status(), inspect(), query(name), dispatch(cmd_name), dispatch(cmd_name, args_map), ",
+                "Available functions: status(), inspect(), query(name), sample_pixel(x, y), dispatch(cmd_name), dispatch(cmd_name, args_map), ",
                 "ui_tree(), gui_action(target_id, action), resize_window(w, h), window_control(action), logs(last), sleep_ms(ms)."
             )
             .to_owned(),
@@ -147,12 +147,43 @@ fn execute_rhai(
                     "preferences" => AppQuery::Preferences,
                     "active_document" => AppQuery::ActiveDocument,
                     "schema" => AppQuery::Schema,
+                    "selection_info" => AppQuery::SelectionInfo { doc_id: None },
+                    "vector_items" => AppQuery::VectorItems {
+                        doc_id: None,
+                        layer_id: None,
+                    },
+                    "history" => AppQuery::History { doc_id: None },
+                    "histogram" => AppQuery::Histogram { doc_id: None },
                     other => {
                         return Err(Box::new(rhai::EvalAltResult::ErrorRuntime(
                             format!("unknown query '{other}'").into(),
                             rhai::Position::NONE,
                         )));
                     }
+                };
+                let v =
+                    send_ipc_blocking(&rt, &sock, IpcRequest::Query { query: q }).map_err(|e| {
+                        Box::new(rhai::EvalAltResult::ErrorRuntime(
+                            e.into(),
+                            rhai::Position::NONE,
+                        ))
+                    })?;
+                Ok(json_to_dynamic(&v))
+            },
+        );
+    }
+
+    {
+        let rt = rt.clone();
+        let sock = socket.clone();
+        engine.register_fn(
+            "sample_pixel",
+            move |x: i64, y: i64| -> Result<Dynamic, Box<rhai::EvalAltResult>> {
+                let q = AppQuery::SamplePixel {
+                    doc_id: None,
+                    x: x.max(0) as u32,
+                    y: y.max(0) as u32,
+                    merged: true,
                 };
                 let v =
                     send_ipc_blocking(&rt, &sock, IpcRequest::Query { query: q }).map_err(|e| {

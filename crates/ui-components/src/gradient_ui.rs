@@ -9,6 +9,7 @@ use egui::{
 };
 
 use crate::button::{ButtonVariant, sharp_button, sharp_icon_button};
+use crate::canvas_view::CanvasViewTransform;
 use crate::chrome::{
     color_cube_picker, sharp_popup_frame, sharp_scrubber, sharp_section_frame, sharp_text_input,
 };
@@ -18,6 +19,8 @@ use crate::dialog::{
 };
 use crate::i18n::Strings;
 use crate::icons::{PainterIcon, paint_svg_icon};
+use crate::options_toolbar_ui::{MeasureUnitUi, compute_measure_metrics};
+use crate::size_ui::{TransformRotateHud, paint_transform_overlay_ex};
 use crate::theme::sharp_palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1611,6 +1614,633 @@ pub fn paint_vector_nodes_overlay(
     }
 }
 
+/// Symmetry axis overlay display mode (Tier 2 DTO).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiSymmetryOverlayMode {
+    #[default]
+    None,
+    Horizontal,
+    Vertical,
+    Quad,
+    Radial,
+}
+
+/// Pure symmetry overlay configuration in document coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiSymmetryOverlayConfig {
+    pub mode: UiSymmetryOverlayMode,
+    pub center_doc: [f32; 2],
+    pub show_axis: bool,
+    pub radial_segments: u8,
+}
+
+/// Pure Bezier anchor node + tangent handles in document coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiVectorOverlayNode {
+    pub pos: [f32; 2],
+    pub h_in: [f32; 2],
+    pub h_out: [f32; 2],
+    pub smooth: bool,
+}
+
+/// Pure Live Corner Widget descriptor in document coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiCornerWidgetOverlay {
+    pub vertex_doc: [f32; 2],
+    pub inward_dir: [f32; 2],
+    pub current_radius: f32,
+}
+
+/// Pre-flattened path preview entry for [`UiVectorEditOverlayProps`].
+#[derive(Debug, Clone)]
+pub struct UiVectorEditPathPreview {
+    pub poly_doc: Vec<[f32; 2]>,
+    pub closed: bool,
+    pub is_active: bool,
+}
+
+/// Pure props for rendering the Vector Edit canvas overlay.
+pub struct UiVectorEditOverlayProps<'a> {
+    pub paths: &'a [UiVectorEditPathPreview],
+    pub active_nodes: &'a [UiVectorOverlayNode],
+    pub active_closed: bool,
+    pub selected_node_idx: Option<usize>,
+    pub accent: Color32,
+}
+
+/// Node & tangent-handle state for [`UiDirectSelectOverlayProps`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiDirectSelectNodeOverlay {
+    pub node: UiVectorOverlayNode,
+    pub is_selected: bool,
+    pub is_hovered: bool,
+    pub show_handles: bool,
+    pub handle_in_hovered: bool,
+    pub handle_out_hovered: bool,
+}
+
+/// Live corner widget state for [`UiDirectSelectOverlayProps`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiDirectSelectCornerOverlay {
+    pub widget: UiCornerWidgetOverlay,
+    pub hovered: bool,
+    pub active_hud_radius: Option<f32>,
+}
+
+/// Pure props for rendering the Direct Selection overlay.
+pub struct UiDirectSelectOverlayProps<'a> {
+    pub path_polylines_doc: &'a [Vec<[f32; 2]>],
+    pub blend_keyframe_polylines_doc: &'a [Vec<[f32; 2]>],
+    pub selected_segment_poly_doc: Option<&'a [[f32; 2]]>,
+    pub hovered_segment_poly_doc: Option<&'a [[f32; 2]]>,
+    pub nodes: &'a [UiDirectSelectNodeOverlay],
+    pub corner_widgets: &'a [UiDirectSelectCornerOverlay],
+    pub marquee_doc: Option<[f32; 4]>,
+    pub accent: Color32,
+}
+
+/// Selected shape preview + optional Live Blend spine anchor points in document coordinates.
+#[derive(Debug, Clone)]
+pub struct UiSelectShapeItemPreview {
+    pub poly_doc: Vec<[f32; 2]>,
+    pub closed: bool,
+    pub spine_anchors_doc: Vec<[f32; 2]>,
+}
+
+/// Pure props for rendering the SelectShape (object-level) overlay.
+pub struct UiSelectShapeOverlayProps<'a> {
+    pub selected_items: &'a [UiSelectShapeItemPreview],
+    pub obb_corners_doc: Option<[[f32; 2]; 4]>,
+    pub custom_pivot_doc: Option<[f32; 2]>,
+    pub rotate_hud: Option<TransformRotateHud>,
+    pub marquee_rect_doc: Option<[f32; 4]>,
+    pub accent: Color32,
+}
+
+fn paint_dashed_segment(painter: &Painter, a: Pos2, b: Pos2, dash: f32, gap: f32, stroke: Stroke) {
+    let delta = b - a;
+    let len = delta.length();
+    if len <= 1e-3 {
+        return;
+    }
+    let dir = delta / len;
+    let mut t = 0.0_f32;
+    while t < len {
+        let t1 = (t + dash).min(len);
+        painter.line_segment([a + dir * t, a + dir * t1], stroke);
+        t = t1 + gap;
+    }
+}
+
+fn map_overlay_nodes_to_screen(
+    tf: &CanvasViewTransform,
+    nodes: &[UiVectorOverlayNode],
+) -> Vec<([Pos2; 3], bool)> {
+    nodes
+        .iter()
+        .map(|n| {
+            (
+                [
+                    tf.map_to_widget(Pos2::new(n.pos[0], n.pos[1])),
+                    tf.map_to_widget(Pos2::new(n.h_in[0], n.h_in[1])),
+                    tf.map_to_widget(Pos2::new(n.h_out[0], n.h_out[1])),
+                ],
+                n.smooth,
+            )
+        })
+        .collect()
+}
+
+/// Compute screen-space position of a [`UiCornerWidgetOverlay`] along its inward bisector at
+/// `max(14px_screen, current_radius_screen)`.
+pub fn corner_widget_screen_pos_ui(tf: &CanvasViewTransform, w: &UiCornerWidgetOverlay) -> Pos2 {
+    let v_scr = tf.map_to_widget(Pos2::new(w.vertex_doc[0], w.vertex_doc[1]));
+    let tip_scr = tf.map_to_widget(Pos2::new(
+        w.vertex_doc[0] + w.inward_dir[0],
+        w.vertex_doc[1] + w.inward_dir[1],
+    ));
+    let dir_scr = (tip_scr - v_scr).normalized();
+    let dist_scr = (w.current_radius * tf.zoom() as f32).max(14.0);
+    v_scr + dir_scr * dist_scr
+}
+
+/// Paint crisp `start -> end` gradient vector overlay on canvas.
+pub fn paint_gradient_drag_preview_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    start: [f32; 2],
+    end: [f32; 2],
+) {
+    let a = tf.map_to_widget(Pos2::new(start[0], start[1]));
+    let b = tf.map_to_widget(Pos2::new(end[0], end[1]));
+    painter.line_segment(
+        [a, b],
+        Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 200)),
+    );
+    painter.line_segment([a, b], Stroke::new(1.2, Color32::WHITE));
+
+    painter.circle_filled(a, 4.0, Color32::WHITE);
+    painter.circle_stroke(a, 4.0, Stroke::new(1.5, Color32::BLACK));
+    let end_rect = Rect::from_center_size(b, Vec2::splat(7.0));
+    painter.rect_filled(end_rect, CornerRadius::ZERO, Color32::WHITE);
+    painter.rect_stroke(
+        end_rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.5, Color32::BLACK),
+        StrokeKind::Outside,
+    );
+}
+
+/// Paint Measure / Ruler tool overlay on canvas with endpoints, horizontal angle reference,
+/// and a sharp dark-background distance/angle badge near the midpoint.
+pub fn paint_measure_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    start: [f32; 2],
+    end: [f32; 2],
+    dpi: f32,
+    unit: MeasureUnitUi,
+    accent: Color32,
+) {
+    let a = tf.map_to_widget(Pos2::new(start[0], start[1]));
+    let b = tf.map_to_widget(Pos2::new(end[0], end[1]));
+    let halo = Color32::from_rgba_unmultiplied(0, 0, 0, 200);
+
+    // Horizontal reference tick from `a` (24px) so angle is visually clear
+    let ref_end = a + Vec2::new(24.0, 0.0);
+    painter.line_segment(
+        [a, ref_end],
+        Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150)),
+    );
+    painter.line_segment(
+        [a, ref_end],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 170)),
+    );
+
+    // Primary measurement segment
+    painter.line_segment([a, b], Stroke::new(2.5, halo));
+    painter.line_segment([a, b], Stroke::new(1.25, accent));
+
+    // Crisp 6px crosshairs at `a` and `b`
+    let arm = 6.0_f32;
+    let halo_stroke = Stroke::new(2.5, halo);
+    let fg_stroke = Stroke::new(1.25, accent);
+    for pt in [a, b] {
+        let h = [Pos2::new(pt.x - arm, pt.y), Pos2::new(pt.x + arm, pt.y)];
+        let v = [Pos2::new(pt.x, pt.y - arm), Pos2::new(pt.x, pt.y + arm)];
+        painter.line_segment(h, halo_stroke);
+        painter.line_segment(v, halo_stroke);
+        painter.line_segment(h, fg_stroke);
+        painter.line_segment(v, fg_stroke);
+    }
+
+    // Sharp dark-background badge near midpoint
+    let m = compute_measure_metrics(start, end, dpi, unit);
+    let badge_text = format!("{:.1} {} ({:.1}°)", m.dist, m.unit_str, m.angle_deg);
+    let galley = painter.layout_no_wrap(badge_text, FontId::monospace(11.0), Color32::WHITE);
+    let pad = Vec2::new(6.0, 3.0);
+    let badge_size = galley.size() + pad * 2.0;
+    let mid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    let badge_rect = Rect::from_center_size(
+        Pos2::new(mid.x, mid.y - badge_size.y * 0.5 - 8.0),
+        badge_size,
+    );
+    painter.rect_filled(
+        badge_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(16, 18, 22, 225),
+    );
+    painter.rect_stroke(
+        badge_rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, accent),
+        StrokeKind::Inside,
+    );
+    painter.galley(
+        Pos2::new(
+            badge_rect.left() + pad.x,
+            badge_rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        Color32::WHITE,
+    );
+}
+
+/// Paint Symmetry axis guide lines (`Vertical`, `Horizontal`, `Quad`, or N-fold `Radial`)
+/// and a crisp 8×8 center diamond marker at `cfg.center_doc`.
+pub fn paint_symmetry_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    doc_w: u32,
+    doc_h: u32,
+    cfg: &UiSymmetryOverlayConfig,
+    accent: Color32,
+) {
+    if !cfg.show_axis || cfg.mode == UiSymmetryOverlayMode::None {
+        return;
+    }
+    let w = doc_w as f32;
+    let h = doc_h as f32;
+    let [cx, cy] = cfg.center_doc;
+    let halo_stroke = Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+    let line_stroke = Stroke::new(1.25, accent);
+    let draw_guide = |doc_p0: Pos2, doc_p1: Pos2| {
+        let p0 = tf.map_to_widget(doc_p0);
+        let p1 = tf.map_to_widget(doc_p1);
+        paint_dashed_segment(painter, p0, p1, 6.0, 4.0, halo_stroke);
+        paint_dashed_segment(painter, p0, p1, 6.0, 4.0, line_stroke);
+    };
+
+    match cfg.mode {
+        UiSymmetryOverlayMode::None => return,
+        UiSymmetryOverlayMode::Vertical => {
+            draw_guide(Pos2::new(cx, 0.0), Pos2::new(cx, h));
+        }
+        UiSymmetryOverlayMode::Horizontal => {
+            draw_guide(Pos2::new(0.0, cy), Pos2::new(w, cy));
+        }
+        UiSymmetryOverlayMode::Quad => {
+            draw_guide(Pos2::new(cx, 0.0), Pos2::new(cx, h));
+            draw_guide(Pos2::new(0.0, cy), Pos2::new(w, cy));
+        }
+        UiSymmetryOverlayMode::Radial => {
+            let n = cfg.radial_segments.clamp(2, 16);
+            let radius = w.max(h);
+            let origin = Pos2::new(cx, cy);
+            for k in 0..n {
+                let angle = f32::from(k) * std::f32::consts::TAU / f32::from(n);
+                let (sin_a, cos_a) = angle.sin_cos();
+                draw_guide(origin, Pos2::new(cx + radius * cos_a, cy + radius * sin_a));
+            }
+        }
+    }
+
+    // Crisp 8×8 diamond center marker at center_doc
+    let center = tf.map_to_widget(Pos2::new(cx, cy));
+    let r = 4.0_f32;
+    let diamond = vec![
+        Pos2::new(center.x, center.y - r),
+        Pos2::new(center.x + r, center.y),
+        Pos2::new(center.x, center.y + r),
+        Pos2::new(center.x - r, center.y),
+    ];
+    painter.add(Shape::convex_polygon(
+        diamond,
+        Color32::from_rgba_unmultiplied(16, 18, 22, 220),
+        Stroke::new(1.5, accent),
+    ));
+}
+
+/// Paint a pre-flattened vector path preview polyline in screen space.
+pub fn paint_vector_item_preview_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    poly_doc: &[[f32; 2]],
+    closed: bool,
+    accent: Color32,
+) {
+    if poly_doc.len() < 2 {
+        return;
+    }
+    let pts: Vec<Pos2> = poly_doc
+        .iter()
+        .map(|&[x, y]| tf.map_to_widget(Pos2::new(x, y)))
+        .collect();
+    let halo = Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 180));
+    let fg = Stroke::new(1.2, accent);
+    if closed && pts.len() >= 3 {
+        painter.add(Shape::closed_line(pts.clone(), halo));
+        painter.add(Shape::closed_line(pts, fg));
+    } else {
+        painter.add(Shape::line(pts.clone(), halo));
+        painter.add(Shape::line(pts, fg));
+    }
+}
+
+/// Paint live Pen tool draft curve + nodes + rubber-band segment to cursor.
+pub fn paint_pen_draft_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    flattened_curve_doc: &[[f32; 2]],
+    nodes: &[UiVectorOverlayNode],
+    cursor_doc: Option<[f32; 2]>,
+    accent: Color32,
+) {
+    if nodes.is_empty() {
+        return;
+    }
+    if nodes.len() >= 2 {
+        paint_vector_item_preview_overlay(painter, tf, flattened_curve_doc, false, accent);
+    }
+    if let (Some(last), Some(cur)) = (nodes.last(), cursor_doc) {
+        let a = tf.map_to_widget(Pos2::new(last.pos[0], last.pos[1]));
+        let b = tf.map_to_widget(Pos2::new(cur[0], cur[1]));
+        painter.line_segment(
+            [a, b],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 160)),
+        );
+    }
+    let screen_nodes = map_overlay_nodes_to_screen(tf, nodes);
+    paint_vector_nodes_overlay(
+        painter,
+        &screen_nodes,
+        false,
+        Some(nodes.len().saturating_sub(1)),
+    );
+}
+
+/// Paint vector edit overlay for pre-flattened paths and the active item's nodes/handles.
+pub fn paint_vector_edit_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    props: UiVectorEditOverlayProps<'_>,
+) {
+    for path in props.paths {
+        let col = if path.is_active {
+            props.accent
+        } else {
+            Color32::from_rgba_unmultiplied(
+                props.accent.r(),
+                props.accent.g(),
+                props.accent.b(),
+                100,
+            )
+        };
+        paint_vector_item_preview_overlay(painter, tf, &path.poly_doc, path.closed, col);
+    }
+    if !props.active_nodes.is_empty() {
+        let screen_nodes = map_overlay_nodes_to_screen(tf, props.active_nodes);
+        paint_vector_nodes_overlay(
+            painter,
+            &screen_nodes,
+            props.active_closed,
+            props.selected_node_idx,
+        );
+    }
+}
+
+fn paint_poly_segment_strokes(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    poly_doc: &[[f32; 2]],
+    strokes: &[Stroke],
+) {
+    for seg in poly_doc.windows(2) {
+        let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
+        let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
+        for &stroke in strokes {
+            painter.line_segment([a, b], stroke);
+        }
+    }
+}
+
+fn paint_direct_handle(
+    painter: &Painter,
+    anchor_screen: Pos2,
+    handle_screen: Pos2,
+    hovered: bool,
+    handle_line: Stroke,
+) {
+    let r = if hovered { 6.5 } else { 5.0 };
+    painter.line_segment([anchor_screen, handle_screen], handle_line);
+    painter.circle_filled(
+        handle_screen,
+        r,
+        if hovered {
+            Color32::from_rgb(56, 189, 248)
+        } else {
+            Color32::WHITE
+        },
+    );
+    painter.circle_stroke(
+        handle_screen,
+        r,
+        Stroke::new(1.5, Color32::from_rgb(14, 116, 144)),
+    );
+}
+
+/// Paint the `Direct Selection` multi-node, Bézier handle & Live Corner Widget overlay from
+/// pre-flattened polylines and node/widget DTOs.
+pub fn paint_direct_select_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    props: UiDirectSelectOverlayProps<'_>,
+) {
+    let accent = props.accent;
+    let path_stroke = Stroke::new(
+        1.25,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 210),
+    );
+    let kf_stroke = Stroke::new(
+        1.0,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120),
+    );
+    let sel_halo = Stroke::new(4.5, Color32::from_rgba_unmultiplied(255, 255, 255, 210));
+    let sel_stroke = Stroke::new(2.5, accent);
+    let hover_seg_stroke = Stroke::new(2.5, Color32::from_rgb(56, 189, 248));
+    let handle_line = Stroke::new(1.25, Color32::from_rgb(56, 189, 248));
+    let halo_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+
+    for poly in props.path_polylines_doc {
+        paint_poly_segment_strokes(painter, tf, poly, &[path_stroke]);
+    }
+    for kf_poly in props.blend_keyframe_polylines_doc {
+        paint_poly_segment_strokes(painter, tf, kf_poly, &[kf_stroke]);
+    }
+    if let Some(sel_poly) = props.selected_segment_poly_doc {
+        paint_poly_segment_strokes(painter, tf, sel_poly, &[sel_halo, sel_stroke]);
+    }
+    if let Some(hover_poly) = props.hovered_segment_poly_doc {
+        paint_poly_segment_strokes(painter, tf, hover_poly, &[hover_seg_stroke]);
+    }
+
+    for entry in props.nodes {
+        let n = &entry.node;
+        let pos = tf.map_to_widget(Pos2::new(n.pos[0], n.pos[1]));
+        if entry.show_handles {
+            if n.h_in != n.pos {
+                let hi = tf.map_to_widget(Pos2::new(n.h_in[0], n.h_in[1]));
+                paint_direct_handle(painter, pos, hi, entry.handle_in_hovered, handle_line);
+            }
+            if n.h_out != n.pos {
+                let ho = tf.map_to_widget(Pos2::new(n.h_out[0], n.h_out[1]));
+                paint_direct_handle(painter, pos, ho, entry.handle_out_hovered, handle_line);
+            }
+        }
+
+        // High-visibility anchor square (8x8 unselected, 10x10 selected/hovered) with dark halo
+        let (sz, fill, border) = if entry.is_selected {
+            (10.0, accent, Stroke::new(1.5, Color32::WHITE))
+        } else if entry.is_hovered {
+            (
+                10.0,
+                Color32::from_rgb(56, 189, 248),
+                Stroke::new(1.5, Color32::WHITE),
+            )
+        } else {
+            (8.0, Color32::WHITE, Stroke::new(1.5, accent))
+        };
+        let rect = Rect::from_center_size(pos, Vec2::splat(sz));
+        painter.rect_stroke(
+            rect.expand(1.0),
+            CornerRadius::ZERO,
+            halo_stroke,
+            StrokeKind::Outside,
+        );
+        painter.rect_filled(rect, CornerRadius::ZERO, fill);
+        painter.rect_stroke(rect, CornerRadius::ZERO, border, StrokeKind::Inside);
+    }
+
+    if !props.corner_widgets.is_empty() {
+        let p = sharp_palette(painter.ctx());
+        let dark_halo = Color32::from_rgba_unmultiplied(0, 0, 0, 175);
+        for cw in props.corner_widgets {
+            let pos = corner_widget_screen_pos_ui(tf, &cw.widget);
+            let is_active = cw.active_hud_radius.is_some();
+            let r = if cw.hovered || is_active { 6.0 } else { 5.0 };
+            let ring_col = if is_active || cw.hovered {
+                Color32::from_rgb(56, 189, 248)
+            } else {
+                accent
+            };
+            painter.circle_filled(pos, r + 1.0, dark_halo);
+            painter.circle_filled(pos, r, Color32::WHITE);
+            painter.circle_stroke(pos, r, Stroke::new(1.5, ring_col));
+            painter.circle_filled(pos, 1.8, ring_col);
+
+            if let Some(rad) = cw.active_hud_radius {
+                let v_scr =
+                    tf.map_to_widget(Pos2::new(cw.widget.vertex_doc[0], cw.widget.vertex_doc[1]));
+                painter.line_segment([v_scr, pos], Stroke::new(1.2, ring_col));
+                let label = format!("R: {rad:.1}px");
+                let galley =
+                    painter.layout_no_wrap(label, FontId::proportional(11.0), p.text_primary);
+                let pad_x = 6.0;
+                let pad_y = 3.0;
+                let bsize = Vec2::new(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
+                let brect = Rect::from_min_size(pos + Vec2::new(12.0, -bsize.y - 8.0), bsize);
+                painter.rect_filled(brect, CornerRadius::same(2), p.bg_surface);
+                painter.rect_stroke(
+                    brect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, p.accent),
+                    StrokeKind::Inside,
+                );
+                painter.galley(
+                    Pos2::new(
+                        brect.left() + pad_x,
+                        brect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    p.text_primary,
+                );
+            }
+        }
+    }
+
+    if let Some([x0, y0, x1, y1]) = props.marquee_doc {
+        let a = tf.map_to_widget(Pos2::new(x0, y0));
+        let b = tf.map_to_widget(Pos2::new(x1, y1));
+        let rect = Rect::from_two_pos(a, b);
+        painter.rect_filled(
+            rect,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36),
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, accent),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+/// Paint the `SelectShape` (object-level) overlay: selected path previews, optional Live Blend
+/// spine anchors, oriented bounding box (OBB) with transform handles/pivot/rotation HUD, and
+/// dashed marquee rectangle.
+pub fn paint_select_shape_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    props: UiSelectShapeOverlayProps<'_>,
+) {
+    let dark = Color32::from_rgba_unmultiplied(0, 0, 0, 190);
+    let to_screen = |p: [f32; 2]| tf.map_to_widget(Pos2::new(p[0], p[1]));
+
+    for item in props.selected_items {
+        paint_vector_item_preview_overlay(painter, tf, &item.poly_doc, item.closed, props.accent);
+        for &anchor in &item.spine_anchors_doc {
+            let p = to_screen(anchor);
+            painter.circle_filled(p, 3.5, Color32::WHITE);
+            painter.circle_stroke(p, 3.5, Stroke::new(1.25, props.accent));
+        }
+    }
+
+    if let Some(obb_corners) = props.obb_corners_doc {
+        let screen_corners = obb_corners.map(to_screen);
+        let pivot_doc = props.custom_pivot_doc.unwrap_or([
+            (obb_corners[0][0] + obb_corners[1][0] + obb_corners[2][0] + obb_corners[3][0]) * 0.25,
+            (obb_corners[0][1] + obb_corners[1][1] + obb_corners[2][1] + obb_corners[3][1]) * 0.25,
+        ]);
+        let pivot_screen = to_screen(pivot_doc);
+        paint_transform_overlay_ex(painter, screen_corners, pivot_screen, props.rotate_hud);
+    }
+
+    if let Some([ax, ay, bx, by]) = props.marquee_rect_doc {
+        let (x0, x1) = (ax.min(bx), ax.max(bx));
+        let (y0, y1) = (ay.min(by), ay.max(by));
+        let c0 = to_screen([x0, y0]);
+        let c1 = to_screen([x1, y0]);
+        let c2 = to_screen([x1, y1]);
+        let c3 = to_screen([x0, y1]);
+        let edges = [(c0, c1), (c1, c2), (c2, c3), (c3, c0)];
+        for (a, b) in edges {
+            paint_dashed_segment(painter, a, b, 6.0, 4.0, Stroke::new(1.0, dark));
+            paint_dashed_segment(painter, a, b, 6.0, 4.0, Stroke::new(1.0, props.accent));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1682,5 +2312,156 @@ mod tests {
         assert!((stops[0].pos - 0.25).abs() < 1e-6);
         assert!((stops[1].pos - 0.8).abs() < 1e-6);
         assert!((stops[2].pos - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn canvas_overlays_render_without_panicking() {
+        let ctx = egui::Context::default();
+        let tf = CanvasViewTransform::new(1.0, Pos2::new(40.0, 40.0), 0.0, Vec2::new(800.0, 600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let accent = Color32::from_rgb(64, 156, 255);
+        let poly = vec![[10.0, 10.0], [100.0, 10.0], [100.0, 80.0], [10.0, 80.0]];
+        let nodes = vec![
+            UiVectorOverlayNode {
+                pos: [10.0, 10.0],
+                h_in: [10.0, 10.0],
+                h_out: [30.0, 10.0],
+                smooth: true,
+            },
+            UiVectorOverlayNode {
+                pos: [100.0, 80.0],
+                h_in: [80.0, 80.0],
+                h_out: [100.0, 80.0],
+                smooth: false,
+            },
+        ];
+        let mut output = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter();
+            paint_gradient_drag_preview_overlay(painter, &tf, [10.0, 20.0], [120.0, 90.0]);
+            paint_measure_overlay_ui(
+                painter,
+                &tf,
+                [10.0, 20.0],
+                [130.0, 60.0],
+                72.0,
+                MeasureUnitUi::Px,
+                accent,
+            );
+            for mode in [
+                UiSymmetryOverlayMode::None,
+                UiSymmetryOverlayMode::Vertical,
+                UiSymmetryOverlayMode::Horizontal,
+                UiSymmetryOverlayMode::Quad,
+                UiSymmetryOverlayMode::Radial,
+            ] {
+                paint_symmetry_overlay_ui(
+                    painter,
+                    &tf,
+                    800,
+                    600,
+                    &UiSymmetryOverlayConfig {
+                        mode,
+                        center_doc: [400.0, 300.0],
+                        show_axis: mode != UiSymmetryOverlayMode::None,
+                        radial_segments: 6,
+                    },
+                    accent,
+                );
+            }
+            paint_vector_item_preview_overlay(painter, &tf, &poly, true, accent);
+            paint_pen_draft_overlay_ui(painter, &tf, &poly, &nodes, Some([150.0, 100.0]), accent);
+            let edit_paths = [UiVectorEditPathPreview {
+                poly_doc: poly.clone(),
+                closed: true,
+                is_active: true,
+            }];
+            paint_vector_edit_overlay_ui(
+                painter,
+                &tf,
+                UiVectorEditOverlayProps {
+                    paths: &edit_paths,
+                    active_nodes: &nodes,
+                    active_closed: true,
+                    selected_node_idx: Some(0),
+                    accent,
+                },
+            );
+            let ds_nodes = [
+                UiDirectSelectNodeOverlay {
+                    node: nodes[0],
+                    is_selected: true,
+                    is_hovered: false,
+                    show_handles: true,
+                    handle_in_hovered: false,
+                    handle_out_hovered: true,
+                },
+                UiDirectSelectNodeOverlay {
+                    node: nodes[1],
+                    is_selected: false,
+                    is_hovered: true,
+                    show_handles: true,
+                    handle_in_hovered: false,
+                    handle_out_hovered: false,
+                },
+            ];
+            let corners = [UiDirectSelectCornerOverlay {
+                widget: UiCornerWidgetOverlay {
+                    vertex_doc: [10.0, 10.0],
+                    inward_dir: [0.707, 0.707],
+                    current_radius: 12.0,
+                },
+                hovered: true,
+                active_hud_radius: Some(12.0),
+            }];
+            let polys = vec![poly.clone()];
+            let seg = vec![[10.0, 10.0], [100.0, 10.0]];
+            paint_direct_select_overlay_ui(
+                painter,
+                &tf,
+                UiDirectSelectOverlayProps {
+                    path_polylines_doc: &polys,
+                    blend_keyframe_polylines_doc: &polys,
+                    selected_segment_poly_doc: Some(&seg),
+                    hovered_segment_poly_doc: Some(&seg),
+                    nodes: &ds_nodes,
+                    corner_widgets: &corners,
+                    marquee_doc: Some([5.0, 5.0, 110.0, 90.0]),
+                    accent,
+                },
+            );
+            let selected_items = [UiSelectShapeItemPreview {
+                poly_doc: poly.clone(),
+                closed: true,
+                spine_anchors_doc: vec![[10.0, 10.0], [100.0, 80.0]],
+            }];
+            paint_select_shape_overlay_ui(
+                painter,
+                &tf,
+                UiSelectShapeOverlayProps {
+                    selected_items: &selected_items,
+                    obb_corners_doc: Some([
+                        [10.0, 10.0],
+                        [100.0, 10.0],
+                        [100.0, 80.0],
+                        [10.0, 80.0],
+                    ]),
+                    custom_pivot_doc: Some([55.0, 45.0]),
+                    rotate_hud: Some(TransformRotateHud {
+                        pivot_screen: Pos2::new(200.0, 200.0),
+                        pointer_screen: Pos2::new(240.0, 180.0),
+                        angle_deg: 15.0,
+                        snapped: true,
+                    }),
+                    marquee_rect_doc: Some([0.0, 0.0, 150.0, 120.0]),
+                    accent,
+                },
+            );
+        });
+        let shape_count = output.shapes.len();
+        output.textures_delta.clear();
+        assert!(shape_count > 0);
     }
 }

@@ -303,6 +303,62 @@ impl PainterGuiApp {
                 all_removed_ids.insert(sid);
             }
         }
+        // Fast path: when EVERY selected layer is a plain Vector layer (no masks/fx),
+        // merge them non-destructively into a single editable Vector layer!
+        let all_pure_vectors = top_selected.iter().all(|&id| {
+            doc.layers
+                .iter()
+                .find(|l| l.id == id)
+                .is_some_and(|l| self.is_pure_mergeable_vector_layer(doc, l))
+        });
+        if all_pure_vectors {
+            // `top_selected` is ordered top-to-bottom (matching `doc.layers`); reverse for
+            // bottom-to-top VectorShapeItem stacking order.
+            let bottom_to_top: Vec<u64> = top_selected.iter().copied().rev().collect();
+            let merged_items = self.combine_vector_layers_items(doc, &bottom_to_top, target_id);
+            let merged_pixels = render_vector_layer_rgba_with_text(
+                &merged_items,
+                doc.width,
+                doc.height,
+                rasterize_vector_text_item,
+            );
+            let mut merged_layer = LayerItem {
+                kind: LayerNodeKind::Vector,
+                mask_effect: None,
+                clone_source_id: None,
+                fill_rgba: None,
+                has_mask: false,
+                ..target_layer.clone()
+            };
+            merged_layer.visible = true;
+            let mut new_layers: Vec<LayerItem> = Vec::with_capacity(doc.layers.len());
+            for layer in &doc.layers {
+                if layer.id == target_id {
+                    new_layers.push(merged_layer.clone());
+                } else if !all_removed_ids.contains(&layer.id) {
+                    new_layers.push(layer.clone());
+                }
+            }
+            let before = self.snapshot_layer_stack(doc);
+            let after = LayerStackSnapshot {
+                layers: new_layers,
+                active_layer_id: target_id,
+                content: vec![AddedLayerContent {
+                    layer: merged_layer,
+                    pixels: Some((doc.width, doc.height, merged_pixels)),
+                    vector_items: Some(merged_items),
+                }],
+            };
+            if self.restore_layer_stack(doc, &after) {
+                self.push_history(HistoryTransaction {
+                    doc_id: doc.id,
+                    label: label.into(),
+                    deltas: vec![UndoDelta::LayerStack { before, after }],
+                });
+            }
+            return;
+        }
+
         // Build a temporary layer slice containing only the selected layers (and their subtrees),
         // with top-selected roots detached to `parent_id = None` so `composite_with_layer_effects`
         // composites exactly the selected layers in their exact bottom-to-top stack order.
@@ -394,12 +450,11 @@ impl PainterGuiApp {
     ) -> Option<(u64, Vec<u64>)> {
         let layer = Self::rasterizable_layer(doc)?;
         let items = self.vector_layers.get(&layer.id)?;
-        let sel_ids: Vec<u64> = if self.select_shape_tool.active_layer_id == Some(layer.id)
-            && !self.select_shape_tool.selected_ids.is_empty()
-        {
+        let sel_ids = self.select_shape_tool.selected_ids_for_layer(layer.id);
+        let sel_ids: Vec<u64> = if !sel_ids.is_empty() {
             items
                 .iter()
-                .filter(|it| it.is_text() && self.select_shape_tool.selected_ids.contains(&it.id))
+                .filter(|it| it.is_text() && sel_ids.contains(&it.id))
                 .map(|it| it.id)
                 .collect()
         } else {
@@ -527,13 +582,15 @@ impl PainterGuiApp {
                 } else {
                     after.push(new_item);
                 }
-                self.select_shape_tool.selected_ids = vec![item_id];
+                self.select_shape_tool
+                    .set_single_object(doc.id, lid, item_id);
             } else {
                 // Empty text deletes the Text Object cleanly (undoable).
                 after.retain(|it| it.id != item_id);
                 self.select_shape_tool
-                    .selected_ids
-                    .retain(|&id| id != item_id);
+                    .selected_objects
+                    .retain(|&(slid, iid)| !(slid == lid && iid == item_id));
+                self.select_shape_tool.sync_legacy_ids();
             }
             self.text_tool.clear_draft();
             self.commit_vector_items(doc, lid, after, Some(before), Some(s.tool_text));
@@ -593,9 +650,8 @@ impl PainterGuiApp {
             Some(before),
             Some(s.tool_text),
         );
-        self.select_shape_tool.active_doc_id = Some(target_doc.id);
-        self.select_shape_tool.active_layer_id = Some(target_lid);
-        self.select_shape_tool.selected_ids = vec![new_id];
+        self.select_shape_tool
+            .set_single_object(target_doc.id, target_lid, new_id);
     }
 
     // -----------------------------------------------------------------------
@@ -694,6 +750,57 @@ impl PainterGuiApp {
 
         let before = self.snapshot_layer_stack(doc);
 
+        // Non-destructive Vector + Vector merge: preserve LayerNodeKind::Vector and combine all paths!
+        if self.is_pure_mergeable_vector_layer(doc, source)
+            && self.is_pure_mergeable_vector_layer(doc, target)
+        {
+            let merged_items =
+                self.combine_vector_layers_items(doc, &[target.id, source.id], target.id);
+            let merged_pixels = render_vector_layer_rgba_with_text(
+                &merged_items,
+                doc.width,
+                doc.height,
+                rasterize_vector_text_item,
+            );
+            let insert_at = doc.layers[..below_pos]
+                .iter()
+                .filter(|layer| !source_ids.contains(&layer.id) && !target_ids.contains(&layer.id))
+                .count();
+            let mut merged_layers: Vec<LayerItem> = doc
+                .layers
+                .iter()
+                .filter(|layer| !source_ids.contains(&layer.id) && !target_ids.contains(&layer.id))
+                .cloned()
+                .collect();
+            let merged_layer = LayerItem {
+                kind: LayerNodeKind::Vector,
+                mask_effect: None,
+                clone_source_id: None,
+                fill_rgba: None,
+                has_mask: false,
+                ..target.clone()
+            };
+            let merged_id = merged_layer.id;
+            merged_layers.insert(insert_at.min(merged_layers.len()), merged_layer.clone());
+            let after = LayerStackSnapshot {
+                layers: merged_layers,
+                active_layer_id: merged_id,
+                content: vec![AddedLayerContent {
+                    layer: merged_layer,
+                    pixels: Some((doc.width, doc.height, merged_pixels)),
+                    vector_items: Some(merged_items),
+                }],
+            };
+            if self.restore_layer_stack(doc, &after) {
+                self.push_history(HistoryTransaction {
+                    doc_id: doc.id,
+                    label: format!("Merge Down: {}", source.name),
+                    deltas: vec![UndoDelta::LayerStack { before, after }],
+                });
+            }
+            return;
+        }
+
         // Bake the target subtree's masks/effects at neutral opacity/blend; the merged layer keeps
         // the target's opacity/blend metadata.
         let target_pixels = self.render_isolated_subtree(doc, target.id, &target_ids, true);
@@ -744,6 +851,76 @@ impl PainterGuiApp {
                 label: format!("Merge Down: {}", source.name),
                 deltas: vec![UndoDelta::LayerStack { before, after }],
             });
+        }
+    }
+
+    /// True when `layer` is a standalone Vector layer with no child masks or live layer styles,
+    /// so merging it with another Vector layer can stay 100% non-destructive Vector.
+    fn is_pure_mergeable_vector_layer(&self, doc: &DocumentTab, layer: &LayerItem) -> bool {
+        layer.kind == LayerNodeKind::Vector
+            && !layer.has_mask
+            && !painter_core::engine::has_live_layer_effects(std::slice::from_ref(layer))
+            && painter_protocol::layer_subtree_ids(&doc.layers, layer.id).len() == 1
+    }
+
+    /// Combine `VectorShapeItem`s from `ordered_layer_ids_bottom_to_top` into one deduplicated list
+    /// while preserving non-target layer visibility & opacity on each merged item.
+    fn combine_vector_layers_items(
+        &mut self,
+        doc: &DocumentTab,
+        ordered_layer_ids_bottom_to_top: &[u64],
+        target_id: u64,
+    ) -> Vec<VectorShapeItem> {
+        let mut out = Vec::new();
+        let mut used_ids = std::collections::BTreeSet::new();
+        for &lid in ordered_layer_ids_bottom_to_top {
+            let layer_meta = doc.layers.iter().find(|l| l.id == lid);
+            let layer_vis = layer_meta.is_none_or(|l| l.visible);
+            let layer_op = layer_meta.map_or(100, |l| l.opacity_pct);
+            for mut item in self.snapshot_vector_items(lid) {
+                if lid != target_id {
+                    item.visible = item.visible && layer_vis;
+                    item.opacity_pct = ((u16::from(item.opacity_pct) * u16::from(layer_op) + 50)
+                        / 100)
+                        .min(100) as u8;
+                }
+                if !used_ids.insert(item.id) {
+                    item.id = self.alloc_vector_item_id();
+                    used_ids.insert(item.id);
+                }
+                out.push(item);
+            }
+        }
+        out
+    }
+
+    /// Move/reparent `layer_id` (and its subtree) into `new_parent_id` (`None` = Root) at the
+    /// specified position with one atomic `UndoDelta::LayerStack` entry.
+    pub(super) fn reparent_layer_with_undo(
+        &mut self,
+        doc: &DocumentTab,
+        layer_id: u64,
+        new_parent_id: Option<u64>,
+        insert_before_id: Option<u64>,
+        insert_at_bottom: bool,
+    ) {
+        let before = self.snapshot_layer_stack(doc);
+        self.dispatch(AppCommand::ReparentLayer {
+            id: layer_id,
+            new_parent_id,
+            insert_before_id,
+            insert_at_bottom,
+        });
+        let updated = self.host.core.latest_snapshot();
+        if let Some(udoc) = updated.active_document() {
+            let after = self.snapshot_layer_stack(udoc);
+            if after.layers != before.layers {
+                self.push_history(HistoryTransaction {
+                    doc_id: udoc.id,
+                    label: "Move Layer".to_owned(),
+                    deltas: vec![UndoDelta::LayerStack { before, after }],
+                });
+            }
         }
     }
 

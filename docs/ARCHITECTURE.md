@@ -1,86 +1,118 @@
-# Photon Painter — Architecture
+# Photon Painter — Architecture (`photon-framework` Automation-Agent-First)
 
-Photon Painter enforces a strict **3-Tier Architecture** so the core painting/imaging engine stays deterministic, testable, and headless-ready while UI components remain completely decoupled from application state.
+Photon Painter được xây dựng trên nền tảng [`photon-framework`](https://github.com/tienv2i/photon-framework) (`fw-*` L1 + `comp-*` L2) theo kiến trúc **Automation-Agent-First, CLI-First** với sự **tách bạch tuyệt đối giữa 2 mặt phẳng (Two-Plane Separation)** trên cấu trúc workspace 3 tầng (3-Tier Crates):
+
+1. **Mặt phẳng Xử lý & Trạng thái (Processing & Control Plane — 0% GUI)**: Toàn bộ dữ liệu tài liệu, bộ máy xử lý ảnh/vector, lịch sử Undo/Redo, phiên tương tác công cụ, I/O, plugin và trạng thái điều khiển giao diện (`WorkspaceUiState`) đều thuộc sở hữu duy nhất của Backend (`painter-core` + `painter-host`) và được điều khiển 100% qua giao thức lệnh CLI/IPC/MCP.
+2. **Mặt phẳng Giao diện Component Thuần Hiển thị (Pure Component Presentation Plane)**: Giao diện được lắp ghép từ các UI component độc lập nối với nhau (`comp-egui-kit`, `comp-egui-viewport`, `painter-ui-components`). Giao diện **chỉ hiển thị trạng thái** từ Core và **chuyển mọi thao tác chuột, bàn phím, nút bấm thành lệnh CLI/Protocol (`AppCommand`)** gửi về Core — tuyệt đối không tự xử lý logic nghiệp vụ hay giữ dữ liệu gốc.
+
+> [!IMPORTANT]
+> **Lộ trình Chuyển đổi Kiến trúc Đang Thực thi**: Xem chi tiết chẩn đoán hiện trạng và kế hoạch chuyển đổi 6 giai đoạn tại [docs/plans/cli-first-architecture-migration.md](plans/cli-first-architecture-migration.md). Tuyệt đối không viết mới logic xử lý ảnh, trạng thái công cụ/dialog hay hàng đợi `pending_gui_commands` bên trong `crates/gui`.
 
 ```mermaid
 flowchart TD
-    T1["Tier 1: crates/protocol + crates/core (0% GUI / egui)"]
-    T2["Tier 2: crates/ui-components (0% painter-core / fw-*)"]
-    T3["Tier 3: crates/gui (eframe + glow OpenGL Shell)"]
-    T1 --> T3
-    T2 --> T3
+    subgraph Control["Điều khiển Độc lập Màn hình (Agents / CLI / Scripts)"]
+        CLI["crates/cli (photon-painter-ctl)"]
+        MCP["crates/mcp (photon-painter-mcp)"]
+    end
+
+    subgraph Tier1["Tier 1: Mặt phẳng Xử lý & Hạ tầng (0% GUI / egui)"]
+        PROTO["crates/protocol (AppCommand, AppQuery, AppState, WorkspaceUiState)"]
+        CORE["crates/core (PainterCore Authoritative State + Pure Engine + Sessions)"]
+        HOST["crates/host (fw-runtime + fw-ipc + fw-observe + Journal + Plugin Host)"]
+        HEADLESS["crates/headless (photon-painter-headless — 100% Feature Parity)"]
+        PLUG["crates/plugin-api + crates/plugin-runtime"]
+    end
+
+    subgraph Tier2["Tier 2: Đồ thị Component Giao diện (0% painter-core / 0% fw-*)"]
+        FW_L2["photon-framework L2 (comp-egui-kit, comp-egui-viewport)"]
+        UICOMP["crates/ui-components (Pure Connected Components: ViewProps -> UiIntent)"]
+    end
+
+    subgraph Tier3["Tier 3: Thin Render & Event Shell"]
+        GUI["crates/gui (photon-painter: GPU Tile Cache + Intent -> AppCommand Wiring)"]
+    end
+
+    CLI -- "NDJSON Unix Socket (fw-ipc)" --> HOST
+    MCP -- "NDJSON Unix Socket (fw-ipc)" --> HOST
+    PROTO --> CORE --> HOST --> HEADLESS
+    PLUG --> HOST
+    FW_L2 --> UICOMP
+    HOST -- "Immutable State + Arc CoW Tile RenderSnapshot" --> GUI
+    UICOMP -- "Render(ViewProps) -> UiIntent" --> GUI
+    GUI -- "Dispatch Envelope<AppCommand>" --> HOST
 ```
 
 ---
 
-## 1. Tier 1 (`crates/protocol` & `crates/core/src/engine/`)
+## 1. Nguyên lý Bất biến: Automation-Agent-First & CLI-First
 
-| Module | Responsibility |
+1. **100% Điều khiển qua CLI không cần Màn hình (`Headless Parity`)**:
+   - Mọi tính năng của phần mềm (tạo/mở/lưu/xuất file, quản lý layer/mask/style `fx`, vẽ cọ/vector/text, chọn vùng, lọc màu, biến hình, hoàn tác, mở/chỉnh/xác nhận hộp thoại, điều khiển vùng nhìn) bắt buộc thực thi trọn vẹn bên trong `painter-core` / `painter-host`.
+   - `photon-painter-headless` + `photon-painter-ctl` (hoặc `photon-painter-mcp`) thực hiện được **mọi tác vụ** với kết quả pixel chính xác tuyệt đối như trên GUI mà không cần X11/Wayland hay OpenGL.
+2. **Mọi Click Chuột & Thao tác UI Đều Đi Qua Giao Thức Lệnh (`AppCommand`)**:
+   - Giao thức `painter-protocol` hợp nhất hai lớp điều khiển:
+     - **Lệnh Ngữ nghĩa Cấp cao (`Semantic Commands`)**: dành cho AI Agent, script tự động và các nút hành động/menu/dialog trên UI (`doc`, `layer`, `paint`, `vector`, `select`, `filter`, `history`, `ui`, `view`).
+     - **Lệnh Đầu vào Tương tác (`Interactive Input Commands`)**: biểu diễn chính xác dòng sự kiện chuột/bàn phím (`PointerDown`, `PointerMove`, `PointerUp`, `WheelZoom`, `KeyShortcut`) đi vào máy trạng thái phiên tương tác (`ActiveSession`) trong `PainterCore`.
+   - Khi người dùng thao tác trên GUI, các component chỉ phát ra `UiIntent` được ánh xạ `1:1` sang `Envelope<AppCommand>`, đi qua đúng `CoreHandle::dispatch` và được ghi vào `Journal` (`commands.jsonl`) giống hệt lệnh từ `photon-painter-ctl`.
+3. **Cầu nối Hiển thị Zero-Copy (`RenderSnapshot` & Dirty Tiles)**:
+   - `AppState` (JSON qua IPC/CLI) giữ toàn bộ cây trạng thái ngữ nghĩa, thông số công cụ, bounds, revision và `WorkspaceUiState` gọn nhẹ.
+   - Dữ liệu pixel lớn nằm trong `TiledSurface` (`64×64` / CoW `Arc` tiles) tại `PainterCore`. Tiến trình GUI mượn `RenderSnapshot` bất biến qua `Arc` và chỉ upload các vùng `DirtyRect` thay đổi lên OpenGL (`TextureHandle::set_partial`) — đạt tốc độ 60–120 FPS mà không sao chép mảng RGBA qua JSON và không đặt logic sửa ảnh ở GUI.
+
+---
+
+## 2. Phân định Trách nhiệm theo Tầng Crate
+
+### 2.1. Tier 1 — Hạ tầng `photon-framework` L1 & Bộ máy Xử lý (`0% GUI`)
+
+- **Ràng buộc cứng**: `crates/protocol`, `crates/core`, `crates/host`, `crates/headless`, `crates/cli`, `crates/mcp`, `crates/plugin-api`, `crates/plugin-runtime` tuyệt đối **`0%` phụ thuộc `egui`, `eframe`, `glow`, `winit`, `rfd`, `comp-egui-kit`, `comp-egui-viewport`, `painter-ui-components`, `painter-gui`**. Riêng `crates/cli` (`photon-painter-ctl`) giữ khởi động tức thì (`0%` `painter-core`, `0%` `fw-runtime`, `0%` image decoder).
+- **`crates/protocol` (`painter-protocol`)**: Định nghĩa hợp đồng dữ liệu thuần (`AppState`, `WorkspaceUiState`, `AppCommand`, `AppQuery`, `AppEvent`, JSON Schema cho CLI & MCP).
+- **`crates/core` (`painter-core`)**: Nguồn sự thật duy nhất (`PainterCore` triển khai `fw_runtime::AppCore`) sở hữu `DocumentRuntime`, các phiên tương tác (`sessions`) và bộ máy xử lý thuần Rust trong `crates/core/src/engine/`:
+
+| Module | Trách nhiệm |
 |---|---|
-| `surface.rs` | `PixelRect`, `PixelPatchUndo`, minimal dirty-region RGBA patch extraction & restoration. |
-| `blend.rs` | Blend mode math (`blend_channel`, `composite_stroke_pixel`) and integer `u8`/`u32` fast paths (`blend_channel_u8`, `composite_layer_pixel_u8`). |
-| `brush.rs` | `BrushStrokeSession` (sparse `64×64` tile snapshot & coverage compositor), 8 built-in presets, Stabilizer, `BrushMaskStrokeSession` for Quick Mask (`Q`), and 3-Slice `ArtRibbonImage` engine. |
-| `selection.rs` | 8-bit `SelectionMask`, cached Marching Ants contours, `apply_rect`, `apply_ellipse`, `apply_polygon_ex` (4×4 AA), `apply_magic_wand_ex` (contiguous/global/AA), `apply_layer_alpha`, `feather`/`expand`/`contract`/`border`/`smooth`. |
-| `apply.rs` | Unified 2-axis target resolver (`ApplyTarget` + `clip_to_selection`) enforcing `Paint`, `Group` subtree, `Vector` non-destructive guard, `Locked`, `Hidden`, and `QuickMask` rules. |
-| `history.rs` | `HistoryTransaction` (capped at 64 transactions) unifying `UndoDelta::PixelPatch`, `UndoDelta::VectorLayerPatch`, `UndoDelta::SelectionPatch`, `UndoDelta::DocumentGeometry`, added layer subtrees, and layer mask effect edits. |
-| `adjust.rs` | `Histogram256`, 256-entry LUT helpers, `AutoContrast`, `AutoLevels`, `AutoColor`, `BrightnessContrast`, `Hsl`, `Levels`, `Curves` (Fritsch-Carlson monotone cubic Hermite spline), `Invert`, `Desaturate`. |
-| `filter.rs` | `PixelFilter` trait (RGBA8 + Gray8 mask), `GaussianBlurFilter` (3-pass separable box blur), `SharpenFilter` (Unsharp Mask), `FilterPreviewSession`. |
-| `transform.rs` | 8 premultiplied-alpha-safe separable resample kernels (`Nearest`, `Bilinear`, `Bicubic`, `Catmull-Rom`, `Mitchell`, `Gaussian`, `Lanczos2`, `Lanczos3`), `Exact`/`Pad Fill` image resize, Anchor 3×3 canvas resize, `Crop`, lossless `Rotate 90°/180°` & `Flip H/V`, and `FloatingTransformSession` (`Free`, `Skew`, `Distort`, `Perspective` via `QuadInverseHomography`, 4×4 Bicubic Bézier `Warp`, plus `from_pasted_rgba` / `clip_mask` / `render_transformed_isolated` for non-destructive Floating Paste & `To Layer`). |
-| `guides.rs` | Grid layout math (`generate_guide_layout`), `snap_point_2d`, `snap_rect_translation` prioritizing user Guides and object Smart Guides (`SmartGuideSegment`) over Grid lines with live distance callouts. |
-| `pattern.rs` | Seamless `PatternTile` (`define_from_rgba`, 6 built-in tiles) & `Edit > Fill...` (`EditFillContent`: FG, BG, Black/50% Gray/White, `Pattern`, and `ContentAware` multi-ring harmonic inpainting). |
-| `align.rs` | Multi-layer Align (6 edges/centers) & Distribute (6 spacing/center modes) against selection bounds or canvas. |
-| `fill.rs` | Scanline flood-fill (`Tolerance`, `Grow`, `Contiguous`, `Sample All Layers`, `SelectionMask`, `AlphaLock`) + `sample_color_average` (`1×1`/`3×3`/`5×5`). |
-| `gradient.rs` | 6 gradient geometries (`Linear`, `Bilinear`, `Radial`, `Square`, `Conical`, `Spiral`), 3 repeat modes (`None`, `Forwards`, `Alternating`), multi-stop RGBA ramps, deterministic 4×4 Bayer dither, Quick Mask gradient rendering. |
-| `vector.rs` | `BezierNode`, `VectorShapeItem` (`Line`, `Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`, and live `Text` objects), de Casteljau midpoint split, 4×4 AA scanline fill + capsule SDF stroke rasterizer, hit-testing, and `render_vector_layer_rgba`. |
-| `retouch.rs` | `Clone Stamp`, `Blur / Sharpen / Smudge`, and `Dodge / Burn / Sponge` stroke processors with `PixelPatchUndo`. |
-| `channel.rs` | RGB/R/G/B channel isolation views and named saved selection masks. |
-| `clipboard.rs` | Internal + OS RGBA clipboard (`copy_region_rgba` tight-cropping to `non_transparent_bounds`, `paste_rgba_onto_layer`) and selection-masked `Cut` / `Copy` / `Copy Merged` / Floating `Paste` / `Paste into Selection`. |
-| `layer_effects.rs` | Non-destructive Transparency Mask, Gaussian Blur Filter Mask and affine Transform Mask compositing on layer and Group buffers. |
-| `liquify.rs` | Interactive mesh-warp engine (`Push`, `Bloat`, `Pucker`, `Twirl`, `Freeze`, `Reconstruct`). |
-| `stroke_selection.rs` | 2D Euclidean SDF (Felzenszwalb–Huttenlocher) `Line` (`Inside`/`Center`/`Outside`, AA), contour-loop `CurrentBrush` stroking, and combined `Fill + Stroke` preview/commit (`StrokeSelectionPreviewSession`). |
-| `path_ops.rs` | `selection_to_vector_paths` (RDP + Catmull–Rom), path editing (`simplify`, `reverse`, `close/open`, `subdivide`, `smooth/corner`), `reorder_vector_items`, `fill`/`stroke` path onto RGBA, `boolean_vector_paths` (`Union`/`Subtract`/`Intersect`/`Exclude`), and `rasterized_text_to_vector_paths`. |
-| `filter_extra.rs` | Extended spatial filters: `MotionBlurFilter`, `BoxBlurFilter`, `SurfaceBlurFilter`, `UnsharpMaskFilter`, `HighPassFilter`, `AddNoiseFilter`. |
-| `adjust_extra.rs` | Extended color adjustments: `ColorBalanceFilter`, `ThresholdFilter`, `PosterizeFilter`, `GradientMapFilter`. |
-| `smart_select.rs` | `QuickSelectParams` + `apply_quick_select_dab` (edge-barrier region growing), `SobelEdgeMap` (Magnetic Lasso snap + Dijkstra livewire), `build_color_range_mask`, and `transform_selection_mask`. |
-| `healing.rs` | `PatternStampSession` (tiling `PatternTile` stamp) and `SpotHealingSession` (harmonic diffusion + local texture transfer). |
-| `symmetry.rs` | `SymmetryMode` (`Off`, `Vertical`, `Horizontal`, `DualAxis`, `Radial`) and `SymmetryConfig` point/segment mirroring for brush strokes. |
-| `tiled_surface.rs` | Sparse `64×64` `TiledSurface` with `(offset_x, offset_y)` preserving out-of-bounds pixels on translation, plus `TileDiffEntry` / `TileDiffUndo`. |
+| `surface.rs` & `tiled_surface.rs` | `PixelRect`, `PixelPatchUndo`, sparse `64×64` CoW `TiledSurface` giữ nguyên pixel ngoài biên khi dịch chuyển + `TileDiffUndo`. |
+| `blend.rs` & `layer_effects.rs` | 18 chế độ hòa trộn W3C/Photoshop (`u8`/`u32` fast paths), Transparency/Filter/Transform Mask, Layer Style `fx` (Drop/Inner Shadow, Outer/Inner Glow, Stroke, Color/Gradient Overlay, Bevel & Emboss, Blend If), `SplitLayerCache` & dirty-rect compositor. |
+| `brush.rs` & `symmetry.rs` | `BrushStrokeSession` (sparse tile snapshot + coverage compositor), 8 preset gốc, custom tip, 3-Slice `ArtRibbonImage`, Start/End Taper, Stabilizer, `BrushMaskStrokeSession` (Quick Mask) và đối xứng đa trục `SymmetryConfig`. |
+| `selection.rs` & `smart_select.rs` | 8-bit `SelectionMask`, Marching Ants contours, Marquee/Ellipse/Polygon/Bézier, Magic Wand, Quick Selection, Magnetic Lasso (`SobelEdgeMap`), `Color Range`, `feather`/`expand`/`contract`/`border`/`smooth`, `transform_selection_mask`. |
+| `apply.rs` & `history.rs` | Bộ phân giải mục tiêu 2 trục (`ApplyTarget` + `clip_to_selection`, bảo vệ Vector/Locked/Hidden/Group) và `HistoryTransaction` hợp nhất mọi `UndoDelta` (Pixel/Tile, Vector, Selection, LayerTree, LayerStyle, Geometry). |
+| `adjust.rs`, `adjust_extra.rs`, `filter.rs`, `filter_extra.rs` | `Histogram256`, LUT & bộ lọc không gian đa luồng `rayon` (`AutoContrast/Levels/Color`, `Brightness/Contrast`, `HSL`, `Levels`, `Curves`, `ColorBalance`, `Threshold`, `Posterize`, `GradientMap`, `Gaussian/Box/Motion/Surface Blur`, `Sharpen/UnsharpMask/HighPass`, `AddNoise`, `FilterPreviewSession`). |
+| `transform.rs` & `transform_each.rs` | 8 nhân nội suy an toàn premultiplied-alpha, Image/Canvas Resize, Crop không phá hủy, Rotate/Flip lossless, `FloatingTransformSession` (`Free`, `Skew`, `Distort`, `Perspective`, `Warp` 4×4, Floating Paste) và `Transform Each & Clone`. |
+| `vector.rs` & `path_ops.rs` | `BezierNode`, `VectorShapeItem` (`Line`, `Rect`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`, `Text` sống), Live Corner Widgets, OBB, Gradient Fill, Dash/Cap/Join/StrokeAlign (`Inside`/`Center`/`Outside`), Boolean (`Union`/`Subtract`/`Intersect`/`Exclude`), `Expand Stroke`, `Offset Path`, `Slice`/`Cut`/`Join`, `Selection ↔ Path`. |
+| `fill.rs`, `pattern.rs`, `gradient.rs`, `stroke_selection.rs` | Flood-fill, `PatternTile` & `Edit > Fill` (gồm `ContentAware` inpainting), 6 hình học Gradient + Bayer dither, và `Stroke Selection` (2D EDT SDF / Brush / Fill+Stroke). |
+| `retouch.rs`, `healing.rs`, `liquify.rs` | `Clone Stamp`, `Pattern Stamp`, `Spot Healing`, `Healing Brush`, `Blur/Sharpen/Smudge`, `Dodge/Burn/Sponge`, và lưới biến dạng `Liquify`. |
+| `runtime_store.rs` & `lib.rs` | `CoreDocumentRuntime`, `CoreRenderSnapshot` + `composite_doc_region_rgba`, máy trạng thái phiên tương tác (`TransformSession`, `CropSession`, `FilterPreviewSession`, `GradientSession`, `LayerStyleSession`), và rasterizer Text `usvg`/`resvg` (`0%` GUI). |
+| `align.rs`, `guides.rs`, `channel.rs`, `clipboard.rs`, `preview_worker.rs` | Align/Distribute đa đối tượng, Grid/Guides/Smart Guides snapping, kênh RGB/Alpha & kênh lưu, Clipboard nội bộ, và `LatestWinsWorker`. |
+
+- **`crates/host` (`painter-host`)**: Khởi chạy `CoreRuntime<PainterCore>`, Unix socket IPC (`fw-ipc`), `DebugRouter` (`fw-observe`), `Journal` (`commands.jsonl`), cấu hình profile/instance (`fw-storage`, `fw-shell`), I/O tệp và điều phối `painter-plugin-runtime`.
+- **`crates/headless` (`photon-painter-headless`)**: Dịch vụ chạy nền không giao diện có **100% năng lực xử lý** của `painter-core` + `painter-host` phục vụ AI Agent, batch automation và kiểm thử `fw-automation` replay.
+- **`crates/cli` (`photon-painter-ctl`) & `crates/mcp` (`photon-painter-mcp`)**: Trình điều khiển dòng lệnh phân cấp và máy chủ MCP (`stdio`) cho phép thực thi mọi lệnh nghiệp vụ, điều khiển hộp thoại/công cụ, mô phỏng đầu vào, đọc trạng thái/schema và kết xuất ảnh kiểm tra. Chi tiết API & lệnh tại [CLI & Protocol API Reference](CLI_AND_PROTOCOL_API.md); kiểm chứng ranh giới tự động qua `python3 scripts/check_architecture.py`.
 
 ---
 
-## 2. Layer & Selection Interaction Rules
+### 2.2. Tier 2 — Đồ thị UI Component Thuần (`crates/ui-components` + `comp-egui-*`)
 
-- **Global Selection belongs to Document**: Stored in `selections_by_doc: HashMap<u64, SelectionMask>` so switching layers preserves the active selection (e.g., Magic Wand on Lineart → paint/fill/filter on Color Layer).
-- **Paint vs Vector Layers**:
-  - Destructive raster tools (`Brush`, `Eraser`, `Fill`, `Gradient`, `Filter` on `ActiveLayer`, `Move`, `Free Transform`) are gated by `resolve_apply_targets` and blocked on `Vector`, `Locked`, `Hidden`, and `Group` (except `PixelFilter` which recurses into visible unlocked `Paint` children of a `Group`).
-  - `Shape (U)` and `Pen (P)` support `VectorDrawTarget` (`VectorLayer` default: appends to active editable `Vector` layer or auto-creates a new `Vector` layer above the active layer in 1 atomic undo step; `FlattenLayer`: rasterizes anti-aliased pixels onto the active `Paint` layer clipped by `SelectionMask` and `AlphaLock`).
-  - Document-level geometry operations transform Paint layers and selection atomically. Image Size, Canvas Size and Crop also update vector geometry through `VectorLayerPatch` entries in the same transaction.
-
-- **Duplicate Layer** clones a layer subtree, assigns new layer/object IDs, and keeps source pixel and vector data separate. `AddedLayerSubtree` records the duplicate’s tree and content together for Undo/Redo.
-- **OpenRaster** retains a standard stack and merged preview. Photon Painter’s native metadata stores editable layer relationships, original pixels and vector items, including masks whose output may be baked into the standard stack preview.
+Xem chi tiết quy chuẩn thẩm mỹ và bố cục tại [UI Component & Layout Guidelines](UI_GUIDELINES.md). Các bất biến kiến trúc:
+- **`0%` phụ thuộc `painter-core` và `0%` phụ thuộc `fw-*`**: Tier 2 chỉ nhận dữ liệu hiển thị (`Props` / `ViewModel`) và trả về `UiIntent` / `Outcome` thuần dữ liệu.
+- **Lắp ghép từ Component nối nhau**: Toàn bộ thanh menu, tool rail, options toolbar, các panel bên phải (Color, Layers, Channels, Paths, History), canvas overlay, context menu và toàn bộ modal dialog được định nghĩa là các component độc lập tại Tier 2 (tái sử dụng nền tảng `comp-egui-kit` và `comp-egui-viewport` của `photon-framework`).
+- **Đồng nhất Visual Tokens**: `sharp_palette(ctx)`, viền `1px` sắc gọn, 100% SVG icon qua `PainterIcon` (`resvg`), font nhúng đơn nhiệm `Noto Sans/Serif/Mono` cho UI chrome (`0ms` quét OS lúc khởi động; `Text Tool` tải font hệ thống bất đồng bộ ở background thread khi kích hoạt), `dim_backdrop: false` cho mọi hộp thoại Live Preview, và khóa Read-only cho tài nguyên Built-in.
 
 ---
 
-- **Flatten and Rasterize** use the GUI-free effect compositor and vector renderer. `ReplaceLayerStack` validates the active document, layer IDs and ancestry in the core reducer. `LayerStack` and `RasterizedLayer` history deltas restore layer content and metadata in one step. The GUI owns pixel buffers and texture uploads.
+### 2.3. Tier 3 — Thin Render & Event-Forwarding Shell (`crates/gui`)
 
-## 3. Tier 2 UI Rules (`crates/ui-components`)
+`crates/gui` (`photon-painter`) **chỉ đóng vai trò lớp vỏ hiển thị mỏng**:
+1. Đọc `AppState` và `RenderSnapshot` bất biến từ `painter-host`.
+2. Quản lý bộ nhớ đệm texture GPU (`TextureHandle`) theo `revision` / `DirtyRect`.
+3. Nối dữ liệu `AppState` vào cây Component của Tier 2 để vẽ khung hình.
+4. Thu nhận `UiIntent` và sự kiện con trỏ/phím từ người dùng, chuyển đổi thành `Envelope<AppCommand>` và gửi vào `host.core` (cùng luồng xử lý với `photon-painter-ctl`).
 
-See the full standard in [UI Component & Layout Guidelines](UI_GUIDELINES.md). Key invariants:
+---
 
-- **Clean, refined, consistent chrome**: cohesive Tier 2 visual tokens (`sharp_palette(ctx)`, crisp `1px` borders, restrained uniform corner radius & minimal shadows — avoiding heavy drop shadows or arbitrary mixed rounding).
-- **100% SVG icons** (`resvg` DPI-aware rasterization) — zero Unicode/emoji UI glyphs.
-- **Single-active embedded font** (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, full Vietnamese support, 0 OS font scans).
-- **Unified Tier 2 Chrome & Dialogs**: `22px` toolbar height, `24×22` icon buttons, `sharp_dropdown_tipped`, `sharp_text_input` (`set_clip_rect` + `1px` `Inside` border), `sharp_section_frame`, `sharp_titled_section`, `sharp_toggle_section`, `sharp_popup_frame`, click-to-type `sharp_scrubber`, `ButtonVariant::Primary` / `ButtonVariant::Danger`, and Tier 2 `State + Outcome` dialogs (`color_picker`, `color_range_ui`, `new_document`, `gradient_ui`, `brush_studio`, `guides_ui`, `pattern_fill_ui`, `stroke_selection_ui`, `studio_dialogs`).
-- **True-color Live Preview**: Filter, Adjustment, Image Size, and Canvas Size dialogs set `dim_backdrop: false` on `SharpDialogSpec` so canvas colors are never dimmed while editing.
+## 3. Quy tắc Layer, Selection & Plugin trong Core
 
-- **Studio height** — `SharpDialogState::with_viewport_height()` keeps a resizable dialog’s requested height independent of the measured content. Use it for viewports that fill the dialog, as Liquify and Canvas Studio do.
-
-## 4. External plugin boundary
-
-- `crates/plugin-api` defines the versioned manifest, the settings schema, request and response types, and job progress messages. `crates/plugin-runtime` owns package validation, per-profile settings and worker supervision. Both crates are GUI-free.
-- `crates/ui-components/src/plugin_ui.rs` renders the Manager and settings/action dialogs from declarative metadata; `crates/ui-components/src/plugin_canvas.rs` provides the reusable image + mask-brush `canvas_studio` dialog (`State + Outcome`, plugin-agnostic mask transport). The GUI bridge owns source snapshots, busy-state interaction locking, preview and the undoable document update.
-- The worker receives an RGBA8 snapshot and returns either a same-size `Gray8` coverage file (`alpha_mask`) or a same-size RGBA8 file (`rgba`). Painter validates the result length and checks that the original layer is still editable and its pixels match the snapshot before applying it. `alpha_mask` goes through the layer compositor as a Transparency Mask; `rgba` replaces the source pixels through a single `PixelPatchUndo`. Only the GUI host mutates the document.
-- `plugins/remove-background` is a standalone Cargo workspace. Tract inference, model downloads and caching run in its worker process.
-- `plugins/gemini-dewatermark` is a standalone Cargo workspace. It bundles the Gemini 48×48/96×96 alpha captures and performs lossless reverse alpha blending in its worker process, returning `rgba`.
-
-[Plugin guide and wire protocol](PLUGINS.md)
+- **Global Selection thuộc về Document**: Lưu trong `DocumentRuntime` của Core để chuyển đổi layer vẫn bảo toàn vùng chọn hiện hành.
+- **Paint vs Vector Layers**: Được kiểm soát tập trung bởi `resolve_apply_targets` tại Tier 1 (chặn thao tác raster phá hủy trên layer `Vector`, `Locked`, `Hidden`, `Group`; tự động định tuyến `Shape`/`Pen` theo `VectorDrawTarget`; cập nhật đồng bộ hình học Raster + Vector + Selection trong 1 giao dịch `HistoryTransaction`).
+- **External Plugin Boundary (`crates/plugin-api`, `crates/plugin-runtime`)**:
+  - Giao thức manifest, schema cài đặt và tiến trình worker (`remove-background`, `gemini-dewatermark`, phiên tương tác `/dev/shm` dirty-rect) hoàn toàn độc lập GUI.
+  - `painter-host` / `painter-core` điều phối snapshot đầu vào, kiểm tra tính toàn vẹn layer và áp dụng kết quả (`TransparencyMask` hoặc `PixelPatchUndo`) thông qua `AppCommand` để cả CLI/Headless lẫn GUI đều gọi được plugin như nhau.
+  - Chi tiết giao thức plugin: [PLUGINS.md](PLUGINS.md).

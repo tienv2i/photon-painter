@@ -1,4 +1,167 @@
+use std::sync::OnceLock;
+
+use crate::retouch_text_tools::TextAlign;
+use painter_core::engine::{ToneRange, VectorFillRule, VectorStrokeAlign};
+use painter_protocol::{GradientKind, GradientRepeat};
+use painter_ui_components::options_toolbar_ui::*;
+
 use super::*;
+
+macro_rules! bi_map {
+    ($to_ui:ident, $from_ui:ident, $Core:ty, $Ui:ty, { $($c:ident <=> $u:ident),* $(,)? }) => {
+        fn $to_ui(v: $Core) -> $Ui {
+            match v { $(<$Core>::$c => <$Ui>::$u,)* }
+        }
+        fn $from_ui(v: $Ui) -> $Core {
+            match v { $(<$Ui>::$u => <$Core>::$c,)* }
+        }
+    };
+}
+
+bi_map!(crop_aspect_to_ui, crop_aspect_from_ui, CropAspectMode, UiCropAspectMode, {
+    Free <=> Free, Original <=> Original, Square1x1 <=> Square1x1,
+    Ratio4x3 <=> Ratio4x3, Ratio16x9 <=> Ratio16x9,
+});
+bi_map!(grad_kind_to_ui, grad_kind_from_ui, GradientKind, UiGradientKind, {
+    Linear <=> Linear, Bilinear <=> Bilinear, Radial <=> Radial,
+    Square <=> Square, Conical <=> Conical, Spiral <=> Spiral,
+});
+bi_map!(grad_repeat_to_ui, grad_repeat_from_ui, GradientRepeat, UiGradientRepeat, {
+    None <=> None, Forwards <=> Forwards, Alternating <=> Alternating,
+});
+bi_map!(blend_to_ui, blend_from_ui, BlendMode, UiGradientBlendMode, {
+    Normal <=> Normal, Darken <=> Darken, Multiply <=> Multiply, ColorBurn <=> ColorBurn,
+    LinearBurn <=> LinearBurn, Lighten <=> Lighten, Screen <=> Screen, ColorDodge <=> ColorDodge,
+    LinearDodge <=> LinearDodge, Overlay <=> Overlay, SoftLight <=> SoftLight,
+    HardLight <=> HardLight, Difference <=> Difference, Exclusion <=> Exclusion,
+    Hue <=> Hue, Saturation <=> Saturation, Color <=> Color, Luminosity <=> Luminosity,
+});
+bi_map!(draw_target_to_ui, draw_target_from_ui, VectorDrawTarget, UiVectorDrawTarget, {
+    VectorLayer <=> VectorLayer, FlattenToLayer <=> FlattenToLayer,
+});
+bi_map!(shape_kind_to_ui, shape_kind_from_ui, ShapeKind, UiShapeKind, {
+    Rectangle <=> Rectangle, RoundedRect <=> RoundedRect, Ellipse <=> Ellipse,
+    Polygon <=> Polygon, Star <=> Star, Line <=> Line,
+});
+bi_map!(pen_mode_to_ui, pen_mode_from_ui, PenToolMode, UiPenMode, {
+    DrawCurve <=> DrawCurve, EditNodes <=> EditNodes,
+});
+bi_map!(clone_mode_to_ui, clone_mode_from_ui, CloneToolMode, UiCloneMode, {
+    CloneStamp <=> CloneStamp, PatternStamp <=> PatternStamp, SpotHealing <=> SpotHealing,
+});
+bi_map!(blur_mode_to_ui, blur_mode_from_ui, BlurBrushMode, UiBlurMode, {
+    Blur <=> Blur, Sharpen <=> Sharpen, Smudge <=> Smudge,
+});
+bi_map!(dodge_mode_to_ui, dodge_mode_from_ui, DodgeBurnMode, UiDodgeToolMode, {
+    Dodge <=> Dodge, Burn <=> Burn,
+    SpongeSaturate <=> SpongeSaturate, SpongeDesaturate <=> SpongeDesaturate,
+});
+bi_map!(tone_range_to_ui, tone_range_from_ui, ToneRange, UiToneRange, {
+    Shadows <=> Shadows, Midtones <=> Midtones, Highlights <=> Highlights,
+});
+bi_map!(text_align_to_ui, text_align_from_ui, TextAlign, UiTextAlign, {
+    Left <=> Left, Center <=> Center, Right <=> Right,
+});
+bi_map!(edit_path_to_ui, edit_path_from_ui, EditPathSubMode, UiEditPathSubMode, {
+    Select <=> Select, AddNode <=> AddNode, DeleteNode <=> DeleteNode,
+    SlicePath <=> SlicePath, ConvertPoint <=> ConvertPoint,
+});
+
+fn builtin_pattern_options() -> &'static [(usize, &'static str)] {
+    static OPTS: OnceLock<Vec<(usize, &'static str)>> = OnceLock::new();
+    OPTS.get_or_init(|| {
+        builtin_patterns()
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let name: &'static str = Box::leak(p.name.into_boxed_str());
+                (i, name)
+            })
+            .collect()
+    })
+}
+
+fn summarize_vector_style(selected: &[&VectorShapeItem]) -> Option<UiVectorStyleSummary> {
+    let first = selected.first()?;
+    Some(UiVectorStyleSummary {
+        fill_on: selected
+            .iter()
+            .all(|item| item.fill.is_some() || item.fill_gradient.is_some()),
+        current_fill: selected.iter().find_map(|item| item.fill),
+        current_grad: selected
+            .iter()
+            .find_map(|item| item.fill_gradient.map(|g| (g.start_color, g.end_color))),
+        stroke_on: selected.iter().all(|item| item.stroke.is_some()),
+        current_stroke: selected.iter().find_map(|item| item.stroke),
+        stroke_width: first.stroke_width.clamp(1.0, 64.0),
+        dash_preset: if first.stroke_dash.is_empty() {
+            0
+        } else if first.stroke_dash[0] <= 3.5 {
+            2
+        } else {
+            1
+        },
+        stroke_align: match first.stroke_align {
+            VectorStrokeAlign::Center => UiVectorStrokeAlign::Center,
+            VectorStrokeAlign::Inside => UiVectorStrokeAlign::Inside,
+            VectorStrokeAlign::Outside => UiVectorStrokeAlign::Outside,
+        },
+        fill_rule: match first.fill_rule {
+            VectorFillRule::NonZero => UiVectorFillRule::NonZero,
+            VectorFillRule::EvenOdd => UiVectorFillRule::EvenOdd,
+        },
+    })
+}
+
+fn map_select_shape_action(action: UiSelectShapeAction) -> SelectShapeInspectorAction {
+    match action {
+        UiSelectShapeAction::SetFill(v) => SelectShapeInspectorAction::SetFill(v),
+        UiSelectShapeAction::ToggleGradientFill(a, b) => {
+            SelectShapeInspectorAction::ToggleGradientFill(a, b)
+        }
+        UiSelectShapeAction::SetStroke(v) => SelectShapeInspectorAction::SetStroke(v),
+        UiSelectShapeAction::SetStrokeWidth(w) => SelectShapeInspectorAction::SetStrokeWidth(w),
+        UiSelectShapeAction::SetStrokeDashPreset(p) => {
+            SelectShapeInspectorAction::SetStrokeDashPreset(p)
+        }
+        UiSelectShapeAction::SetStrokeAlign(a) => {
+            SelectShapeInspectorAction::SetStrokeAlign(match a {
+                UiVectorStrokeAlign::Center => VectorStrokeAlign::Center,
+                UiVectorStrokeAlign::Inside => VectorStrokeAlign::Inside,
+                UiVectorStrokeAlign::Outside => VectorStrokeAlign::Outside,
+            })
+        }
+        UiSelectShapeAction::SetFillRule(r) => SelectShapeInspectorAction::SetFillRule(match r {
+            UiVectorFillRule::NonZero => VectorFillRule::NonZero,
+            UiVectorFillRule::EvenOdd => VectorFillRule::EvenOdd,
+        }),
+        UiSelectShapeAction::BringToFront => SelectShapeInspectorAction::BringToFront,
+        UiSelectShapeAction::Raise => SelectShapeInspectorAction::Raise,
+        UiSelectShapeAction::Lower => SelectShapeInspectorAction::Lower,
+        UiSelectShapeAction::SendToBack => SelectShapeInspectorAction::SendToBack,
+        UiSelectShapeAction::Duplicate => SelectShapeInspectorAction::Duplicate,
+        UiSelectShapeAction::Delete => SelectShapeInspectorAction::Delete,
+        UiSelectShapeAction::ToSelection => SelectShapeInspectorAction::ToSelection,
+        UiSelectShapeAction::TransformEach => SelectShapeInspectorAction::TransformEach,
+    }
+}
+
+fn map_direct_select_action(action: UiDirectSelectAction) -> DirectSelectInspectorAction {
+    match action {
+        UiDirectSelectAction::SetNodeCorner => DirectSelectInspectorAction::SetNodeCorner,
+        UiDirectSelectAction::SetNodeCusp => DirectSelectInspectorAction::SetNodeCusp,
+        UiDirectSelectAction::SetNodeSmooth => DirectSelectInspectorAction::SetNodeSmooth,
+        UiDirectSelectAction::CutAtNode => DirectSelectInspectorAction::CutAtNode,
+        UiDirectSelectAction::SplitSegment => DirectSelectInspectorAction::SplitSegment,
+        UiDirectSelectAction::SegmentToLine => DirectSelectInspectorAction::SegmentToLine,
+        UiDirectSelectAction::SegmentToCurve => DirectSelectInspectorAction::SegmentToCurve,
+        UiDirectSelectAction::BreakSegment => DirectSelectInspectorAction::BreakSegment,
+        UiDirectSelectAction::DetachSegment => DirectSelectInspectorAction::DetachSegment,
+        UiDirectSelectAction::JoinEndpoints => DirectSelectInspectorAction::JoinEndpoints,
+        UiDirectSelectAction::DeleteNodes => DirectSelectInspectorAction::DeleteNodes,
+        UiDirectSelectAction::ToggleClosed => DirectSelectInspectorAction::ToggleClosed,
+    }
+}
 
 impl PainterGuiApp {
     pub(super) fn render_toolbar(&mut self, ui: &mut Ui, state: &AppState, s: &Strings) {
@@ -331,125 +494,38 @@ impl PainterGuiApp {
 
             match state.active_tool {
                 ToolId::Crop => {
-                    let doc_dims = state.active_document().map(|d| (d.id, d.width, d.height));
-                    if let Some((doc_id, dw, dh)) = doc_dims {
+                    if let Some((doc_id, dw, dh)) =
+                        state.active_document().map(|d| (d.id, d.width, d.height))
+                    {
                         self.crop_tool.ensure_doc(doc_id);
-                        let aspect_opts: Vec<(CropAspectMode, &str)> = CropAspectMode::ALL
-                            .iter()
-                            .map(|&m| (m, m.label(s)))
-                            .collect();
-                        if sharp_dropdown_tipped(
+                        let crop_out = render_crop_options_bar(
                             ui,
-                            "crop_aspect_dd",
-                            &mut self.crop_tool.aspect_mode,
-                            &aspect_opts,
-                            92.0,
-                            "Crop aspect ratio constraint",
-                        ) && let Some(r) = self.crop_tool.rect
-                            && let Some(ratio) = self.crop_tool.aspect_mode.ratio(dw, dh)
-                        {
-                            let w = r.width() as f32;
-                            let target_h =
-                                (w / ratio).round().clamp(1.0, (dh - r.y0) as f32) as u32;
-                            self.crop_tool.rect = Some(PixelRect {
-                                x0: r.x0,
-                                y0: r.y0,
-                                x1: r.x1,
-                                y1: (r.y0 + target_h).min(dh),
-                            });
-                        }
-                        toolbar_divider(ui);
-                        sharp_checkbox(
-                            ui,
-                            &mut self.crop_tool.delete_cropped_pixels,
-                            "Delete Cropped",
-                        )
-                        .on_hover_text(
-                            "When unchecked (default), Crop shrinks the canvas non-destructively and keeps out-of-bounds Paint layer pixels intact",
+                            CropOptionsProps {
+                                doc_width: dw,
+                                doc_height: dh,
+                                aspect_mode: crop_aspect_to_ui(self.crop_tool.aspect_mode),
+                                delete_cropped_pixels: self.crop_tool.delete_cropped_pixels,
+                                rect: self.crop_tool.rect.map(|r| [r.x0, r.y0, r.x1, r.y1]),
+                            },
+                            s,
                         );
-                        toolbar_divider(ui);
-                        let cur = self.crop_tool.rect.unwrap_or(PixelRect {
-                            x0: 0,
-                            y0: 0,
-                            x1: dw,
-                            y1: dh,
-                        });
-                        let mut x = cur.x0 as f32;
-                        let mut y = cur.y0 as f32;
-                        let mut w = cur.width() as f32;
-                        let mut h = cur.height() as f32;
-                        let mut edited = false;
-                        if sharp_scrubber(
-                            ui,
-                            "X",
-                            &mut x,
-                            0.0..=(dw.saturating_sub(1) as f32),
-                            "",
-                            64.0,
-                        ) {
-                            edited = true;
+                        if let Some(m) = crop_out.aspect_mode_changed {
+                            self.crop_tool.aspect_mode = crop_aspect_from_ui(m);
                         }
-                        if sharp_scrubber(
-                            ui,
-                            "Y",
-                            &mut y,
-                            0.0..=(dh.saturating_sub(1) as f32),
-                            "",
-                            64.0,
-                        ) {
-                            edited = true;
+                        if let Some(del) = crop_out.delete_cropped_changed {
+                            self.crop_tool.delete_cropped_pixels = del;
                         }
-                        if sharp_scrubber(ui, "W", &mut w, 1.0..=(dw as f32), "", 68.0) {
-                            if let Some(ratio) = self.crop_tool.aspect_mode.ratio(dw, dh) {
-                                h = (w / ratio).clamp(1.0, dh as f32);
-                            }
-                            edited = true;
+                        if let Some([x0, y0, x1, y1]) = crop_out.rect_changed {
+                            self.crop_tool.rect = Some(PixelRect { x0, y0, x1, y1 });
                         }
-                        if sharp_scrubber(ui, "H", &mut h, 1.0..=(dh as f32), "", 68.0) {
-                            if let Some(ratio) = self.crop_tool.aspect_mode.ratio(dw, dh) {
-                                w = (h * ratio).clamp(1.0, dw as f32);
-                            }
-                            edited = true;
+                        if crop_out.apply
+                            && let Some(rect) = self.crop_tool.rect
+                        {
+                            self.apply_document_crop(&ctx, state, rect, "Crop");
                         }
-                        if edited {
-                            let nx0 = (x.round() as u32).min(dw.saturating_sub(1));
-                            let ny0 = (y.round() as u32).min(dh.saturating_sub(1));
-                            let nx1 = (nx0 + (w.round() as u32).max(1)).min(dw);
-                            let ny1 = (ny0 + (h.round() as u32).max(1)).min(dh);
-                            self.crop_tool.rect = Some(PixelRect {
-                                x0: nx0,
-                                y0: ny0,
-                                x1: nx1,
-                                y1: ny1,
-                            });
+                        if crop_out.cancel {
+                            self.crop_tool.clear();
                         }
-                        toolbar_divider(ui);
-                        let has_crop = self.crop_tool.rect.is_some();
-                        ui.add_enabled_ui(has_crop, |ui| {
-                            if sharp_icon_button(
-                                ui,
-                                PainterIcon::Check,
-                                ICON_BTN_SIZE,
-                                true,
-                                "Apply Crop (Enter)",
-                            )
-                            .clicked()
-                                && let Some(rect) = self.crop_tool.rect
-                            {
-                                self.apply_document_crop(&ctx, state, rect, "Crop");
-                            }
-                            if sharp_icon_button(
-                                ui,
-                                PainterIcon::CancelCircle,
-                                ICON_BTN_SIZE,
-                                false,
-                                "Cancel Crop (Esc)",
-                            )
-                            .clicked()
-                            {
-                                self.crop_tool.clear();
-                            }
-                        });
                     }
                 }
                 ToolId::Move => {
@@ -459,368 +535,209 @@ impl PainterGuiApp {
                     } else {
                         0
                     };
-                    match render_move_toolbar(ui, s, &mut self.move_tool, unit_count) {
-                        MoveToolbarAction::None => {}
-                        MoveToolbarAction::StartTransform(mode) => {
-                            self.begin_free_transform_in_mode(state, s, mode);
-                        }
-                        MoveToolbarAction::FlipHorizontal => {
-                            self.commit_move_floating_selection();
-                            self.apply_layer_quick_transform(
-                                state,
-                                s,
-                                QuickTransformKind::FlipHorizontal,
+                    let mv = render_move_options_bar(
+                        ui,
+                        MoveOptionsProps {
+                            unit_count,
+                            align_to_canvas: self.move_tool.align_to_canvas,
+                        },
+                        s,
+                    );
+                    if let Some(align_to_canvas) = mv.align_to_canvas_changed {
+                        self.move_tool.align_to_canvas = align_to_canvas;
+                    }
+                    if let Some(mode) = mv.start_transform {
+                        let m = match mode {
+                            UiTransformMode::Free => TransformMode::Free,
+                            UiTransformMode::Skew => TransformMode::Skew,
+                            UiTransformMode::Distort => TransformMode::Distort,
+                            UiTransformMode::Perspective => TransformMode::Perspective,
+                            UiTransformMode::Warp => TransformMode::Warp,
+                        };
+                        self.begin_free_transform_in_mode(state, s, m);
+                    }
+                    if mv.flip_horizontal {
+                        self.commit_move_floating_selection();
+                        self.apply_layer_quick_transform(
+                            state,
+                            s,
+                            QuickTransformKind::FlipHorizontal,
+                        );
+                    }
+                    if mv.flip_vertical {
+                        self.commit_move_floating_selection();
+                        self.apply_layer_quick_transform(
+                            state,
+                            s,
+                            QuickTransformKind::FlipVertical,
+                        );
+                    }
+                    if mv.rotate_90_cw {
+                        self.commit_move_floating_selection();
+                        self.apply_layer_quick_transform(state, s, QuickTransformKind::Rotate90Cw);
+                    }
+                    if let Some(edge) = mv.align {
+                        self.commit_move_floating_selection();
+                        if let Some(doc) = state.active_document() {
+                            self.apply_move_align(
+                                doc,
+                                match edge {
+                                    UiAlignEdge::Left => AlignEdge::Left,
+                                    UiAlignEdge::CenterH => AlignEdge::CenterH,
+                                    UiAlignEdge::Right => AlignEdge::Right,
+                                    UiAlignEdge::Top => AlignEdge::Top,
+                                    UiAlignEdge::CenterV => AlignEdge::CenterV,
+                                    UiAlignEdge::Bottom => AlignEdge::Bottom,
+                                },
                             );
                         }
-                        MoveToolbarAction::FlipVertical => {
-                            self.commit_move_floating_selection();
-                            self.apply_layer_quick_transform(
-                                state,
-                                s,
-                                QuickTransformKind::FlipVertical,
+                    }
+                    if let Some(mode) = mv.distribute {
+                        self.commit_move_floating_selection();
+                        if let Some(doc) = state.active_document() {
+                            self.apply_move_distribute(
+                                doc,
+                                match mode {
+                                    UiDistributeMode::Top => DistributeMode::Top,
+                                    UiDistributeMode::CenterV => DistributeMode::CenterV,
+                                    UiDistributeMode::Bottom => DistributeMode::Bottom,
+                                    UiDistributeMode::Left => DistributeMode::Left,
+                                    UiDistributeMode::CenterH => DistributeMode::CenterH,
+                                    UiDistributeMode::Right => DistributeMode::Right,
+                                    UiDistributeMode::SpacingH => DistributeMode::SpacingH,
+                                    UiDistributeMode::SpacingV => DistributeMode::SpacingV,
+                                },
                             );
-                        }
-                        MoveToolbarAction::Rotate90Cw => {
-                            self.commit_move_floating_selection();
-                            self.apply_layer_quick_transform(
-                                state,
-                                s,
-                                QuickTransformKind::Rotate90Cw,
-                            );
-                        }
-                        MoveToolbarAction::Align(edge) => {
-                            self.commit_move_floating_selection();
-                            if let Some(doc) = state.active_document() {
-                                self.apply_move_align(doc, edge);
-                            }
-                        }
-                        MoveToolbarAction::Distribute(mode) => {
-                            self.commit_move_floating_selection();
-                            if let Some(doc) = state.active_document() {
-                                self.apply_move_distribute(doc, mode);
-                            }
                         }
                     }
                 }
-                ToolId::Zoom => {
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::ZoomIn,
-                        Vec2::new(24.0, 22.0),
-                        !state.zoom_tool_zooms_out,
-                        s.zoom_in,
-                    )
-                    .clicked()
-                    {
+                ToolId::Zoom | ToolId::Hand | ToolId::RotateView => {
+                    let nav = match state.active_tool {
+                        ToolId::Zoom => render_zoom_options_bar(
+                            ui,
+                            state.zoom_tool_zooms_out,
+                            state.zoom_scrubby,
+                            s,
+                        ),
+                        ToolId::Hand => render_hand_options_bar(ui, s),
+                        ToolId::RotateView => {
+                            let cur_angle = state
+                                .active_doc_id
+                                .and_then(|id| self.views_by_doc.get(&id))
+                                .map(|v| v.angle_deg)
+                                .unwrap_or(0.0);
+                            render_rotate_view_options_bar(ui, cur_angle, s)
+                        }
+                        _ => NavOptionsOutcome::default(),
+                    };
+                    if nav.set_zooms_out.is_some() || nav.set_scrubby.is_some() {
                         self.dispatch(AppCommand::SetZoomToolOptions {
-                            zooms_out: Some(false),
-                            scrubby: None,
+                            zooms_out: nav.set_zooms_out,
+                            scrubby: nav.set_scrubby,
                         });
                     }
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::ZoomOut,
-                        Vec2::new(24.0, 22.0),
-                        state.zoom_tool_zooms_out,
-                        s.zoom_out,
-                    )
-                    .clicked()
-                    {
-                        self.dispatch(AppCommand::SetZoomToolOptions {
-                            zooms_out: Some(true),
-                            scrubby: None,
-                        });
-                    }
-                    toolbar_divider(ui);
-                    let mut scrubby = state.zoom_scrubby;
-                    if sharp_checkbox(ui, &mut scrubby, s.scrubby_zoom)
-                        .on_hover_text("Drag left/right on canvas to zoom smoothly")
-                        .changed()
-                    {
-                        self.dispatch(AppCommand::SetZoomToolOptions {
-                            zooms_out: None,
-                            scrubby: Some(scrubby),
-                        });
-                    }
-                    toolbar_divider(ui);
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::ActualSize,
-                        ICON_BTN_SIZE,
-                        false,
-                        "100% — Actual Pixels (Ctrl+1)",
-                    )
-                    .clicked()
-                    {
+                    if nav.zoom_actual {
                         self.set_active_zoom_pct(&ctx, state, 100.0);
                     }
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::FitView,
-                        ICON_BTN_SIZE,
-                        false,
-                        &format!("{} (Ctrl+0)", s.fit_canvas),
-                    )
-                    .clicked()
-                    {
+                    if nav.zoom_fit {
                         self.fit_active_doc(&ctx, state);
                     }
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::FillScreen,
-                        ICON_BTN_SIZE,
-                        false,
-                        s.fill_canvas,
-                    )
-                    .clicked()
-                    {
+                    if nav.zoom_fill {
                         self.fill_active_doc(&ctx, state);
                     }
-                }
-                ToolId::Hand => {
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::ActualSize,
-                        ICON_BTN_SIZE,
-                        false,
-                        "100% — Actual Pixels (Ctrl+1)",
-                    )
-                    .clicked()
-                    {
-                        self.set_active_zoom_pct(&ctx, state, 100.0);
-                    }
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::FitView,
-                        ICON_BTN_SIZE,
-                        false,
-                        &format!("{} (Ctrl+0)", s.fit_canvas),
-                    )
-                    .clicked()
-                    {
-                        self.fit_active_doc(&ctx, state);
-                    }
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::FillScreen,
-                        ICON_BTN_SIZE,
-                        false,
-                        s.fill_canvas,
-                    )
-                    .clicked()
-                    {
-                        self.fill_active_doc(&ctx, state);
-                    }
-                }
-                ToolId::RotateView => {
-                    let cur_angle = state
-                        .active_doc_id
-                        .and_then(|id| self.views_by_doc.get(&id))
-                        .map(|v| v.angle_deg)
-                        .unwrap_or(0.0);
-                    let mut ang = cur_angle as f32;
-                    if sharp_scrubber(ui, s.rotation_angle, &mut ang, -180.0..=180.0, "°", 112.0) {
-                        self.set_active_rotation(state, ang as f64);
-                    }
-                    toolbar_divider(ui);
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::RotateView,
-                        ICON_BTN_SIZE,
-                        false,
-                        s.reset_rotation,
-                    )
-                    .clicked()
-                    {
-                        self.set_active_rotation(state, 0.0);
+                    if let Some(ang) = nav.set_angle_deg {
+                        self.set_active_rotation(state, ang);
                     }
                 }
                 ToolId::MarqueeRect | ToolId::Lasso | ToolId::MagicWand => {
-                    if state.active_tool == ToolId::MarqueeRect {
-                        let opts = [(false, s.tool_marquee_rect), (true, s.tool_marquee_ellipse)];
-                        sharp_dropdown_tipped(
-                            ui,
-                            "marquee_mode_dd",
-                            &mut self.marquee_ellipse_mode,
-                            &opts,
-                            132.0,
-                            "Switch between Rectangular and Elliptical Marquee",
-                        );
-                        toolbar_divider(ui);
-                    } else if state.active_tool == ToolId::Lasso {
-                        let prev = self.lasso_mode;
-                        let opts = [
-                            (LassoToolMode::Freehand, s.tool_lasso),
-                            (LassoToolMode::Polygonal, s.tool_lasso_poly),
-                            (LassoToolMode::Magnetic, s.tool_lasso_magnetic),
-                            (LassoToolMode::Bezier, s.tool_lasso_bezier),
-                        ];
-                        sharp_dropdown_tipped(
-                            ui,
-                            "lasso_mode_dd",
-                            &mut self.lasso_mode,
-                            &opts,
-                            136.0,
-                            "Switch Lasso mode (Shift+L to cycle)",
-                        );
-                        if self.lasso_mode != prev {
-                            self.polygonal_lasso_points.clear();
-                            self.lasso_points.clear();
-                            self.bezier_sel_nodes.clear();
-                            self.bezier_sel_dragging = false;
-                            self.magnetic_edge_map = None;
-                        }
-                        if self.lasso_mode == LassoToolMode::Magnetic {
-                            toolbar_divider(ui);
-                            let mut w_f = self.magnetic_width_px as f32;
-                            if sharp_scrubber(ui, s.opt_width_px, &mut w_f, 4.0..=32.0, " px", 92.0)
-                            {
-                                self.magnetic_width_px = w_f.round().clamp(4.0, 32.0) as i32;
-                            }
-                        }
-                        toolbar_divider(ui);
-                    } else if state.active_tool == ToolId::MagicWand {
-                        let prev = self.magic_wand_mode;
-                        let opts = [
-                            (MagicWandToolMode::MagicWand, s.tool_magic_wand),
-                            (MagicWandToolMode::SimilarColor, s.tool_similar_color),
-                            (MagicWandToolMode::QuickSelection, s.tool_quick_selection),
-                        ];
-                        sharp_dropdown_tipped(
-                            ui,
-                            "wand_mode_dd",
-                            &mut self.magic_wand_mode,
-                            &opts,
-                            148.0,
-                            "Switch Wand / Similar Color / Quick Selection (Shift+W to cycle)",
-                        );
-                        if self.magic_wand_mode != prev {
-                            match self.magic_wand_mode {
-                                MagicWandToolMode::MagicWand => self.wand_contiguous = true,
-                                MagicWandToolMode::SimilarColor => self.wand_contiguous = false,
-                                MagicWandToolMode::QuickSelection => {}
-                            }
-                        }
-                        toolbar_divider(ui);
+                    let sel_kind = match state.active_tool {
+                        ToolId::MarqueeRect => UiSelectionToolKind::MarqueeRect,
+                        ToolId::Lasso => UiSelectionToolKind::Lasso,
+                        _ => UiSelectionToolKind::MagicWand,
+                    };
+                    let mut sel_ui = SelectionOptionsUiState {
+                        marquee_ellipse_mode: self.marquee_ellipse_mode,
+                        lasso_mode: match self.lasso_mode {
+                            LassoToolMode::Freehand => UiLassoMode::Freehand,
+                            LassoToolMode::Polygonal => UiLassoMode::Polygonal,
+                            LassoToolMode::Magnetic => UiLassoMode::Magnetic,
+                            LassoToolMode::Bezier => UiLassoMode::Bezier,
+                        },
+                        magnetic_width_px: self.magnetic_width_px,
+                        magic_wand_mode: match self.magic_wand_mode {
+                            MagicWandToolMode::MagicWand => UiMagicWandMode::MagicWand,
+                            MagicWandToolMode::SimilarColor => UiMagicWandMode::SimilarColor,
+                            MagicWandToolMode::QuickSelection => UiMagicWandMode::QuickSelection,
+                        },
+                        selection_op: match state.selection_op {
+                            SelectionOp::Replace => UiSelectionOp::Replace,
+                            SelectionOp::Add => UiSelectionOp::Add,
+                            SelectionOp::Subtract => UiSelectionOp::Subtract,
+                            SelectionOp::Intersect => UiSelectionOp::Intersect,
+                        },
+                        wand_tolerance: state.wand_tolerance,
+                        wand_contiguous: self.wand_contiguous,
+                        wand_sample_all_layers: self.wand_sample_all_layers,
+                        anti_alias: self.selection_anti_alias,
+                        feather_px: self.selection_feather_px,
+                        quick_select_radius: self.quick_select_radius,
+                        quick_select_tolerance: self.quick_select_tolerance,
+                        quick_select_edge_sensitivity: self.quick_select_edge_sensitivity,
+                    };
+                    let out = render_selection_options_bar(ui, sel_kind, &mut sel_ui, s);
+                    self.marquee_ellipse_mode = sel_ui.marquee_ellipse_mode;
+                    self.lasso_mode = match sel_ui.lasso_mode {
+                        UiLassoMode::Freehand => LassoToolMode::Freehand,
+                        UiLassoMode::Polygonal => LassoToolMode::Polygonal,
+                        UiLassoMode::Magnetic => LassoToolMode::Magnetic,
+                        UiLassoMode::Bezier => LassoToolMode::Bezier,
+                    };
+                    self.magnetic_width_px = sel_ui.magnetic_width_px;
+                    self.magic_wand_mode = match sel_ui.magic_wand_mode {
+                        UiMagicWandMode::MagicWand => MagicWandToolMode::MagicWand,
+                        UiMagicWandMode::SimilarColor => MagicWandToolMode::SimilarColor,
+                        UiMagicWandMode::QuickSelection => MagicWandToolMode::QuickSelection,
+                    };
+                    self.wand_contiguous = sel_ui.wand_contiguous;
+                    self.wand_sample_all_layers = sel_ui.wand_sample_all_layers;
+                    self.selection_anti_alias = sel_ui.anti_alias;
+                    self.selection_feather_px = sel_ui.feather_px;
+                    self.quick_select_radius = sel_ui.quick_select_radius;
+                    self.quick_select_tolerance = sel_ui.quick_select_tolerance;
+                    self.quick_select_edge_sensitivity = sel_ui.quick_select_edge_sensitivity;
+                    if out.lasso_mode_changed {
+                        self.polygonal_lasso_points.clear();
+                        self.lasso_points.clear();
+                        self.bezier_sel_nodes.clear();
+                        self.bezier_sel_dragging = false;
+                        self.magnetic_edge_map = None;
                     }
-
-                    let mut op = state.selection_op;
-                    let op_opts = [
-                        (SelectionOp::Replace, s.sel_op_replace),
-                        (SelectionOp::Add, s.sel_op_add),
-                        (SelectionOp::Subtract, s.sel_op_sub),
-                        (SelectionOp::Intersect, s.sel_op_intersect),
-                    ];
-                    if sharp_dropdown_tipped(
-                        ui,
-                        "sel_op_dd",
-                        &mut op,
-                        &op_opts,
-                        92.0,
-                        "Selection combination mode (Shift = Add, Alt = Subtract, Shift+Alt = Intersect)",
-                    ) {
+                    if out.magic_wand_mode_changed {
+                        match self.magic_wand_mode {
+                            MagicWandToolMode::MagicWand => self.wand_contiguous = true,
+                            MagicWandToolMode::SimilarColor => self.wand_contiguous = false,
+                            MagicWandToolMode::QuickSelection => {}
+                        }
+                    }
+                    if out.wand_contiguous_changed {
+                        self.magic_wand_mode = if self.wand_contiguous {
+                            MagicWandToolMode::MagicWand
+                        } else {
+                            MagicWandToolMode::SimilarColor
+                        };
+                    }
+                    if out.selection_op_changed.is_some() || out.wand_tolerance_changed.is_some() {
                         self.dispatch(AppCommand::SetSelectionOptions {
-                            op: Some(op),
-                            wand_tolerance: None,
+                            op: out.selection_op_changed.map(|o| match o {
+                                UiSelectionOp::Replace => SelectionOp::Replace,
+                                UiSelectionOp::Add => SelectionOp::Add,
+                                UiSelectionOp::Subtract => SelectionOp::Subtract,
+                                UiSelectionOp::Intersect => SelectionOp::Intersect,
+                            }),
+                            wand_tolerance: out.wand_tolerance_changed,
                         });
                     }
-
-                    toolbar_divider(ui);
-                    if state.active_tool == ToolId::MagicWand {
-                        if self.magic_wand_mode == MagicWandToolMode::QuickSelection {
-                            sharp_scrubber(
-                                ui,
-                                s.opt_size,
-                                &mut self.quick_select_radius,
-                                4.0..=200.0,
-                                " px",
-                                96.0,
-                            );
-                            toolbar_divider(ui);
-                            sharp_scrubber(
-                                ui,
-                                s.sel_tolerance,
-                                &mut self.quick_select_tolerance,
-                                1.0..=100.0,
-                                "",
-                                96.0,
-                            );
-                            toolbar_divider(ui);
-                            let mut edge_pct = self.quick_select_edge_sensitivity * 100.0;
-                            if sharp_scrubber(
-                                ui,
-                                s.opt_edge_sensitivity,
-                                &mut edge_pct,
-                                0.0..=100.0,
-                                "%",
-                                92.0,
-                            ) {
-                                self.quick_select_edge_sensitivity =
-                                    (edge_pct / 100.0).clamp(0.0, 1.0);
-                            }
-                            toolbar_divider(ui);
-                            sharp_checkbox(
-                                ui,
-                                &mut self.wand_sample_all_layers,
-                                s.sel_sample_all_layers,
-                            )
-                            .on_hover_text("Sample colors across all visible layers");
-                        } else {
-                            let mut tol = state.wand_tolerance as f32;
-                            if sharp_scrubber(ui, s.sel_tolerance, &mut tol, 0.0..=255.0, "", 104.0)
-                            {
-                                self.dispatch(AppCommand::SetSelectionOptions {
-                                    op: None,
-                                    wand_tolerance: Some(tol.round() as u8),
-                                });
-                            }
-                            toolbar_divider(ui);
-                            if sharp_checkbox(ui, &mut self.wand_contiguous, s.sel_contiguous)
-                                .on_hover_text("Select only adjacent connected pixels")
-                                .changed()
-                            {
-                                self.magic_wand_mode = if self.wand_contiguous {
-                                    MagicWandToolMode::MagicWand
-                                } else {
-                                    MagicWandToolMode::SimilarColor
-                                };
-                            }
-                            ui.add_space(4.0);
-                            sharp_checkbox(
-                                ui,
-                                &mut self.wand_sample_all_layers,
-                                s.sel_sample_all_layers,
-                            )
-                            .on_hover_text("Sample colors across all visible layers");
-                            ui.add_space(4.0);
-                            sharp_checkbox(ui, &mut self.selection_anti_alias, s.sel_anti_alias)
-                                .on_hover_text("Smooth jagged diagonal and curved selection edges");
-                        }
-                    } else {
-                        sharp_checkbox(ui, &mut self.selection_anti_alias, s.sel_anti_alias)
-                            .on_hover_text("Smooth jagged diagonal and curved selection edges");
-                        toolbar_divider(ui);
-                        sharp_scrubber(
-                            ui,
-                            s.sel_feather_px,
-                            &mut self.selection_feather_px,
-                            0.0..=64.0,
-                            " px",
-                            104.0,
-                        );
-                    }
-
-                    toolbar_divider(ui);
-                    if sharp_button(
-                        ui,
-                        s.sel_deselect,
-                        Some(PainterIcon::CancelCircle),
-                        ButtonVariant::Secondary,
-                        Vec2::new(82.0, 22.0),
-                    )
-                    .on_hover_text("Clear active selection (Ctrl+D)")
-                    .clicked()
-                    {
+                    if out.deselect {
                         self.deselect_active(state);
                     }
                 }
@@ -839,15 +756,73 @@ impl PainterGuiApp {
                     render_fill_options(ui, &mut self.fill_tool, s);
                 }
                 ToolId::Gradient => {
-                    let out = render_gradient_options(
+                    let mut params_changed = self
+                        .gradient_tool
+                        .sync_dynamic_colors(state.fg_color, state.bg_color);
+                    let builtins = builtin_gradient_entries(state.fg_color, state.bg_color, s);
+                    let active_label = self.gradient_tool.active_preset_label(s);
+                    let out = render_gradient_options_bar(
                         ui,
-                        &mut self.gradient_tool,
-                        state.fg_color,
-                        state.bg_color,
-                        self.active_gradient_editor.is_some(),
-                        self.active_gradient_manager.is_some(),
+                        GradientOptionsProps {
+                            stops: &self.gradient_tool.stops,
+                            active_label: &active_label,
+                            active_preset: self.gradient_tool.active_preset,
+                            builtins: &builtins,
+                            customs: &self.gradient_tool.custom_presets,
+                            kind: grad_kind_to_ui(self.gradient_tool.kind),
+                            repeat: grad_repeat_to_ui(self.gradient_tool.repeat),
+                            blend_mode: blend_to_ui(self.gradient_tool.blend_mode),
+                            opacity_pct: self.gradient_tool.opacity_pct,
+                            reverse: self.gradient_tool.reverse,
+                            dither: self.gradient_tool.dither,
+                            editor_open: self.active_gradient_editor.is_some(),
+                            manager_open: self.active_gradient_manager.is_some(),
+                            has_live_draft: self.gradient_tool.live_draft.is_some(),
+                        },
                         s,
                     );
+                    if let Some(picked) = out.picked_preset {
+                        match picked {
+                            GradientPresetRef::BuiltIn(idx) => {
+                                self.gradient_tool.apply_builtin_preset(
+                                    idx,
+                                    state.fg_color,
+                                    state.bg_color,
+                                    s,
+                                );
+                                params_changed = true;
+                            }
+                            GradientPresetRef::Custom(idx) => {
+                                self.gradient_tool.apply_custom_preset(idx);
+                                params_changed = true;
+                            }
+                            GradientPresetRef::Detached => {}
+                        }
+                    }
+                    if let Some(kind) = out.kind_changed {
+                        self.gradient_tool.kind = grad_kind_from_ui(kind);
+                        params_changed = true;
+                    }
+                    if let Some(repeat) = out.repeat_changed {
+                        self.gradient_tool.repeat = grad_repeat_from_ui(repeat);
+                        params_changed = true;
+                    }
+                    if let Some(bm) = out.blend_mode_changed {
+                        self.gradient_tool.blend_mode = blend_from_ui(bm);
+                        params_changed = true;
+                    }
+                    if let Some(op) = out.opacity_pct_changed {
+                        self.gradient_tool.opacity_pct = op;
+                        params_changed = true;
+                    }
+                    if let Some(rev) = out.reverse_changed {
+                        self.gradient_tool.reverse = rev;
+                        params_changed = true;
+                    }
+                    if let Some(dit) = out.dither_changed {
+                        self.gradient_tool.dither = dit;
+                        params_changed = true;
+                    }
                     if out.open_editor {
                         let def_name = match self.gradient_tool.active_preset {
                             GradientPresetRef::Detached => String::new(),
@@ -870,16 +845,90 @@ impl PainterGuiApp {
                         self.commit_gradient_live_draft(state);
                     } else if out.cancel {
                         self.cancel_gradient_live_draft();
-                    } else if out.params_changed && self.gradient_tool.live_draft.is_some() {
+                    } else if params_changed && self.gradient_tool.live_draft.is_some() {
                         self.update_gradient_live_preview(state);
                     }
                 }
                 ToolId::Shape => {
-                    render_shape_options(ui, &mut self.shape_tool, &mut self.vector_draw_target, s);
+                    let shape_out = render_shape_options_bar(
+                        ui,
+                        ShapeOptionsProps {
+                            target: draw_target_to_ui(self.vector_draw_target),
+                            kind: shape_kind_to_ui(self.shape_tool.kind),
+                            fill_enabled: self.shape_tool.fill_enabled,
+                            stroke_enabled: self.shape_tool.stroke_enabled,
+                            stroke_width: self.shape_tool.stroke_width,
+                            corner_radius: self.shape_tool.corner_radius,
+                            sides: self.shape_tool.sides,
+                        },
+                        s,
+                    );
+                    if let Some(t) = shape_out.target_changed {
+                        self.vector_draw_target = draw_target_from_ui(t);
+                    }
+                    if let Some(k) = shape_out.kind_changed {
+                        self.shape_tool.kind = shape_kind_from_ui(k);
+                    }
+                    if let Some(v) = shape_out.fill_enabled_changed {
+                        self.shape_tool.fill_enabled = v;
+                    }
+                    if let Some(v) = shape_out.stroke_enabled_changed {
+                        self.shape_tool.stroke_enabled = v;
+                    }
+                    if let Some(w) = shape_out.stroke_width_changed {
+                        self.shape_tool.stroke_width = w;
+                    }
+                    if let Some(r) = shape_out.corner_radius_changed {
+                        self.shape_tool.corner_radius = r;
+                    }
+                    if let Some(sides) = shape_out.sides_changed {
+                        self.shape_tool.sides = sides;
+                    }
                 }
                 ToolId::Pen => {
-                    let pen_out =
-                        render_pen_options(ui, &mut self.pen_tool, &mut self.vector_draw_target, s);
+                    let has_vec_paths = state.active_document().is_some_and(|doc| {
+                        doc.layers
+                            .iter()
+                            .find(|l| l.id == doc.active_layer_id)
+                            .is_some_and(|l| l.kind == LayerNodeKind::Vector)
+                            && self
+                                .vector_layers
+                                .get(&doc.active_layer_id)
+                                .is_some_and(|v| !v.is_empty())
+                    });
+                    let pen_out = render_pen_options_bar(
+                        ui,
+                        PenOptionsProps {
+                            target: draw_target_to_ui(self.vector_draw_target),
+                            mode: pen_mode_to_ui(self.pen_tool.mode),
+                            fill_enabled: self.pen_tool.fill_enabled,
+                            stroke_enabled: self.pen_tool.stroke_enabled,
+                            stroke_width: self.pen_tool.stroke_width,
+                            can_finish_draft: self.pen_tool.draft_nodes.len() >= 2,
+                            has_vector_paths: has_vec_paths,
+                        },
+                        s,
+                    );
+                    if let Some(t) = pen_out.target_changed {
+                        self.vector_draw_target = draw_target_from_ui(t);
+                    }
+                    if let Some(next_mode) = pen_out.mode_changed {
+                        self.pen_tool.mode = pen_mode_from_ui(next_mode);
+                        if !pen_out.commit_draft {
+                            self.pen_tool.clear_draft();
+                        }
+                        self.pen_tool.drag_target = PenNodeDragTarget::None;
+                        self.pen_tool.node_menu = None;
+                    }
+                    if let Some(v) = pen_out.fill_enabled_changed {
+                        self.pen_tool.fill_enabled = v;
+                    }
+                    if let Some(v) = pen_out.stroke_enabled_changed {
+                        self.pen_tool.stroke_enabled = v;
+                    }
+                    if let Some(w) = pen_out.stroke_width_changed {
+                        self.pen_tool.stroke_width = w;
+                    }
                     if pen_out.commit_draft {
                         if let Some(doc) = state.active_document() {
                             let closed =
@@ -891,90 +940,169 @@ impl PainterGuiApp {
                     } else if pen_out.cancel_draft {
                         self.pen_tool.clear_draft();
                     }
-                    ui.separator();
-                    let has_vec_paths = state.active_document().is_some_and(|doc| {
-                        doc.layers
-                            .iter()
-                            .find(|l| l.id == doc.active_layer_id)
-                            .is_some_and(|l| l.kind == LayerNodeKind::Vector)
-                            && self
-                                .vector_layers
-                                .get(&doc.active_layer_id)
-                                .is_some_and(|v| !v.is_empty())
-                    });
-                    if ui
-                        .add_enabled_ui(has_vec_paths, |ui| {
-                            sharp_button(
-                                ui,
-                                "Stroke Brush",
-                                Some(PainterIcon::Brush),
-                                ButtonVariant::Secondary,
-                                Vec2::new(104.0, 22.0),
-                            )
-                            .on_hover_text(
-                                "Stroke vector paths onto a new raster layer using the active Brush Style / 3-Slice Art Ribbon",
-                            )
-                        })
-                        .inner
-                        .clicked()
-                    {
+                    if pen_out.stroke_brush {
                         self.stroke_vector_paths_with_brush(state);
                     }
                 }
                 ToolId::Clone => {
-                    let mut sz = state.brush_size as f32;
-                    let mut hd = state.brush_hardness as f32;
-                    let mut op = state.brush_opacity as f32;
-                    let (sz_c, hd_c, op_c) = render_clone_toolbar(
+                    let clone_out = render_clone_options_bar(
                         ui,
+                        CloneOptionsProps {
+                            mode: clone_mode_to_ui(self.clone_tool.mode),
+                            brush_size: state.brush_size,
+                            brush_hardness: state.brush_hardness,
+                            brush_opacity: state.brush_opacity,
+                            aligned: self.clone_tool.aligned,
+                            sample_all_layers: self.clone_tool.sample_all_layers,
+                            source_pos: self.clone_tool.source_pos,
+                            pattern_index: self.clone_tool.pattern_index,
+                            pattern_options: builtin_pattern_options(),
+                            pattern_scale_pct: self.clone_tool.pattern_scale_pct,
+                        },
                         s,
-                        &mut self.clone_tool,
-                        &mut sz,
-                        &mut hd,
-                        &mut op,
                     );
-                    if sz_c || hd_c || op_c {
+                    if let Some(m) = clone_out.mode_changed {
+                        self.clone_tool.mode = clone_mode_from_ui(m);
+                    }
+                    if let Some(v) = clone_out.aligned_changed {
+                        self.clone_tool.aligned = v;
+                    }
+                    if let Some(v) = clone_out.sample_all_layers_changed {
+                        self.clone_tool.sample_all_layers = v;
+                    }
+                    if let Some(idx) = clone_out.pattern_index_changed {
+                        self.clone_tool.pattern_index = idx;
+                    }
+                    if let Some(scale) = clone_out.pattern_scale_pct_changed {
+                        self.clone_tool.pattern_scale_pct = scale;
+                    }
+                    if clone_out.brush_size_changed.is_some()
+                        || clone_out.brush_hardness_changed.is_some()
+                        || clone_out.brush_opacity_changed.is_some()
+                    {
                         self.dispatch(AppCommand::SetBrushOptions {
-                            size: sz_c.then_some(sz.round() as u16),
-                            hardness: hd_c.then_some(hd.round() as u8),
-                            opacity: op_c.then_some(op.round() as u8),
+                            size: clone_out.brush_size_changed,
+                            hardness: clone_out.brush_hardness_changed,
+                            opacity: clone_out.brush_opacity_changed,
                             flow: None,
                         });
                     }
                 }
                 ToolId::Blur => {
-                    let mut sz = state.brush_size as f32;
-                    let mut hd = state.brush_hardness as f32;
-                    let (sz_c, hd_c) =
-                        render_blur_brush_toolbar(ui, s, &mut self.blur_tool, &mut sz, &mut hd);
-                    if sz_c || hd_c {
+                    let blur_out = render_blur_options_bar(
+                        ui,
+                        BlurOptionsProps {
+                            mode: blur_mode_to_ui(self.blur_tool.mode),
+                            brush_size: state.brush_size,
+                            brush_hardness: state.brush_hardness,
+                            strength: self.blur_tool.strength,
+                        },
+                        s,
+                    );
+                    if let Some(m) = blur_out.mode_changed {
+                        self.blur_tool.mode = blur_mode_from_ui(m);
+                    }
+                    if let Some(st) = blur_out.strength_changed {
+                        self.blur_tool.strength = st;
+                    }
+                    if blur_out.brush_size_changed.is_some()
+                        || blur_out.brush_hardness_changed.is_some()
+                    {
                         self.dispatch(AppCommand::SetBrushOptions {
-                            size: sz_c.then_some(sz.round() as u16),
-                            hardness: hd_c.then_some(hd.round() as u8),
+                            size: blur_out.brush_size_changed,
+                            hardness: blur_out.brush_hardness_changed,
                             opacity: None,
                             flow: None,
                         });
                     }
                 }
                 ToolId::Dodge => {
-                    let mut sz = state.brush_size as f32;
-                    let mut hd = state.brush_hardness as f32;
-                    let (sz_c, hd_c) =
-                        render_dodge_toolbar(ui, s, &mut self.dodge_tool, &mut sz, &mut hd);
-                    if sz_c || hd_c {
+                    let dodge_out = render_dodge_options_bar(
+                        ui,
+                        DodgeOptionsProps {
+                            mode: dodge_mode_to_ui(self.dodge_tool.mode),
+                            range: tone_range_to_ui(self.dodge_tool.range),
+                            brush_size: state.brush_size,
+                            brush_hardness: state.brush_hardness,
+                            exposure: self.dodge_tool.exposure,
+                        },
+                        s,
+                    );
+                    if let Some(m) = dodge_out.mode_changed {
+                        self.dodge_tool.mode = dodge_mode_from_ui(m);
+                    }
+                    if let Some(r) = dodge_out.range_changed {
+                        self.dodge_tool.range = tone_range_from_ui(r);
+                    }
+                    if let Some(exp) = dodge_out.exposure_changed {
+                        self.dodge_tool.exposure = exp;
+                    }
+                    if dodge_out.brush_size_changed.is_some()
+                        || dodge_out.brush_hardness_changed.is_some()
+                    {
                         self.dispatch(AppCommand::SetBrushOptions {
-                            size: sz_c.then_some(sz.round() as u16),
-                            hardness: hd_c.then_some(hd.round() as u8),
+                            size: dodge_out.brush_size_changed,
+                            hardness: dodge_out.brush_hardness_changed,
                             opacity: None,
                             flow: None,
                         });
                     }
                 }
                 ToolId::Text => {
+                    self.text_tool.ensure_system_fonts_started(ui.ctx());
+                    self.text_tool
+                        .sync_palette_colors(state.fg_color, state.bg_color);
+                    let font_options = self.text_tool.font_options();
                     let has_draft = state
                         .active_doc_id
                         .is_some_and(|did| self.text_tool.has_draft(did));
-                    let out = render_text_toolbar(ui, s, &mut self.text_tool, has_draft);
+                    let out = render_text_options_bar(
+                        ui,
+                        TextOptionsProps {
+                            font_key: &self.text_tool.font_key,
+                            font_options: &font_options,
+                            system_fonts_loading: self.text_tool.is_system_fonts_loading(),
+                            font_size: self.text_tool.font_size,
+                            bold: self.text_tool.bold,
+                            italic: self.text_tool.italic,
+                            fill_color: self.text_tool.effective_fg(state.fg_color),
+                            outline_enabled: self.text_tool.outline_enabled,
+                            outline_color: self.text_tool.effective_outline_rgb(state.bg_color),
+                            outline_width: self.text_tool.outline_width,
+                            fg_color: state.fg_color,
+                            bg_color: state.bg_color,
+                            align: text_align_to_ui(self.text_tool.align),
+                            has_draft,
+                        },
+                        s,
+                    );
+                    if let Some(font_key) = out.font_key_changed {
+                        self.text_tool.set_font_key(font_key);
+                    }
+                    if let Some(sz) = out.font_size_changed {
+                        self.text_tool.font_size = sz;
+                    }
+                    if let Some(b) = out.bold_changed {
+                        self.text_tool.bold = b;
+                    }
+                    if let Some(it) = out.italic_changed {
+                        self.text_tool.italic = it;
+                    }
+                    if let Some(fill_rgb) = out.fill_color_changed {
+                        self.text_tool.set_fill_color(fill_rgb);
+                    }
+                    if let Some(oe) = out.outline_enabled_changed {
+                        self.text_tool.outline_enabled = oe;
+                    }
+                    if let Some(oc_rgb) = out.outline_color_changed {
+                        self.text_tool.set_outline_color(oc_rgb);
+                    }
+                    if let Some(ow) = out.outline_width_changed {
+                        self.text_tool.outline_width = ow;
+                    }
+                    if let Some(align) = out.align_changed {
+                        self.text_tool.align = text_align_from_ui(align);
+                    }
                     if out.commit
                         && let Some(doc) = state.active_document()
                     {
@@ -995,7 +1123,7 @@ impl PainterGuiApp {
                         .and_then(|doc| doc.layers.iter().find(|l| l.id == doc.active_layer_id));
                     let is_vector =
                         active_layer.is_some_and(|layer| layer.kind == LayerNodeKind::Vector);
-                    if is_vector && let Some(doc) = state.active_document() {
+                    if let Some(doc) = state.active_document() {
                         self.sync_select_shape_scope(doc);
                     }
                     let (items, selected_ids) = if is_vector {
@@ -1005,25 +1133,29 @@ impl PainterGuiApp {
                             .get(&layer_id)
                             .cloned()
                             .unwrap_or_default();
-                        (items, self.select_shape_tool.selected_ids.clone())
+                        (
+                            items,
+                            self.select_shape_tool.selected_ids_for_layer(layer_id),
+                        )
                     } else {
                         (Vec::new(), Vec::new())
                     };
+                    let show_stroke_brush =
+                        is_vector && !items.is_empty() || self.select_shape_tool.has_objects();
                     if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
                         self.select_shape_tool.prune_nodes(&items);
                         let sel_nodes = self.select_shape_tool.selected_nodes.clone();
                         let sel_seg = self.select_shape_tool.selected_segment;
-                        if let Some(action) = render_direct_select_options(
-                            ui,
-                            &mut self.select_shape_tool.edit_path_sub_mode,
-                            &items,
-                            &sel_nodes,
-                            sel_seg,
-                            s,
-                        ) {
-                            self.apply_direct_select_inspector_action(state, action);
-                        }
-                        // Compact Fill / Stroke / Width editing right inside Edit Path
+                        let single_node_pos = if sel_nodes.len() == 1 && sel_seg.is_none() {
+                            let (iid, nidx) = sel_nodes[0];
+                            items
+                                .iter()
+                                .find(|it| it.id == iid)
+                                .and_then(|it| it.nodes.get(nidx))
+                                .map(|n| n.pos)
+                        } else {
+                            None
+                        };
                         let mut style_ids: Vec<u64> = Vec::new();
                         if let Some((sid, _, _)) = sel_seg {
                             style_ids.push(sid);
@@ -1043,49 +1175,80 @@ impl PainterGuiApp {
                             .iter()
                             .filter(|it| !it.is_text() && style_ids.contains(&it.id))
                             .collect();
-                        if !style_targets.is_empty() {
-                            toolbar_divider(ui);
-                            if let Some(style_action) = render_vector_style_controls(
-                                ui,
-                                "edit_path",
-                                &style_targets,
-                                state.fg_color,
-                                state.bg_color,
-                                true,
+                        let direct_out = render_direct_select_options_bar(
+                            ui,
+                            DirectSelectOptionsProps {
+                                sub_mode: edit_path_to_ui(
+                                    self.select_shape_tool.edit_path_sub_mode,
+                                ),
+                                selected_node_count: sel_nodes.len(),
+                                single_node_pos,
+                                has_segment: sel_seg.is_some(),
+                                style_summary: summarize_vector_style(&style_targets),
+                                fg_color: state.fg_color,
+                                bg_color: state.bg_color,
+                                show_stroke_brush,
+                            },
+                            s,
+                        );
+                        if let Some(sub) = direct_out.sub_mode_changed {
+                            self.select_shape_tool.edit_path_sub_mode = edit_path_from_ui(sub);
+                        }
+                        if let Some(action) = direct_out.action {
+                            self.apply_direct_select_inspector_action(
+                                state,
+                                map_direct_select_action(action),
+                            );
+                        }
+                        if let Some(style_action) = direct_out.style_action {
+                            let layer_id = active_layer.map(|layer| layer.id).unwrap_or_default();
+                            let doc_id = state.active_document().map(|d| d.id).unwrap_or_default();
+                            let prev_objs = self.select_shape_tool.selected_objects.clone();
+                            let prev_layer = self.select_shape_tool.active_layer_id;
+                            let temp_objs: Vec<(u64, u64)> =
+                                style_ids.iter().map(|&id| (layer_id, id)).collect();
+                            self.select_shape_tool
+                                .set_objects(doc_id, layer_id, temp_objs);
+                            self.apply_select_shape_inspector_action(
+                                state,
                                 s,
-                            ) {
-                                let prev_sel = self.select_shape_tool.selected_ids.clone();
-                                self.select_shape_tool.selected_ids = style_ids;
-                                self.apply_select_shape_inspector_action(state, s, style_action);
-                                if !prev_sel.is_empty() {
-                                    self.select_shape_tool.selected_ids = prev_sel;
-                                }
+                                map_select_shape_action(style_action),
+                            );
+                            if !prev_objs.is_empty() {
+                                self.select_shape_tool.set_objects(
+                                    doc_id,
+                                    prev_layer.unwrap_or(layer_id),
+                                    prev_objs,
+                                );
                             }
                         }
-                    } else if let Some(action) = render_select_shape_options(
-                        ui,
-                        &items,
-                        &selected_ids,
-                        state.fg_color,
-                        state.bg_color,
-                        s,
-                    ) {
-                        self.apply_select_shape_inspector_action(state, s, action);
-                    }
-                    if is_vector && !items.is_empty() {
-                        ui.separator();
-                        if sharp_button(
+                        if direct_out.stroke_brush {
+                            self.stroke_vector_paths_with_brush(state);
+                        }
+                    } else {
+                        let (sel_items, sel_uids) = self.collect_selected_vector_items_for_bounds();
+                        let selected: Vec<&VectorShapeItem> = sel_items
+                            .iter()
+                            .filter(|item| sel_uids.contains(&item.id))
+                            .collect();
+                        let sel_out = render_select_shape_options_bar(
                             ui,
-                            "Stroke Brush",
-                            Some(PainterIcon::Brush),
-                            ButtonVariant::Secondary,
-                            Vec2::new(104.0, 22.0),
-                        )
-                        .on_hover_text(
-                            "Stroke selected vector paths (or all paths on layer) using the active Brush Style / 3-Slice Art Ribbon",
-                        )
-                        .clicked()
-                        {
+                            SelectShapeOptionsProps {
+                                style: summarize_vector_style(&selected),
+                                fg_color: state.fg_color,
+                                bg_color: state.bg_color,
+                                show_stroke_brush,
+                            },
+                            s,
+                        );
+                        if let Some(action) = sel_out.action {
+                            self.apply_select_shape_inspector_action(
+                                state,
+                                s,
+                                map_select_shape_action(action),
+                            );
+                        }
+                        if sel_out.stroke_brush {
                             self.stroke_vector_paths_with_brush(state);
                         }
                     }
@@ -1185,104 +1348,73 @@ impl PainterGuiApp {
                         self.active_brush_manager_dialog =
                             Some(BrushManagerDialogState::open(self.active_brush_preset));
                     }
-                    if sharp_icon_button(
+                    let brush_out = render_brush_scalars_and_symmetry_bar(
                         ui,
-                        PainterIcon::Eraser,
-                        Vec2::new(24.0, 22.0),
-                        state.eraser_mode || state.active_tool == ToolId::Eraser,
-                        s.brush_eraser_mode_tip,
-                    )
-                    .clicked()
-                    {
+                        BrushScalarsUiProps {
+                            eraser_active: state.eraser_mode || state.active_tool == ToolId::Eraser,
+                            brush_size: state.brush_size,
+                            hardness: state.brush_hardness,
+                            opacity: state.brush_opacity,
+                            flow: state.brush_flow,
+                            smoothing_pct: state.brush_smoothing_pct,
+                            symmetry_mode: match self.brush_symmetry.mode {
+                                SymmetryMode::Off => UiSymmetryMode::Off,
+                                SymmetryMode::Vertical => UiSymmetryMode::Vertical,
+                                SymmetryMode::Horizontal => UiSymmetryMode::Horizontal,
+                                SymmetryMode::DualAxis => UiSymmetryMode::DualAxis,
+                                SymmetryMode::Radial => UiSymmetryMode::Radial,
+                            },
+                            radial_segments: self.brush_symmetry.clamped_radial_segments(),
+                            has_active_doc: state.active_document().is_some(),
+                        },
+                        s,
+                    );
+                    if brush_out.toggle_eraser {
                         self.dispatch(AppCommand::ToggleEraserMode);
                     }
-                    toolbar_divider(ui);
-                    let mut size = state.brush_size as f32;
-                    if sharp_scrubber(ui, s.opt_size, &mut size, 1.0..=500.0, " px", 86.0) {
+                    if brush_out.size_changed.is_some()
+                        || brush_out.hardness_changed.is_some()
+                        || brush_out.opacity_changed.is_some()
+                        || brush_out.flow_changed.is_some()
+                    {
                         self.dispatch(AppCommand::SetBrushOptions {
-                            size: Some(size.round() as u16),
-                            hardness: None,
-                            opacity: None,
-                            flow: None,
+                            size: brush_out.size_changed,
+                            hardness: brush_out.hardness_changed,
+                            opacity: brush_out.opacity_changed,
+                            flow: brush_out.flow_changed,
                         });
                     }
-                    let mut hardness = state.brush_hardness as f32;
-                    if sharp_scrubber(ui, s.opt_hardness, &mut hardness, 0.0..=100.0, "%", 96.0) {
-                        self.dispatch(AppCommand::SetBrushOptions {
-                            size: None,
-                            hardness: Some(hardness.round() as u8),
-                            opacity: None,
-                            flow: None,
-                        });
-                    }
-                    let mut opacity = state.brush_opacity as f32;
-                    if sharp_scrubber(ui, s.opt_opacity, &mut opacity, 0.0..=100.0, "%", 92.0) {
-                        self.dispatch(AppCommand::SetBrushOptions {
-                            size: None,
-                            hardness: None,
-                            opacity: Some(opacity.round() as u8),
-                            flow: None,
-                        });
-                    }
-                    let mut flow = state.brush_flow as f32;
-                    if sharp_scrubber(ui, s.opt_flow, &mut flow, 0.0..=100.0, "%", 82.0) {
-                        self.dispatch(AppCommand::SetBrushOptions {
-                            size: None,
-                            hardness: None,
-                            opacity: None,
-                            flow: Some(flow.round() as u8),
-                        });
-                    }
-                    let mut smooth = state.brush_smoothing_pct as f32;
-                    if sharp_scrubber(ui, s.brush_smoothing, &mut smooth, 0.0..=100.0, "%", 90.0) {
+                    if let Some(sm) = brush_out.smoothing_changed {
                         self.dispatch(AppCommand::SetBrushTipOptions {
                             tip_shape: None,
                             spacing_pct: None,
                             roundness_pct: None,
                             angle_deg: None,
                             smoothing_mode: None,
-                            smoothing_pct: Some(smooth.round() as u8),
+                            smoothing_pct: Some(sm),
                         });
                     }
-                    toolbar_divider(ui);
-                    let sym_opts = [
-                        (SymmetryMode::Off, s.symmetry_off),
-                        (SymmetryMode::Vertical, s.symmetry_vertical),
-                        (SymmetryMode::Horizontal, s.symmetry_horizontal),
-                        (SymmetryMode::DualAxis, s.symmetry_dual),
-                        (SymmetryMode::Radial, s.symmetry_radial),
-                    ];
-                    let prev_sym_mode = self.brush_symmetry.mode;
-                    if sharp_dropdown_tipped(
-                        ui,
-                        "brush_sym_dd",
-                        &mut self.brush_symmetry.mode,
-                        &sym_opts,
-                        88.0,
-                        s.symmetry_label,
-                    ) && prev_sym_mode == SymmetryMode::Off
-                        && self.brush_symmetry.is_active()
-                        && let Some(doc) = state.active_document()
-                    {
-                        self.brush_symmetry.axis_x = doc.width as f32 * 0.5;
-                        self.brush_symmetry.axis_y = doc.height as f32 * 0.5;
-                    }
-                    if self.brush_symmetry.mode == SymmetryMode::Radial {
-                        let mut segs = self.brush_symmetry.clamped_radial_segments() as f32;
-                        if sharp_scrubber(ui, "N", &mut segs, 2.0..=16.0, "", 54.0) {
-                            self.brush_symmetry.radial_segments =
-                                segs.round().clamp(2.0, 16.0) as u8;
+                    if let Some(next_sym) = brush_out.symmetry_mode_changed {
+                        let prev_was_off = self.brush_symmetry.mode == SymmetryMode::Off;
+                        self.brush_symmetry.mode = match next_sym {
+                            UiSymmetryMode::Off => SymmetryMode::Off,
+                            UiSymmetryMode::Vertical => SymmetryMode::Vertical,
+                            UiSymmetryMode::Horizontal => SymmetryMode::Horizontal,
+                            UiSymmetryMode::DualAxis => SymmetryMode::DualAxis,
+                            UiSymmetryMode::Radial => SymmetryMode::Radial,
+                        };
+                        if prev_was_off
+                            && self.brush_symmetry.is_active()
+                            && let Some(doc) = state.active_document()
+                        {
+                            self.brush_symmetry.axis_x = doc.width as f32 * 0.5;
+                            self.brush_symmetry.axis_y = doc.height as f32 * 0.5;
                         }
                     }
-                    if self.brush_symmetry.is_active()
-                        && sharp_icon_button(
-                            ui,
-                            PainterIcon::AlignCenterH,
-                            Vec2::new(24.0, 22.0),
-                            false,
-                            "Reset symmetry axis to canvas center",
-                        )
-                        .clicked()
+                    if let Some(segs) = brush_out.radial_segments_changed {
+                        self.brush_symmetry.radial_segments = segs;
+                    }
+                    if brush_out.reset_symmetry_axis
                         && let Some(doc) = state.active_document()
                     {
                         self.brush_symmetry.axis_x = doc.width as f32 * 0.5;
@@ -1301,576 +1433,241 @@ impl PainterGuiApp {
         s: &Strings,
     ) {
         let ctx = ui.ctx().clone();
-        let two_cols = prefs.tool_rail_two_columns;
-        let bottom_reserved = if two_cols { 88.0 } else { 78.0 };
-        let mut dbl_tool: Option<ToolId> = None;
-        let mut open_picker_target: Option<ColorPickTarget> = None;
-        let mut selected_tool: Option<ToolId> = None;
-        let mut trigger_transform_mode: Option<TransformMode> = None;
-        let is_free_transform = self.free_transform.is_some();
-        let mut next_marquee_ellipse = self.marquee_ellipse_mode;
-        let mut next_lasso_mode = self.lasso_mode;
-        let mut next_wand_mode = self.magic_wand_mode;
-        let mut next_clone_mode = self.clone_tool.mode;
-        let mut next_blur_mode = self.blur_tool.mode;
-        let mut next_dodge_mode = self.dodge_tool.mode;
-        let mut next_shape_kind = self.shape_tool.kind;
-        let mut next_path_mode = self.select_shape_tool.mode;
-        let mut next_edit_path_sub_mode = self.select_shape_tool.edit_path_sub_mode;
-        let mut next_eyedropper_sub_mode = self.eyedropper_tool.sub_mode;
-
-        let toggled_cols = dock_tool_rail_left_with_toggle(
-            ui,
-            two_cols,
-            s.tool_rail_toggle_cols,
-            bottom_reserved,
-            |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
-                let btn_size = Vec2::splat(30.0);
-
-                #[derive(Clone, Copy, PartialEq, Eq)]
-                enum ToolRailEntry {
-                    Tool(ToolId),
-                    Transform,
-                    EditPath,
-                }
-
-                const RAIL_GROUPS: &[&[ToolRailEntry]] = &[
-                    &[
-                        ToolRailEntry::Tool(ToolId::Move),
-                        ToolRailEntry::Transform,
-                        ToolRailEntry::Tool(ToolId::MarqueeRect),
-                        ToolRailEntry::Tool(ToolId::Lasso),
-                        ToolRailEntry::Tool(ToolId::MagicWand),
-                        ToolRailEntry::Tool(ToolId::Crop),
-                    ],
-                    &[
-                        ToolRailEntry::Tool(ToolId::Eyedropper),
-                        ToolRailEntry::Tool(ToolId::Brush),
-                        ToolRailEntry::Tool(ToolId::Eraser),
-                        ToolRailEntry::Tool(ToolId::Fill),
-                        ToolRailEntry::Tool(ToolId::Gradient),
-                        ToolRailEntry::Tool(ToolId::Clone),
-                        ToolRailEntry::Tool(ToolId::Blur),
-                        ToolRailEntry::Tool(ToolId::Dodge),
-                    ],
-                    &[
-                        ToolRailEntry::Tool(ToolId::SelectShape),
-                        ToolRailEntry::EditPath,
-                        ToolRailEntry::Tool(ToolId::Pen),
-                        ToolRailEntry::Tool(ToolId::Text),
-                        ToolRailEntry::Tool(ToolId::Shape),
-                    ],
-                    &[
-                        ToolRailEntry::Tool(ToolId::Hand),
-                        ToolRailEntry::Tool(ToolId::RotateView),
-                        ToolRailEntry::Tool(ToolId::Zoom),
-                    ],
-                ];
-
-                let mut render_entry = |ui: &mut Ui, entry: ToolRailEntry| {
-                    if entry == ToolRailEntry::Transform {
-                        let tip = format!("{} (Ctrl+T)", s.tool_transform);
-                        let r = sharp_tool_button_flyout(
-                            ui,
-                            PainterIcon::Transform,
-                            btn_size,
-                            is_free_transform,
-                            true,
-                            &tip,
-                        );
-                        if r.clicked() {
-                            trigger_transform_mode = Some(TransformMode::Free);
-                        }
-                        r.context_menu(|ui| {
-                            ui.set_width(196.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            for (mode, lbl) in [
-                                (TransformMode::Free, s.menu_free_transform),
-                                (TransformMode::Skew, s.tip_transform_skew),
-                                (TransformMode::Distort, s.tip_transform_distort),
-                                (TransformMode::Perspective, s.tip_transform_perspective),
-                                (TransformMode::Warp, s.tip_transform_warp),
-                            ] {
-                                if sharp_menu_selectable_item(ui, lbl, false) {
-                                    trigger_transform_mode = Some(mode);
-                                    ui.close();
-                                }
-                            }
-                            ui.add_space(4.0);
-                        });
-                        return;
-                    }
-                    if entry == ToolRailEntry::EditPath {
-                        let (ep_icon, ep_label) = match next_edit_path_sub_mode {
-                            EditPathSubMode::Select => {
-                                (PainterIcon::DirectSelect, s.tool_edit_path)
-                            }
-                            EditPathSubMode::AddNode => {
-                                (PainterIcon::NodeAdd, s.tool_edit_path_add)
-                            }
-                            EditPathSubMode::DeleteNode => {
-                                (PainterIcon::NodeDelete, s.tool_edit_path_delete)
-                            }
-                            EditPathSubMode::SlicePath => {
-                                (PainterIcon::PathSlice, s.tool_edit_path_slice)
-                            }
-                            EditPathSubMode::ConvertPoint => {
-                                (PainterIcon::NodeCusp, s.tool_edit_path_convert)
-                            }
-                        };
-                        let tip = format!("{ep_label} (Shift+A)");
-                        let active = !is_free_transform
-                            && state.active_tool == ToolId::SelectShape
-                            && next_path_mode == PathSelectMode::DirectSelection;
-                        let r = sharp_tool_button_flyout(ui, ep_icon, btn_size, active, true, &tip);
-                        if r.clicked() {
-                            next_path_mode = PathSelectMode::DirectSelection;
-                            selected_tool = Some(ToolId::SelectShape);
-                        }
-                        r.context_menu(|ui| {
-                            ui.set_width(216.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            for (sub, lbl) in [
-                                (EditPathSubMode::Select, s.tool_edit_path),
-                                (EditPathSubMode::AddNode, s.tool_edit_path_add),
-                                (EditPathSubMode::DeleteNode, s.tool_edit_path_delete),
-                                (EditPathSubMode::SlicePath, s.tool_edit_path_slice),
-                                (EditPathSubMode::ConvertPoint, s.tool_edit_path_convert),
-                            ] {
-                                if sharp_menu_selectable_item(
-                                    ui,
-                                    lbl,
-                                    next_edit_path_sub_mode == sub,
-                                ) {
-                                    next_edit_path_sub_mode = sub;
-                                    next_path_mode = PathSelectMode::DirectSelection;
-                                    selected_tool = Some(ToolId::SelectShape);
-                                    ui.close();
-                                }
-                            }
-                            ui.add_space(4.0);
-                        });
-                        return;
-                    }
-                    let ToolRailEntry::Tool(tool) = entry else {
-                        return;
-                    };
-                    let has_flyout = matches!(
-                        tool,
-                        ToolId::MarqueeRect
-                            | ToolId::Lasso
-                            | ToolId::MagicWand
-                            | ToolId::Eyedropper
-                            | ToolId::Clone
-                            | ToolId::Blur
-                            | ToolId::Dodge
-                            | ToolId::Shape
-                    );
-                    let tip = if tool == ToolId::SelectShape {
-                        format!("{} (A)", s.tool_select_shape)
-                    } else if tool == ToolId::Eyedropper
-                        && next_eyedropper_sub_mode == EyedropperSubMode::Measure
-                    {
-                        format!("{} (I)", s.tool_measure)
-                    } else {
-                        tool_display_name_full(
-                            s,
-                            tool,
-                            next_marquee_ellipse,
-                            next_lasso_mode,
-                            next_wand_mode,
-                            next_clone_mode,
-                            next_blur_mode,
-                            next_dodge_mode,
-                        )
-                    };
-                    let icon = match tool {
-                        ToolId::MarqueeRect if next_marquee_ellipse => PainterIcon::MarqueeEllipse,
-                        ToolId::Lasso => match next_lasso_mode {
-                            LassoToolMode::Freehand => PainterIcon::Lasso,
-                            LassoToolMode::Polygonal => PainterIcon::LassoPolygonal,
-                            LassoToolMode::Magnetic => PainterIcon::LassoMagnetic,
-                            LassoToolMode::Bezier => PainterIcon::LassoBezier,
-                        },
-                        ToolId::MagicWand => match next_wand_mode {
-                            MagicWandToolMode::MagicWand => PainterIcon::MagicWand,
-                            MagicWandToolMode::SimilarColor => PainterIcon::SimilarColor,
-                            MagicWandToolMode::QuickSelection => PainterIcon::QuickSelect,
-                        },
-                        ToolId::Eyedropper => match next_eyedropper_sub_mode {
-                            EyedropperSubMode::Eyedropper => PainterIcon::Eyedropper,
-                            EyedropperSubMode::Measure => PainterIcon::Ruler,
-                        },
-                        ToolId::Clone => match next_clone_mode {
-                            CloneToolMode::CloneStamp => PainterIcon::CloneStamp,
-                            CloneToolMode::PatternStamp => PainterIcon::PatternStamp,
-                            CloneToolMode::SpotHealing => PainterIcon::SpotHealing,
-                        },
-                        ToolId::Blur => match next_blur_mode {
-                            BlurBrushMode::Blur => PainterIcon::BlurDrop,
-                            BlurBrushMode::Sharpen => PainterIcon::SharpenTriangle,
-                            BlurBrushMode::Smudge => PainterIcon::SmudgeFinger,
-                        },
-                        ToolId::Dodge => match next_dodge_mode {
-                            DodgeBurnMode::Dodge => PainterIcon::DodgeSun,
-                            DodgeBurnMode::Burn => PainterIcon::BurnMoon,
-                            DodgeBurnMode::SpongeSaturate | DodgeBurnMode::SpongeDesaturate => {
-                                PainterIcon::Sponge
-                            }
-                        },
-                        ToolId::Shape => match next_shape_kind {
-                            ShapeKind::Ellipse => PainterIcon::ShapeEllipse,
-                            ShapeKind::Line => PainterIcon::ShapeLine,
-                            ShapeKind::Polygon | ShapeKind::Star => PainterIcon::ShapePolygon,
-                            ShapeKind::Rectangle | ShapeKind::RoundedRect => PainterIcon::ShapeTool,
-                        },
-                        ToolId::SelectShape => PainterIcon::SelectShape,
-                        _ => map_tool_icon(tool),
-                    };
-                    let is_active = !is_free_transform
-                        && state.active_tool == tool
-                        && (tool != ToolId::SelectShape
-                            || next_path_mode == PathSelectMode::PathSelection);
-                    let r =
-                        sharp_tool_button_flyout(ui, icon, btn_size, is_active, has_flyout, &tip);
-                    if r.double_clicked() {
-                        dbl_tool = Some(tool);
-                    } else if r.clicked() {
-                        if tool == ToolId::SelectShape {
-                            next_path_mode = PathSelectMode::PathSelection;
-                        }
-                        selected_tool = Some(tool);
-                    }
-                    if tool == ToolId::MarqueeRect {
-                        r.context_menu(|ui| {
-                            ui.set_width(196.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            if sharp_menu_selectable_item(
-                                ui,
-                                s.tool_marquee_rect,
-                                !next_marquee_ellipse,
-                            ) {
-                                next_marquee_ellipse = false;
-                                selected_tool = Some(ToolId::MarqueeRect);
-                                ui.close();
-                            }
-                            if sharp_menu_selectable_item(
-                                ui,
-                                s.tool_marquee_ellipse,
-                                next_marquee_ellipse,
-                            ) {
-                                next_marquee_ellipse = true;
-                                selected_tool = Some(ToolId::MarqueeRect);
-                                ui.close();
-                            }
-                            ui.add_space(4.0);
-                        });
-                    } else if tool == ToolId::Lasso {
-                        r.context_menu(|ui| {
-                            ui.set_width(210.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            for (mode, label) in [
-                                (LassoToolMode::Freehand, s.tool_lasso),
-                                (LassoToolMode::Polygonal, s.tool_lasso_poly),
-                                (LassoToolMode::Magnetic, s.tool_lasso_magnetic),
-                                (LassoToolMode::Bezier, s.tool_lasso_bezier),
-                            ] {
-                                if sharp_menu_selectable_item(ui, label, next_lasso_mode == mode) {
-                                    next_lasso_mode = mode;
-                                    selected_tool = Some(ToolId::Lasso);
-                                    ui.close();
-                                }
-                            }
-                            ui.add_space(4.0);
-                        });
-                    } else if tool == ToolId::MagicWand {
-                        r.context_menu(|ui| {
-                            ui.set_width(220.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            for (mode, label) in [
-                                (MagicWandToolMode::MagicWand, s.tool_magic_wand),
-                                (MagicWandToolMode::SimilarColor, s.tool_similar_color),
-                                (MagicWandToolMode::QuickSelection, s.tool_quick_selection),
-                            ] {
-                                if sharp_menu_selectable_item(ui, label, next_wand_mode == mode) {
-                                    next_wand_mode = mode;
-                                    selected_tool = Some(ToolId::MagicWand);
-                                    ui.close();
-                                }
-                            }
-                            ui.add_space(4.0);
-                        });
-                    } else if tool == ToolId::Clone {
-                        r.context_menu(|ui| {
-                            ui.set_width(210.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            for (mode, label) in [
-                                (CloneToolMode::CloneStamp, s.tool_clone),
-                                (CloneToolMode::PatternStamp, s.tool_pattern_stamp),
-                                (CloneToolMode::SpotHealing, s.tool_spot_healing),
-                            ] {
-                                if sharp_menu_selectable_item(ui, label, next_clone_mode == mode) {
-                                    next_clone_mode = mode;
-                                    selected_tool = Some(ToolId::Clone);
-                                    ui.close();
-                                }
-                            }
-                            ui.add_space(4.0);
-                        });
-                    } else if tool == ToolId::Blur {
-                        r.context_menu(|ui| {
-                            ui.set_width(196.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            for (mode, label) in [
-                                (BlurBrushMode::Blur, s.tool_blur),
-                                (BlurBrushMode::Sharpen, s.tool_sharpen),
-                                (BlurBrushMode::Smudge, s.tool_smudge),
-                            ] {
-                                if sharp_menu_selectable_item(ui, label, next_blur_mode == mode) {
-                                    next_blur_mode = mode;
-                                    selected_tool = Some(ToolId::Blur);
-                                    ui.close();
-                                }
-                            }
-                            ui.add_space(4.0);
-                        });
-                    } else if tool == ToolId::Dodge {
-                        r.context_menu(|ui| {
-                            ui.set_width(196.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            for (mode, label) in [
-                                (DodgeBurnMode::Dodge, s.tool_dodge),
-                                (DodgeBurnMode::Burn, s.tool_burn),
-                                (DodgeBurnMode::SpongeSaturate, s.tool_sponge),
-                            ] {
-                                let is_sel = match mode {
-                                    DodgeBurnMode::SpongeSaturate => matches!(
-                                        next_dodge_mode,
-                                        DodgeBurnMode::SpongeSaturate
-                                            | DodgeBurnMode::SpongeDesaturate
-                                    ),
-                                    other => next_dodge_mode == other,
-                                };
-                                if sharp_menu_selectable_item(ui, label, is_sel) {
-                                    next_dodge_mode = mode;
-                                    selected_tool = Some(ToolId::Dodge);
-                                    ui.close();
-                                }
-                            }
-                            ui.add_space(4.0);
-                        });
-                    } else if tool == ToolId::SelectShape {
-                        r.context_menu(|ui| {
-                            ui.set_width(196.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            if sharp_menu_selectable_item(
-                                ui,
-                                "Path Selection (A)",
-                                next_path_mode == PathSelectMode::PathSelection,
-                            ) {
-                                next_path_mode = PathSelectMode::PathSelection;
-                                selected_tool = Some(ToolId::SelectShape);
-                                ui.close();
-                            }
-                            if sharp_menu_selectable_item(
-                                ui,
-                                "Direct Selection (Shift+A)",
-                                next_path_mode == PathSelectMode::DirectSelection,
-                            ) {
-                                next_path_mode = PathSelectMode::DirectSelection;
-                                selected_tool = Some(ToolId::SelectShape);
-                                ui.close();
-                            }
-                            ui.add_space(4.0);
-                        });
-                    } else if tool == ToolId::Eyedropper {
-                        r.context_menu(|ui| {
-                            ui.set_width(196.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            if sharp_menu_selectable_item(
-                                ui,
-                                s.tool_eyedropper,
-                                next_eyedropper_sub_mode == EyedropperSubMode::Eyedropper,
-                            ) {
-                                next_eyedropper_sub_mode = EyedropperSubMode::Eyedropper;
-                                selected_tool = Some(ToolId::Eyedropper);
-                                ui.close();
-                            }
-                            if sharp_menu_selectable_item(
-                                ui,
-                                s.tool_measure,
-                                next_eyedropper_sub_mode == EyedropperSubMode::Measure,
-                            ) {
-                                next_eyedropper_sub_mode = EyedropperSubMode::Measure;
-                                selected_tool = Some(ToolId::Eyedropper);
-                                ui.close();
-                            }
-                            ui.add_space(4.0);
-                        });
-                    } else if tool == ToolId::Shape {
-                        r.context_menu(|ui| {
-                            ui.set_width(196.0);
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.add_space(4.0);
-                            for &kind in &ShapeKind::ALL {
-                                if sharp_menu_selectable_item(
-                                    ui,
-                                    shape_kind_label(s, kind),
-                                    next_shape_kind == kind,
-                                ) {
-                                    next_shape_kind = kind;
-                                    selected_tool = Some(ToolId::Shape);
-                                    ui.close();
-                                }
-                            }
-                            ui.add_space(4.0);
-                        });
-                    }
-                };
-
-                for (g_idx, group) in RAIL_GROUPS.iter().enumerate() {
-                    if g_idx > 0 {
-                        tool_rail_group_divider(ui);
-                    }
-                    if two_cols {
-                        for pair in group.chunks(2) {
-                            ui.horizontal(|ui| {
-                                for &entry in pair {
-                                    render_entry(ui, entry);
-                                }
-                            });
-                        }
-                    } else {
-                        for &entry in *group {
-                            render_entry(ui, entry);
-                        }
-                    }
+        let props = ToolRailProps {
+            active_tool: proto_to_ui_tool(state.active_tool),
+            two_columns: prefs.tool_rail_two_columns,
+            is_free_transform: self.free_transform.is_some(),
+            quick_mask: state.quick_mask,
+            fg_color: state.fg_color,
+            bg_color: state.bg_color,
+            marquee_ellipse_mode: self.marquee_ellipse_mode,
+            lasso_mode: match self.lasso_mode {
+                LassoToolMode::Freehand => UiLassoMode::Freehand,
+                LassoToolMode::Polygonal => UiLassoMode::Polygonal,
+                LassoToolMode::Magnetic => UiLassoMode::Magnetic,
+                LassoToolMode::Bezier => UiLassoMode::Bezier,
+            },
+            magic_wand_mode: match self.magic_wand_mode {
+                MagicWandToolMode::MagicWand => UiMagicWandMode::MagicWand,
+                MagicWandToolMode::SimilarColor => UiMagicWandMode::SimilarColor,
+                MagicWandToolMode::QuickSelection => UiMagicWandMode::QuickSelection,
+            },
+            clone_mode: match self.clone_tool.mode {
+                CloneToolMode::CloneStamp => UiCloneMode::CloneStamp,
+                CloneToolMode::PatternStamp => UiCloneMode::PatternStamp,
+                CloneToolMode::SpotHealing => UiCloneMode::SpotHealing,
+            },
+            blur_mode: match self.blur_tool.mode {
+                BlurBrushMode::Blur => UiBlurMode::Blur,
+                BlurBrushMode::Sharpen => UiBlurMode::Sharpen,
+                BlurBrushMode::Smudge => UiBlurMode::Smudge,
+            },
+            dodge_mode: match self.dodge_tool.mode {
+                DodgeBurnMode::Dodge => UiDodgeMode::Dodge,
+                DodgeBurnMode::Burn => UiDodgeMode::Burn,
+                DodgeBurnMode::SpongeSaturate | DodgeBurnMode::SpongeDesaturate => {
+                    UiDodgeMode::Sponge
                 }
             },
-            |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
-                    let well = fg_bg_swatch_pair(
-                        ui,
-                        "tool_rail_well",
-                        state.fg_color,
-                        state.bg_color,
-                        !two_cols,
-                        s.fg_swatch_tip,
-                        s.bg_swatch_tip,
-                        s.fg_bg_swap,
-                        s.fg_bg_reset,
-                    );
-                    if well.clicked_fg {
-                        open_picker_target = Some(ColorPickTarget::Foreground);
-                    } else if well.clicked_bg {
-                        open_picker_target = Some(ColorPickTarget::Background);
-                    } else if well.swapped {
-                        self.dispatch(AppCommand::SwapColors);
-                    } else if well.reset {
-                        self.dispatch(AppCommand::ResetColors);
-                    }
-                    if sharp_icon_button(
-                        ui,
-                        PainterIcon::QuickMask,
-                        Vec2::splat(28.0),
-                        state.quick_mask,
-                        s.opt_quick_mask,
-                    )
-                    .clicked()
-                    {
-                        self.dispatch(AppCommand::ToggleQuickMask);
-                    }
-                });
+            shape_kind: match self.shape_tool.kind {
+                ShapeKind::Rectangle => UiShapeKind::Rectangle,
+                ShapeKind::RoundedRect => UiShapeKind::RoundedRect,
+                ShapeKind::Ellipse => UiShapeKind::Ellipse,
+                ShapeKind::Polygon => UiShapeKind::Polygon,
+                ShapeKind::Star => UiShapeKind::Star,
+                ShapeKind::Line => UiShapeKind::Line,
             },
-        );
-
-        if toggled_cols {
-            let mut updated = prefs.clone();
-            updated.tool_rail_two_columns = !updated.tool_rail_two_columns;
-            self.dispatch(AppCommand::UpdatePreferences {
-                preferences: updated,
-            });
-        }
-
-        if self.lasso_mode != next_lasso_mode {
-            self.polygonal_lasso_points.clear();
-            self.lasso_points.clear();
-            self.bezier_sel_nodes.clear();
-            self.bezier_sel_dragging = false;
-            self.magnetic_edge_map = None;
-        }
-        if self.magic_wand_mode != next_wand_mode {
-            match next_wand_mode {
-                MagicWandToolMode::MagicWand => self.wand_contiguous = true,
-                MagicWandToolMode::SimilarColor => self.wand_contiguous = false,
-                MagicWandToolMode::QuickSelection => {}
+            path_select_mode: match self.select_shape_tool.mode {
+                PathSelectMode::PathSelection => UiPathSelectMode::PathSelection,
+                PathSelectMode::DirectSelection => UiPathSelectMode::DirectSelection,
+            },
+            edit_path_sub_mode: match self.select_shape_tool.edit_path_sub_mode {
+                EditPathSubMode::Select => UiEditPathSubMode::Select,
+                EditPathSubMode::AddNode => UiEditPathSubMode::AddNode,
+                EditPathSubMode::DeleteNode => UiEditPathSubMode::DeleteNode,
+                EditPathSubMode::SlicePath => UiEditPathSubMode::SlicePath,
+                EditPathSubMode::ConvertPoint => UiEditPathSubMode::ConvertPoint,
+            },
+            eyedropper_sub_mode: match self.eyedropper_tool.sub_mode {
+                EyedropperSubMode::Eyedropper => UiEyedropperSubMode::Eyedropper,
+                EyedropperSubMode::Measure => UiEyedropperSubMode::Measure,
+            },
+        };
+        let intents = render_studio_tool_rail(ui, &props, s);
+        let mut flyout_changed = false;
+        for intent in intents {
+            match intent {
+                UiIntent::ToggleToolRailTwoColumns => {
+                    let mut updated = prefs.clone();
+                    updated.tool_rail_two_columns = !updated.tool_rail_two_columns;
+                    self.dispatch(AppCommand::UpdatePreferences {
+                        preferences: updated,
+                    });
+                }
+                UiIntent::SetMarqueeEllipseMode(v) => {
+                    if self.marquee_ellipse_mode != v {
+                        self.marquee_ellipse_mode = v;
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::SetLassoMode(m) => {
+                    let next = match m {
+                        UiLassoMode::Freehand => LassoToolMode::Freehand,
+                        UiLassoMode::Polygonal => LassoToolMode::Polygonal,
+                        UiLassoMode::Magnetic => LassoToolMode::Magnetic,
+                        UiLassoMode::Bezier => LassoToolMode::Bezier,
+                    };
+                    if self.lasso_mode != next {
+                        self.lasso_mode = next;
+                        self.polygonal_lasso_points.clear();
+                        self.lasso_points.clear();
+                        self.bezier_sel_nodes.clear();
+                        self.bezier_sel_dragging = false;
+                        self.magnetic_edge_map = None;
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::SetMagicWandMode(m) => {
+                    let next = match m {
+                        UiMagicWandMode::MagicWand => MagicWandToolMode::MagicWand,
+                        UiMagicWandMode::SimilarColor => MagicWandToolMode::SimilarColor,
+                        UiMagicWandMode::QuickSelection => MagicWandToolMode::QuickSelection,
+                    };
+                    if self.magic_wand_mode != next {
+                        self.magic_wand_mode = next;
+                        match next {
+                            MagicWandToolMode::MagicWand => self.wand_contiguous = true,
+                            MagicWandToolMode::SimilarColor => self.wand_contiguous = false,
+                            MagicWandToolMode::QuickSelection => {}
+                        }
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::SetCloneMode(m) => {
+                    let next = match m {
+                        UiCloneMode::CloneStamp => CloneToolMode::CloneStamp,
+                        UiCloneMode::PatternStamp => CloneToolMode::PatternStamp,
+                        UiCloneMode::SpotHealing => CloneToolMode::SpotHealing,
+                    };
+                    if self.clone_tool.mode != next {
+                        self.clone_tool.mode = next;
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::SetBlurMode(m) => {
+                    let next = match m {
+                        UiBlurMode::Blur => BlurBrushMode::Blur,
+                        UiBlurMode::Sharpen => BlurBrushMode::Sharpen,
+                        UiBlurMode::Smudge => BlurBrushMode::Smudge,
+                    };
+                    if self.blur_tool.mode != next {
+                        self.blur_tool.mode = next;
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::SetDodgeMode(m) => {
+                    let next = match m {
+                        UiDodgeMode::Dodge => DodgeBurnMode::Dodge,
+                        UiDodgeMode::Burn => DodgeBurnMode::Burn,
+                        UiDodgeMode::Sponge => DodgeBurnMode::SpongeSaturate,
+                    };
+                    if self.dodge_tool.mode != next {
+                        self.dodge_tool.mode = next;
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::SetShapeKind(k) => {
+                    let next = match k {
+                        UiShapeKind::Rectangle => ShapeKind::Rectangle,
+                        UiShapeKind::RoundedRect => ShapeKind::RoundedRect,
+                        UiShapeKind::Ellipse => ShapeKind::Ellipse,
+                        UiShapeKind::Polygon => ShapeKind::Polygon,
+                        UiShapeKind::Star => ShapeKind::Star,
+                        UiShapeKind::Line => ShapeKind::Line,
+                    };
+                    if self.shape_tool.kind != next {
+                        self.shape_tool.kind = next;
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::SetPathSelectMode(m) => {
+                    let next = match m {
+                        UiPathSelectMode::PathSelection => PathSelectMode::PathSelection,
+                        UiPathSelectMode::DirectSelection => PathSelectMode::DirectSelection,
+                    };
+                    if self.select_shape_tool.mode != next {
+                        self.select_shape_tool.mode = next;
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::SetEditPathSubMode(sub) => {
+                    self.select_shape_tool.edit_path_sub_mode = match sub {
+                        UiEditPathSubMode::Select => EditPathSubMode::Select,
+                        UiEditPathSubMode::AddNode => EditPathSubMode::AddNode,
+                        UiEditPathSubMode::DeleteNode => EditPathSubMode::DeleteNode,
+                        UiEditPathSubMode::SlicePath => EditPathSubMode::SlicePath,
+                        UiEditPathSubMode::ConvertPoint => EditPathSubMode::ConvertPoint,
+                    };
+                }
+                UiIntent::SetEyedropperSubMode(sub) => {
+                    let next = match sub {
+                        UiEyedropperSubMode::Eyedropper => EyedropperSubMode::Eyedropper,
+                        UiEyedropperSubMode::Measure => EyedropperSubMode::Measure,
+                    };
+                    if self.eyedropper_tool.sub_mode != next {
+                        self.eyedropper_tool.sub_mode = next;
+                        flyout_changed = true;
+                    }
+                }
+                UiIntent::BeginTransformInMode(m) => {
+                    let mode = match m {
+                        UiTransformMode::Free => TransformMode::Free,
+                        UiTransformMode::Skew => TransformMode::Skew,
+                        UiTransformMode::Distort => TransformMode::Distort,
+                        UiTransformMode::Perspective => TransformMode::Perspective,
+                        UiTransformMode::Warp => TransformMode::Warp,
+                    };
+                    self.begin_free_transform_in_mode(state, s, mode);
+                }
+                UiIntent::SelectTool(ut) => {
+                    let tool = ui_to_proto_tool(ut);
+                    if self.free_transform.is_some() {
+                        self.commit_free_transform();
+                    }
+                    if tool != ToolId::Lasso {
+                        self.polygonal_lasso_points.clear();
+                        self.bezier_sel_nodes.clear();
+                        self.bezier_sel_dragging = false;
+                        self.magnetic_edge_map = None;
+                    }
+                    if tool == ToolId::Crop {
+                        self.activate_crop_tool(state);
+                    } else {
+                        self.dispatch(AppCommand::SelectTool { tool });
+                    }
+                }
+                UiIntent::DoubleClickTool(ut) => match ui_to_proto_tool(ut) {
+                    ToolId::Hand => self.fit_active_doc(&ctx, state),
+                    ToolId::Zoom => self.set_active_zoom_pct(&ctx, state, 100.0),
+                    ToolId::RotateView => self.set_active_rotation(state, 0.0),
+                    _ => {}
+                },
+                UiIntent::OpenColorPickerTarget { foreground } => {
+                    let target = if foreground {
+                        ColorPickTarget::Foreground
+                    } else {
+                        ColorPickTarget::Background
+                    };
+                    self.open_color_picker(target, state);
+                }
+                UiIntent::SwapColors => self.dispatch(AppCommand::SwapColors),
+                UiIntent::ResetColors => self.dispatch(AppCommand::ResetColors),
+                UiIntent::ToggleQuickMask => self.dispatch(AppCommand::ToggleQuickMask),
+                _ => {}
             }
         }
-        let flyout_changed = self.marquee_ellipse_mode != next_marquee_ellipse
-            || self.lasso_mode != next_lasso_mode
-            || self.magic_wand_mode != next_wand_mode
-            || self.clone_tool.mode != next_clone_mode
-            || self.blur_tool.mode != next_blur_mode
-            || self.dodge_tool.mode != next_dodge_mode
-            || self.shape_tool.kind != next_shape_kind
-            || self.select_shape_tool.mode != next_path_mode
-            || self.eyedropper_tool.sub_mode != next_eyedropper_sub_mode;
-        self.marquee_ellipse_mode = next_marquee_ellipse;
-        self.lasso_mode = next_lasso_mode;
-        self.magic_wand_mode = next_wand_mode;
-        self.clone_tool.mode = next_clone_mode;
-        self.blur_tool.mode = next_blur_mode;
-        self.dodge_tool.mode = next_dodge_mode;
-        self.shape_tool.kind = next_shape_kind;
-        self.select_shape_tool.mode = next_path_mode;
-        self.select_shape_tool.edit_path_sub_mode = next_edit_path_sub_mode;
-        self.eyedropper_tool.sub_mode = next_eyedropper_sub_mode;
         if flyout_changed {
             self.save_tool_flyouts();
-        }
-
-        if let Some(mode) = trigger_transform_mode {
-            self.begin_free_transform_in_mode(state, s, mode);
-        }
-
-        if let Some(tool) = selected_tool {
-            if self.free_transform.is_some() {
-                self.commit_free_transform();
-            }
-            if tool != ToolId::Lasso {
-                self.polygonal_lasso_points.clear();
-                self.bezier_sel_nodes.clear();
-                self.bezier_sel_dragging = false;
-                self.magnetic_edge_map = None;
-            }
-            if tool == ToolId::Crop {
-                self.activate_crop_tool(state);
-            } else {
-                self.dispatch(AppCommand::SelectTool { tool });
-            }
-        }
-
-        if let Some(target) = open_picker_target {
-            self.open_color_picker(target, state);
-        }
-
-        match dbl_tool {
-            Some(ToolId::Hand) => self.fit_active_doc(&ctx, state),
-            Some(ToolId::Zoom) => self.set_active_zoom_pct(&ctx, state, 100.0),
-            Some(ToolId::RotateView) => self.set_active_rotation(state, 0.0),
-            _ => {}
         }
     }
 }

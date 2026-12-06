@@ -204,10 +204,11 @@ impl PainterGuiApp {
 
             let ctrl = i.modifiers.command || i.modifiers.ctrl;
 
-            // SelectShape (`A`) object-level shortcuts while the active layer is a Vector Layer.
+            // SelectShape (`A`) object-level shortcuts across active / selected Vector layers.
             if state.active_tool == ToolId::SelectShape
                 && let Some(doc) = state.active_document()
-                && self.check_vector_edit_target(doc).is_ok()
+                && (self.check_vector_edit_target(doc).is_ok()
+                    || self.select_shape_tool.has_objects())
             {
                 self.sync_select_shape_scope(doc);
                 if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
@@ -219,7 +220,7 @@ impl PainterGuiApp {
                             self.select_shape_tool.selected_nodes.clear();
                             return;
                         }
-                        if !self.select_shape_tool.selected_ids.is_empty() {
+                        if self.select_shape_tool.has_objects() {
                             self.delete_selected_vector_shapes(state, s);
                             return;
                         }
@@ -263,8 +264,11 @@ impl PainterGuiApp {
                         return;
                     }
                 } else if i.key_pressed(Key::Escape) {
-                    if !self.select_shape_tool.selected_ids.is_empty() {
+                    if self.select_shape_tool.has_objects() {
+                        self.select_shape_tool.selected_objects.clear();
                         self.select_shape_tool.selected_ids.clear();
+                        self.select_shape_tool.custom_pivot = None;
+                        self.sync_move_targets_from_select_shape();
                         return;
                     }
                 } else if ctrl && !i.modifiers.shift && i.key_pressed(Key::A) {
@@ -277,7 +281,7 @@ impl PainterGuiApp {
                     && !i.modifiers.alt
                     && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
                 {
-                    if !self.select_shape_tool.selected_ids.is_empty() {
+                    if self.select_shape_tool.has_objects() {
                         self.delete_selected_vector_shapes(state, s);
                         return;
                     }
@@ -287,7 +291,7 @@ impl PainterGuiApp {
                         || i.key_pressed(Key::ArrowRight)
                         || i.key_pressed(Key::ArrowUp)
                         || i.key_pressed(Key::ArrowDown))
-                    && !self.select_shape_tool.selected_ids.is_empty()
+                    && self.select_shape_tool.has_objects()
                 {
                     let step = if i.modifiers.shift { 10.0 } else { 1.0 };
                     let (dx, dy) = if i.key_pressed(Key::ArrowLeft) {

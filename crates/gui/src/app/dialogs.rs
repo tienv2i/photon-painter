@@ -1,196 +1,98 @@
 use super::*;
 
+fn draft_from_proto_prefs(src: &PreferencesState) -> PreferencesDraft {
+    PreferencesDraft {
+        theme: match src.theme {
+            ThemePref::System => UiThemeChoice::System,
+            ThemePref::Dark => UiThemeChoice::Dark,
+            ThemePref::Light => UiThemeChoice::Light,
+        },
+        locale: map_locale(src.locale),
+        font: map_font(src.font),
+        ui_scale_pct: src.ui_scale_pct,
+        font_scale_pct: src.font_scale_pct,
+        anti_aliasing: match src.anti_aliasing {
+            AntiAliasingPref::Off => UiAntiAliasingChoice::Off,
+            AntiAliasingPref::Smooth => UiAntiAliasingChoice::Smooth,
+            AntiAliasingPref::HighQuality => UiAntiAliasingChoice::HighQuality,
+        },
+        tool_rail_two_columns: src.tool_rail_two_columns,
+        show_panel_titles: src.show_panel_titles,
+        shortcut_preset: match src.shortcut_preset {
+            ShortcutPreset::Photoshop => UiShortcutPreset::Photoshop,
+            ShortcutPreset::Krita => UiShortcutPreset::Krita,
+        },
+    }
+}
+
+fn apply_draft_to_proto_prefs(draft: &PreferencesDraft, dst: &mut PreferencesState) {
+    dst.theme = match draft.theme {
+        UiThemeChoice::System => ThemePref::System,
+        UiThemeChoice::Dark => ThemePref::Dark,
+        UiThemeChoice::Light => ThemePref::Light,
+    };
+    dst.locale = match draft.locale {
+        UiLocale::En => Locale::En,
+        UiLocale::Vi => Locale::Vi,
+    };
+    dst.font = match draft.font {
+        EmbeddedFont::NotoSans => FontPreset::NotoSans,
+        EmbeddedFont::Roboto => FontPreset::Roboto,
+        EmbeddedFont::RobotoCondensed => FontPreset::RobotoCondensed,
+        EmbeddedFont::NotoSerif => FontPreset::NotoSerif,
+        EmbeddedFont::NotoSerifDisplay => FontPreset::NotoSerifDisplay,
+        EmbeddedFont::LiberationSerif => FontPreset::LiberationSerif,
+        EmbeddedFont::NotoSansMono => FontPreset::NotoSansMono,
+    };
+    dst.ui_scale_pct = draft.ui_scale_pct;
+    dst.font_scale_pct = draft.font_scale_pct;
+    dst.anti_aliasing = match draft.anti_aliasing {
+        UiAntiAliasingChoice::Off => AntiAliasingPref::Off,
+        UiAntiAliasingChoice::Smooth => AntiAliasingPref::Smooth,
+        UiAntiAliasingChoice::HighQuality => AntiAliasingPref::HighQuality,
+    };
+    dst.tool_rail_two_columns = draft.tool_rail_two_columns;
+    dst.show_panel_titles = draft.show_panel_titles;
+    dst.shortcut_preset = match draft.shortcut_preset {
+        UiShortcutPreset::Photoshop => ShortcutPreset::Photoshop,
+        UiShortcutPreset::Krita => ShortcutPreset::Krita,
+    };
+}
+
 impl PainterGuiApp {
     pub(super) fn render_preferences_dialog(&mut self, ctx: &Context, s: &Strings) {
         if !self.pref_open {
             return;
         }
-        let spec = SharpDialogSpec {
-            id: "preferences_dialog",
-            title: s.pref_title,
-            ok_label: s.dialog_ok,
-            cancel_label: s.dialog_cancel,
-            reset_label: Some(s.dialog_reset),
-            live_preview_label: Some(s.dialog_live_preview),
-            dim_backdrop: true,
-        };
-
         let mut tab = self.pref_tab;
-        let mut draft = self.pref_draft.clone();
+        let mut draft = draft_from_proto_prefs(&self.pref_draft);
         let mut live_preview = self.pref_live_preview;
-
-        let outcome = sharp_modal_dialog(
+        let outcome = show_preferences_dialog(
             ctx,
             &mut self.pref_dialog_state,
-            &spec,
-            Some(&mut live_preview),
-            |ui| {
-                // Tab Switcher
-                let prev_tab = tab;
-                sharp_segmented_control(
-                    ui,
-                    &mut tab,
-                    &[
-                        (PrefTab::Appearance, s.pref_tab_appearance),
-                        (PrefTab::Workspace, s.pref_tab_workspace),
-                    ],
-                    26.0,
-                );
-                if tab != prev_tab {
-                    // Caller triggers height auto-fit after closure
-                }
-                ui.add_space(10.0);
-
-                match tab {
-                    PrefTab::Appearance => {
-                        setting_row(ui, s.pref_theme, |ui| {
-                            sharp_segmented_control(
-                                ui,
-                                &mut draft.theme,
-                                &[
-                                    (ThemePref::System, s.theme_system),
-                                    (ThemePref::Dark, s.theme_dark),
-                                    (ThemePref::Light, s.theme_light),
-                                ],
-                                24.0,
-                            );
-                        });
-                        ui.add_space(6.0);
-
-                        setting_row(ui, s.pref_language, |ui| {
-                            sharp_segmented_control(
-                                ui,
-                                &mut draft.locale,
-                                &[
-                                    (Locale::En, Locale::En.native_label()),
-                                    (Locale::Vi, Locale::Vi.native_label()),
-                                ],
-                                24.0,
-                            );
-                        });
-                        ui.add_space(6.0);
-
-                        setting_row(ui, s.pref_font, |ui| {
-                            let w = ui.available_width();
-                            sharp_dropdown(
-                                ui,
-                                "pref_font_dropdown",
-                                &mut draft.font,
-                                &[
-                                    (FontPreset::NotoSans, FontPreset::NotoSans.label()),
-                                    (FontPreset::Roboto, FontPreset::Roboto.label()),
-                                    (
-                                        FontPreset::RobotoCondensed,
-                                        FontPreset::RobotoCondensed.label(),
-                                    ),
-                                    (FontPreset::NotoSerif, FontPreset::NotoSerif.label()),
-                                    (
-                                        FontPreset::NotoSerifDisplay,
-                                        FontPreset::NotoSerifDisplay.label(),
-                                    ),
-                                    (
-                                        FontPreset::LiberationSerif,
-                                        FontPreset::LiberationSerif.label(),
-                                    ),
-                                    (FontPreset::NotoSansMono, FontPreset::NotoSansMono.label()),
-                                ],
-                                w,
-                            );
-                        });
-                        ui.add_space(6.0);
-
-                        setting_row(ui, s.pref_ui_scale, |ui| {
-                            if let Some(pct) = &mut draft.ui_scale_pct {
-                                let mut v = *pct as f32;
-                                if sharp_scrubber(ui, "", &mut v, 75.0..=200.0, "%", 110.0) {
-                                    *pct = v.round() as u16;
-                                }
-                                ui.add_space(8.0);
-                            }
-                            let mut use_system = draft.ui_scale_pct.is_none();
-                            if sharp_checkbox(ui, &mut use_system, s.pref_ui_scale_system).changed()
-                            {
-                                draft.ui_scale_pct = if use_system { None } else { Some(100) };
-                            }
-                        });
-                        ui.add_space(6.0);
-
-                        setting_row(ui, s.pref_font_scale, |ui| {
-                            let w = ui.available_width();
-                            let mut v = draft.font_scale_pct as f32;
-                            if sharp_scrubber(ui, "", &mut v, 80.0..=150.0, "%", w) {
-                                draft.font_scale_pct = v.round() as u16;
-                            }
-                        });
-                        ui.add_space(6.0);
-
-                        setting_row(ui, s.pref_anti_aliasing, |ui| {
-                            sharp_segmented_control(
-                                ui,
-                                &mut draft.anti_aliasing,
-                                &[
-                                    (AntiAliasingPref::Off, s.pref_aa_off),
-                                    (AntiAliasingPref::Smooth, s.pref_aa_smooth),
-                                    (AntiAliasingPref::HighQuality, s.pref_aa_hq),
-                                ],
-                                24.0,
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(s.pref_platform_hint)
-                                .color(sharp_palette(ui.ctx()).text_muted),
-                        );
-                    }
-                    PrefTab::Workspace => {
-                        setting_row(ui, s.pref_tool_rail_cols, |ui| {
-                            sharp_segmented_control(
-                                ui,
-                                &mut draft.tool_rail_two_columns,
-                                &[(false, s.pref_one_col), (true, s.pref_two_cols)],
-                                24.0,
-                            );
-                        });
-                        ui.add_space(6.0);
-
-                        setting_row(ui, s.pref_show_panel_titles, |ui| {
-                            sharp_checkbox(ui, &mut draft.show_panel_titles, "");
-                        });
-                        ui.add_space(6.0);
-
-                        setting_row(ui, s.pref_shortcut_preset, |ui| {
-                            sharp_segmented_control(
-                                ui,
-                                &mut draft.shortcut_preset,
-                                &[
-                                    (ShortcutPreset::Photoshop, "Photoshop"),
-                                    (ShortcutPreset::Krita, "Krita"),
-                                ],
-                                24.0,
-                            );
-                        });
-                    }
-                }
-            },
+            &mut tab,
+            &mut draft,
+            &mut live_preview,
+            s,
         );
-
-        if tab != self.pref_tab {
-            self.pref_tab = tab;
-            self.pref_dialog_state.request_auto_fit();
-        }
-        self.pref_draft = draft;
+        self.pref_tab = tab;
         self.pref_live_preview = live_preview;
 
         if outcome.reset {
             self.pref_draft = PreferencesState::default();
-        } else if outcome.ok {
-            self.pref_draft.live_preview_default = self.pref_live_preview;
-            self.dispatch(AppCommand::UpdatePreferences {
-                preferences: self.pref_draft.clone(),
-            });
-            self.pref_open = false;
-        } else if outcome.cancel {
-            self.pref_open = false;
+        } else {
+            apply_draft_to_proto_prefs(&draft, &mut self.pref_draft);
+            if outcome.ok {
+                self.pref_draft.live_preview_default = self.pref_live_preview;
+                self.dispatch(AppCommand::UpdatePreferences {
+                    preferences: self.pref_draft.clone(),
+                });
+                self.pref_open = false;
+                self.clear_synced_active_dialog("preferences");
+            } else if outcome.cancel {
+                self.pref_open = false;
+                self.clear_synced_active_dialog("preferences");
+            }
         }
     }
 
@@ -210,8 +112,10 @@ impl PainterGuiApp {
         if let Some(draft) = outcome.create {
             self.dispatch_new_document_draft(&draft);
             self.new_doc_open = false;
+            self.clear_synced_active_dialog("new_document");
         } else if outcome.cancel {
             self.new_doc_open = false;
+            self.clear_synced_active_dialog("new_document");
         }
     }
 
@@ -326,6 +230,9 @@ impl PainterGuiApp {
             apply_target(self, self.color_picker_state.initial_rgb);
         } else if let Some(rgb) = out.accepted.or(out.live_rgb) {
             apply_target(self, rgb);
+        }
+        if !self.color_picker_open {
+            self.clear_synced_active_dialog("color_picker");
         }
     }
 
@@ -934,109 +841,17 @@ impl PainterGuiApp {
         if !self.shortcuts_open {
             return;
         }
-        let preset = ui_shortcut_preset(state);
-        let mirror_key = shortcut_label(preset, ShortcutAction::ViewMirror);
-        let marquee_key = shortcut_label(preset, ShortcutAction::ToolMarquee);
-        let view_rot_label = match preset {
-            UiShortcutPreset::Photoshop => "Shift+4 / Shift+5 / Shift+6",
-            UiShortcutPreset::Krita => "4 / 5 / 6",
-        };
-        let view_zoom_label = match preset {
-            UiShortcutPreset::Photoshop => "Ctrl+1 / Ctrl+0 / Ctrl+Alt+0",
-            UiShortcutPreset::Krita => "1 / 2 / 3 / Ctrl+Alt+0",
-        };
-        let groups: &[(&str, &[(&str, &str)])] = &[
-            (
-                s.menu_file,
-                &[
-                    ("Ctrl+N", s.new_document),
-                    ("Ctrl+Alt+N", s.menu_new_from_clipboard),
-                    ("Ctrl+O", s.open_file),
-                    ("Ctrl+S / Ctrl+Shift+S", s.save),
-                    ("Ctrl+Shift+E", s.export),
-                    ("Ctrl+W / Ctrl+Alt+W", s.close_tab),
-                    ("Ctrl+Q", s.quit),
-                ],
-            ),
-            (
-                s.menu_edit,
-                &[
-                    ("Ctrl+Z / Ctrl+Y", s.undo),
-                    ("Ctrl+X / Ctrl+C / Ctrl+V", s.menu_paste),
-                    ("Ctrl+Shift+C", s.menu_copy_merged),
-                    ("Ctrl+Shift+V", s.menu_paste_into_selection),
-                    (
-                        "Alt+Bksp / Ctrl+Bksp / Shift+F5",
-                        "Fill FG / BG / Fill Dialog",
-                    ),
-                    ("Ctrl+T", s.menu_free_transform),
-                    (
-                        "1-5 / Alt+H,V,R / Enter / Esc",
-                        "Transform Mode / Flip / Commit",
-                    ),
-                    ("Del", s.menu_clear),
-                    ("Ctrl+K", s.preferences),
-                ],
-            ),
-            (
-                s.menu_layer,
-                &[
-                    ("Ctrl+Shift+N", s.new_layer),
-                    ("Ctrl+J / Ctrl+G", s.menu_duplicate_layer),
-                    ("Ctrl+E / Ctrl+Alt+E", s.menu_merge_down),
-                    ("Alt+[ / Alt+]", "Select Layer Below / Above"),
-                    ("/", s.menu_toggle_alpha_lock),
-                    ("F2", s.menu_rename_layer),
-                ],
-            ),
-            (
-                s.menu_select,
-                &[
-                    ("Ctrl+A / Ctrl+D", s.sel_select_all),
-                    ("Ctrl+Shift+D / Ctrl+Shift+I", s.menu_reselect),
-                    ("Ctrl+Alt+J", s.menu_sel_to_new_layer),
-                    ("Shift+F6", s.menu_sel_feather),
-                    ("Ctrl+H / Q", s.menu_sel_show_edges),
-                    ("Arrows / Shift+Arrows", "Nudge 1px / 10px"),
-                ],
-            ),
-            (
-                s.menu_filter,
-                &[
-                    ("Ctrl+U / Ctrl+L / Ctrl+M", s.menu_hsl),
-                    ("Ctrl+I / Ctrl+Shift+U", s.menu_invert),
-                    ("Ctrl+Shift+X", s.menu_liquify),
-                ],
-            ),
-            (
-                s.menu_view,
-                &[
-                    ("+ / - / Ctrl+0 / Ctrl+1", s.zoom_in),
-                    (view_zoom_label, s.fit_canvas),
-                    (view_rot_label, s.tool_rotate_view),
-                    (mirror_key, s.menu_mirror_view),
-                    ("Ctrl+R / Ctrl+' / Ctrl+;", s.show_rulers),
-                    ("Ctrl+Shift+; / Ctrl+Alt+;", "Snap / Lock Guides"),
-                    ("Ctrl+Shift+H", s.show_extras),
-                    ("Space+Drag / Tab / F11", s.menu_canvas_only),
-                ],
-            ),
-            (
-                "Tools",
-                &[
-                    ("V / L / W / C", s.tool_move),
-                    (marquee_key, s.tool_marquee_rect),
-                    ("I / B / E / G / Shift+G", s.tool_brush),
-                    ("S / Shift+R / O", s.tool_clone),
-                    ("A / P / T / U", s.tool_select_shape),
-                    ("H / R / Z", s.tool_hand),
-                    ("[ / ] / Shift+[ / Shift+]", "Brush Size / Hardness"),
-                    ("X / D", "Swap / Reset FG & BG Colors"),
-                ],
-            ),
-        ];
-        if show_shortcuts_dialog(ctx, &mut self.shortcuts_dialog_state, groups, s) {
+        let owned = painter_ui_components::shortcuts::shortcut_reference_groups(
+            ui_shortcut_preset(state),
+            s,
+        );
+        let groups: Vec<(&str, &[(&str, &str)])> = owned
+            .iter()
+            .map(|(title, rows)| (*title, rows.as_slice()))
+            .collect();
+        if show_shortcuts_dialog(ctx, &mut self.shortcuts_dialog_state, &groups, s) {
             self.shortcuts_open = false;
+            self.clear_synced_active_dialog("shortcuts");
         }
     }
 
@@ -1057,6 +872,7 @@ impl PainterGuiApp {
         }
         if out.closed {
             self.crash_log_open = false;
+            self.clear_synced_active_dialog("crash_log");
         }
     }
 
@@ -1101,90 +917,21 @@ impl PainterGuiApp {
         let Some((target_id, menu_pos)) = self.tab_context_menu else {
             return;
         };
-        let Some(target_idx) = state.documents.iter().position(|d| d.id == target_id) else {
-            self.tab_context_menu = None;
-            return;
-        };
-
-        let has_others = state.documents.len() > 1;
-        let has_right = target_idx + 1 < state.documents.len();
-        let has_saved = state.documents.iter().any(|d| !d.dirty);
-
-        let mut close_menu = ctx.input(|i| i.key_pressed(Key::Escape));
-        let mut ids_to_close: Option<Vec<u64>> = None;
-
-        let area_resp = egui::Area::new(egui::Id::unique("doc_tab_ctx_menu"))
-            .fixed_pos(menu_pos)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(184.0);
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    if sharp_menu_item(ui, s.close_tab, Some("Ctrl+W")) {
-                        ids_to_close = Some(vec![target_id]);
-                        close_menu = true;
-                    }
-                    ui.add_enabled_ui(has_others, |ui| {
-                        if sharp_menu_item(ui, s.tab_close_others, None) {
-                            ids_to_close = Some(
-                                state
-                                    .documents
-                                    .iter()
-                                    .filter(|d| d.id != target_id)
-                                    .map(|d| d.id)
-                                    .collect(),
-                            );
-                            close_menu = true;
-                        }
-                    });
-                    ui.add_enabled_ui(has_right, |ui| {
-                        if sharp_menu_item(ui, s.tab_close_right, None) {
-                            ids_to_close = Some(
-                                state.documents[target_idx + 1..]
-                                    .iter()
-                                    .map(|d| d.id)
-                                    .collect(),
-                            );
-                            close_menu = true;
-                        }
-                    });
-                    sharp_menu_separator(ui);
-                    ui.add_enabled_ui(has_saved, |ui| {
-                        if sharp_menu_item(ui, s.tab_close_saved, None) {
-                            ids_to_close = Some(
-                                state
-                                    .documents
-                                    .iter()
-                                    .filter(|d| !d.dirty)
-                                    .map(|d| d.id)
-                                    .collect(),
-                            );
-                            close_menu = true;
-                        }
-                    });
-                    if sharp_menu_item(ui, s.menu_close_all, Some("Ctrl+Alt+W")) {
-                        ids_to_close = Some(state.documents.iter().map(|d| d.id).collect());
-                        close_menu = true;
-                    }
-                });
-            });
-
-        if !close_menu
-            && ctx.input(|i| i.pointer.any_pressed())
-            && ctx
-                .input(|i| i.pointer.interact_pos())
-                .is_some_and(|p| !area_resp.response.rect.contains(p))
-        {
-            close_menu = true;
-        }
-
-        if close_menu {
+        let docs: Vec<(u64, bool)> = state.documents.iter().map(|d| (d.id, d.dirty)).collect();
+        let outcome = show_tab_context_menu(
+            ctx,
+            &TabContextMenuProps {
+                target_id,
+                menu_pos,
+                docs: &docs,
+            },
+            s,
+        );
+        if outcome.close_menu {
             self.tab_context_menu = None;
         }
-        if let Some(ids) = ids_to_close
-            && !ids.is_empty()
-        {
-            self.request_close_documents(ctx, state, ids, false);
+        if !outcome.close_ids.is_empty() {
+            self.request_close_documents(ctx, state, outcome.close_ids, false);
         }
     }
 
@@ -1270,6 +1017,7 @@ impl PainterGuiApp {
             s,
         ) {
             self.about_open = false;
+            self.clear_synced_active_dialog("about");
         }
     }
 }

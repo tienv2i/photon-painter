@@ -6,9 +6,16 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+comp-image = { workspace = true }
+comp-open = { workspace = true }
 fw-protocol = { workspace = true }
 fw-runtime = { workspace = true }
+image = { workspace = true }
 painter-protocol = { workspace = true }
 rayon = { workspace = true }
+resvg = { workspace = true }
+roxmltree = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+usvg = { workspace = true }
+zip = { workspace = true }

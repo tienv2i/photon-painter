@@ -962,6 +962,241 @@ pub fn status_zoom_control(ui: &mut Ui, view_zoom_pct: f64, fit_label: &str) -> 
     out
 }
 
+/// Pure UI representation of a Bézier selection anchor node for canvas overlay painting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiSelectionBezierNode {
+    pub pos: [f32; 2],
+    pub h_in: [f32; 2],
+    pub h_out: [f32; 2],
+    pub smooth: bool,
+}
+
+/// Draw a live Bézier Selection path preview with cubic segments, anchor squares, and control handles.
+pub fn paint_bezier_selection_preview_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    nodes: &[UiSelectionBezierNode],
+    cursor_doc: Option<Pos2>,
+    close_snap_radius_px: f32,
+) {
+    if nodes.is_empty() {
+        return;
+    }
+    let dark = Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 210));
+    let light = Stroke::new(1.0, Color32::WHITE);
+    let handle_stroke = Stroke::new(1.0, Color32::from_rgb(70, 175, 255));
+
+    // Sample cubic segments between consecutive anchors.
+    let mut poly: Vec<Pos2> = Vec::new();
+    for pair in nodes.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        let p0 = Pos2::new(a.pos[0], a.pos[1]);
+        let p1 = Pos2::new(a.h_out[0], a.h_out[1]);
+        let p3 = Pos2::new(b.pos[0], b.pos[1]);
+        let p2 = Pos2::new(b.h_in[0], b.h_in[1]);
+        const STEPS: usize = 20;
+        for s in 0..=STEPS {
+            let t = s as f32 / STEPS as f32;
+            let u = 1.0 - t;
+            let x = u * u * u * p0.x
+                + 3.0 * u * u * t * p1.x
+                + 3.0 * u * t * t * p2.x
+                + t * t * t * p3.x;
+            let y = u * u * u * p0.y
+                + 3.0 * u * u * t * p1.y
+                + 3.0 * u * t * t * p2.y
+                + t * t * t * p3.y;
+            poly.push(tf.map_to_widget(Pos2::new(x, y)));
+        }
+    }
+    if poly.len() >= 2 {
+        painter.add(Shape::line(poly.clone(), dark));
+        painter.add(Shape::line(poly, light));
+    }
+
+    // Rubber-band line from last anchor to cursor.
+    if let (Some(last), Some(cur)) = (nodes.last(), cursor_doc) {
+        let a = tf.map_to_widget(Pos2::new(last.pos[0], last.pos[1]));
+        let b = tf.map_to_widget(cur);
+        painter.line_segment([a, b], dark);
+        painter.line_segment([a, b], light);
+    }
+
+    // Draw control handles and anchor squares.
+    let first_screen = tf.map_to_widget(Pos2::new(nodes[0].pos[0], nodes[0].pos[1]));
+    let snap_close = nodes.len() >= 3
+        && cursor_doc
+            .is_some_and(|c| tf.map_to_widget(c).distance(first_screen) <= close_snap_radius_px);
+
+    for (idx, n) in nodes.iter().enumerate() {
+        let anchor = tf.map_to_widget(Pos2::new(n.pos[0], n.pos[1]));
+        for h in [n.h_in, n.h_out] {
+            if (h[0] - n.pos[0]).hypot(h[1] - n.pos[1]) > 0.5 {
+                let hp = tf.map_to_widget(Pos2::new(h[0], h[1]));
+                painter.line_segment([anchor, hp], handle_stroke);
+                painter.circle_filled(hp, 3.0, Color32::from_rgb(70, 175, 255));
+            }
+        }
+        let half = if idx == 0 && snap_close { 4.5 } else { 3.0 };
+        let fill = if idx == 0 && snap_close {
+            Color32::from_rgb(80, 220, 120)
+        } else {
+            Color32::WHITE
+        };
+        let rect = Rect::from_center_size(anchor, Vec2::splat(half * 2.0));
+        painter.rect_filled(rect, 0.0, fill);
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, Color32::BLACK),
+            StrokeKind::Outside,
+        );
+    }
+}
+
+/// Draw a high-contrast (black outer + white inner) elliptical marquee preview in widget space
+/// by transforming sampled document-space ellipse points through `tf` (handles rotation/mirror).
+pub fn paint_ellipse_selection_preview_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    a: Pos2,
+    b: Pos2,
+) {
+    let doc_rect = Rect::from_two_pos(a, b);
+    let rx = doc_rect.width() * 0.5;
+    let ry = doc_rect.height() * 0.5;
+    if rx < 0.25 && ry < 0.25 {
+        return;
+    }
+    let center = doc_rect.center();
+    const SEGMENTS: usize = 64;
+    let mut pts = Vec::with_capacity(SEGMENTS);
+    for i in 0..SEGMENTS {
+        let theta = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+        let doc_pt = Pos2::new(center.x + rx * theta.cos(), center.y + ry * theta.sin());
+        pts.push(tf.map_to_widget(doc_pt));
+    }
+    painter.add(Shape::closed_line(
+        pts.clone(),
+        Stroke::new(2.0, Color32::BLACK),
+    ));
+    painter.add(Shape::closed_line(pts, Stroke::new(1.0, Color32::WHITE)));
+}
+
+/// Draw a live Polygonal Lasso polyline preview with vertex handles and a rubber-band segment
+/// to the current hovered document point.
+pub fn paint_polygonal_lasso_preview_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    points: &[(f32, f32)],
+    hover_doc_pt: Option<Pos2>,
+    accent: Color32,
+) {
+    if points.is_empty() {
+        return;
+    }
+    let mut screen_pts: Vec<Pos2> = points
+        .iter()
+        .filter(|&&(x, y)| x.is_finite() && y.is_finite())
+        .map(|&(x, y)| tf.map_to_widget(Pos2::new(x, y)))
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .collect();
+    if screen_pts.is_empty() {
+        return;
+    }
+    if let Some(hp) = hover_doc_pt
+        && hp.x.is_finite()
+        && hp.y.is_finite()
+    {
+        let sp = tf.map_to_widget(hp);
+        if sp.x.is_finite() && sp.y.is_finite() {
+            screen_pts.push(sp);
+        }
+    }
+    if screen_pts.len() >= 2 {
+        painter.add(Shape::line(
+            screen_pts.clone(),
+            Stroke::new(2.0, Color32::BLACK),
+        ));
+        painter.add(Shape::line(screen_pts, Stroke::new(1.0, Color32::WHITE)));
+    }
+
+    // Check if cursor is within close-snap threshold of first vertex
+    let first_screen = tf.map_to_widget(Pos2::new(points[0].0, points[0].1));
+    let snap_close = points.len() >= 3
+        && hover_doc_pt.is_some_and(|hp| tf.map_to_widget(hp).distance(first_screen) <= 8.0);
+
+    for (idx, &(x, y)) in points.iter().enumerate() {
+        let sp = tf.map_to_widget(Pos2::new(x, y));
+        let half = if idx == 0 && snap_close { 4.0 } else { 2.5 };
+        let fill = if idx == 0 && snap_close {
+            accent
+        } else {
+            Color32::WHITE
+        };
+        let r = Rect::from_center_size(sp, Vec2::splat(half * 2.0));
+        painter.rect_filled(r, CornerRadius::ZERO, fill);
+        painter.rect_stroke(
+            r,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, Color32::BLACK),
+            StrokeKind::Outside,
+        );
+    }
+}
+
+/// Convert a document-space AABB `[min_x, min_y, max_x, max_y]` into 4 screen-space corners
+/// `[TL, TR, BR, BL]` compatible with `hit_test_transform_handle`.
+pub fn passive_transform_screen_corners(tf: &CanvasViewTransform, bounds: [f32; 4]) -> [Pos2; 4] {
+    [
+        tf.map_to_widget(Pos2::new(bounds[0], bounds[1])),
+        tf.map_to_widget(Pos2::new(bounds[2], bounds[1])),
+        tf.map_to_widget(Pos2::new(bounds[2], bounds[3])),
+        tf.map_to_widget(Pos2::new(bounds[0], bounds[3])),
+    ]
+}
+
+/// Paint the Move Tool hover outline around the layer/group that clicking will pick.
+pub fn paint_move_hover_outline_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    bounds: [f32; 4],
+    accent: Color32,
+) {
+    let corners = passive_transform_screen_corners(tf, bounds);
+    let hover_color = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190);
+    let stroke = Stroke::new(1.25, hover_color);
+    for i in 0..4 {
+        painter.line_segment([corners[i], corners[(i + 1) % 4]], stroke);
+    }
+}
+
+/// Paint the Move Tool rubber-band marquee selection rectangle + live outlines on matching layers.
+pub fn paint_move_marquee_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    a_doc: Pos2,
+    b_doc: Pos2,
+    preview_bounds: &[[f32; 4]],
+    accent: Color32,
+) {
+    for &b in preview_bounds {
+        paint_move_hover_outline_overlay(painter, tf, b, accent);
+    }
+    let pa = tf.map_to_widget(a_doc);
+    let pb = tf.map_to_widget(b_doc);
+    let rect = Rect::from_two_pos(pa, pb);
+    let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36);
+    painter.rect_filled(rect, CornerRadius::ZERO, fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, accent),
+        StrokeKind::Inside,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1017,5 +1252,101 @@ mod tests {
         st_small.pan = Pos2::new(-5000.0, 5000.0);
         st_small.constrain_pan(vp, Vec2::new(400.0, 300.0));
         assert!(st_small.pan.x.is_finite() && st_small.pan.y.is_finite());
+    }
+
+    #[test]
+    fn passive_transform_screen_corners_maps_tl_tr_br_bl() {
+        let tf = CanvasViewTransform::new(2.0, Pos2::new(10.0, 20.0), 0.0, Vec2::new(200.0, 100.0));
+        let bounds = [5.0, 10.0, 55.0, 40.0];
+        let corners = passive_transform_screen_corners(&tf, bounds);
+        assert_eq!(corners[0], tf.map_to_widget(Pos2::new(5.0, 10.0)));
+        assert_eq!(corners[1], tf.map_to_widget(Pos2::new(55.0, 10.0)));
+        assert_eq!(corners[2], tf.map_to_widget(Pos2::new(55.0, 40.0)));
+        assert_eq!(corners[3], tf.map_to_widget(Pos2::new(5.0, 40.0)));
+    }
+
+    #[test]
+    fn selection_and_move_overlays_paint_in_egui_pass() {
+        let ctx = egui::Context::default();
+        let tf =
+            CanvasViewTransform::new(1.5, Pos2::new(40.0, 30.0), 15.0, Vec2::new(400.0, 300.0));
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+
+            // Empty inputs should early-return cleanly
+            paint_bezier_selection_preview_overlay(painter, &tf, &[], None, 8.0);
+            paint_ellipse_selection_preview_overlay(
+                painter,
+                &tf,
+                Pos2::new(10.0, 10.0),
+                Pos2::new(10.1, 10.1),
+            );
+            paint_polygonal_lasso_preview_overlay(painter, &tf, &[], None, Color32::LIGHT_BLUE);
+
+            // Non-empty Bezier selection with handles + snap-close hover
+            let nodes = [
+                UiSelectionBezierNode {
+                    pos: [10.0, 10.0],
+                    h_in: [10.0, 10.0],
+                    h_out: [30.0, 10.0],
+                    smooth: true,
+                },
+                UiSelectionBezierNode {
+                    pos: [60.0, 40.0],
+                    h_in: [40.0, 40.0],
+                    h_out: [60.0, 40.0],
+                    smooth: false,
+                },
+                UiSelectionBezierNode {
+                    pos: [30.0, 80.0],
+                    h_in: [30.0, 80.0],
+                    h_out: [30.0, 80.0],
+                    smooth: false,
+                },
+            ];
+            paint_bezier_selection_preview_overlay(
+                painter,
+                &tf,
+                &nodes,
+                Some(Pos2::new(11.0, 11.0)),
+                8.0,
+            );
+
+            // Ellipse selection preview
+            paint_ellipse_selection_preview_overlay(
+                painter,
+                &tf,
+                Pos2::new(20.0, 20.0),
+                Pos2::new(120.0, 90.0),
+            );
+
+            // Polygonal lasso preview with finite filtering and close-snap
+            paint_polygonal_lasso_preview_overlay(
+                painter,
+                &tf,
+                &[(10.0, 10.0), (50.0, 15.0), (40.0, 60.0)],
+                Some(Pos2::new(11.0, 11.0)),
+                Color32::from_rgb(0, 140, 255),
+            );
+
+            // Move hover outline and marquee overlay
+            paint_move_hover_outline_overlay(
+                painter,
+                &tf,
+                [10.0, 20.0, 110.0, 90.0],
+                Color32::from_rgb(0, 140, 255),
+            );
+            paint_move_marquee_overlay_ui(
+                painter,
+                &tf,
+                Pos2::new(0.0, 0.0),
+                Pos2::new(150.0, 120.0),
+                &[[10.0, 20.0, 110.0, 90.0], [120.0, 30.0, 180.0, 80.0]],
+                Color32::from_rgb(0, 140, 255),
+            );
+        });
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
     }
 }

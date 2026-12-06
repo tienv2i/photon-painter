@@ -733,5 +733,8 @@ impl Strings {
         tool_edit_path_delete: "Xóa điểm neo (-)",
         tool_edit_path_slice: "Cắt / Tách đường dẫn",
         tool_edit_path_convert: "Bẻ góc bo / Đổi loại điểm",
+        shape_move_to_layer: "Chuyển sang lớp Vector",
+        layer_ctx_move_to_group: "Chuyển vào Nhóm",
+        layer_ctx_move_to_root: "Ngoài cùng (Gốc)",
     };
 }

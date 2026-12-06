@@ -2554,6 +2554,7 @@ dependencies = [
  "fw-protocol",
  "fw-storage",
  "painter-protocol",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -2562,12 +2563,19 @@ dependencies = [
 name = "painter-core"
 version = "0.1.0-dev"
 dependencies = [
+ "comp-image",
+ "comp-open",
  "fw-protocol",
  "fw-runtime",
+ "image",
  "painter-protocol",
  "rayon",
+ "resvg",
+ "roxmltree",
  "serde",
  "serde_json",
+ "usvg",
+ "zip",
 ]
 
 [[package]]

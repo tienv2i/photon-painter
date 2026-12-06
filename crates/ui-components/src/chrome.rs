@@ -1506,7 +1506,7 @@ pub fn krita_layer_row(
     let body_resp = ui.interact(
         body_rect,
         ui.scope_id().with(("krita_layer_sel", spec.id)),
-        Sense::click(),
+        Sense::click_and_drag(),
     );
     if body_resp.double_clicked() {
         out.double_clicked = true;
@@ -1723,12 +1723,14 @@ pub enum VectorRowAction {
     Down,
     Extract,
     Rasterize,
+    MoveToLayer(u64),
 }
 
 pub fn vector_shape_row_menu(
     row: &egui::Response,
     s: &crate::i18n::Strings,
     editable: bool,
+    move_targets: &[(u64, String)],
 ) -> Option<VectorRowAction> {
     use VectorRowAction::*;
     let mut result = None;
@@ -1746,12 +1748,28 @@ pub fn vector_shape_row_menu(
                     (Back, s.shape_back, None),
                     (Extract, s.shape_extract, None),
                     (Rasterize, s.shape_rasterize, None),
-                    (Delete, s.shape_delete, Some("Del")),
                 ] {
                     if sharp_menu_item(ui, label, shortcut) {
                         result = Some(action);
                         ui.close();
                     }
+                }
+                if !move_targets.is_empty() {
+                    sharp_menu_separator(ui);
+                    ui.menu_button(s.shape_move_to_layer, |ui| {
+                        ui.set_min_width(156.0);
+                        for (tid, tname) in move_targets {
+                            if sharp_menu_item(ui, tname, None) {
+                                result = Some(MoveToLayer(*tid));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                sharp_menu_separator(ui);
+                if sharp_menu_item(ui, s.shape_delete, Some("Del")) {
+                    result = Some(Delete);
+                    ui.close();
                 }
             });
     }
@@ -2591,4 +2609,129 @@ pub fn vector_style_swatch_popup(
         });
 
     outcome
+}
+
+pub struct TabContextMenuProps<'a> {
+    pub target_id: u64,
+    pub menu_pos: Pos2,
+    /// `(doc_id, dirty)` slice in tab display order.
+    pub docs: &'a [(u64, bool)],
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TabContextMenuOutcome {
+    pub close_menu: bool,
+    pub close_ids: Vec<u64>,
+}
+
+/// Show the right-click context menu for a document tab (`Close`, `Close Others`, `Close to Right`,
+/// `Close Saved`, `Close All`).
+pub fn show_tab_context_menu(
+    ctx: &Context,
+    props: &TabContextMenuProps<'_>,
+    s: &crate::i18n::Strings,
+) -> TabContextMenuOutcome {
+    let Some(target_idx) = props.docs.iter().position(|(id, _)| *id == props.target_id) else {
+        return TabContextMenuOutcome {
+            close_menu: true,
+            close_ids: Vec::new(),
+        };
+    };
+
+    let has_others = props.docs.len() > 1;
+    let has_right = target_idx + 1 < props.docs.len();
+    let has_saved = props.docs.iter().any(|(_, dirty)| !dirty);
+
+    let mut close_menu = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut close_ids = Vec::new();
+
+    let area_resp = egui::Area::new(Id::unique("doc_tab_ctx_menu"))
+        .fixed_pos(props.menu_pos)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(184.0);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                if sharp_menu_item(ui, s.close_tab, Some("Ctrl+W")) {
+                    close_ids = vec![props.target_id];
+                    close_menu = true;
+                }
+                ui.add_enabled_ui(has_others, |ui| {
+                    if sharp_menu_item(ui, s.tab_close_others, None) {
+                        close_ids = props
+                            .docs
+                            .iter()
+                            .filter(|(id, _)| *id != props.target_id)
+                            .map(|(id, _)| *id)
+                            .collect();
+                        close_menu = true;
+                    }
+                });
+                ui.add_enabled_ui(has_right, |ui| {
+                    if sharp_menu_item(ui, s.tab_close_right, None) {
+                        close_ids = props.docs[target_idx + 1..]
+                            .iter()
+                            .map(|(id, _)| *id)
+                            .collect();
+                        close_menu = true;
+                    }
+                });
+                sharp_menu_separator(ui);
+                ui.add_enabled_ui(has_saved, |ui| {
+                    if sharp_menu_item(ui, s.tab_close_saved, None) {
+                        close_ids = props
+                            .docs
+                            .iter()
+                            .filter(|(_, dirty)| !dirty)
+                            .map(|(id, _)| *id)
+                            .collect();
+                        close_menu = true;
+                    }
+                });
+                if sharp_menu_item(ui, s.menu_close_all, Some("Ctrl+Alt+W")) {
+                    close_ids = props.docs.iter().map(|(id, _)| *id).collect();
+                    close_menu = true;
+                }
+            });
+        });
+
+    if !close_menu
+        && ctx.input(|i| i.pointer.any_pressed())
+        && ctx
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| !area_resp.response.rect.contains(p))
+    {
+        close_menu = true;
+    }
+
+    TabContextMenuOutcome {
+        close_menu,
+        close_ids,
+    }
+}
+
+#[cfg(test)]
+mod tab_menu_tests {
+    use super::*;
+    use crate::i18n::{Strings, UiLocale};
+
+    #[test]
+    fn tab_context_menu_renders_cleanly_in_both_locales() {
+        let ctx = Context::default();
+        let docs = [(1u64, false), (2u64, true)];
+        let props = TabContextMenuProps {
+            target_id: 1,
+            menu_pos: Pos2::new(60.0, 28.0),
+            docs: &docs,
+        };
+        for loc in [UiLocale::En, UiLocale::Vi] {
+            let s = Strings::for_locale(loc);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
+                let outcome = show_tab_context_menu(&ctx, &props, &s);
+                assert!(!outcome.close_menu);
+                assert!(outcome.close_ids.is_empty());
+            });
+            out.textures_delta.clear();
+        }
+    }
 }

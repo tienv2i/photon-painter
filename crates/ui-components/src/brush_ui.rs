@@ -2,7 +2,8 @@
 //! (0% `fw-*`, 0% `painter-core` dependencies).
 
 use egui::{
-    Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    Color32, CornerRadius, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Ui,
+    Vec2,
 };
 
 use crate::canvas_view::CanvasViewTransform;
@@ -375,5 +376,326 @@ pub fn paint_selection_marching_ants(
             }
             d += dash_len * 2.0;
         }
+    }
+}
+
+/// Paint semi-transparent reddish-coral mask stroke while painting Spot Healing.
+pub fn paint_spot_healing_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    points: &[[f32; 2]],
+    brush_size: f32,
+) {
+    if points.is_empty() {
+        return;
+    }
+    let color = Color32::from_rgba_unmultiplied(230, 72, 72, 95);
+    let radius = (brush_size * 0.5 * tf.zoom() as f32).max(1.5);
+    let mut widget_pts: Vec<Pos2> = Vec::with_capacity(points.len());
+    for &[x, y] in points {
+        let p = tf.map_to_widget(Pos2::new(x, y));
+        if widget_pts
+            .last()
+            .is_none_or(|prev| prev.distance_sq(p) >= 0.25)
+        {
+            widget_pts.push(p);
+        }
+    }
+    if widget_pts.len() <= 1 {
+        let p = widget_pts
+            .first()
+            .copied()
+            .unwrap_or_else(|| tf.map_to_widget(Pos2::new(points[0][0], points[0][1])));
+        painter.circle_filled(p, radius, color);
+    } else {
+        painter.line(widget_pts, Stroke::new(radius * 2.0, color));
+    }
+}
+
+/// Paint Clone Stamp source crosshair on the canvas.
+pub fn paint_clone_source_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    source_doc: [f32; 2],
+    brush_size: f32,
+) {
+    let center = tf.map_to_widget(Pos2::new(source_doc[0], source_doc[1]));
+    let r = (brush_size * 0.5 * tf.zoom() as f32).max(6.0);
+    let arm = (r * 0.6).clamp(6.0, 14.0);
+    let dark = Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 200));
+    let light = Stroke::new(1.0, Color32::WHITE);
+    painter.circle_stroke(center, r, dark);
+    painter.circle_stroke(center, r, light);
+
+    let cross = [
+        [
+            Pos2::new(center.x - arm, center.y),
+            Pos2::new(center.x + arm, center.y),
+        ],
+        [
+            Pos2::new(center.x, center.y - arm),
+            Pos2::new(center.x, center.y + arm),
+        ],
+    ];
+    for stroke in [dark, light] {
+        for seg in cross {
+            painter.line_segment(seg, stroke);
+        }
+    }
+}
+
+/// Pure Tier 2 props for [`paint_text_draft_overlay_ui`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiTextDraftOverlayProps {
+    pub anchor_doc: Option<[f32; 2]>,
+    /// Optional rasterized preview texture and its bitmap dimensions `(width, height)`.
+    pub preview_bitmap: Option<(TextureId, u32, u32)>,
+    pub origin_offset: [f32; 2],
+    pub layout_size: [f32; 2],
+    pub font_size: f32,
+    pub rotation_rad: f32,
+}
+
+/// Paint live Text Tool preview texture and bounding box on the canvas, returning the
+/// axis-aligned widget-space bounding rectangle when `anchor_doc` is present.
+pub fn paint_text_draft_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    props: UiTextDraftOverlayProps,
+) -> Option<Rect> {
+    let anchor = props.anchor_doc?;
+    if let Some((tex_id, bw, bh)) = props.preview_bitmap
+        && bw > 0
+        && bh > 0
+    {
+        let ox = anchor[0] + props.origin_offset[0];
+        let oy = anchor[1] + props.origin_offset[1];
+        let w = bw as f32;
+        let h = bh as f32;
+        let tl = tf.map_to_widget(Pos2::new(ox, oy));
+        let tr = tf.map_to_widget(Pos2::new(ox + w, oy));
+        let br = tf.map_to_widget(Pos2::new(ox + w, oy + h));
+        let bl = tf.map_to_widget(Pos2::new(ox, oy + h));
+
+        let mut mesh = egui::epaint::Mesh::with_texture(tex_id);
+        mesh.vertices = vec![
+            egui::epaint::Vertex {
+                pos: tl,
+                uv: Pos2::new(0.0, 0.0),
+                color: Color32::WHITE,
+            },
+            egui::epaint::Vertex {
+                pos: tr,
+                uv: Pos2::new(1.0, 0.0),
+                color: Color32::WHITE,
+            },
+            egui::epaint::Vertex {
+                pos: br,
+                uv: Pos2::new(1.0, 1.0),
+                color: Color32::WHITE,
+            },
+            egui::epaint::Vertex {
+                pos: bl,
+                uv: Pos2::new(0.0, 1.0),
+                color: Color32::WHITE,
+            },
+        ];
+        mesh.indices = vec![0, 1, 2, 0, 2, 3];
+        painter.add(egui::Shape::mesh(mesh));
+    }
+
+    let box_w = props.layout_size[0].max(48.0);
+    let box_h = props.layout_size[1].max((props.font_size * 1.25).max(24.0));
+    let outline_stroke = Stroke::new(1.0, Color32::from_rgb(0x4d, 0x9c, 0xff));
+
+    if props.rotation_rad.abs() > 1e-4 || !tf.axis_aligned() {
+        let x0 = anchor[0];
+        let y0 = anchor[1];
+        let x1 = x0 + box_w;
+        let y1 = y0 + box_h;
+        let cx = x0 + box_w * 0.5;
+        let cy = y0 + box_h * 0.5;
+        let (sin, cos) = props.rotation_rad.sin_cos();
+        let pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[px, py]| {
+            let doc_pos = if props.rotation_rad.abs() > 1e-4 {
+                let dx = px - cx;
+                let dy = py - cy;
+                Pos2::new(cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+            } else {
+                Pos2::new(px, py)
+            };
+            tf.map_to_widget(doc_pos)
+        });
+        for i in 0..4 {
+            painter.line_segment([pts[i], pts[(i + 1) % 4]], outline_stroke);
+        }
+        Some(Rect::from_points(&pts))
+    } else {
+        let b0 = tf.map_to_widget(Pos2::new(anchor[0], anchor[1]));
+        let b1 = tf.map_to_widget(Pos2::new(anchor[0] + box_w, anchor[1] + box_h));
+        let rect = Rect::from_two_pos(b0, b1);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            outline_stroke,
+            StrokeKind::Outside,
+        );
+        Some(rect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_transform() -> CanvasViewTransform {
+        CanvasViewTransform::new(1.5, Pos2::new(100.0, 80.0), 0.0, Vec2::new(800.0, 600.0))
+    }
+
+    #[test]
+    fn spot_healing_overlay_ui_emits_dot_and_polyline_shapes() {
+        let tf = test_transform();
+
+        let empty_ctx = egui::Context::default();
+        let mut empty_out = empty_ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_spot_healing_overlay_ui(ui.painter(), &tf, &[], 24.0);
+        });
+        assert!(empty_out.shapes.is_empty());
+        empty_out.textures_delta.clear();
+
+        let dot_ctx = egui::Context::default();
+        let mut dot_out = dot_ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_spot_healing_overlay_ui(ui.painter(), &tf, &[[10.0, 20.0]], 24.0);
+        });
+        assert_eq!(dot_out.shapes.len(), 1);
+        dot_out.textures_delta.clear();
+
+        let line_ctx = egui::Context::default();
+        let mut line_out = line_ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_spot_healing_overlay_ui(
+                ui.painter(),
+                &tf,
+                &[[10.0, 20.0], [10.05, 20.05], [30.0, 40.0], [60.0, 45.0]],
+                24.0,
+            );
+        });
+        assert_eq!(line_out.shapes.len(), 1);
+        line_out.textures_delta.clear();
+    }
+
+    #[test]
+    fn clone_source_overlay_ui_emits_two_tone_circle_and_crosshair() {
+        let ctx = egui::Context::default();
+        let tf = test_transform();
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_clone_source_overlay_ui(ui.painter(), &tf, [50.0, 60.0], 32.0);
+        });
+        // 2 circles (dark + light) + 4 crosshair segments (2 dark + 2 light) = 6 shapes
+        assert_eq!(output.shapes.len(), 6);
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn text_draft_overlay_ui_renders_axis_aligned_rotated_and_preview_bitmap() {
+        let tf = test_transform();
+
+        let none_ctx = egui::Context::default();
+        let mut none_out = none_ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = paint_text_draft_overlay_ui(
+                ui.painter(),
+                &tf,
+                UiTextDraftOverlayProps {
+                    anchor_doc: None,
+                    preview_bitmap: None,
+                    origin_offset: [0.0, 0.0],
+                    layout_size: [100.0, 40.0],
+                    font_size: 24.0,
+                    rotation_rad: 0.0,
+                },
+            );
+            assert!(rect.is_none());
+        });
+        assert!(none_out.shapes.is_empty());
+        none_out.textures_delta.clear();
+
+        let upright_ctx = egui::Context::default();
+        let mut upright_out = upright_ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = paint_text_draft_overlay_ui(
+                ui.painter(),
+                &tf,
+                UiTextDraftOverlayProps {
+                    anchor_doc: Some([20.0, 30.0]),
+                    preview_bitmap: Some((TextureId::Managed(42), 80, 30)),
+                    origin_offset: [-2.0, -4.0],
+                    layout_size: [20.0, 10.0], // clamped to [48.0, 30.0]
+                    font_size: 24.0,
+                    rotation_rad: 0.0,
+                },
+            )
+            .expect("expected bounding rect");
+            assert!((rect.width() - 48.0 * 1.5).abs() < 1e-3);
+            assert!((rect.height() - 30.0 * 1.5).abs() < 1e-3);
+        });
+        // preview image + rect stroke
+        assert_eq!(upright_out.shapes.len(), 2);
+        upright_out.textures_delta.clear();
+
+        let rot_ctx = egui::Context::default();
+        let mut rot_out = rot_ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rotated_rect = paint_text_draft_overlay_ui(
+                ui.painter(),
+                &tf,
+                UiTextDraftOverlayProps {
+                    anchor_doc: Some([20.0, 30.0]),
+                    preview_bitmap: None,
+                    origin_offset: [0.0, 0.0],
+                    layout_size: [120.0, 40.0],
+                    font_size: 24.0,
+                    rotation_rad: 0.5,
+                },
+            );
+            assert!(rotated_rect.is_some());
+        });
+        // 4 oriented edge segments
+        assert_eq!(rot_out.shapes.len(), 4);
+        rot_out.textures_delta.clear();
+
+        // View-rotated canvas transform maps preview bitmap corners as an oriented 4-vertex mesh
+        let view_rot_tf =
+            CanvasViewTransform::new(1.5, Pos2::new(120.0, 90.0), 35.0, Vec2::new(800.0, 600.0));
+        let view_rot_ctx = egui::Context::default();
+        let mut view_rot_out = view_rot_ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = paint_text_draft_overlay_ui(
+                ui.painter(),
+                &view_rot_tf,
+                UiTextDraftOverlayProps {
+                    anchor_doc: Some([100.0, 80.0]),
+                    preview_bitmap: Some((TextureId::Managed(99), 80, 40)),
+                    origin_offset: [-4.0, -5.0],
+                    layout_size: [72.0, 30.0],
+                    font_size: 24.0,
+                    rotation_rad: 0.0,
+                },
+            )
+            .expect("expected view-rotated bounding rect");
+            assert!(rect.width() > 40.0 && rect.height() > 40.0);
+        });
+        // 1 preview Mesh + 4 oriented outline segments
+        assert_eq!(view_rot_out.shapes.len(), 5);
+        match &view_rot_out.shapes[0].shape {
+            egui::Shape::Mesh(mesh) => {
+                assert_eq!(mesh.vertices.len(), 4);
+                assert_eq!(mesh.indices, vec![0, 1, 2, 0, 2, 3]);
+                let expected_tl = view_rot_tf.map_to_widget(Pos2::new(96.0, 75.0));
+                let expected_tr = view_rot_tf.map_to_widget(Pos2::new(176.0, 75.0));
+                assert!((mesh.vertices[0].pos - expected_tl).length() < 1e-3);
+                assert!((mesh.vertices[1].pos - expected_tr).length() < 1e-3);
+                // Top edge is rotated (not horizontal in widget space)
+                assert!((mesh.vertices[1].pos.y - mesh.vertices[0].pos.y).abs() > 10.0);
+            }
+            other => panic!("expected textured Mesh shape, got {other:?}"),
+        }
+        view_rot_out.textures_delta.clear();
     }
 }

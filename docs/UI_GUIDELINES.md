@@ -12,7 +12,7 @@ Tài liệu này quy định bộ **tiêu chuẩn thiết kế, phân tầng com
 | **Đổ bóng & Viền** | Phân tách vùng tinh tế bằng viền `1px` mảnh (`p.border`, `p.border_strong`, `p.accent`) và độ tương phản nền nhẹ; giữ bóng đổ tối giản (`Shadow::NONE` hoặc rất nhẹ chỉ cho popup nổi) | Đổ bóng đậm/nặng nề gây rối mắt hoặc mất đồng nhất |
 | **Màu sắc** | Luôn lấy từ `sharp_palette(ctx)` (`bg_base`, `bg_surface`, `bg_elevated`, `bg_hover`, `bg_selected`, `text_primary`, `text_secondary`, `accent`, `accent_hover`, `danger`) | Hard-code RGB/Hex cho nền, chữ, viền UI |
 | **Biểu tượng (Icons)** | 100% SVG qua `PainterIcon` (`resvg`, sắc nét theo DPI) | Dùng ký tự Unicode/emoji (`✓`, `✕`, `🔒`, `★`, `▼`) |
-| **Phông chữ** | Chỉ dùng embedded font đang active (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`, đủ tiếng Việt) | Quét font hệ thống cho UI chrome |
+| **Phông chữ** | Chỉ dùng embedded font đang active cho UI chrome (`Noto Sans`, `Noto Serif`, `Noto Sans Mono`); riêng Text Tool hỗ trợ lazy non-blocking OS font loader chạy nền | Quét font hệ thống đồng bộ cho UI chrome |
 | **Live Preview Backdrop** | `SharpDialogSpec.dim_backdrop = false` cho mọi dialog có Live Preview trên canvas (Filter, Adjust, Size, Gradient Editor) | Làm tối canvas khi người dùng cần soi màu thật |
 
 ---
@@ -22,11 +22,11 @@ Tài liệu này quy định bộ **tiêu chuẩn thiết kế, phân tầng com
 Kiến trúc 3 tầng là **bắt buộc**:
 
 - **Tier 2 (`crates/ui-components`)** — `0%` phụ thuộc `painter-core` / `fw-*`:
-  - Chứa **toàn bộ** UI components tái sử dụng, control composite, và **toàn bộ modal dialog phức tạp** (`show_color_picker_dialog`, `show_new_document_dialog`, `show_gradient_editor_dialog`, `show_gradient_manager_dialog`, `size_ui`, `filter_ui`, ...).
-  - Giao tiếp với bên ngoài bằng **State + `Outcome` struct** thuần dữ liệu.
-- **Tier 3 (`crates/gui`)**:
-  - **Không** viết tay layout dialog phức tạp hay vẽ lại widget chuẩn ở đây.
-  - Chỉ khởi tạo state, gọi hàm render của Tier 2, đọc `Outcome`, rồi dispatch `AppCommand` hoặc cập nhật canvas/persistence.
+  - Chứa **toàn bộ** UI components tái sử dụng, thanh công cụ, dock panels, canvas overlays, và **toàn bộ modal dialog** (`show_color_picker_dialog`, `show_new_document_dialog`, `show_gradient_editor_dialog`, `show_gradient_manager_dialog`, `size_ui`, `filter_ui`, ...) được thiết kế như các **Pure Component nối với nhau**.
+  - Giao tiếp một chiều bằng **`Props` / `ViewModel` đầu vào + `UiIntent` / `Outcome` đầu ra** thuần dữ liệu.
+- **Tier 3 (`crates/gui`)** — **Thin Render & Event-Forwarding Shell**:
+  - **Không** viết tay layout dialog phức tạp, không vẽ lại widget chuẩn, và **tuyệt đối không tự xử lý logic ảnh/vector/undo tại đây**.
+  - Chỉ đọc `AppState` + `RenderSnapshot` từ Core, cập nhật bộ đệm texture GPU (`TextureHandle`), truyền `Props` vào cây Component của Tier 2, đọc `UiIntent` / `Outcome`, rồi chuyển tiếp `1:1` thành `AppCommand` gửi về Core (cùng luồng với CLI `photon-painter-ctl`).
 
 ### Bảng ánh xạ Component chuẩn (Cấm dùng widget mặc định của `egui`)
 

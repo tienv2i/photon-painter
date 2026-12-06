@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use egui::{RichText, Stroke, Ui, Vec2};
+use egui::{Ui, Vec2};
 use painter_core::engine::{
     AddNoiseFilter, ApplyOptions, ApplyTarget, BoxBlurFilter, BrightnessContrastFilter,
     ChannelTarget, ColorBalanceFilter, CurvesFilter, EditBlockReason, FilterPreviewSession,
@@ -11,11 +11,12 @@ use painter_core::engine::{
     SurfaceBlurFilter, ThresholdFilter, UnsharpMaskFilter,
 };
 use painter_protocol::DocumentTab;
+use painter_ui_components::filter_ui::{
+    FilterDialogBodyKind, FilterDialogBodyProps, FilterDialogBodyState, UiHistogramRef,
+    render_filter_dialog_body_ui,
+};
 use painter_ui_components::{
-    ApplyTargetLabels, SharpDialogState, Strings, UiApplyTarget, UiChannelTarget, UiGradientStop,
-    apply_target_bar, curves_editor_widget, levels_histogram_widget, paint_gradient_swatch,
-    setting_row, sharp_checkbox, sharp_dropdown, sharp_inline_slider_row, sharp_palette,
-    sharp_scrubber, sharp_segmented_control,
+    SharpDialogState, Strings, UiApplyTarget, UiChannelTarget, UiGradientStop,
 };
 
 /// Map a structured `EditBlockReason` to its localized studio message.
@@ -428,51 +429,282 @@ pub fn with_borrowed_layer_buffers<R>(
     result
 }
 
-fn histogram_bins_for_channel(hist: &Histogram256, channel: ChannelTarget) -> &[u32; 256] {
-    match channel {
-        ChannelTarget::Rgb => &hist.luma,
-        ChannelTarget::Red => &hist.r,
-        ChannelTarget::Green => &hist.g,
-        ChannelTarget::Blue => &hist.b,
+fn params_to_body_kind(params: &FilterDialogParams) -> FilterDialogBodyKind {
+    match params {
+        FilterDialogParams::BrightnessContrast(f) => FilterDialogBodyKind::BrightnessContrast {
+            brightness: f.brightness,
+            contrast: f.contrast,
+        },
+        FilterDialogParams::Hsl(f) => FilterDialogBodyKind::Hsl {
+            hue_deg: f.hue_deg,
+            saturation: f.saturation,
+            lightness: f.lightness,
+        },
+        FilterDialogParams::Levels(f) => FilterDialogBodyKind::Levels {
+            channel: to_ui_channel_target(f.channel),
+            in_black: f.in_black,
+            gamma: f.gamma,
+            in_white: f.in_white,
+            out_black: f.out_black,
+            out_white: f.out_white,
+        },
+        FilterDialogParams::Curves(f) => FilterDialogBodyKind::Curves {
+            channel: to_ui_channel_target(f.channel),
+            points: f.points.clone(),
+            lut_preview: Box::new(f.build_lut()),
+        },
+        FilterDialogParams::GaussianBlur { filter, link_axes } => {
+            FilterDialogBodyKind::GaussianBlur {
+                radius_x: filter.radius_x,
+                radius_y: filter.radius_y,
+                link_axes: *link_axes,
+            }
+        }
+        FilterDialogParams::Sharpen(f) => FilterDialogBodyKind::Sharpen {
+            amount: f.amount,
+            radius: f.radius,
+            threshold: f.threshold,
+        },
+        FilterDialogParams::BoxBlur { filter, link_axes } => FilterDialogBodyKind::BoxBlur {
+            radius_x: filter.radius_x,
+            radius_y: filter.radius_y,
+            iterations: filter.iterations,
+            link_axes: *link_axes,
+        },
+        FilterDialogParams::MotionBlur(f) => FilterDialogBodyKind::MotionBlur {
+            angle_deg: f.angle_deg,
+            distance: f.distance,
+        },
+        FilterDialogParams::SurfaceBlur(f) => FilterDialogBodyKind::SurfaceBlur {
+            radius: f.radius,
+            threshold: f.threshold,
+        },
+        FilterDialogParams::UnsharpMask(f) => FilterDialogBodyKind::UnsharpMask {
+            amount: f.amount,
+            radius: f.radius,
+            threshold: f.threshold,
+        },
+        FilterDialogParams::HighPass(f) => FilterDialogBodyKind::HighPass { radius: f.radius },
+        FilterDialogParams::AddNoise(f) => FilterDialogBodyKind::AddNoise {
+            amount: f.amount,
+            monochromatic: f.monochromatic,
+            seed: f.seed,
+        },
+        FilterDialogParams::ColorBalance {
+            filter,
+            active_tone,
+        } => FilterDialogBodyKind::ColorBalance {
+            shadows: filter.shadows,
+            midtones: filter.midtones,
+            highlights: filter.highlights,
+            preserve_luminosity: filter.preserve_luminosity,
+            active_tone: *active_tone,
+        },
+        FilterDialogParams::Threshold(f) => FilterDialogBodyKind::Threshold { level: f.level },
+        FilterDialogParams::Posterize(f) => FilterDialogBodyKind::Posterize { levels: f.levels },
+        FilterDialogParams::GradientMap { filter, preset_idx } => {
+            let stops = filter
+                .stops
+                .iter()
+                .map(|&(pos, rgba)| UiGradientStop {
+                    pos,
+                    color: [rgba[0], rgba[1], rgba[2]],
+                    alpha: rgba[3] as f32 / 255.0,
+                })
+                .collect();
+            FilterDialogBodyKind::GradientMap {
+                preset_idx: *preset_idx,
+                stops,
+                reverse: filter.reverse,
+            }
+        }
     }
 }
 
-fn render_channel_selector(ui: &mut Ui, channel: &mut ChannelTarget, s: &Strings) -> bool {
-    let p = sharp_palette(ui.ctx());
-    let mut ui_ch = to_ui_channel_target(*channel);
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(s.channel).color(p.text_secondary));
-        let options = [
-            (UiChannelTarget::Rgb, s.channel_rgb),
-            (UiChannelTarget::Red, s.channel_red),
-            (UiChannelTarget::Green, s.channel_green),
-            (UiChannelTarget::Blue, s.channel_blue),
-        ];
-        let seg_w = ui.available_width().max(180.0);
-        ui.allocate_ui(Vec2::new(seg_w, 22.0), |ui| {
-            ui.set_width(seg_w);
-            if sharp_segmented_control(ui, &mut ui_ch, &options, 22.0) {
-                *channel = from_ui_channel_target(ui_ch);
-                changed = true;
+fn sync_body_to_params(
+    body: FilterDialogBodyKind,
+    params: &mut FilterDialogParams,
+    gradient_preset_changed: bool,
+) {
+    match (body, params) {
+        (
+            FilterDialogBodyKind::BrightnessContrast {
+                brightness,
+                contrast,
+            },
+            FilterDialogParams::BrightnessContrast(f),
+        ) => {
+            f.brightness = brightness;
+            f.contrast = contrast;
+        }
+        (
+            FilterDialogBodyKind::Hsl {
+                hue_deg,
+                saturation,
+                lightness,
+            },
+            FilterDialogParams::Hsl(f),
+        ) => {
+            f.hue_deg = hue_deg;
+            f.saturation = saturation;
+            f.lightness = lightness;
+        }
+        (
+            FilterDialogBodyKind::Levels {
+                channel,
+                in_black,
+                gamma,
+                in_white,
+                out_black,
+                out_white,
+            },
+            FilterDialogParams::Levels(f),
+        ) => {
+            f.channel = from_ui_channel_target(channel);
+            f.in_black = in_black;
+            f.gamma = gamma;
+            f.in_white = in_white;
+            f.out_black = out_black;
+            f.out_white = out_white;
+        }
+        (
+            FilterDialogBodyKind::Curves {
+                channel, points, ..
+            },
+            FilterDialogParams::Curves(f),
+        ) => {
+            f.channel = from_ui_channel_target(channel);
+            f.points = points;
+        }
+        (
+            FilterDialogBodyKind::GaussianBlur {
+                radius_x,
+                radius_y,
+                link_axes,
+            },
+            FilterDialogParams::GaussianBlur {
+                filter,
+                link_axes: dst_link,
+            },
+        ) => {
+            filter.radius_x = radius_x;
+            filter.radius_y = radius_y;
+            *dst_link = link_axes;
+        }
+        (
+            FilterDialogBodyKind::Sharpen {
+                amount,
+                radius,
+                threshold,
+            },
+            FilterDialogParams::Sharpen(f),
+        ) => {
+            f.amount = amount;
+            f.radius = radius;
+            f.threshold = threshold;
+        }
+        (
+            FilterDialogBodyKind::BoxBlur {
+                radius_x,
+                radius_y,
+                iterations,
+                link_axes,
+            },
+            FilterDialogParams::BoxBlur {
+                filter,
+                link_axes: dst_link,
+            },
+        ) => {
+            filter.radius_x = radius_x;
+            filter.radius_y = radius_y;
+            filter.iterations = iterations;
+            *dst_link = link_axes;
+        }
+        (
+            FilterDialogBodyKind::MotionBlur {
+                angle_deg,
+                distance,
+            },
+            FilterDialogParams::MotionBlur(f),
+        ) => {
+            f.angle_deg = angle_deg;
+            f.distance = distance;
+        }
+        (
+            FilterDialogBodyKind::SurfaceBlur { radius, threshold },
+            FilterDialogParams::SurfaceBlur(f),
+        ) => {
+            f.radius = radius;
+            f.threshold = threshold;
+        }
+        (
+            FilterDialogBodyKind::UnsharpMask {
+                amount,
+                radius,
+                threshold,
+            },
+            FilterDialogParams::UnsharpMask(f),
+        ) => {
+            f.amount = amount;
+            f.radius = radius;
+            f.threshold = threshold;
+        }
+        (FilterDialogBodyKind::HighPass { radius }, FilterDialogParams::HighPass(f)) => {
+            f.radius = radius;
+        }
+        (
+            FilterDialogBodyKind::AddNoise {
+                amount,
+                monochromatic,
+                seed,
+            },
+            FilterDialogParams::AddNoise(f),
+        ) => {
+            f.amount = amount;
+            f.monochromatic = monochromatic;
+            f.seed = seed;
+        }
+        (
+            FilterDialogBodyKind::ColorBalance {
+                shadows,
+                midtones,
+                highlights,
+                preserve_luminosity,
+                active_tone,
+            },
+            FilterDialogParams::ColorBalance {
+                filter,
+                active_tone: dst_tone,
+            },
+        ) => {
+            filter.shadows = shadows;
+            filter.midtones = midtones;
+            filter.highlights = highlights;
+            filter.preserve_luminosity = preserve_luminosity;
+            *dst_tone = active_tone;
+        }
+        (FilterDialogBodyKind::Threshold { level }, FilterDialogParams::Threshold(f)) => {
+            f.level = level;
+        }
+        (FilterDialogBodyKind::Posterize { levels }, FilterDialogParams::Posterize(f)) => {
+            f.levels = levels;
+        }
+        (
+            FilterDialogBodyKind::GradientMap {
+                preset_idx: new_preset,
+                reverse,
+                ..
+            },
+            FilterDialogParams::GradientMap { filter, preset_idx },
+        ) => {
+            if gradient_preset_changed {
+                *preset_idx = new_preset;
+                *filter = gradient_map_for_preset(new_preset);
             }
-        });
-    });
-    changed
-}
-
-fn render_labeled_slider(
-    ui: &mut Ui,
-    label: &str,
-    id_salt: &str,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    suffix: &str,
-) -> bool {
-    let p = sharp_palette(ui.ctx());
-    ui.label(RichText::new(label).color(p.text_secondary));
-    let (changed, _committed) = sharp_inline_slider_row(ui, id_salt, value, range, suffix);
-    changed
+            filter.reverse = reverse;
+        }
+        _ => {}
+    }
 }
 
 /// Render the Target Scope Bar and filter-specific controls inside `sharp_modal_dialog`.
@@ -489,497 +721,28 @@ pub fn render_filter_dialog_body(
     has_selection: bool,
     s: &Strings,
 ) -> (bool, bool) {
-    let p = sharp_palette(ui.ctx());
-    let labels = ApplyTargetLabels {
-        apply_to: s.apply_to,
-        active_layer: s.apply_active_layer,
-        all_layers: s.apply_all_layers,
-        selection_mask: s.apply_selection_mask,
-        clip_to_selection: s.clip_to_selection,
+    let mut state = FilterDialogBodyState {
+        target: to_ui_apply_target(apply_options.target),
+        clip_to_selection: apply_options.clip_to_selection,
+        kind: params_to_body_kind(params),
     };
-
-    let mut ui_target = to_ui_apply_target(apply_options.target);
-    let target_changed = apply_target_bar(
-        ui,
-        &mut ui_target,
-        &mut apply_options.clip_to_selection,
-        has_selection,
-        kind.supports_selection_mask(),
-        target_summary,
+    let props = FilterDialogBodyProps {
+        histogram: UiHistogramRef {
+            luma: &histogram.luma,
+            r: &histogram.r,
+            g: &histogram.g,
+            b: &histogram.b,
+        },
         is_blocked,
-        &labels,
-    );
-    if target_changed {
-        apply_options.target = from_ui_apply_target(ui_target);
+        target_summary,
+        has_selection,
+        supports_selection_mask: kind.supports_selection_mask(),
+    };
+    let outcome = render_filter_dialog_body_ui(ui, &mut state, &props, s);
+    if outcome.target_changed {
+        apply_options.target = from_ui_apply_target(state.target);
+        apply_options.clip_to_selection = state.clip_to_selection;
     }
-
-    ui.add_space(6.0);
-    let targeting_mask = apply_options.target == ApplyTarget::SelectionMask;
-    let mut params_changed = false;
-
-    ui.add_enabled_ui(!is_blocked, |ui| match params {
-        FilterDialogParams::BrightnessContrast(f) => {
-            if render_labeled_slider(
-                ui,
-                s.brightness,
-                "bc_brightness",
-                &mut f.brightness,
-                -100.0..=100.0,
-                "",
-            ) {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(
-                ui,
-                s.contrast,
-                "bc_contrast",
-                &mut f.contrast,
-                -100.0..=100.0,
-                "",
-            ) {
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::Hsl(f) => {
-            if render_labeled_slider(ui, s.hue, "hsl_hue", &mut f.hue_deg, -180.0..=180.0, "°") {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(
-                ui,
-                s.saturation,
-                "hsl_saturation",
-                &mut f.saturation,
-                -100.0..=100.0,
-                "",
-            ) {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(
-                ui,
-                s.lightness,
-                "hsl_lightness",
-                &mut f.lightness,
-                -100.0..=100.0,
-                "",
-            ) {
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::Levels(f) => {
-            if !targeting_mask {
-                if render_channel_selector(ui, &mut f.channel, s) {
-                    params_changed = true;
-                }
-                ui.add_space(6.0);
-            }
-            let bins = histogram_bins_for_channel(histogram, f.channel);
-            if levels_histogram_widget(
-                ui,
-                bins,
-                &mut f.in_black,
-                &mut f.gamma,
-                &mut f.in_white,
-                &mut f.out_black,
-                &mut f.out_white,
-            ) {
-                params_changed = true;
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {} · {}: {:.2} · {}",
-                        s.input_levels, f.in_black, s.gamma, f.gamma, f.in_white
-                    ))
-                    .small()
-                    .color(p.text_secondary),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {} – {}",
-                        s.output_levels, f.out_black, f.out_white
-                    ))
-                    .small()
-                    .color(p.text_secondary),
-                );
-            });
-        }
-        FilterDialogParams::Curves(f) => {
-            if !targeting_mask {
-                if render_channel_selector(ui, &mut f.channel, s) {
-                    params_changed = true;
-                }
-                ui.add_space(6.0);
-            }
-            let bins = histogram_bins_for_channel(histogram, f.channel);
-            let lut_preview = f.build_lut();
-            if curves_editor_widget(ui, bins, &mut f.points, &lut_preview) {
-                params_changed = true;
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new(s.curves_hint).small().color(p.text_muted));
-        }
-        FilterDialogParams::GaussianBlur { filter, link_axes } => {
-            let prev_x = filter.radius_x;
-            let prev_y = filter.radius_y;
-            if render_labeled_slider(
-                ui,
-                s.radius_x,
-                "blur_radius_x",
-                &mut filter.radius_x,
-                0.0..=100.0,
-                " px",
-            ) {
-                if *link_axes && (filter.radius_x - prev_x).abs() > 1e-4 {
-                    filter.radius_y = filter.radius_x;
-                }
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(
-                ui,
-                s.radius_y,
-                "blur_radius_y",
-                &mut filter.radius_y,
-                0.0..=100.0,
-                " px",
-            ) {
-                if *link_axes && (filter.radius_y - prev_y).abs() > 1e-4 {
-                    filter.radius_x = filter.radius_y;
-                }
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if sharp_checkbox(ui, link_axes, s.link_axes).changed() && *link_axes {
-                filter.radius_y = filter.radius_x;
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::Sharpen(f) => {
-            let mut amount_pct = (f.amount * 100.0).clamp(0.0, 500.0);
-            if render_labeled_slider(
-                ui,
-                s.amount,
-                "sharpen_amount",
-                &mut amount_pct,
-                0.0..=500.0,
-                "%",
-            ) {
-                f.amount = amount_pct / 100.0;
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(
-                ui,
-                s.radius,
-                "sharpen_radius",
-                &mut f.radius,
-                0.1..=20.0,
-                " px",
-            ) {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            let mut threshold_f = f.threshold as f32;
-            if render_labeled_slider(
-                ui,
-                s.threshold,
-                "sharpen_threshold",
-                &mut threshold_f,
-                0.0..=255.0,
-                "",
-            ) {
-                f.threshold = threshold_f.round().clamp(0.0, 255.0) as u8;
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::BoxBlur { filter, link_axes } => {
-            let prev_x = filter.radius_x;
-            let prev_y = filter.radius_y;
-            if render_labeled_slider(
-                ui,
-                s.radius_x,
-                "box_blur_radius_x",
-                &mut filter.radius_x,
-                0.0..=100.0,
-                " px",
-            ) {
-                if *link_axes && (filter.radius_x - prev_x).abs() > 1e-4 {
-                    filter.radius_y = filter.radius_x;
-                }
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(
-                ui,
-                s.radius_y,
-                "box_blur_radius_y",
-                &mut filter.radius_y,
-                0.0..=100.0,
-                " px",
-            ) {
-                if *link_axes && (filter.radius_y - prev_y).abs() > 1e-4 {
-                    filter.radius_x = filter.radius_y;
-                }
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            let mut iters_f = filter.iterations as f32;
-            if render_labeled_slider(
-                ui,
-                s.filter_iterations,
-                "box_blur_iterations",
-                &mut iters_f,
-                1.0..=5.0,
-                "",
-            ) {
-                filter.iterations = iters_f.round().clamp(1.0, 5.0) as u8;
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if sharp_checkbox(ui, link_axes, s.link_axes).changed() && *link_axes {
-                filter.radius_y = filter.radius_x;
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::MotionBlur(f) => {
-            if render_labeled_slider(
-                ui,
-                s.filter_angle,
-                "motion_blur_angle",
-                &mut f.angle_deg,
-                -180.0..=180.0,
-                "°",
-            ) {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(
-                ui,
-                s.filter_distance,
-                "motion_blur_distance",
-                &mut f.distance,
-                0.0..=200.0,
-                " px",
-            ) {
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::SurfaceBlur(f) => {
-            let mut radius_f = f.radius as f32;
-            if render_labeled_slider(
-                ui,
-                s.radius,
-                "surface_blur_radius",
-                &mut radius_f,
-                0.0..=25.0,
-                " px",
-            ) {
-                f.radius = radius_f.round().clamp(0.0, 25.0) as u32;
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            let mut threshold_f = f.threshold as f32;
-            if render_labeled_slider(
-                ui,
-                s.threshold,
-                "surface_blur_threshold",
-                &mut threshold_f,
-                1.0..=255.0,
-                "",
-            ) {
-                f.threshold = threshold_f.round().clamp(1.0, 255.0) as u8;
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::UnsharpMask(f) => {
-            let mut amount_pct = (f.amount * 100.0).clamp(0.0, 500.0);
-            if render_labeled_slider(
-                ui,
-                s.amount,
-                "usm_amount",
-                &mut amount_pct,
-                0.0..=500.0,
-                "%",
-            ) {
-                f.amount = amount_pct / 100.0;
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(ui, s.radius, "usm_radius", &mut f.radius, 0.1..=50.0, " px") {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            let mut threshold_f = f.threshold as f32;
-            if render_labeled_slider(
-                ui,
-                s.threshold,
-                "usm_threshold",
-                &mut threshold_f,
-                0.0..=255.0,
-                "",
-            ) {
-                f.threshold = threshold_f.round().clamp(0.0, 255.0) as u8;
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::HighPass(f) => {
-            if render_labeled_slider(
-                ui,
-                s.radius,
-                "high_pass_radius",
-                &mut f.radius,
-                0.1..=100.0,
-                " px",
-            ) {
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::AddNoise(f) => {
-            if render_labeled_slider(
-                ui,
-                s.amount,
-                "add_noise_amount",
-                &mut f.amount,
-                0.0..=100.0,
-                "%",
-            ) {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            let mut seed_f = (f.seed % 100_000) as f32;
-            setting_row(ui, s.filter_seed, |ui| {
-                let w = ui.available_width().max(80.0);
-                if sharp_scrubber(ui, "", &mut seed_f, 0.0..=99_999.0, "", w) {
-                    f.seed = seed_f.round().clamp(0.0, 99_999.0) as u32;
-                    params_changed = true;
-                }
-            });
-            ui.add_space(6.0);
-            if sharp_checkbox(ui, &mut f.monochromatic, s.filter_monochromatic).changed() {
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::ColorBalance {
-            filter,
-            active_tone,
-        } => {
-            let tone_options = [
-                (0u8, s.filter_shadows),
-                (1u8, s.filter_midtones),
-                (2u8, s.filter_highlights),
-            ];
-            let seg_w = ui.available_width().max(180.0);
-            ui.allocate_ui(Vec2::new(seg_w, 22.0), |ui| {
-                ui.set_width(seg_w);
-                sharp_segmented_control(ui, active_tone, &tone_options, 22.0);
-            });
-            ui.add_space(6.0);
-            let (vals, id_cr, id_mg, id_yb) = match *active_tone {
-                0 => (&mut filter.shadows, "cb_s_cr", "cb_s_mg", "cb_s_yb"),
-                2 => (&mut filter.highlights, "cb_h_cr", "cb_h_mg", "cb_h_yb"),
-                _ => (&mut filter.midtones, "cb_m_cr", "cb_m_mg", "cb_m_yb"),
-            };
-            if render_labeled_slider(ui, "Cyan – Red", id_cr, &mut vals[0], -100.0..=100.0, "") {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(
-                ui,
-                "Magenta – Green",
-                id_mg,
-                &mut vals[1],
-                -100.0..=100.0,
-                "",
-            ) {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if render_labeled_slider(ui, "Yellow – Blue", id_yb, &mut vals[2], -100.0..=100.0, "")
-            {
-                params_changed = true;
-            }
-            ui.add_space(6.0);
-            if sharp_checkbox(ui, &mut filter.preserve_luminosity, s.filter_preserve_luma).changed()
-            {
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::Threshold(f) => {
-            let mut level_f = f.level as f32;
-            if render_labeled_slider(
-                ui,
-                s.filter_threshold_level,
-                "threshold_level",
-                &mut level_f,
-                0.0..=255.0,
-                "",
-            ) {
-                f.level = level_f.round().clamp(0.0, 255.0) as u8;
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::Posterize(f) => {
-            let mut levels_f = f.levels as f32;
-            if render_labeled_slider(
-                ui,
-                s.filter_posterize_levels,
-                "posterize_levels",
-                &mut levels_f,
-                2.0..=64.0,
-                "",
-            ) {
-                f.levels = levels_f.round().clamp(2.0, 64.0) as u8;
-                params_changed = true;
-            }
-        }
-        FilterDialogParams::GradientMap { filter, preset_idx } => {
-            let options = [
-                (0usize, "Sunset"),
-                (1usize, "Black & White"),
-                (2usize, "Sepia"),
-                (3usize, "Cyber Teal"),
-            ];
-            setting_row(ui, s.filter_gradient_preset, |ui| {
-                let w = ui.available_width().max(120.0);
-                if sharp_dropdown(ui, "gradient_map_preset", preset_idx, &options, w) {
-                    let reverse = filter.reverse;
-                    *filter = gradient_map_for_preset(*preset_idx);
-                    filter.reverse = reverse;
-                    params_changed = true;
-                }
-            });
-            ui.add_space(6.0);
-            let ui_stops: Vec<UiGradientStop> = filter
-                .stops
-                .iter()
-                .map(|&(pos, rgba)| UiGradientStop {
-                    pos,
-                    color: [rgba[0], rgba[1], rgba[2]],
-                    alpha: rgba[3] as f32 / 255.0,
-                })
-                .collect();
-            let preview_w = ui.available_width().max(120.0);
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(preview_w, 22.0), egui::Sense::hover());
-            paint_gradient_swatch(
-                ui.painter(),
-                rect,
-                &ui_stops,
-                filter.reverse,
-                Stroke::new(1.0, p.border_strong),
-            );
-            ui.add_space(6.0);
-            if sharp_checkbox(ui, &mut filter.reverse, s.filter_reverse).changed() {
-                params_changed = true;
-            }
-        }
-    });
-
-    (target_changed, params_changed)
+    sync_body_to_params(state.kind, params, outcome.gradient_preset_changed);
+    (outcome.target_changed, outcome.params_changed)
 }

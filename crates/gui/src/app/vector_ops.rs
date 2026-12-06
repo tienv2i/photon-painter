@@ -215,11 +215,46 @@ impl PainterGuiApp {
     pub(super) fn activate_canvas_vector_layer(&mut self, doc: &DocumentTab, layer_id: u64) {
         if doc.active_layer_id != layer_id {
             self.dispatch(AppCommand::SelectLayer { id: layer_id });
-            self.select_shape_tool.clear();
-            self.select_shape_tool.active_layer_id = Some(layer_id);
-            self.select_shape_drag = None;
         }
+        self.select_shape_tool.active_doc_id = Some(doc.id);
+        self.select_shape_tool.active_layer_id = Some(layer_id);
+        self.select_shape_tool.sync_legacy_ids();
         self.reveal_vector_layer(doc, layer_id);
+    }
+
+    /// Build a collision-free temporary slice `(items, ids)` of all selected vector objects across
+    /// all Vector layers for unified OBB, bounds, and overlay rendering.
+    pub(super) fn collect_selected_vector_items_for_bounds(
+        &self,
+    ) -> (Vec<VectorShapeItem>, Vec<u64>) {
+        let mut items = Vec::with_capacity(self.select_shape_tool.selected_objects.len());
+        let mut ids = Vec::with_capacity(self.select_shape_tool.selected_objects.len());
+        for (idx, &(lid, iid)) in self.select_shape_tool.selected_objects.iter().enumerate() {
+            if let Some(list) = self.vector_layers.get(&lid)
+                && let Some(it) = list.iter().find(|it| it.id == iid && it.is_editable())
+            {
+                let mut cloned = it.clone();
+                let uid = (idx as u64) + 1;
+                cloned.id = uid;
+                items.push(cloned);
+                ids.push(uid);
+            }
+        }
+        (items, ids)
+    }
+
+    /// Sync `MoveToolState.selected_targets` with `select_shape_tool.selected_objects`.
+    pub(super) fn sync_move_targets_from_select_shape(&mut self) {
+        if self.select_shape_tool.selected_objects.is_empty() {
+            return;
+        }
+        self.move_tool.set_targets(
+            self.select_shape_tool
+                .selected_objects
+                .iter()
+                .map(|&(layer_id, item_id)| MoveTarget::VectorObject { layer_id, item_id })
+                .collect(),
+        );
     }
 
     pub(super) fn selected_shape_ids_in_layer(&self, layer_id: u64, tool: ToolId) -> Vec<u64> {
@@ -235,9 +270,11 @@ impl PainterGuiApp {
                     _ => None,
                 })
                 .collect()
-        } else if self.select_shape_tool.active_layer_id == Some(layer_id) {
-            let mut ids = self.select_shape_tool.selected_ids.clone();
-            if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
+        } else {
+            let mut ids = self.select_shape_tool.selected_ids_for_layer(layer_id);
+            if self.select_shape_tool.active_layer_id == Some(layer_id)
+                && self.select_shape_tool.mode == PathSelectMode::DirectSelection
+            {
                 for &(id, _) in &self.select_shape_tool.selected_nodes {
                     if !ids.contains(&id) {
                         ids.push(id);
@@ -245,8 +282,6 @@ impl PainterGuiApp {
                 }
             }
             ids
-        } else {
-            Vec::new()
         }
     }
 
@@ -335,271 +370,31 @@ impl PainterGuiApp {
         self.move_tool.set_single_layer(root_id);
     }
 
-    pub(super) fn render_selected_shape_controls(
-        &mut self,
-        ui: &mut egui::Ui,
-        tool: ToolId,
-        doc: &DocumentTab,
-        layer: &LayerItem,
-        s: &Strings,
-    ) -> bool {
-        let selected = self.selected_shape_ids_in_layer(layer.id, tool);
-        if selected.is_empty() {
-            return false;
-        }
-        let Some(shape) = self.vector_layers.get(&layer.id).and_then(|items| {
-            items
-                .iter()
-                .find(|item| selected.contains(&item.id) && item.is_editable())
-        }) else {
-            return false;
-        };
-        let modes = BlendMode::ALL.map(|mode| (mode, mode.label()));
-        let (mut blend, mut opacity) = (shape.blend_mode, f32::from(shape.opacity_pct));
-        let (blend_changed, opacity_changed) = ui
-            .add_enabled_ui(
-                !Self::is_layer_effectively_locked_in(&doc.layers, layer)
-                    && is_layer_effectively_visible(&doc.layers, layer),
-                |ui| {
-                    let width = (ui.available_width() - 4.0).max(0.0) * 0.5;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let b = sharp_dropdown_tipped(
-                            ui,
-                            ("shape_blend", shape.id),
-                            &mut blend,
-                            &modes,
-                            width,
-                            s.layer_blend_mode,
-                        );
-                        let o = sharp_scrubber(
-                            ui,
-                            s.layer_opacity,
-                            &mut opacity,
-                            0.0..=100.0,
-                            "%",
-                            width,
-                        );
-                        (b, o)
-                    })
-                    .inner
-                },
-            )
-            .inner;
-        if blend_changed || opacity_changed {
-            let before = self.snapshot_vector_items(layer.id);
-            let mut after = before.clone();
-            for item in after
-                .iter_mut()
-                .filter(|item| selected.contains(&item.id) && item.is_editable())
-            {
-                if blend_changed {
-                    item.blend_mode = blend;
-                }
-                if opacity_changed {
-                    item.opacity_pct = opacity.round() as u8;
-                }
-            }
-            self.commit_vector_items(
-                doc,
-                layer.id,
-                after,
-                Some(before),
-                Some("Edit Vector Shape"),
-            );
-        }
-        true
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_vector_layer_children(
-        &mut self,
-        ui: &mut egui::Ui,
-        state: &AppState,
-        doc: &DocumentTab,
-        layer: &LayerItem,
-        depth: usize,
-        s: &Strings,
-    ) {
-        let before = self.snapshot_vector_items(layer.id);
-        let mut after = before.clone();
-        let selected = self.selected_shape_ids_in_layer(layer.id, state.active_tool);
-        let editable_layer = !Self::is_layer_effectively_locked_in(&doc.layers, layer)
-            && is_layer_effectively_visible(&doc.layers, layer);
-        for (index, item) in before.iter().enumerate().rev() {
-            let name = item.display_name();
-            let spec = KritaLayerRowSpec {
-                id: item.id,
-                name: &name,
-                kind_icon: if item.is_text() {
-                    PainterIcon::TextTool
-                } else if item.shape_kind.is_some() {
-                    PainterIcon::ShapeTool
-                } else {
-                    PainterIcon::PenTool
-                },
-                depth: depth + 1,
-                can_expand: false,
-                vector_child: true,
-                expanded: false,
-                visible: item.visible,
-                locked: item.locked,
-                alpha_locked: false,
-                inherit_alpha: false,
-                selected: selected.contains(&item.id),
-                multi_selected: false,
-                color_label: None,
-                thumb_fill: None,
-                alpha_lock_tip: "",
-                inherit_alpha_tip: "",
-            };
-            let key = (layer.id, item.id);
-            let (out, row, rename) = ui
-                .push_id(key, |ui| {
-                    ui.add_enabled_ui(editable_layer, |ui| {
-                        krita_layer_row(
-                            ui,
-                            &spec,
-                            (self.renaming_shape == Some(key))
-                                .then_some(&mut self.renaming_layer_buf),
-                        )
-                    })
-                    .inner
-                })
-                .inner;
-            if rename {
-                let new_name = self.renaming_layer_buf.trim();
-                if !item.locked && !new_name.is_empty() {
-                    after[index].name = new_name.to_owned();
-                }
-                self.renaming_shape = None;
-            }
-            if out.double_clicked && !item.locked {
-                self.renaming_shape = Some(key);
-                self.renaming_layer_buf = name.clone();
-            }
-            if out.toggle_visible {
-                after[index].visible = !item.visible;
-            }
-            if out.toggle_lock {
-                after[index].locked = !item.locked;
-            }
-            if out.selected && item.is_editable() {
-                let mods = ui.input(|input| input.modifiers);
-                let mut ids = selected.clone();
-                if mods.shift {
-                    let anchor = selected
-                        .last()
-                        .and_then(|id| before.iter().position(|item| item.id == *id))
-                        .unwrap_or(index);
-                    ids = before[index.min(anchor)..=index.max(anchor)]
-                        .iter()
-                        .filter(|item| item.is_editable())
-                        .map(|item| item.id)
-                        .collect();
-                } else if mods.command || mods.ctrl {
-                    if ids.contains(&item.id) {
-                        ids.retain(|id| *id != item.id);
-                    } else {
-                        ids.push(item.id);
-                    }
-                } else {
-                    ids = vec![item.id];
-                }
-                self.dispatch(AppCommand::SelectLayer { id: layer.id });
-                if !matches!(state.active_tool, ToolId::SelectShape | ToolId::Move) {
-                    self.dispatch(AppCommand::SelectTool { tool: ToolId::Move });
-                }
-                self.select_shape_tool.selected_nodes.clear();
-                self.select_shape_tool.active_doc_id = Some(doc.id);
-                self.select_shape_tool.active_layer_id = Some(layer.id);
-                self.select_shape_tool.selected_ids = ids.clone();
-                self.move_tool.set_targets(
-                    ids.into_iter()
-                        .map(|item_id| MoveTarget::VectorObject {
-                            layer_id: layer.id,
-                            item_id,
-                        })
-                        .collect(),
-                );
-            }
-            if editable_layer {
-                use painter_ui_components::chrome::{VectorRowAction, vector_shape_row_menu};
-                if let Some(action) = vector_shape_row_menu(&row, s, item.is_editable()) {
-                    match action {
-                        VectorRowAction::Rename => {
-                            self.renaming_shape = Some(key);
-                            self.renaming_layer_buf = name.clone();
-                        }
-                        VectorRowAction::Duplicate => {
-                            let mut copy = item.clone();
-                            copy.id = self.alloc_vector_item_id();
-                            copy.name = format!("{name} Copy");
-                            after.insert(index + 1, copy);
-                        }
-                        VectorRowAction::Delete => {
-                            after.remove(index);
-                        }
-                        VectorRowAction::Front => {
-                            let item = after.remove(index);
-                            after.push(item);
-                        }
-                        VectorRowAction::Back => {
-                            let item = after.remove(index);
-                            after.insert(0, item);
-                        }
-                        VectorRowAction::Up => {
-                            let next = (index + 1).min(after.len() - 1);
-                            after.swap(index, next);
-                        }
-                        VectorRowAction::Down => after.swap(index, index.saturating_sub(1)),
-                        VectorRowAction::Extract | VectorRowAction::Rasterize => {
-                            self.promote_vector_shape(
-                                doc,
-                                layer.id,
-                                index,
-                                action == VectorRowAction::Rasterize,
-                            );
-                            return;
-                        }
-                        VectorRowAction::Copy => {
-                            self.store_copied_vector_objects(vec![item.clone()])
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        if before != after {
-            let editable: Vec<_> = after
-                .iter()
-                .filter(|item| item.is_editable())
-                .map(|item| item.id)
-                .collect();
-            if self.select_shape_tool.active_layer_id == Some(layer.id) {
-                self.select_shape_tool.prune(&editable);
-            }
-            self.move_tool.selected_targets.retain(|target| !matches!(*target, MoveTarget::VectorObject { layer_id, item_id } if layer_id == layer.id && !editable.contains(&item_id)));
-            self.move_tool.sync_layer_ids_from_targets();
-            self.commit_vector_items(
-                doc,
-                layer.id,
-                after,
-                Some(before),
-                Some("Edit Vector Shape"),
-            );
-        }
-    }
-
     pub(super) fn sync_select_shape_scope(&mut self, doc: &DocumentTab) {
-        if self.select_shape_tool.active_doc_id != Some(doc.id)
-            || self.select_shape_tool.active_layer_id != Some(doc.active_layer_id)
-        {
+        if self.select_shape_tool.active_doc_id != Some(doc.id) {
             self.select_shape_tool.active_doc_id = Some(doc.id);
             self.select_shape_tool.active_layer_id = Some(doc.active_layer_id);
             self.select_shape_tool.clear();
             self.select_shape_drag = None;
+            return;
         }
+        if self.select_shape_tool.active_layer_id != Some(doc.active_layer_id) {
+            self.select_shape_tool.active_layer_id = Some(doc.active_layer_id);
+            self.select_shape_tool.selected_nodes.clear();
+            self.select_shape_tool.selected_segment = None;
+            self.select_shape_tool.clear_direct_drag();
+        }
+        self.select_shape_tool
+            .selected_objects
+            .retain(|&(lid, iid)| {
+                doc.layers
+                    .iter()
+                    .any(|l| l.id == lid && l.kind == LayerNodeKind::Vector)
+                    && self.vector_layers.get(&lid).is_some_and(|items| {
+                        items.iter().any(|it| it.id == iid && it.is_editable())
+                    })
+            });
+        self.select_shape_tool.sync_legacy_ids();
     }
 
     /// Apply a rebuilt `Vec<VectorShapeItem>` to `layer_id` with a live re-render and a single
@@ -737,47 +532,70 @@ impl PainterGuiApp {
         }
     }
 
-    /// Live preview during a SelectShape drag: re-render via [`VectorLiveEditCache`] without touching history.
-    pub(super) fn preview_vector_items(
-        &mut self,
-        doc: &DocumentTab,
-        layer_id: u64,
-        items: Vec<VectorShapeItem>,
-    ) {
-        let active_ids = self.select_shape_tool.selected_ids.clone();
-        self.preview_vector_items_fast(doc, layer_id, items, &active_ids);
-    }
-
-    /// Delete every shape in `selected_ids` on the active Vector Layer as one Undo transaction.
+    /// Delete every shape in `selected_objects` across all Vector layers as one Undo transaction.
     pub(super) fn delete_selected_vector_shapes(&mut self, state: &AppState, s: &Strings) {
         let Some(doc) = state.active_document() else {
             return;
         };
         self.sync_select_shape_scope(doc);
-        if self.select_shape_tool.selected_ids.is_empty() {
+        if self.select_shape_tool.selected_objects.is_empty() {
             return;
         }
-        let Ok(lid) = self.check_vector_edit_target(doc) else {
+        let mut by_layer: HashMap<u64, Vec<u64>> = HashMap::new();
+        for &(lid, iid) in &self.select_shape_tool.selected_objects {
+            by_layer.entry(lid).or_default().push(iid);
+        }
+        let mut deltas = Vec::new();
+        let mut blocked = false;
+        for (lid, ids) in by_layer {
+            if doc
+                .layers
+                .iter()
+                .find(|l| l.id == lid)
+                .is_none_or(|l| Self::is_layer_effectively_locked_in(&doc.layers, l))
+            {
+                blocked = true;
+                continue;
+            }
+            let before = self.snapshot_vector_items(lid);
+            let after: Vec<VectorShapeItem> = before
+                .iter()
+                .filter(|item| !ids.contains(&item.id) || !item.is_editable())
+                .cloned()
+                .collect();
+            if before != after {
+                self.vector_layers.insert(lid, after.clone());
+                self.rerender_vector_layer(doc, lid, None, None);
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                });
+            }
+        }
+        if deltas.is_empty() && blocked {
             self.status_notice =
                 Some(block_reason_message(s, EditBlockReason::NonRasterLayer).to_owned());
             return;
-        };
-        let before = self.snapshot_vector_items(lid);
-        let selected = self.select_shape_tool.selected_ids.clone();
-        let after: Vec<VectorShapeItem> = before
-            .iter()
-            .filter(|item| !selected.contains(&item.id) || !item.is_editable())
-            .cloned()
-            .collect();
+        }
+        self.select_shape_tool.selected_objects.clear();
         self.select_shape_tool.selected_ids.clear();
         self.select_shape_tool.drag_mode = SelectShapeDragMode::None;
         self.select_shape_drag = None;
         self.pen_tool.selected_item_idx = None;
         self.pen_tool.selected_node_idx = None;
-        self.commit_vector_items(doc, lid, after, Some(before), Some("Delete Vector Shapes"));
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: "Delete Vector Shapes".to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
     }
 
-    /// Ctrl+A on a Vector Layer with SelectShape active: select every shape.
+    /// Ctrl+A on a Vector Layer with SelectShape active: select every shape on the active layer.
     pub(super) fn select_all_vector_shapes(&mut self, state: &AppState) {
         let Some(doc) = state.active_document() else {
             return;
@@ -787,18 +605,19 @@ impl PainterGuiApp {
             return;
         }
         let lid = doc.active_layer_id;
-        let ids: Vec<u64> = self
+        let objs: Vec<(u64, u64)> = self
             .vector_layers
             .get(&lid)
             .map(|items| {
                 items
                     .iter()
                     .filter(|item| item.is_editable())
-                    .map(|item| item.id)
+                    .map(|item| (lid, item.id))
                     .collect()
             })
             .unwrap_or_default();
-        self.select_shape_tool.selected_ids = ids;
+        self.select_shape_tool.set_objects(doc.id, lid, objs);
+        self.sync_move_targets_from_select_shape();
     }
 
     /// Ctrl+D: duplicate the selected shapes (+12, +12), select the copies, one Undo transaction.
@@ -807,39 +626,69 @@ impl PainterGuiApp {
             return;
         };
         self.sync_select_shape_scope(doc);
-        if self.select_shape_tool.selected_ids.is_empty() {
+        if self.select_shape_tool.selected_objects.is_empty() {
             return;
         }
-        let Ok(lid) = self.check_vector_edit_target(doc) else {
+        let mut by_layer: HashMap<u64, Vec<u64>> = HashMap::new();
+        for &(lid, iid) in &self.select_shape_tool.selected_objects {
+            by_layer.entry(lid).or_default().push(iid);
+        }
+        let mut deltas = Vec::new();
+        let mut new_objs = Vec::new();
+        let mut blocked = false;
+        for (lid, ids) in by_layer {
+            if doc
+                .layers
+                .iter()
+                .find(|l| l.id == lid)
+                .is_none_or(|l| Self::is_layer_effectively_locked_in(&doc.layers, l))
+            {
+                blocked = true;
+                continue;
+            }
+            let before = self.snapshot_vector_items(lid);
+            let mut copies: Vec<VectorShapeItem> = Vec::new();
+            for item in before
+                .iter()
+                .filter(|item| item.is_editable() && ids.contains(&item.id))
+            {
+                let id = self.alloc_vector_item_id();
+                let mut dup = item.clone();
+                dup.id = id;
+                translate_vector_item(&mut dup, 12.0, 12.0);
+                new_objs.push((lid, id));
+                copies.push(dup);
+            }
+            if !copies.is_empty() {
+                let mut after = before.clone();
+                after.extend(copies);
+                self.vector_layers.insert(lid, after.clone());
+                self.rerender_vector_layer(doc, lid, None, None);
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                });
+            }
+        }
+        if deltas.is_empty() && blocked {
             self.status_notice =
                 Some(block_reason_message(s, EditBlockReason::NonRasterLayer).to_owned());
             return;
-        };
-        let before = self.snapshot_vector_items(lid);
-        let selected = self.select_shape_tool.selected_ids.clone();
-        let mut copies: Vec<VectorShapeItem> = Vec::new();
-        let mut new_ids: Vec<u64> = Vec::new();
-        for item in before
-            .iter()
-            .filter(|item| item.is_editable() && selected.contains(&item.id))
-        {
-            let id = self.alloc_vector_item_id();
-            let mut dup = item.clone();
-            dup.id = id;
-            translate_vector_item(&mut dup, 12.0, 12.0);
-            new_ids.push(id);
-            copies.push(dup);
         }
-        let mut after = before.clone();
-        after.extend(copies);
-        self.select_shape_tool.selected_ids = new_ids;
-        self.commit_vector_items(
-            doc,
-            lid,
-            after,
-            Some(before),
-            Some("Duplicate Vector Shapes"),
-        );
+        if !new_objs.is_empty() {
+            self.select_shape_tool
+                .set_objects(doc.id, doc.active_layer_id, new_objs);
+        }
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: "Duplicate Vector Shapes".to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
     }
 
     /// Arrow-key nudge (1 px, or 10 px with Shift) of every selected shape, one Undo transaction.
@@ -848,22 +697,50 @@ impl PainterGuiApp {
             return;
         };
         self.sync_select_shape_scope(doc);
-        if self.select_shape_tool.selected_ids.is_empty() {
+        if self.select_shape_tool.selected_objects.is_empty() {
             return;
         }
-        let Ok(lid) = self.check_vector_edit_target(doc) else {
-            return;
-        };
-        let before = self.snapshot_vector_items(lid);
-        let selected = self.select_shape_tool.selected_ids.clone();
-        let mut after = before.clone();
-        for item in after
-            .iter_mut()
-            .filter(|item| item.is_editable() && selected.contains(&item.id))
-        {
-            translate_vector_item(item, dx, dy);
+        let mut by_layer: HashMap<u64, Vec<u64>> = HashMap::new();
+        for &(lid, iid) in &self.select_shape_tool.selected_objects {
+            by_layer.entry(lid).or_default().push(iid);
         }
-        self.commit_vector_items(doc, lid, after, Some(before), Some("Nudge Vector Shapes"));
+        let mut deltas = Vec::new();
+        for (lid, ids) in by_layer {
+            if doc
+                .layers
+                .iter()
+                .find(|l| l.id == lid)
+                .is_none_or(|l| Self::is_layer_effectively_locked_in(&doc.layers, l))
+            {
+                continue;
+            }
+            let before = self.snapshot_vector_items(lid);
+            let mut after = before.clone();
+            for item in after
+                .iter_mut()
+                .filter(|item| item.is_editable() && ids.contains(&item.id))
+            {
+                translate_vector_item(item, dx, dy);
+            }
+            if before != after {
+                self.vector_layers.insert(lid, after.clone());
+                self.rerender_vector_layer(doc, lid, None, None);
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                });
+            }
+        }
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: "Nudge Vector Shapes".to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
     }
 
     /// Apply an Inspector action (Fill / Stroke / Width / Arrange / Duplicate / Delete /
@@ -1163,16 +1040,10 @@ impl PainterGuiApp {
             return;
         };
         self.sync_select_shape_scope(doc);
-        if self.select_shape_tool.selected_ids.is_empty() {
+        if self.select_shape_tool.selected_objects.is_empty() {
             return;
         }
-        let lid = match self.check_vector_edit_target(doc) {
-            Ok(lid) => lid,
-            Err(reason) => {
-                self.status_notice = Some(block_reason_message(s, reason).to_owned());
-                return;
-            }
-        };
+        let lid = doc.active_layer_id;
         if !matches!(action, SelectShapeInspectorAction::SetStrokeWidth(_)) {
             // Commit any in-flight Stroke Width scrub first so it cannot be folded into a
             // different undo transaction (e.g. a delete committed in the same interaction).
@@ -1247,139 +1118,210 @@ impl PainterGuiApp {
         }
     }
 
-    /// Rebuild the selected shapes with `apply` and commit one `VectorLayerPatch` transaction.
+    /// Rebuild all selected shapes across every layer with `apply` and commit one Undo transaction.
     pub(super) fn apply_selected_vector_style(
         &mut self,
         doc: &DocumentTab,
-        layer_id: u64,
+        _layer_id: u64,
         label: &str,
         mut apply: impl FnMut(&mut VectorShapeItem),
     ) {
-        let before = self.snapshot_vector_items(layer_id);
-        let selected = self.select_shape_tool.selected_ids.clone();
-        let mut after = before.clone();
-        for item in after
-            .iter_mut()
-            .filter(|item| item.is_editable() && selected.contains(&item.id))
-        {
-            apply(item);
+        let mut by_layer: HashMap<u64, Vec<u64>> = HashMap::new();
+        for &(lid, iid) in &self.select_shape_tool.selected_objects {
+            by_layer.entry(lid).or_default().push(iid);
         }
-        self.commit_vector_items(doc, layer_id, after, Some(before), Some(label));
+        let mut deltas = Vec::new();
+        for (lid, ids) in by_layer {
+            if doc
+                .layers
+                .iter()
+                .find(|l| l.id == lid)
+                .is_none_or(|l| Self::is_layer_effectively_locked_in(&doc.layers, l))
+            {
+                continue;
+            }
+            let before = self.snapshot_vector_items(lid);
+            let mut after = before.clone();
+            for item in after
+                .iter_mut()
+                .filter(|item| item.is_editable() && ids.contains(&item.id))
+            {
+                apply(item);
+            }
+            if before != after {
+                self.vector_layers.insert(lid, after.clone());
+                self.rerender_vector_layer(doc, lid, None, None);
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                });
+            }
+        }
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: label.to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
     }
 
-    /// Inspector Z-order reordering; the relative order inside the selected group is preserved.
+    /// Inspector Z-order reordering; applies per Vector layer for all selected objects.
     pub(super) fn arrange_selected_vector_shapes(
         &mut self,
         doc: &DocumentTab,
-        layer_id: u64,
+        _layer_id: u64,
         action: SelectShapeInspectorAction,
     ) {
-        let before = self.snapshot_vector_items(layer_id);
-        let selected = self.select_shape_tool.selected_ids.clone();
-        let mut after = before.clone();
-        match action {
-            SelectShapeInspectorAction::BringToFront => {
-                let (chosen, rest): (Vec<VectorShapeItem>, Vec<VectorShapeItem>) = after
-                    .into_iter()
-                    .partition(|item| selected.contains(&item.id));
-                after = rest;
-                after.extend(chosen);
-            }
-            SelectShapeInspectorAction::SendToBack => {
-                let (chosen, rest): (Vec<VectorShapeItem>, Vec<VectorShapeItem>) = after
-                    .into_iter()
-                    .partition(|item| selected.contains(&item.id));
-                after = chosen;
-                after.extend(rest);
-            }
-            SelectShapeInspectorAction::Raise => {
-                for i in (0..after.len().saturating_sub(1)).rev() {
-                    if selected.contains(&after[i].id) && !selected.contains(&after[i + 1].id) {
-                        after.swap(i, i + 1);
-                    }
-                }
-            }
-            SelectShapeInspectorAction::Lower => {
-                for i in 1..after.len() {
-                    if selected.contains(&after[i].id) && !selected.contains(&after[i - 1].id) {
-                        after.swap(i - 1, i);
-                    }
-                }
-            }
-            _ => {}
+        let mut by_layer: HashMap<u64, Vec<u64>> = HashMap::new();
+        for &(lid, iid) in &self.select_shape_tool.selected_objects {
+            by_layer.entry(lid).or_default().push(iid);
         }
-        self.commit_vector_items(
-            doc,
-            layer_id,
-            after,
-            Some(before),
-            Some("Arrange Vector Shapes"),
-        );
+        let mut deltas = Vec::new();
+        for (lid, selected) in by_layer {
+            let before = self.snapshot_vector_items(lid);
+            let mut after = before.clone();
+            match action {
+                SelectShapeInspectorAction::BringToFront => {
+                    let (chosen, rest): (Vec<VectorShapeItem>, Vec<VectorShapeItem>) = after
+                        .into_iter()
+                        .partition(|item| selected.contains(&item.id));
+                    after = rest;
+                    after.extend(chosen);
+                }
+                SelectShapeInspectorAction::SendToBack => {
+                    let (chosen, rest): (Vec<VectorShapeItem>, Vec<VectorShapeItem>) = after
+                        .into_iter()
+                        .partition(|item| selected.contains(&item.id));
+                    after = chosen;
+                    after.extend(rest);
+                }
+                SelectShapeInspectorAction::Raise => {
+                    for i in (0..after.len().saturating_sub(1)).rev() {
+                        if selected.contains(&after[i].id) && !selected.contains(&after[i + 1].id) {
+                            after.swap(i, i + 1);
+                        }
+                    }
+                }
+                SelectShapeInspectorAction::Lower => {
+                    for i in 1..after.len() {
+                        if selected.contains(&after[i].id) && !selected.contains(&after[i - 1].id) {
+                            after.swap(i - 1, i);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if before != after {
+                self.vector_layers.insert(lid, after.clone());
+                self.rerender_vector_layer(doc, lid, None, None);
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                });
+            }
+        }
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: "Arrange Vector Shapes".to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
     }
 
     /// Live Stroke Width edit; coalesced into one undo entry via [`Self::flush_vector_width_undo`].
     pub(super) fn apply_selected_vector_stroke_width(
         &mut self,
         doc: &DocumentTab,
-        layer_id: u64,
+        _layer_id: u64,
         width: f32,
     ) {
         let width = width.clamp(1.0, 64.0);
+        let mut by_layer: HashMap<u64, Vec<u64>> = HashMap::new();
+        for &(lid, iid) in &self.select_shape_tool.selected_objects {
+            by_layer.entry(lid).or_default().push(iid);
+        }
+        if by_layer.is_empty() {
+            return;
+        }
         if self
             .vector_width_undo
             .as_ref()
-            .is_none_or(|(doc_id, lid, _)| *doc_id != doc.id || *lid != layer_id)
+            .is_none_or(|(doc_id, _)| *doc_id != doc.id)
         {
-            let before = self.snapshot_vector_items(layer_id);
-            self.vector_width_undo = Some((doc.id, layer_id, before));
+            let before_all: Vec<(u64, Vec<VectorShapeItem>)> = by_layer
+                .keys()
+                .map(|&lid| (lid, self.snapshot_vector_items(lid)))
+                .collect();
+            self.vector_width_undo = Some((doc.id, before_all));
         }
-        let selected = self.select_shape_tool.selected_ids.clone();
-        let mut after = self.snapshot_vector_items(layer_id);
         let fg = self.host.core.latest_snapshot().fg_color;
-        for item in after
-            .iter_mut()
-            .filter(|item| item.is_editable() && selected.contains(&item.id))
-        {
-            item.stroke_width = width;
-            if item.stroke.is_none() {
-                item.stroke = Some([fg[0], fg[1], fg[2], 255]);
+        for (lid, selected) in by_layer {
+            let mut after = self.snapshot_vector_items(lid);
+            for item in after
+                .iter_mut()
+                .filter(|item| item.is_editable() && selected.contains(&item.id))
+            {
+                item.stroke_width = width;
+                if item.stroke.is_none() {
+                    item.stroke = Some([fg[0], fg[1], fg[2], 255]);
+                }
             }
+            self.preview_vector_items_fast(doc, lid, after, &selected);
         }
-        self.preview_vector_items(doc, layer_id, after);
     }
 
     /// Commit an in-flight Stroke Width scrub as a single Undo transaction once the pointer is up.
     pub(super) fn flush_vector_width_undo(&mut self, state: &AppState) {
-        let Some((doc_id, layer_id, before)) = self.vector_width_undo.take() else {
+        let Some((doc_id, before_list)) = self.vector_width_undo.take() else {
             return;
         };
         let Some(doc) = state.active_document().filter(|doc| doc.id == doc_id) else {
             return;
         };
-        let after = self.snapshot_vector_items(layer_id);
-        self.commit_vector_items(
-            doc,
-            layer_id,
-            after,
-            Some(before),
-            Some("Vector Stroke Width"),
-        );
+        let mut deltas = Vec::new();
+        for (lid, before) in before_list {
+            let after = self.snapshot_vector_items(lid);
+            if before != after {
+                self.rerender_vector_layer(doc, lid, None, None);
+                deltas.push(UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: lid,
+                    before,
+                    after,
+                });
+            }
+        }
+        if !deltas.is_empty() {
+            self.push_history(HistoryTransaction {
+                doc_id: doc.id,
+                label: "Vector Stroke Width".to_owned(),
+                deltas,
+            });
+            self.dispatch(AppCommand::MarkDirty { id: doc.id });
+        }
     }
 
-    /// "To Selection": rasterize the selected shapes into the pixel `SelectionMask` (undoable).
+    /// "To Selection": rasterize all selected shapes across layers into the pixel `SelectionMask`.
     pub(super) fn vector_shapes_to_selection(&mut self, state: &AppState) {
         let Some(doc) = state.active_document() else {
             return;
         };
-        let Ok(lid) = self.check_vector_edit_target(doc) else {
-            return;
-        };
-        let selected = self.select_shape_tool.selected_ids.clone();
-        let picked: Vec<VectorShapeItem> = self
-            .snapshot_vector_items(lid)
-            .into_iter()
-            .filter(|item| item.is_editable() && selected.contains(&item.id))
-            .collect();
+        let mut picked = Vec::new();
+        for &(lid, iid) in &self.select_shape_tool.selected_objects {
+            if let Some(items) = self.vector_layers.get(&lid)
+                && let Some(item) = items.iter().find(|it| it.id == iid && it.is_editable())
+            {
+                picked.push(item.clone());
+            }
+        }
         if picked.is_empty() {
             return;
         }
@@ -1419,14 +1361,11 @@ impl PainterGuiApp {
         match state.active_tool {
             ToolId::SelectShape => {
                 self.sync_select_shape_scope(doc);
-                if let Ok(lid) = self.check_vector_edit_target(doc) {
-                    let ids = self.selected_shape_ids_in_layer(lid, ToolId::SelectShape);
-                    if !ids.is_empty() {
-                        collected = self
-                            .snapshot_vector_items(lid)
-                            .into_iter()
-                            .filter(|it| it.is_editable() && ids.contains(&it.id))
-                            .collect();
+                for &(lid, iid) in &self.select_shape_tool.selected_objects {
+                    if let Some(list) = self.vector_layers.get(&lid)
+                        && let Some(it) = list.iter().find(|it| it.id == iid && it.is_editable())
+                    {
+                        collected.push(it.clone());
                     }
                 }
             }
@@ -1512,8 +1451,14 @@ impl PainterGuiApp {
         }
         if state.active_tool == ToolId::SelectShape {
             if self.select_shape_tool.mode == PathSelectMode::DirectSelection {
-                self.select_shape_tool.selected_ids =
+                let direct_ids =
                     self.selected_shape_ids_in_layer(doc.active_layer_id, ToolId::SelectShape);
+                let direct_objs: Vec<(u64, u64)> = direct_ids
+                    .into_iter()
+                    .map(|id| (doc.active_layer_id, id))
+                    .collect();
+                self.select_shape_tool
+                    .set_objects(doc.id, doc.active_layer_id, direct_objs);
                 self.select_shape_tool.selected_nodes.clear();
             }
             self.delete_selected_vector_shapes(state, s);
@@ -1654,7 +1599,8 @@ impl PainterGuiApp {
             new_ids.push(id);
             after.push(copy);
         }
-        self.select_shape_tool.selected_ids = new_ids.clone();
+        let objs: Vec<(u64, u64)> = new_ids.iter().map(|&id| (lid, id)).collect();
+        self.select_shape_tool.set_objects(work_doc.id, lid, objs);
         self.select_shape_tool.selected_nodes.clear();
         self.move_tool.set_targets(
             new_ids
@@ -1676,32 +1622,41 @@ impl PainterGuiApp {
         true
     }
 
-    /// Live marquee selection during a rubber-band drag (updates the selection optimistically).
+    /// Live marquee selection across all visible, unlocked Vector layers.
     pub(super) fn apply_select_shape_marquee(
         &mut self,
         doc: &DocumentTab,
         rect: [f32; 4],
         additive: bool,
     ) {
-        let Ok(lid) = self.check_vector_edit_target(doc) else {
-            return;
-        };
-        let Some(items) = self.vector_layers.get(&lid) else {
-            return;
-        };
-        let hits: Vec<u64> = items
-            .iter()
-            .filter(|item| item_intersects_rect(item, rect))
-            .map(|item| item.id)
-            .collect();
-        if additive {
-            for id in hits {
-                if !self.select_shape_tool.selected_ids.contains(&id) {
-                    self.select_shape_tool.selected_ids.push(id);
+        let mut hits: Vec<(u64, u64)> = Vec::new();
+        for layer in &doc.layers {
+            if layer.kind == LayerNodeKind::Vector
+                && layer.opacity_pct > 0
+                && !Self::is_layer_effectively_locked_in(&doc.layers, layer)
+                && is_layer_effectively_visible(&doc.layers, layer)
+                && let Some(items) = self.vector_layers.get(&layer.id)
+            {
+                for item in items {
+                    if item_intersects_rect(item, rect) {
+                        hits.push((layer.id, item.id));
+                    }
                 }
             }
+        }
+        if additive {
+            for pair in hits {
+                if !self.select_shape_tool.selected_objects.contains(&pair) {
+                    self.select_shape_tool.selected_objects.push(pair);
+                }
+            }
+            self.select_shape_tool.sync_legacy_ids();
         } else {
-            self.select_shape_tool.selected_ids = hits;
+            let active_lid = hits
+                .first()
+                .map(|&(lid, _)| lid)
+                .unwrap_or(doc.active_layer_id);
+            self.select_shape_tool.set_objects(doc.id, active_lid, hits);
         }
     }
 
@@ -1728,29 +1683,61 @@ impl PainterGuiApp {
                     ];
                     self.apply_select_shape_marquee(doc, rect, sess.additive);
                 }
+                self.sync_move_targets_from_select_shape();
             }
             SelectShapeDragMode::Move
             | SelectShapeDragMode::Scale
             | SelectShapeDragMode::Rotate => {
-                let after_items = self
-                    .vector_layers
-                    .get(&sess.layer_id)
-                    .cloned()
-                    .unwrap_or_default();
-                if after_items != sess.before_items {
-                    let label = match sess.mode {
-                        SelectShapeDragMode::Move => "Move Vector Shapes",
-                        SelectShapeDragMode::Scale => "Scale Vector Shapes",
-                        SelectShapeDragMode::Rotate => "Rotate Vector Shapes",
-                        _ => "Transform Vector Shapes",
+                let moved_dist = (sess.last_doc[0] - sess.start_doc[0])
+                    .hypot(sess.last_doc[1] - sess.start_doc[1]);
+                if let Some((c_lid, c_id)) = sess.pending_collapse
+                    && !sess.cloned
+                    && moved_dist < 2.0
+                {
+                    // Bare click on an item inside a multi-selection collapses to that single item.
+                    for (lid, before) in &sess.before_by_layer {
+                        let cur = self.snapshot_vector_items(*lid);
+                        if cur != *before {
+                            self.vector_layers.insert(*lid, before.clone());
+                            self.rerender_vector_layer(doc, *lid, None, None);
+                        }
+                    }
+                    self.select_shape_tool
+                        .set_single_object(doc.id, c_lid, c_id);
+                    self.activate_canvas_vector_layer(doc, c_lid);
+                    self.sync_move_targets_from_select_shape();
+                    return;
+                }
+                let mut deltas = Vec::new();
+                for (lid, before) in sess.before_by_layer {
+                    let after = self.snapshot_vector_items(lid);
+                    if after != before {
+                        self.rerender_vector_layer(doc, lid, None, None);
+                        deltas.push(UndoDelta::VectorLayerPatch {
+                            doc_id: doc.id,
+                            layer_id: lid,
+                            before,
+                            after,
+                        });
+                    }
+                }
+                if !deltas.is_empty() {
+                    let label = if sess.cloned {
+                        "Clone Vector Shapes"
+                    } else {
+                        match sess.mode {
+                            SelectShapeDragMode::Move => "Move Vector Shapes",
+                            SelectShapeDragMode::Scale => "Scale Vector Shapes",
+                            SelectShapeDragMode::Rotate => "Rotate Vector Shapes",
+                            _ => "Transform Vector Shapes",
+                        }
                     };
-                    self.commit_vector_items(
-                        doc,
-                        sess.layer_id,
-                        after_items,
-                        Some(sess.before_items),
-                        Some(label),
-                    );
+                    self.push_history(HistoryTransaction {
+                        doc_id: doc.id,
+                        label: label.to_owned(),
+                        deltas,
+                    });
+                    self.dispatch(AppCommand::MarkDirty { id: doc.id });
                 }
             }
             SelectShapeDragMode::None | SelectShapeDragMode::MovePivot => {}
@@ -1758,7 +1745,7 @@ impl PainterGuiApp {
         let _ = s;
     }
 
-    /// Hover cursor for the SelectShape tool over a Vector Layer.
+    /// Hover cursor for the SelectShape tool over Vector Layers.
     pub(super) fn select_shape_hover_cursor(
         &self,
         doc: &DocumentTab,
@@ -1767,14 +1754,9 @@ impl PainterGuiApp {
         dragging: bool,
     ) -> egui::CursorIcon {
         use egui::CursorIcon;
-        if self.check_vector_edit_target(doc).is_err() {
-            return CursorIcon::NotAllowed;
-        }
-        let lid = doc.active_layer_id;
-        let selected = &self.select_shape_tool.selected_ids;
-        let screen_corners_opt = if !selected.is_empty()
-            && let Some(items) = self.vector_layers.get(&lid)
-            && let Some((obb_corners, _)) = combined_vector_obb(items, selected)
+        let (sel_items, sel_uids) = self.collect_selected_vector_items_for_bounds();
+        let screen_corners_opt = if !sel_uids.is_empty()
+            && let Some((obb_corners, _)) = combined_vector_obb(&sel_items, &sel_uids)
         {
             let sc = obb_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
             let pivot_doc = self.select_shape_tool.custom_pivot.unwrap_or([
@@ -1803,9 +1785,7 @@ impl PainterGuiApp {
                 return cursor_for_transform_mode_oriented(hit, sc);
             }
         }
-        if let Some(items) = self.vector_layers.get(&lid)
-            && hit_test_vector_item(tf, items, pointer, 9.0).is_some()
-        {
+        if self.pick_vector_on_canvas(doc, tf, pointer).is_some() {
             return if dragging {
                 CursorIcon::Grabbing
             } else {
@@ -1815,7 +1795,25 @@ impl PainterGuiApp {
         CursorIcon::Default
     }
 
-    /// Begin a SelectShape drag (scale / rotate / pivot / move / marquee) on mouse-down.
+    fn snapshot_selected_vector_layers(
+        &self,
+        fallback_lid: u64,
+    ) -> Vec<(u64, Vec<VectorShapeItem>)> {
+        let mut lids: Vec<u64> = Vec::new();
+        for &(lid, _) in &self.select_shape_tool.selected_objects {
+            if !lids.contains(&lid) {
+                lids.push(lid);
+            }
+        }
+        if lids.is_empty() {
+            lids.push(fallback_lid);
+        }
+        lids.into_iter()
+            .map(|lid| (lid, self.snapshot_vector_items(lid)))
+            .collect()
+    }
+
+    /// Begin a SelectShape drag (scale / rotate / pivot / move / clone-drag / marquee) on mouse-down.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin_select_shape_drag(
         &mut self,
@@ -1824,21 +1822,17 @@ impl PainterGuiApp {
         pointer: Pos2,
         doc_pt: [f32; 2],
         shift_down: bool,
+        ctrl_down: bool,
         alt_down: bool,
         s: &Strings,
     ) {
         self.sync_select_shape_scope(doc);
-        let Ok(lid) = self.check_vector_edit_target(doc) else {
-            self.status_notice =
-                Some(block_reason_message(s, EditBlockReason::NonRasterLayer).to_owned());
-            return;
-        };
-        let selected = self.select_shape_tool.selected_ids.clone();
-        let items_snapshot = self.snapshot_vector_items(lid);
+        let fallback_lid = doc.active_layer_id;
 
-        // 1. OBB transform handles & pivot reticle win over shape bodies.
-        if !selected.is_empty()
-            && let Some((obb_corners, obb_angle)) = combined_vector_obb(&items_snapshot, &selected)
+        // 1. OBB transform handles & pivot reticle win over shape bodies (across all selected layers).
+        let (sel_items, sel_uids) = self.collect_selected_vector_items_for_bounds();
+        if !sel_uids.is_empty()
+            && let Some((obb_corners, obb_angle)) = combined_vector_obb(&sel_items, &sel_uids)
         {
             let screen_corners = obb_corners.map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)));
             let obb_center = [
@@ -1855,8 +1849,8 @@ impl PainterGuiApp {
                 Some(pivot_screen),
                 false,
             );
-            let aabb_bounds =
-                combined_vector_bounds(&items_snapshot, &selected).unwrap_or([0.0; 4]);
+            let aabb_bounds = combined_vector_bounds(&sel_items, &sel_uids).unwrap_or([0.0; 4]);
+            let before_by_layer = self.snapshot_selected_vector_layers(fallback_lid);
             match hit {
                 TransformDragMode::MovePivot => {
                     if alt_down {
@@ -1867,9 +1861,12 @@ impl PainterGuiApp {
                     self.select_shape_drag = Some(SelectShapeDragSession {
                         mode: SelectShapeDragMode::MovePivot,
                         doc_id: doc.id,
-                        layer_id: lid,
                         start_doc: doc_pt,
-                        before_items: items_snapshot,
+                        last_doc: doc_pt,
+                        before_by_layer: before_by_layer.clone(),
+                        drag_origin_by_layer: before_by_layer,
+                        cloned: false,
+                        pending_collapse: None,
                         start_bounds: aabb_bounds,
                         start_obb_angle: obb_angle,
                         pivot: pivot_doc,
@@ -1890,9 +1887,12 @@ impl PainterGuiApp {
                     self.select_shape_drag = Some(SelectShapeDragSession {
                         mode: SelectShapeDragMode::Rotate,
                         doc_id: doc.id,
-                        layer_id: lid,
                         start_doc: doc_pt,
-                        before_items: items_snapshot,
+                        last_doc: doc_pt,
+                        before_by_layer: before_by_layer.clone(),
+                        drag_origin_by_layer: before_by_layer,
+                        cloned: false,
+                        pending_collapse: None,
                         start_bounds: aabb_bounds,
                         start_obb_angle: obb_angle,
                         pivot: pivot_doc,
@@ -1918,9 +1918,12 @@ impl PainterGuiApp {
                     self.select_shape_drag = Some(SelectShapeDragSession {
                         mode: SelectShapeDragMode::Scale,
                         doc_id: doc.id,
-                        layer_id: lid,
                         start_doc: doc_pt,
-                        before_items: items_snapshot,
+                        last_doc: doc_pt,
+                        before_by_layer: before_by_layer.clone(),
+                        drag_origin_by_layer: before_by_layer,
+                        cloned: false,
+                        pending_collapse: None,
                         start_bounds: aabb_bounds,
                         start_obb_angle: obb_angle,
                         pivot: scale_pivot,
@@ -1951,9 +1954,12 @@ impl PainterGuiApp {
                     self.select_shape_drag = Some(SelectShapeDragSession {
                         mode: SelectShapeDragMode::Scale,
                         doc_id: doc.id,
-                        layer_id: lid,
                         start_doc: doc_pt,
-                        before_items: items_snapshot,
+                        last_doc: doc_pt,
+                        before_by_layer: before_by_layer.clone(),
+                        drag_origin_by_layer: before_by_layer,
+                        cloned: false,
+                        pending_collapse: None,
                         start_bounds: aabb_bounds,
                         start_obb_angle: obb_angle,
                         pivot: scale_pivot,
@@ -1973,34 +1979,80 @@ impl PainterGuiApp {
             }
         }
 
-        // 2. Shape body: select (Shift toggles) and start a Move drag.
-        if let Some(idx) = hit_test_vector_item(tf, &items_snapshot, pointer, 9.0) {
-            let Some(hit_item) = items_snapshot.get(idx) else {
+        // 2. Shape body across ALL visible, unlocked Vector layers (topmost first).
+        if let Some((lid, idx)) = self.pick_vector_on_canvas(doc, tf, pointer) {
+            let Some(hit_id) = self
+                .vector_layers
+                .get(&lid)
+                .and_then(|v| v.get(idx))
+                .map(|it| it.id)
+            else {
                 return;
             };
-            let hit_id = hit_item.id;
+            self.activate_canvas_vector_layer(doc, lid);
+            let key = (lid, hit_id);
+            let mut pending_collapse = None;
+            let clone_drag = ctrl_down || alt_down;
+
             if shift_down {
-                if let Some(pos) = selected.iter().position(|&id| id == hit_id) {
-                    self.select_shape_tool.selected_ids.remove(pos);
-                    self.select_shape_tool.custom_pivot = None;
+                let added = self.select_shape_tool.toggle_object(doc.id, lid, hit_id);
+                self.sync_move_targets_from_select_shape();
+                if !added {
                     return;
                 }
-                self.select_shape_tool.selected_ids.push(hit_id);
-                self.select_shape_tool.custom_pivot = None;
-            } else if !selected.contains(&hit_id) {
-                self.select_shape_tool.selected_ids = vec![hit_id];
-                self.select_shape_tool.custom_pivot = None;
+            } else if self.select_shape_tool.selected_objects.contains(&key) {
+                if !clone_drag && self.select_shape_tool.selected_objects.len() > 1 {
+                    pending_collapse = Some(key);
+                }
+            } else {
+                self.select_shape_tool
+                    .set_single_object(doc.id, lid, hit_id);
+                self.sync_move_targets_from_select_shape();
             }
-            let move_bounds =
-                combined_vector_bounds(&items_snapshot, &self.select_shape_tool.selected_ids)
-                    .unwrap_or([0.0; 4]);
+
+            let before_by_layer = self.snapshot_selected_vector_layers(lid);
+            let (drag_origin_by_layer, cloned) = if clone_drag {
+                let mut new_objs = Vec::new();
+                let mut origin_by_layer = Vec::with_capacity(before_by_layer.len());
+                for (layer_id, layer_before) in &before_by_layer {
+                    let src_ids = self.select_shape_tool.selected_ids_for_layer(*layer_id);
+                    let mut working = layer_before.clone();
+                    for item in layer_before
+                        .iter()
+                        .filter(|it| it.is_editable() && src_ids.contains(&it.id))
+                    {
+                        let new_id = self.alloc_vector_item_id();
+                        let mut dup = item.clone();
+                        dup.id = new_id;
+                        new_objs.push((*layer_id, new_id));
+                        working.push(dup);
+                    }
+                    self.vector_layers.insert(*layer_id, working.clone());
+                    origin_by_layer.push((*layer_id, working));
+                }
+                if !new_objs.is_empty() {
+                    self.select_shape_tool.set_objects(doc.id, lid, new_objs);
+                    self.sync_move_targets_from_select_shape();
+                    (origin_by_layer, true)
+                } else {
+                    (before_by_layer.clone(), false)
+                }
+            } else {
+                (before_by_layer.clone(), false)
+            };
+
+            let (b_items, b_uids) = self.collect_selected_vector_items_for_bounds();
+            let move_bounds = combined_vector_bounds(&b_items, &b_uids).unwrap_or([0.0; 4]);
             self.select_shape_tool.drag_mode = SelectShapeDragMode::Move;
             self.select_shape_drag = Some(SelectShapeDragSession {
                 mode: SelectShapeDragMode::Move,
                 doc_id: doc.id,
-                layer_id: lid,
                 start_doc: doc_pt,
-                before_items: items_snapshot,
+                last_doc: doc_pt,
+                before_by_layer,
+                drag_origin_by_layer,
+                cloned,
+                pending_collapse,
                 start_bounds: move_bounds,
                 start_obb_angle: 0.0,
                 pivot: [0.0, 0.0],
@@ -2017,8 +2069,20 @@ impl PainterGuiApp {
             return;
         }
 
-        // 3. Empty canvas: rubber-band marquee select.
-        if !shift_down {
+        // 3. Empty canvas: rubber-band marquee select (Shift/Ctrl adds across Vector layers).
+        let any_vector = doc.layers.iter().any(|l| {
+            l.kind == LayerNodeKind::Vector
+                && !Self::is_layer_effectively_locked_in(&doc.layers, l)
+                && is_layer_effectively_visible(&doc.layers, l)
+        });
+        if !any_vector {
+            self.status_notice =
+                Some(block_reason_message(s, EditBlockReason::NonRasterLayer).to_owned());
+            return;
+        }
+        let additive_marquee = shift_down || ctrl_down;
+        if !additive_marquee {
+            self.select_shape_tool.selected_objects.clear();
             self.select_shape_tool.selected_ids.clear();
             self.select_shape_tool.custom_pivot = None;
         }
@@ -2026,9 +2090,12 @@ impl PainterGuiApp {
         self.select_shape_drag = Some(SelectShapeDragSession {
             mode: SelectShapeDragMode::MarqueeSelect,
             doc_id: doc.id,
-            layer_id: lid,
             start_doc: doc_pt,
-            before_items: items_snapshot,
+            last_doc: doc_pt,
+            before_by_layer: Vec::new(),
+            drag_origin_by_layer: Vec::new(),
+            cloned: false,
+            pending_collapse: None,
             start_bounds: [0.0; 4],
             start_obb_angle: 0.0,
             pivot: [0.0, 0.0],
@@ -2039,8 +2106,74 @@ impl PainterGuiApp {
             live_angle_deg: 0.0,
             live_snapped: false,
             live_pointer_screen: None,
-            additive: shift_down,
+            additive: additive_marquee,
             marquee: Some([doc_pt[0], doc_pt[1], doc_pt[0], doc_pt[1]]),
+        });
+    }
+
+    /// Begin a Ctrl/Alt+Drag clone of selected vector objects from Move Tool (`V`).
+    pub(super) fn begin_vector_objects_clone_drag(
+        &mut self,
+        doc: &DocumentTab,
+        targets: &[(u64, u64)],
+        doc_pt: [f32; 2],
+    ) {
+        let mut by_layer: HashMap<u64, Vec<u64>> = HashMap::new();
+        for &(lid, iid) in targets {
+            by_layer.entry(lid).or_default().push(iid);
+        }
+        let mut before_by_layer = Vec::new();
+        let mut drag_origin_by_layer = Vec::new();
+        let mut new_objs = Vec::new();
+        for (lid, item_ids) in by_layer {
+            let items_snapshot = self.snapshot_vector_items(lid);
+            let mut working = items_snapshot.clone();
+            for item in items_snapshot
+                .iter()
+                .filter(|it| it.is_editable() && item_ids.contains(&it.id))
+            {
+                let new_id = self.alloc_vector_item_id();
+                let mut dup = item.clone();
+                dup.id = new_id;
+                new_objs.push((lid, new_id));
+                working.push(dup);
+            }
+            self.vector_layers.insert(lid, working.clone());
+            before_by_layer.push((lid, items_snapshot));
+            drag_origin_by_layer.push((lid, working));
+        }
+        if new_objs.is_empty() {
+            return;
+        }
+        let primary_lid = new_objs[0].0;
+        self.select_shape_tool
+            .set_objects(doc.id, primary_lid, new_objs);
+        self.sync_move_targets_from_select_shape();
+
+        let (b_items, b_uids) = self.collect_selected_vector_items_for_bounds();
+        let move_bounds = combined_vector_bounds(&b_items, &b_uids).unwrap_or([0.0; 4]);
+        self.select_shape_tool.drag_mode = SelectShapeDragMode::Move;
+        self.select_shape_drag = Some(SelectShapeDragSession {
+            mode: SelectShapeDragMode::Move,
+            doc_id: doc.id,
+            start_doc: doc_pt,
+            last_doc: doc_pt,
+            before_by_layer,
+            drag_origin_by_layer,
+            cloned: true,
+            pending_collapse: None,
+            start_bounds: move_bounds,
+            start_obb_angle: 0.0,
+            pivot: [0.0, 0.0],
+            start_pivot_custom: None,
+            start_angle: 0.0,
+            scale_axis: (true, true),
+            obb_handle: None,
+            live_angle_deg: 0.0,
+            live_snapped: false,
+            live_pointer_screen: None,
+            additive: false,
+            marquee: None,
         });
     }
 
@@ -2055,11 +2188,11 @@ impl PainterGuiApp {
         pointer_screen: Pos2,
         shift_down: bool,
     ) {
-        let Some(sess) = self.select_shape_drag.as_ref() else {
+        let Some(sess) = self.select_shape_drag.as_mut() else {
             return;
         };
+        sess.last_doc = doc_pt;
         let mode = sess.mode;
-        let layer_id = sess.layer_id;
         let pivot = sess.pivot;
         let start_doc = sess.start_doc;
         let start_bounds = sess.start_bounds;
@@ -2068,8 +2201,7 @@ impl PainterGuiApp {
         let start_angle = sess.start_angle;
         let scale_axis = sess.scale_axis;
         let additive = sess.additive;
-        let before = sess.before_items.clone();
-        let selected = self.select_shape_tool.selected_ids.clone();
+        let drag_origin_by_layer = sess.drag_origin_by_layer.clone();
 
         if mode == SelectShapeDragMode::MovePivot {
             self.select_shape_tool.custom_pivot = Some(doc_pt);
@@ -2109,13 +2241,18 @@ impl PainterGuiApp {
                 start_bounds[2],
                 start_bounds[3],
             );
-            let mut siblings: Vec<RectF> = before
-                .iter()
-                .filter(|it| !selected.contains(&it.id))
-                .filter_map(|it| it.bounds())
-                .map(|b| RectF::from_min_max(b[0], b[1], b[2], b[3]))
-                .collect();
-            siblings.extend(self.collect_sibling_layer_rects(doc, &[layer_id]));
+            let mut siblings: Vec<RectF> = Vec::new();
+            let mut active_lids: Vec<u64> = Vec::new();
+            for (lid, items) in &drag_origin_by_layer {
+                active_lids.push(*lid);
+                let sel_for_lid = self.select_shape_tool.selected_ids_for_layer(*lid);
+                for it in items.iter().filter(|it| !sel_for_lid.contains(&it.id)) {
+                    if let Some(b) = it.bounds() {
+                        siblings.push(RectF::from_min_max(b[0], b[1], b[2], b[3]));
+                    }
+                }
+            }
+            siblings.extend(self.collect_sibling_layer_rects(doc, &active_lids));
             let sctx = SnapContext {
                 doc_width: doc.width as f32,
                 doc_height: doc.height as f32,
@@ -2155,7 +2292,7 @@ impl PainterGuiApp {
             None
         };
 
-        // Derive the transformed item set from the drag-start snapshot (idempotent per frame).
+        // Derive the transformed item set from the drag-start snapshot per layer (idempotent per frame).
         let (sin_neg, cos_neg) = (-start_obb_angle).sin_cos();
         let to_obb_local = |p: [f32; 2]| -> [f32; 2] {
             let dx = p[0] - pivot[0];
@@ -2163,63 +2300,68 @@ impl PainterGuiApp {
             [dx * cos_neg - dy * sin_neg, dx * sin_neg + dy * cos_neg]
         };
 
-        let mut computed = before.clone();
-        for item in computed.iter_mut() {
-            if !selected.contains(&item.id) {
-                continue;
-            }
-            match mode {
-                SelectShapeDragMode::Move => {
-                    translate_vector_item(item, snapped_move_dx, snapped_move_dy);
+        let multi_layer = drag_origin_by_layer.len() > 1;
+        for (lid, origin_items) in drag_origin_by_layer {
+            let sel_for_lid = self.select_shape_tool.selected_ids_for_layer(lid);
+            let mut computed = origin_items;
+            for item in computed.iter_mut() {
+                if !sel_for_lid.contains(&item.id) {
+                    continue;
                 }
-                SelectShapeDragMode::Scale => {
-                    let s_loc = to_obb_local(start_doc);
-                    let c_loc = to_obb_local(doc_pt);
-                    let mut sx = c_loc[0] / s_loc[0];
-                    let mut sy = c_loc[1] / s_loc[1];
-                    if !sx.is_finite() || sx.abs() < 0.01 {
-                        sx = 0.01;
+                match mode {
+                    SelectShapeDragMode::Move => {
+                        translate_vector_item(item, snapped_move_dx, snapped_move_dy);
                     }
-                    if !sy.is_finite() || sy.abs() < 0.01 {
-                        sy = 0.01;
-                    }
-                    // Shift keeps the original aspect ratio (uniform scale).
-                    if shift_down {
-                        let w = (start_bounds[2] - start_bounds[0]).abs();
-                        let h = (start_bounds[3] - start_bounds[1]).abs();
-                        let uniform = if !scale_axis.0 {
-                            sy
-                        } else if !scale_axis.1 || w >= h {
-                            sx
+                    SelectShapeDragMode::Scale => {
+                        let s_loc = to_obb_local(start_doc);
+                        let c_loc = to_obb_local(doc_pt);
+                        let mut sx = c_loc[0] / s_loc[0];
+                        let mut sy = c_loc[1] / s_loc[1];
+                        if !sx.is_finite() || sx.abs() < 0.01 {
+                            sx = 0.01;
+                        }
+                        if !sy.is_finite() || sy.abs() < 0.01 {
+                            sy = 0.01;
+                        }
+                        if shift_down {
+                            let w = (start_bounds[2] - start_bounds[0]).abs();
+                            let h = (start_bounds[3] - start_bounds[1]).abs();
+                            let uniform = if !scale_axis.0 {
+                                sy
+                            } else if !scale_axis.1 || w >= h {
+                                sx
+                            } else {
+                                sy
+                            };
+                            sx = uniform;
+                            sy = uniform;
                         } else {
-                            sy
-                        };
-                        sx = uniform;
-                        sy = uniform;
-                    } else {
-                        // Edge handles only resize their own axis.
-                        if !scale_axis.0 {
-                            sx = 1.0;
+                            if !scale_axis.0 {
+                                sx = 1.0;
+                            }
+                            if !scale_axis.1 {
+                                sy = 1.0;
+                            }
                         }
-                        if !scale_axis.1 {
-                            sy = 1.0;
+                        scale_vector_item_oriented(item, pivot, start_obb_angle, sx, sy);
+                    }
+                    SelectShapeDragMode::Rotate => {
+                        if let Some(angle) = rotate_angle_opt {
+                            rotate_vector_item(item, pivot, angle);
                         }
                     }
-                    scale_vector_item_oriented(item, pivot, start_obb_angle, sx, sy);
+                    SelectShapeDragMode::MarqueeSelect
+                    | SelectShapeDragMode::MovePivot
+                    | SelectShapeDragMode::None => {}
                 }
-                SelectShapeDragMode::Rotate => {
-                    if let Some(angle) = rotate_angle_opt {
-                        rotate_vector_item(item, pivot, angle);
-                    }
-                }
-                SelectShapeDragMode::MarqueeSelect
-                | SelectShapeDragMode::MovePivot
-                | SelectShapeDragMode::None => {}
+            }
+            if multi_layer {
+                self.vector_layers.insert(lid, computed);
+                self.rerender_vector_layer(doc, lid, None, None);
+            } else {
+                self.preview_vector_items_fast(doc, lid, computed, &sel_for_lid);
             }
         }
-
-        // Live preview (no history entry); the drag-stop handler commits the Undo patch.
-        self.preview_vector_items(doc, layer_id, computed);
     }
 
     pub(super) fn commit_vector_or_paint_item(
@@ -2253,9 +2395,8 @@ impl PainterGuiApp {
                     self.pen_tool.selected_item_idx = Some(new_idx);
                     self.pen_tool.selected_node_idx = None;
                     // Keep the object-level selection in sync with the freshly committed shape.
-                    self.select_shape_tool.active_doc_id = Some(doc.id);
-                    self.select_shape_tool.active_layer_id = Some(lid);
-                    self.select_shape_tool.selected_ids = vec![new_id];
+                    self.select_shape_tool
+                        .set_single_object(doc.id, lid, new_id);
                     self.select_shape_tool.drag_mode = SelectShapeDragMode::None;
                     self.rerender_vector_layer(doc, lid, Some(before), Some(label));
                 } else {
@@ -2297,9 +2438,8 @@ impl PainterGuiApp {
                     if self.restore_layer_stack(doc, &after) {
                         self.pen_tool.selected_item_idx = Some(0);
                         self.pen_tool.selected_node_idx = None;
-                        self.select_shape_tool.active_doc_id = Some(doc.id);
-                        self.select_shape_tool.active_layer_id = Some(new_lid);
-                        self.select_shape_tool.selected_ids = vec![new_item_id];
+                        self.select_shape_tool
+                            .set_single_object(doc.id, new_lid, new_item_id);
                         self.select_shape_tool.drag_mode = SelectShapeDragMode::None;
                         self.push_history(HistoryTransaction {
                             doc_id: doc.id,
@@ -2342,5 +2482,152 @@ impl PainterGuiApp {
             }
             Ok(_) => {}
         }
+    }
+
+    /// Resolve all vector item IDs on `layer_id` that should move when `item_id` is dragged:
+    /// if `item_id` belongs to the current multi-selection on `layer_id`, move all selected IDs.
+    pub(super) fn resolve_dragged_vector_ids(&self, layer_id: u64, item_id: u64) -> Vec<u64> {
+        let sel_in_layer = self.select_shape_tool.selected_ids_for_layer(layer_id);
+        if sel_in_layer.contains(&item_id) && !sel_in_layer.is_empty() {
+            return sel_in_layer;
+        }
+        vec![item_id]
+    }
+
+    /// Move (or reorder within the same layer) `item_ids` from `src_layer_id` to `dst_layer_id`
+    /// in one atomic undoable transaction (`UndoDelta::VectorLayerPatch`).
+    pub(super) fn move_vector_objects_to_layer(
+        &mut self,
+        doc: &DocumentTab,
+        src_layer_id: u64,
+        item_ids: &[u64],
+        dst_layer_id: u64,
+        insert_at: Option<usize>,
+    ) {
+        if item_ids.is_empty() {
+            return;
+        }
+        let Some(src_layer) = doc.layers.iter().find(|l| l.id == src_layer_id) else {
+            return;
+        };
+        let Some(dst_layer) = doc.layers.iter().find(|l| l.id == dst_layer_id) else {
+            return;
+        };
+        if src_layer.kind != LayerNodeKind::Vector
+            || dst_layer.kind != LayerNodeKind::Vector
+            || Self::is_layer_effectively_locked_in(&doc.layers, src_layer)
+            || Self::is_layer_effectively_locked_in(&doc.layers, dst_layer)
+        {
+            return;
+        }
+
+        let src_before = self.snapshot_vector_items(src_layer_id);
+        let id_set: std::collections::BTreeSet<u64> = item_ids.iter().copied().collect();
+
+        if src_layer_id == dst_layer_id {
+            let raw_idx = insert_at.unwrap_or(src_before.len());
+            let mut moved = Vec::new();
+            let mut remaining = Vec::with_capacity(src_before.len());
+            let mut removed_before = 0usize;
+            for (idx, item) in src_before.iter().enumerate() {
+                if id_set.contains(&item.id) && item.is_editable() {
+                    if idx < raw_idx {
+                        removed_before += 1;
+                    }
+                    moved.push(item.clone());
+                } else {
+                    remaining.push(item.clone());
+                }
+            }
+            if moved.is_empty() {
+                return;
+            }
+            let clamped = raw_idx.saturating_sub(removed_before).min(remaining.len());
+            remaining.splice(clamped..clamped, moved);
+            if remaining != src_before {
+                self.commit_vector_items(
+                    doc,
+                    src_layer_id,
+                    remaining,
+                    Some(src_before),
+                    Some("Reorder Vector Object(s)"),
+                );
+            }
+            return;
+        }
+
+        let dst_before = self.snapshot_vector_items(dst_layer_id);
+        let mut moved = Vec::new();
+        let mut src_after = Vec::with_capacity(src_before.len());
+        for item in &src_before {
+            if id_set.contains(&item.id) && item.is_editable() {
+                moved.push(item.clone());
+            } else {
+                src_after.push(item.clone());
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+
+        let mut existing_dst_ids: std::collections::BTreeSet<u64> =
+            dst_before.iter().map(|it| it.id).collect();
+        let mut new_selected_ids = Vec::with_capacity(moved.len());
+        for item in &mut moved {
+            if !existing_dst_ids.insert(item.id) {
+                item.id = self.alloc_vector_item_id();
+                existing_dst_ids.insert(item.id);
+            }
+            new_selected_ids.push(item.id);
+        }
+
+        let mut dst_after = dst_before.clone();
+        let clamped = insert_at.unwrap_or(dst_after.len()).min(dst_after.len());
+        dst_after.splice(clamped..clamped, moved);
+
+        self.vector_layers.insert(src_layer_id, src_after.clone());
+        self.vector_layers.insert(dst_layer_id, dst_after.clone());
+        self.rerender_vector_layer(doc, src_layer_id, None, None);
+        self.rerender_vector_layer(doc, dst_layer_id, None, None);
+
+        self.dispatch(AppCommand::SelectLayer { id: dst_layer_id });
+        let moved_pairs: Vec<(u64, u64)> = new_selected_ids
+            .iter()
+            .map(|&item_id| (dst_layer_id, item_id))
+            .collect();
+        self.select_shape_tool
+            .set_objects(doc.id, dst_layer_id, moved_pairs);
+        self.select_shape_tool.selected_nodes.clear();
+        self.select_shape_tool.selected_segment = None;
+        self.select_shape_tool.custom_pivot = None;
+        self.move_tool.set_targets(
+            new_selected_ids
+                .into_iter()
+                .map(|item_id| MoveTarget::VectorObject {
+                    layer_id: dst_layer_id,
+                    item_id,
+                })
+                .collect(),
+        );
+
+        self.push_history(HistoryTransaction {
+            doc_id: doc.id,
+            label: "Move Vector Object(s) to Layer".to_owned(),
+            deltas: vec![
+                UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: src_layer_id,
+                    before: src_before,
+                    after: src_after,
+                },
+                UndoDelta::VectorLayerPatch {
+                    doc_id: doc.id,
+                    layer_id: dst_layer_id,
+                    before: dst_before,
+                    after: dst_after,
+                },
+            ],
+        });
+        self.dispatch(AppCommand::MarkDirty { id: doc.id });
     }
 }

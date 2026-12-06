@@ -1,0 +1,24 @@
+# Headless Agent-First E2E Scenario (`photon-painter-ctl batch scenarios/agent_paint_vector_export.jsonl`)
+# Exercises: Document creation -> Interactive Brush pointer drag -> Selection + FloodFill -> Vector shape -> Gradient -> Filter -> Undo/Redo
+{"cmd":"new_document","title":"Agent E2E","width":64,"height":64,"dpi":72,"background_rgba":[255,255,255,255],"add_empty_layer":true}
+{"cmd":"select_tool","tool":"brush"}
+{"cmd":"set_foreground_color","rgb":[220,30,45]}
+{"cmd":"set_background_color","rgb":[30,110,220]}
+{"cmd":"set_brush_options","size":6,"hardness":100,"opacity":100,"flow":100}
+{"cmd":"canvas_pointer_down","pos":[8.0,12.0]}
+{"cmd":"canvas_pointer_move","pos":[28.0,12.0]}
+{"cmd":"canvas_pointer_up","pos":[28.0,12.0]}
+{"cmd":"select_rect","x":36.0,"y":8.0,"width":20.0,"height":20.0}
+{"cmd":"flood_fill_at","x":44,"y":16,"tolerance":16,"contiguous":true,"grow_px":0,"use_bg_color":true}
+{"cmd":"clear_selection"}
+{"cmd":"add_layer_of_kind","kind":"vector","name":"Shapes"}
+{"cmd":"add_vector_shape","kind":"rectangle","x":8.0,"y":36.0,"width":24.0,"height":20.0,"fill_rgba":[20,170,90,255]}
+{"cmd":"add_layer","name":"GradLayer"}
+{"cmd":"select_rect","x":36.0,"y":36.0,"width":20.0,"height":20.0}
+{"cmd":"apply_gradient","start":[36.0,36.0],"end":[56.0,56.0],"kind":"linear","repeat":"none","opacity_pct":100}
+{"cmd":"apply_filter","spec":{"kind":"invert"},"clip_to_selection":true}
+{"cmd":"clear_selection"}
+{"cmd":"undo"}
+{"cmd":"redo"}
+{"cmd":"undo"}
+{"cmd":"redo"}

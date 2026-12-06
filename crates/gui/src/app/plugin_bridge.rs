@@ -196,6 +196,144 @@ impl PainterGuiApp {
         })
     }
 
+    pub(super) fn plugin_menubar_groups(
+        &self,
+        state: &AppState,
+    ) -> Vec<painter_ui_components::MenuBarPluginGroup> {
+        let vi = map_locale(state.preferences.locale) == UiLocale::Vi;
+        let target = state.active_document().and_then(|doc| {
+            let layer = Self::plugin_source_layer(doc, doc.active_layer_id)?;
+            pixel_count(doc.width, doc.height)?;
+            self.layer_pixels.contains_key(&layer.id).then_some(doc)
+        });
+        let mut out = Vec::new();
+        for package in self
+            .plugins
+            .registry
+            .packages()
+            .filter(|p| self.plugins.registry.is_enabled(&p.manifest.id))
+        {
+            let mut actions = Vec::new();
+            for action in &package.manifest.actions {
+                let enabled = match &action.input {
+                    InputKind::ActiveRasterLayer => target.is_some(),
+                    InputKind::RawFile { .. } => true,
+                };
+                actions.push(painter_ui_components::MenuBarPluginAction {
+                    plugin_id: package.manifest.id.clone(),
+                    action_id: action.id.clone(),
+                    label: action.label.localized(vi).to_owned(),
+                    group: action.group.as_ref().map(|g| g.localized(vi).to_owned()),
+                    enabled,
+                });
+            }
+            if !actions.is_empty() {
+                out.push(painter_ui_components::MenuBarPluginGroup {
+                    plugin_id: package.manifest.id.clone(),
+                    plugin_name: package.manifest.name.localized(vi).to_owned(),
+                    actions,
+                });
+            }
+        }
+        out
+    }
+
+    pub(super) fn open_plugin_manager(&mut self) {
+        self.plugins
+            .manager
+            .get_or_insert_with(PluginManagerState::default);
+    }
+
+    pub(super) fn trigger_plugin_action(
+        &mut self,
+        ctx: &Context,
+        state: &AppState,
+        plugin_id: &str,
+        action_id: &str,
+    ) {
+        let Some(action) = self
+            .plugins
+            .registry
+            .get(plugin_id)
+            .and_then(|pkg| pkg.manifest.actions.iter().find(|a| a.id == action_id))
+            .cloned()
+        else {
+            return;
+        };
+        let plugin = plugin_id.to_owned();
+        if let Some(doc) = state.active_document()
+            && let Some((width, height, rgba)) = self.layer_pixels.get(&doc.active_layer_id)
+            && (*width, *height) == (doc.width, doc.height)
+        {
+            let auto_apply = action.dialog.is_none();
+            let values = self.plugins.registry.settings(&plugin).unwrap_or_default();
+            let canvas = action
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.layout == DialogLayout::CanvasStudio)
+                .then(|| {
+                    let mut canvas = PluginCanvasState::new(values.clone(), *width, *height);
+                    canvas.window.request_auto_fit();
+                    canvas
+                });
+            let settings = self
+                .plugins
+                .registry
+                .get(&plugin)
+                .and_then(|package| package.manifest.settings_dialog.clone())
+                .filter(|settings| {
+                    settings.layout == SettingsLayout::ModelManager
+                        && action
+                            .dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.layout == DialogLayout::CanvasStudio)
+                })
+                .map(|mut settings| {
+                    if let Some(dialog) = action.dialog.as_ref() {
+                        settings.fields = dialog.fields.clone();
+                    }
+                    settings
+                });
+            let mut session = Session {
+                plugin,
+                ui: PluginDialogState::new(values),
+                settings: None,
+                model_list: None,
+                model_models: Vec::new(),
+                error: None,
+                invocation: Some(Invocation {
+                    action,
+                    settings,
+                    source: Source {
+                        doc_id: doc.id,
+                        layer_id: doc.active_layer_id,
+                        width: *width,
+                        height: *height,
+                        rgba: Arc::from(rgba.as_slice()),
+                    },
+                    job: None,
+                    apply_pending: false,
+                    output: None,
+                    preview_rgba: None,
+                    canvas,
+                }),
+            };
+            self.plugins.manager = None;
+            if auto_apply {
+                self.start_plugin_job(ctx, &mut session, true);
+            }
+            if session
+                .invocation
+                .as_ref()
+                .is_some_and(|invocation| invocation.settings.is_some())
+            {
+                self.refresh_model_list(ctx, &mut session);
+            }
+            self.plugins.session = Some(session);
+        }
+    }
+
+    #[allow(dead_code)]
     pub(super) fn render_plugin_menu(&mut self, ui: &mut Ui, state: &AppState) {
         let vi = map_locale(state.preferences.locale) == UiLocale::Vi;
         let labels = PluginLabels::for_locale(vi);

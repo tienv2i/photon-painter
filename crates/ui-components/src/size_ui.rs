@@ -5,9 +5,11 @@
 
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::button::sharp_icon_button;
-use crate::chrome::{sharp_dropdown, sharp_popup_frame};
+use crate::button::{sharp_icon_button, sharp_segmented_control};
+use crate::canvas_view::CanvasViewTransform;
+use crate::chrome::{sharp_dropdown, sharp_dropdown_tipped, sharp_popup_frame};
 use crate::dialog::setting_row;
+use crate::i18n::Strings;
 use crate::icons::{PainterIcon, paint_svg_icon};
 use crate::theme::sharp_palette;
 
@@ -1397,6 +1399,638 @@ pub fn paint_transform_overlay(painter: &Painter, corners: [Pos2; 4], center: Po
     paint_transform_overlay_ex(painter, corners, center, None);
 }
 
+// ============================================================================
+// Canvas Size & Image Size Dialog Layouts + Live Preview Overlays
+// ============================================================================
+
+/// Preset choice for the Canvas Size dialog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UiCanvasPresetChoice {
+    #[default]
+    Free,
+    Ratio(usize),
+    Lora1024(usize),
+    Lora768(usize),
+}
+
+/// Resize mode for the Image Size dialog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UiImageResizeMode {
+    #[default]
+    Exact,
+    PadFill,
+}
+
+/// Preset choice for the Image Size dialog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UiImagePresetChoice {
+    #[default]
+    Custom,
+    Paper(usize),
+    Standard(usize),
+    Lora1024(usize),
+    Lora768(usize),
+}
+
+/// Resampling interpolation filter for Image Size UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UiResampleFilter {
+    Nearest,
+    Bilinear,
+    #[default]
+    Bicubic,
+    BicubicSmoother,
+    BicubicSharper,
+    BicubicAutomatic,
+    Gaussian,
+    Lanczos,
+}
+
+impl UiResampleFilter {
+    pub const ALL: [Self; 8] = [
+        Self::Nearest,
+        Self::Bilinear,
+        Self::Bicubic,
+        Self::BicubicSmoother,
+        Self::BicubicSharper,
+        Self::BicubicAutomatic,
+        Self::Gaussian,
+        Self::Lanczos,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Nearest => "Nearest Neighbor",
+            Self::Bilinear => "Bilinear",
+            Self::Bicubic => "Bicubic",
+            Self::BicubicSmoother => "Bicubic Smoother",
+            Self::BicubicSharper => "Bicubic Sharper",
+            Self::BicubicAutomatic => "Bicubic Automatic",
+            Self::Gaussian => "Gaussian",
+            Self::Lanczos => "Lanczos3",
+        }
+    }
+}
+
+/// Resolve a background fill preset into `[r, g, b, a]`.
+pub const fn resolve_bg_rgba(choice: UiBgChoice, custom_rgb: [u8; 3], orig_bg: [u8; 4]) -> [u8; 4] {
+    match choice {
+        UiBgChoice::KeepCurrent => orig_bg,
+        UiBgChoice::Transparent => [0, 0, 0, 0],
+        UiBgChoice::White => [255, 255, 255, 255],
+        UiBgChoice::Black => [0, 0, 0, 255],
+        UiBgChoice::Custom => [custom_rgb[0], custom_rgb[1], custom_rgb[2], 255],
+    }
+}
+
+/// Extract opaque RGB from an existing document background color, or `None` if transparent.
+pub const fn keep_rgb_from_rgba(rgba: [u8; 4]) -> Option<[u8; 3]> {
+    if rgba[3] == 0 {
+        None
+    } else {
+        Some([rgba[0], rgba[1], rgba[2]])
+    }
+}
+
+fn bg_labels(s: &Strings) -> [&str; 5] {
+    [
+        s.bg_keep_current,
+        s.bg_transparent,
+        s.bg_white,
+        s.bg_black,
+        s.bg_custom,
+    ]
+}
+
+/// Immutable document/color properties for [`render_canvas_size_dialog_body`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanvasSizeDialogUiProps {
+    pub orig_w: u32,
+    pub orig_h: u32,
+    pub orig_bg: [u8; 4],
+    pub custom_rgb: [u8; 3],
+}
+
+/// Mutable UI draft state bound to [`render_canvas_size_dialog_body`].
+pub struct CanvasSizeDialogUiState<'a> {
+    pub binding: &'a mut SizeBinding,
+    pub preset: &'a mut UiCanvasPresetChoice,
+    pub anchor: &'a mut UiAnchor3x3,
+    pub bg_choice: &'a mut UiBgChoice,
+}
+
+/// Outcome returned each frame by [`render_canvas_size_dialog_body`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CanvasSizeDialogUiOutcome {
+    pub changed: bool,
+    pub open_custom_picker: bool,
+}
+
+/// Render the pure Tier 2 Canvas Size dialog body layout (`Props -> Outcome`).
+pub fn render_canvas_size_dialog_body(
+    ui: &mut Ui,
+    props: &CanvasSizeDialogUiProps,
+    state: &mut CanvasSizeDialogUiState<'_>,
+    s: &Strings,
+) -> CanvasSizeDialogUiOutcome {
+    let p = sharp_palette(ui.ctx());
+    let mut outcome = CanvasSizeDialogUiOutcome::default();
+
+    // Current dimensions row
+    setting_row(ui, s.size_current, |ui| {
+        ui.label(
+            egui::RichText::new(format!("{} × {} px", props.orig_w, props.orig_h))
+                .color(p.text_secondary),
+        );
+    });
+    ui.add_space(6.0);
+
+    // Width / Height / Ratio binding
+    if width_height_ratio_ui(ui, state.binding, s.size_width, s.size_height, s.size_ratio) {
+        *state.preset = UiCanvasPresetChoice::Free;
+        outcome.changed = true;
+    }
+    ui.add_space(6.0);
+
+    // Preset dropdown (Free, RATIO_PRESETS via fit_ratio_to_grid, LoRA 1024, LoRA 768)
+    let mut preset_opts: Vec<(UiCanvasPresetChoice, String)> =
+        vec![(UiCanvasPresetChoice::Free, s.crop_free.to_owned())];
+    for (idx, &(lbl, _)) in RATIO_PRESETS.iter().enumerate() {
+        preset_opts.push((UiCanvasPresetChoice::Ratio(idx), format!("Ratio {lbl}")));
+    }
+    for (idx, item) in LORA_1024_PRESETS.iter().enumerate() {
+        preset_opts.push((
+            UiCanvasPresetChoice::Lora1024(idx),
+            format!(
+                "LoRA 1024 · {} ({}×{})",
+                item.label, item.width, item.height
+            ),
+        ));
+    }
+    for (idx, item) in LORA_768_PRESETS.iter().enumerate() {
+        preset_opts.push((
+            UiCanvasPresetChoice::Lora768(idx),
+            format!("LoRA 768 · {} ({}×{})", item.label, item.width, item.height),
+        ));
+    }
+    let preset_refs: Vec<(UiCanvasPresetChoice, &str)> =
+        preset_opts.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    setting_row(ui, s.size_preset, |ui| {
+        let w = ui.available_width().max(140.0);
+        if sharp_dropdown_tipped(
+            ui,
+            "canvas_size_preset",
+            state.preset,
+            &preset_refs,
+            w,
+            s.size_preset,
+        ) {
+            outcome.changed = true;
+            match *state.preset {
+                UiCanvasPresetChoice::Free => {}
+                UiCanvasPresetChoice::Ratio(idx) => {
+                    if let Some(&(_, r)) = RATIO_PRESETS.get(idx) {
+                        let [pw, ph] = fit_ratio_to_grid(r, [props.orig_w, props.orig_h]);
+                        state.binding.set_pixels(pw, ph);
+                    }
+                }
+                UiCanvasPresetChoice::Lora1024(idx) => {
+                    if let Some(item) = LORA_1024_PRESETS.get(idx) {
+                        state.binding.set_pixels(item.width, item.height);
+                    }
+                }
+                UiCanvasPresetChoice::Lora768(idx) => {
+                    if let Some(item) = LORA_768_PRESETS.get(idx) {
+                        state.binding.set_pixels(item.width, item.height);
+                    }
+                }
+            }
+        }
+    });
+    ui.add_space(6.0);
+
+    // 3x3 Anchor Grid
+    outcome.changed |= anchor_3x3_grid(ui, s.size_anchor, state.anchor);
+    ui.add_space(6.0);
+
+    // Background color dropdown
+    let labels = bg_labels(s);
+    let keep_rgb = keep_rgb_from_rgba(props.orig_bg);
+    setting_row(ui, s.size_background, |ui| {
+        let (bg_changed, open_picker) = color_preset_dropdown(
+            ui,
+            "canvas_size_bg",
+            true,
+            state.bg_choice,
+            props.custom_rgb,
+            keep_rgb,
+            &labels,
+        );
+        outcome.changed |= bg_changed;
+        if open_picker {
+            outcome.open_custom_picker = true;
+        }
+    });
+
+    outcome
+}
+
+/// Immutable document/color properties for [`render_image_size_dialog_body`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageSizeDialogUiProps {
+    pub orig_w: u32,
+    pub orig_h: u32,
+    pub orig_bg: [u8; 4],
+    pub custom_rgb: [u8; 3],
+}
+
+/// Mutable UI draft state bound to [`render_image_size_dialog_body`].
+pub struct ImageSizeDialogUiState<'a> {
+    pub binding: &'a mut SizeBinding,
+    pub preset: &'a mut UiImagePresetChoice,
+    pub filter: &'a mut UiResampleFilter,
+    pub mode: &'a mut UiImageResizeMode,
+    pub bg_choice: &'a mut UiBgChoice,
+}
+
+/// Outcome returned each frame by [`render_image_size_dialog_body`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImageSizeDialogUiOutcome {
+    pub changed: bool,
+    pub open_custom_picker: bool,
+}
+
+/// Render the pure Tier 2 Image Size dialog body layout (`Props -> Outcome`).
+pub fn render_image_size_dialog_body(
+    ui: &mut Ui,
+    props: &ImageSizeDialogUiProps,
+    state: &mut ImageSizeDialogUiState<'_>,
+    s: &Strings,
+) -> ImageSizeDialogUiOutcome {
+    let p = sharp_palette(ui.ctx());
+    let mut outcome = ImageSizeDialogUiOutcome::default();
+
+    // Current dimensions row
+    setting_row(ui, s.size_current, |ui| {
+        ui.label(
+            egui::RichText::new(format!("{} × {} px", props.orig_w, props.orig_h))
+                .color(p.text_secondary),
+        );
+    });
+    ui.add_space(6.0);
+
+    // Width / Height / Ratio binding
+    if width_height_ratio_ui(ui, state.binding, s.size_width, s.size_height, s.size_ratio) {
+        *state.preset = UiImagePresetChoice::Custom;
+        outcome.changed = true;
+    }
+    ui.add_space(6.0);
+
+    // Preset dropdown (Paper 300 DPI, Standard, AI / LoRA)
+    let mut preset_opts: Vec<(UiImagePresetChoice, String)> =
+        vec![(UiImagePresetChoice::Custom, s.crop_free.to_owned())];
+    for (idx, item) in PAPER_PRESETS.iter().enumerate() {
+        preset_opts.push((
+            UiImagePresetChoice::Paper(idx),
+            format!("Paper · {} ({}×{})", item.label, item.width, item.height),
+        ));
+    }
+    for (idx, item) in STANDARD_SIZE_PRESETS.iter().enumerate() {
+        preset_opts.push((
+            UiImagePresetChoice::Standard(idx),
+            format!("Standard · {} ({}×{})", item.label, item.width, item.height),
+        ));
+    }
+    for (idx, item) in LORA_1024_PRESETS.iter().enumerate() {
+        preset_opts.push((
+            UiImagePresetChoice::Lora1024(idx),
+            format!(
+                "AI / LoRA 1024 · {} ({}×{})",
+                item.label, item.width, item.height
+            ),
+        ));
+    }
+    for (idx, item) in LORA_768_PRESETS.iter().enumerate() {
+        preset_opts.push((
+            UiImagePresetChoice::Lora768(idx),
+            format!(
+                "AI / LoRA 768 · {} ({}×{})",
+                item.label, item.width, item.height
+            ),
+        ));
+    }
+    let preset_refs: Vec<(UiImagePresetChoice, &str)> =
+        preset_opts.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    setting_row(ui, s.size_preset, |ui| {
+        let w = ui.available_width().max(140.0);
+        if sharp_dropdown_tipped(
+            ui,
+            "image_size_preset",
+            state.preset,
+            &preset_refs,
+            w,
+            s.size_preset,
+        ) {
+            outcome.changed = true;
+            let dims = match *state.preset {
+                UiImagePresetChoice::Custom => None,
+                UiImagePresetChoice::Paper(i) => PAPER_PRESETS.get(i).map(|x| (x.width, x.height)),
+                UiImagePresetChoice::Standard(i) => {
+                    STANDARD_SIZE_PRESETS.get(i).map(|x| (x.width, x.height))
+                }
+                UiImagePresetChoice::Lora1024(i) => {
+                    LORA_1024_PRESETS.get(i).map(|x| (x.width, x.height))
+                }
+                UiImagePresetChoice::Lora768(i) => {
+                    LORA_768_PRESETS.get(i).map(|x| (x.width, x.height))
+                }
+            };
+            if let Some((pw, ph)) = dims {
+                state.binding.set_pixels(pw, ph);
+            }
+        }
+    });
+    ui.add_space(6.0);
+
+    // Resample filter dropdown
+    let filter_opts: Vec<(UiResampleFilter, &str)> = UiResampleFilter::ALL
+        .iter()
+        .map(|&f| (f, f.label()))
+        .collect();
+    setting_row(ui, s.size_filter, |ui| {
+        let w = ui.available_width().max(140.0);
+        outcome.changed |= sharp_dropdown_tipped(
+            ui,
+            "image_size_filter",
+            state.filter,
+            &filter_opts,
+            w,
+            s.size_filter,
+        );
+    });
+    ui.add_space(6.0);
+
+    // Resize mode segmented control (Exact | Pad Fill)
+    setting_row(ui, s.size_mode, |ui| {
+        outcome.changed |= sharp_segmented_control(
+            ui,
+            state.mode,
+            &[
+                (UiImageResizeMode::Exact, s.size_mode_exact),
+                (UiImageResizeMode::PadFill, s.size_mode_pad_fill),
+            ],
+            24.0,
+        );
+    });
+    ui.add_space(6.0);
+
+    // Background dropdown (enabled only in Pad Fill mode)
+    let labels = bg_labels(s);
+    let keep_rgb = keep_rgb_from_rgba(props.orig_bg);
+    let pad_enabled = *state.mode == UiImageResizeMode::PadFill;
+    ui.add_enabled_ui(pad_enabled, |ui| {
+        setting_row(ui, s.size_background, |ui| {
+            let (bg_changed, open_picker) = color_preset_dropdown(
+                ui,
+                "image_size_bg",
+                true,
+                state.bg_choice,
+                props.custom_rgb,
+                keep_rgb,
+                &labels,
+            );
+            outcome.changed |= bg_changed;
+            if open_picker {
+                outcome.open_custom_picker = true;
+            }
+        });
+    });
+
+    outcome
+}
+
+fn paint_preview_badge(painter: &Painter, anchor: Pos2, text: &str) {
+    let p = sharp_palette(painter.ctx());
+    let font = egui::FontId::monospace(11.0);
+    let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    let pad = Vec2::new(6.0, 3.0);
+    let size = galley.size() + pad * 2.0;
+    let rect = Rect::from_min_size(Pos2::new(anchor.x, anchor.y - size.y - 4.0), size);
+    painter.rect_filled(
+        rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(16, 18, 22, 225),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, p.accent),
+        StrokeKind::Inside,
+    );
+    painter.galley(rect.min + pad, galley, Color32::WHITE);
+}
+
+fn paint_preview_quad(
+    painter: &Painter,
+    corners: [Pos2; 4],
+    bg_rgba: [u8; 4],
+    tint_alpha: u8,
+    empty_alpha: u8,
+    accent: Color32,
+    accent_hover: Color32,
+) {
+    let fill_col = if bg_rgba[3] == 0 {
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), empty_alpha)
+    } else {
+        Color32::from_rgba_unmultiplied(bg_rgba[0], bg_rgba[1], bg_rgba[2], tint_alpha)
+    };
+    let mut mesh = egui::Mesh::default();
+    for c in corners {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: c,
+            uv: egui::epaint::WHITE_UV,
+            color: fill_col,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+
+    for i in 0..4 {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        painter.line_segment([a, b], Stroke::new(3.0, Color32::from_black_alpha(175)));
+        painter.line_segment([a, b], Stroke::new(1.5, accent_hover));
+    }
+}
+
+/// Draw crisp anchored Canvas Size live preview overlay on the canvas without mutating pixel buffers.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_canvas_size_preview_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    dst_w: u32,
+    dst_h: u32,
+    offset_x: i32,
+    offset_y: i32,
+    bg_rgba: [u8; 4],
+) {
+    let p = sharp_palette(painter.ctx());
+    // In current document coordinates, new canvas starts at (-offset_x, -offset_y)
+    let min_doc = Pos2::new(-offset_x as f32, -offset_y as f32);
+    let max_doc = Pos2::new(min_doc.x + dst_w as f32, min_doc.y + dst_h as f32);
+    let rect_doc = Rect::from_min_max(min_doc, max_doc);
+    let corners = tf.map_document_rect(rect_doc);
+
+    paint_preview_quad(painter, corners, bg_rgba, 44, 26, p.accent, p.accent_hover);
+    paint_preview_badge(painter, corners[0], &format!("{dst_w} × {dst_h} px"));
+}
+
+/// Draw crisp Image Size live preview overlay (Pad Fill margins or target dimensions badge).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_image_size_preview_overlay(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    orig_w: u32,
+    orig_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    mode: UiImageResizeMode,
+    bg_rgba: [u8; 4],
+) {
+    let p = sharp_palette(painter.ctx());
+    let doc_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(orig_w as f32, orig_h as f32));
+    let doc_corners = tf.map_document_rect(doc_rect);
+
+    if mode == UiImageResizeMode::PadFill && orig_w > 0 && orig_h > 0 && dst_w > 0 && dst_h > 0 {
+        let scale = (dst_w as f32 / orig_w as f32).min(dst_h as f32 / orig_h as f32);
+        let fit_w = (orig_w as f32 * scale).clamp(1.0, dst_w as f32);
+        let fit_h = (orig_h as f32 * scale).clamp(1.0, dst_h as f32);
+        // Project the padded canvas extent back into original-doc coordinate space
+        let pad_w_doc = orig_w as f32 * (dst_w as f32 / fit_w);
+        let pad_h_doc = orig_h as f32 * (dst_h as f32 / fit_h);
+        let dx = (pad_w_doc - orig_w as f32) * 0.5;
+        let dy = (pad_h_doc - orig_h as f32) * 0.5;
+        let pad_rect = Rect::from_min_max(
+            Pos2::new(-dx, -dy),
+            Pos2::new(orig_w as f32 + dx, orig_h as f32 + dy),
+        );
+        let pad_corners = tf.map_document_rect(pad_rect);
+        paint_preview_quad(
+            painter,
+            pad_corners,
+            bg_rgba,
+            54,
+            28,
+            p.accent,
+            p.accent_hover,
+        );
+        paint_preview_badge(
+            painter,
+            pad_corners[0],
+            &format!("{dst_w} × {dst_h} px (Pad Fill)"),
+        );
+    } else {
+        for i in 0..4 {
+            let a = doc_corners[i];
+            let b = doc_corners[(i + 1) % 4];
+            painter.line_segment([a, b], Stroke::new(2.0, p.accent_hover));
+        }
+        paint_preview_badge(
+            painter,
+            doc_corners[0],
+            &format!("{orig_w}×{orig_h} → {dst_w}×{dst_h} px"),
+        );
+    }
+}
+
+/// Hit-test the 16 control points of a 4×4 bicubic Bézier warp mesh in screen space.
+pub fn hit_test_warp_control_point_ui(
+    pointer: Pos2,
+    grid: &[[f32; 2]; 16],
+    tf: &CanvasViewTransform,
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, p) in grid.iter().enumerate() {
+        let sp = tf.map_to_widget(Pos2::new(p[0], p[1]));
+        let dist = pointer.distance(sp);
+        if dist <= 12.0 && best.is_none_or(|(_, bd)| dist < bd) {
+            best = Some((idx, dist));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// Paint the curved 3×3 Bézier Warp grid and its 16 draggable control points on the canvas.
+///
+/// Takes the 16 control points and 4 pre-evaluated horizontal + 4 pre-evaluated vertical
+/// iso-curves in document coordinates (`0..=3` corresponding to `v`/`u` = `0`, `1/3`, `2/3`, `1`),
+/// keeping Tier 2 free of `painter-core` Bézier evaluation dependencies.
+pub fn paint_warp_overlay_ui(
+    painter: &Painter,
+    tf: &CanvasViewTransform,
+    grid: &[[f32; 2]; 16],
+    h_curves: &[&[[f32; 2]]; 4],
+    v_curves: &[&[[f32; 2]]; 4],
+    accent: Option<Color32>,
+) {
+    let accent = accent.unwrap_or_else(|| sharp_palette(painter.ctx()).accent);
+    let grid_stroke = Stroke::new(1.0, accent);
+    let sub_stroke = Stroke::new(
+        1.0,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 145),
+    );
+
+    for curves in [h_curves, v_curves] {
+        for (idx, curve) in curves.iter().enumerate() {
+            let stroke = if idx == 0 || idx == 3 {
+                grid_stroke
+            } else {
+                sub_stroke
+            };
+            let mut prev = None;
+            for &[x, y] in *curve {
+                let sp = tf.map_to_widget(Pos2::new(x, y));
+                if let Some(pp) = prev {
+                    painter.line_segment([pp, sp], stroke);
+                }
+                prev = Some(sp);
+            }
+        }
+    }
+
+    // Draw tangent handle stems from the 4 corners to their adjacent control points
+    const STEMS: [(usize, usize); 8] = [
+        (0, 1),
+        (0, 4),
+        (3, 2),
+        (3, 7),
+        (12, 8),
+        (12, 13),
+        (15, 11),
+        (15, 14),
+    ];
+    for (a, b) in STEMS {
+        let pa = tf.map_to_widget(Pos2::new(grid[a][0], grid[a][1]));
+        let pb = tf.map_to_widget(Pos2::new(grid[b][0], grid[b][1]));
+        painter.line_segment([pa, pb], sub_stroke);
+    }
+
+    // Draw all 16 control handles (squares for 4 corners, circles for tangents & interior points)
+    for (idx, p) in grid.iter().enumerate() {
+        let sp = tf.map_to_widget(Pos2::new(p[0], p[1]));
+        let is_corner = matches!(idx, 0 | 3 | 12 | 15);
+        if is_corner {
+            paint_square_handle(painter, sp, 7.5, Color32::WHITE, accent);
+        } else {
+            painter.circle_filled(sp, 3.8, Color32::WHITE);
+            painter.circle_stroke(sp, 3.8, grid_stroke);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1486,5 +2120,201 @@ mod tests {
         assert_eq!(pw % 64, 0);
         assert_eq!(ph % 64, 0);
         assert!(pw <= 1000 && ph <= 1000);
+    }
+
+    #[test]
+    fn canvas_and_image_size_dialog_bodies_render_cleanly_en_vi() {
+        let ctx = egui::Context::default();
+        for locale in [crate::i18n::UiLocale::En, crate::i18n::UiLocale::Vi] {
+            let s = Strings::for_locale(locale);
+            let mut canvas_binding = SizeBinding::new(1920, 1080, 96, false);
+            let mut canvas_preset = UiCanvasPresetChoice::Free;
+            let mut anchor = UiAnchor3x3::Center;
+            let mut canvas_bg = UiBgChoice::KeepCurrent;
+
+            let mut image_binding = SizeBinding::new(1920, 1080, 96, true);
+            let mut image_preset = UiImagePresetChoice::Custom;
+            let mut filter = UiResampleFilter::Lanczos;
+            let mut mode = UiImageResizeMode::PadFill;
+            let mut image_bg = UiBgChoice::Custom;
+
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+                ..Default::default()
+            };
+            let mut canvas_out = None;
+            let mut image_out = None;
+            let mut output = ctx.run_ui(raw, |ui| {
+                ui.set_width(380.0);
+                let c_props = CanvasSizeDialogUiProps {
+                    orig_w: 1920,
+                    orig_h: 1080,
+                    orig_bg: [255, 255, 255, 255],
+                    custom_rgb: [32, 64, 128],
+                };
+                let mut c_state = CanvasSizeDialogUiState {
+                    binding: &mut canvas_binding,
+                    preset: &mut canvas_preset,
+                    anchor: &mut anchor,
+                    bg_choice: &mut canvas_bg,
+                };
+                canvas_out = Some(render_canvas_size_dialog_body(
+                    ui,
+                    &c_props,
+                    &mut c_state,
+                    &s,
+                ));
+
+                ui.add_space(12.0);
+                let i_props = ImageSizeDialogUiProps {
+                    orig_w: 1920,
+                    orig_h: 1080,
+                    orig_bg: [0, 0, 0, 0],
+                    custom_rgb: [200, 120, 40],
+                };
+                let mut i_state = ImageSizeDialogUiState {
+                    binding: &mut image_binding,
+                    preset: &mut image_preset,
+                    filter: &mut filter,
+                    mode: &mut mode,
+                    bg_choice: &mut image_bg,
+                };
+                image_out = Some(render_image_size_dialog_body(
+                    ui,
+                    &i_props,
+                    &mut i_state,
+                    &s,
+                ));
+            });
+            output.textures_delta.clear();
+            let c_out = canvas_out.expect("canvas dialog body rendered");
+            let i_out = image_out.expect("image dialog body rendered");
+            assert!(!c_out.changed);
+            assert!(!c_out.open_custom_picker);
+            assert!(!i_out.changed);
+            assert!(!i_out.open_custom_picker);
+        }
+    }
+
+    #[test]
+    fn preview_overlays_render_without_panicking() {
+        let ctx = egui::Context::default();
+        let tf =
+            CanvasViewTransform::new(0.5, Pos2::new(100.0, 100.0), 0.0, Vec2::new(800.0, 600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter();
+            paint_canvas_size_preview_overlay(painter, &tf, 1200, 900, 200, 150, [0, 0, 0, 0]);
+            paint_image_size_preview_overlay(
+                painter,
+                &tf,
+                800,
+                600,
+                1600,
+                900,
+                UiImageResizeMode::PadFill,
+                [255, 255, 255, 255],
+            );
+            paint_image_size_preview_overlay(
+                painter,
+                &tf,
+                800,
+                600,
+                400,
+                300,
+                UiImageResizeMode::Exact,
+                [0, 0, 0, 255],
+            );
+        });
+        let shape_count = output.shapes.len();
+        output.textures_delta.clear();
+        assert!(shape_count > 0);
+    }
+
+    #[test]
+    fn resolve_bg_rgba_and_keep_rgb_helpers() {
+        assert_eq!(keep_rgb_from_rgba([0, 0, 0, 0]), None);
+        assert_eq!(keep_rgb_from_rgba([10, 20, 30, 255]), Some([10, 20, 30]));
+        assert_eq!(
+            resolve_bg_rgba(UiBgChoice::KeepCurrent, [9, 9, 9], [1, 2, 3, 255]),
+            [1, 2, 3, 255]
+        );
+        assert_eq!(
+            resolve_bg_rgba(UiBgChoice::Transparent, [9, 9, 9], [1, 2, 3, 255]),
+            [0, 0, 0, 0]
+        );
+        assert_eq!(
+            resolve_bg_rgba(UiBgChoice::White, [9, 9, 9], [0, 0, 0, 255]),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(
+            resolve_bg_rgba(UiBgChoice::Black, [9, 9, 9], [255, 255, 255, 255]),
+            [0, 0, 0, 255]
+        );
+        assert_eq!(
+            resolve_bg_rgba(UiBgChoice::Custom, [11, 22, 33], [0, 0, 0, 0]),
+            [11, 22, 33, 255]
+        );
+    }
+
+    #[test]
+    fn warp_overlay_and_hit_test_render_cleanly() {
+        let ctx = egui::Context::default();
+        let tf =
+            CanvasViewTransform::new(1.0, Pos2::new(100.0, 100.0), 0.0, Vec2::new(800.0, 600.0));
+        let grid: [[f32; 2]; 16] = std::array::from_fn(|i| {
+            let col = (i % 4) as f32 * 100.0;
+            let row = (i / 4) as f32 * 100.0;
+            [col, row]
+        });
+        let h_buf: [[[f32; 2]; 5]; 4] = std::array::from_fn(|row| {
+            let y = row as f32 * 100.0;
+            std::array::from_fn(|s| [s as f32 * 75.0, y])
+        });
+        let v_buf: [[[f32; 2]; 5]; 4] = std::array::from_fn(|col| {
+            let x = col as f32 * 100.0;
+            std::array::from_fn(|s| [x, s as f32 * 75.0])
+        });
+        let h_curves: [&[[f32; 2]]; 4] = std::array::from_fn(|i| h_buf[i].as_slice());
+        let v_curves: [&[[f32; 2]]; 4] = std::array::from_fn(|i| v_buf[i].as_slice());
+
+        // Hit-test corner 0 and interior control point 5
+        let corner0_screen = tf.map_to_widget(Pos2::new(0.0, 0.0));
+        assert_eq!(
+            hit_test_warp_control_point_ui(corner0_screen + Vec2::new(3.0, -3.0), &grid, &tf),
+            Some(0)
+        );
+        let pt5_screen = tf.map_to_widget(Pos2::new(100.0, 100.0));
+        assert_eq!(
+            hit_test_warp_control_point_ui(pt5_screen, &grid, &tf),
+            Some(5)
+        );
+        assert_eq!(
+            hit_test_warp_control_point_ui(Pos2::new(-500.0, -500.0), &grid, &tf),
+            None
+        );
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter();
+            paint_warp_overlay_ui(painter, &tf, &grid, &h_curves, &v_curves, None);
+            paint_warp_overlay_ui(
+                painter,
+                &tf,
+                &grid,
+                &h_curves,
+                &v_curves,
+                Some(Color32::from_rgb(70, 160, 255)),
+            );
+        });
+        let shape_count = output.shapes.len();
+        output.textures_delta.clear();
+        assert!(shape_count > 0);
     }
 }

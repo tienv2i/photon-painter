@@ -2,13 +2,11 @@
 //! Show Transform Controls, Align & Distribute, Free Transform), and canvas overlays
 //! modeled after Patchy / Photoshop's Move tool.
 
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
-use painter_core::engine::{
-    AlignEdge, DistributeMode, FloatingTransformSession, RectF, TransformMode, VectorShapeItem,
-};
+use egui::{Color32, Painter, Pos2};
+use painter_core::engine::{FloatingTransformSession, RectF, VectorShapeItem};
 use painter_ui_components::{
-    CanvasViewTransform, PainterIcon, Strings, sharp_checkbox, sharp_icon_button, sharp_menu_item,
-    sharp_palette, sharp_popup_frame, toolbar_divider,
+    CanvasViewTransform,
+    canvas_view::{paint_move_hover_outline_overlay, paint_move_marquee_overlay_ui},
 };
 
 #[allow(dead_code)]
@@ -39,17 +37,6 @@ impl MoveTarget {
             Self::Layer(id) | Self::VectorObject { layer_id: id, .. } => id,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MoveToolbarAction {
-    None,
-    StartTransform(TransformMode),
-    FlipHorizontal,
-    FlipVertical,
-    Rotate90Cw,
-    Align(AlignEdge),
-    Distribute(DistributeMode),
 }
 
 /// Active multi-target Move drag session supporting simultaneous Paint layers (via
@@ -166,224 +153,6 @@ impl MoveToolState {
     }
 }
 
-fn toolbar_icon_btn(ui: &mut Ui, icon: PainterIcon, tooltip: &str, enabled: bool) -> bool {
-    ui.add_enabled_ui(enabled, |ui| {
-        sharp_icon_button(ui, icon, Vec2::new(24.0, 22.0), false, tooltip).clicked()
-    })
-    .inner
-}
-
-/// Render the unified Move Tool (`V`) contextual options bar (Pure Move & Transform mode:
-/// `[Move][Transform][Skew][Distort][Perspective][Warp] | [Flip H][Flip V][Rot 90°] | [6 Align] | [6 Distribute][•••]`).
-pub fn render_move_toolbar(
-    ui: &mut Ui,
-    s: &Strings,
-    state: &mut MoveToolState,
-    unit_count: usize,
-) -> MoveToolbarAction {
-    let mut action = MoveToolbarAction::None;
-
-    // 1. Move & Transform Mode Strip (Move is active when not in Free Transform)
-    let move_tip = format!("{} (V)", s.tool_move);
-    let _ = sharp_icon_button(
-        ui,
-        PainterIcon::Move,
-        Vec2::new(24.0, 22.0),
-        true,
-        &move_tip,
-    );
-    let ft_tip = format!("{} (Ctrl+T)", s.menu_free_transform);
-    if toolbar_icon_btn(ui, PainterIcon::Transform, &ft_tip, true) {
-        action = MoveToolbarAction::StartTransform(TransformMode::Free);
-    }
-    if toolbar_icon_btn(ui, PainterIcon::TransformSkew, s.tip_transform_skew, true) {
-        action = MoveToolbarAction::StartTransform(TransformMode::Skew);
-    }
-    if toolbar_icon_btn(
-        ui,
-        PainterIcon::TransformDistort,
-        s.tip_transform_distort,
-        true,
-    ) {
-        action = MoveToolbarAction::StartTransform(TransformMode::Distort);
-    }
-    if toolbar_icon_btn(
-        ui,
-        PainterIcon::TransformPerspective,
-        s.tip_transform_perspective,
-        true,
-    ) {
-        action = MoveToolbarAction::StartTransform(TransformMode::Perspective);
-    }
-    if toolbar_icon_btn(ui, PainterIcon::TransformWarp, s.tip_transform_warp, true) {
-        action = MoveToolbarAction::StartTransform(TransformMode::Warp);
-    }
-
-    toolbar_divider(ui);
-
-    // Quick Flip / Rotate 90° CW
-    if toolbar_icon_btn(
-        ui,
-        PainterIcon::FlipHorizontal,
-        s.tip_transform_flip_h,
-        true,
-    ) {
-        action = MoveToolbarAction::FlipHorizontal;
-    }
-    if toolbar_icon_btn(ui, PainterIcon::FlipVertical, s.tip_transform_flip_v, true) {
-        action = MoveToolbarAction::FlipVertical;
-    }
-    if toolbar_icon_btn(
-        ui,
-        PainterIcon::RotateClockwise,
-        s.tip_transform_rot90,
-        true,
-    ) {
-        action = MoveToolbarAction::Rotate90Cw;
-    }
-
-    toolbar_divider(ui);
-
-    // 3. Six Align icon buttons (Patchy's exact 18x18 pixel-grid glyphs)
-    let can_align = unit_count >= 1;
-    let align_specs = [
-        (PainterIcon::AlignLeft, "Align Left Edges", AlignEdge::Left),
-        (
-            PainterIcon::AlignCenterH,
-            "Align Horizontal Centers",
-            AlignEdge::CenterH,
-        ),
-        (
-            PainterIcon::AlignRight,
-            "Align Right Edges",
-            AlignEdge::Right,
-        ),
-        (PainterIcon::AlignTop, "Align Top Edges", AlignEdge::Top),
-        (
-            PainterIcon::AlignCenterV,
-            "Align Vertical Centers",
-            AlignEdge::CenterV,
-        ),
-        (
-            PainterIcon::AlignBottom,
-            "Align Bottom Edges",
-            AlignEdge::Bottom,
-        ),
-    ];
-    for (icon, tip, edge) in align_specs {
-        if toolbar_icon_btn(ui, icon, tip, can_align) {
-            action = MoveToolbarAction::Align(edge);
-        }
-    }
-
-    toolbar_divider(ui);
-
-    // 4. Six Distribute icon buttons (Patchy/Photoshop order: vertical first, then horizontal)
-    let can_dist = unit_count >= 3;
-    let dist_specs = [
-        (
-            PainterIcon::DistributeTop,
-            "Distribute Top Edges (3+ items)",
-            DistributeMode::Top,
-        ),
-        (
-            PainterIcon::DistributeCenterV,
-            "Distribute Vertical Centers (3+ items)",
-            DistributeMode::CenterV,
-        ),
-        (
-            PainterIcon::DistributeBottom,
-            "Distribute Bottom Edges (3+ items)",
-            DistributeMode::Bottom,
-        ),
-        (
-            PainterIcon::DistributeLeft,
-            "Distribute Left Edges (3+ items)",
-            DistributeMode::Left,
-        ),
-        (
-            PainterIcon::DistributeCenterH,
-            "Distribute Horizontal Centers (3+ items)",
-            DistributeMode::CenterH,
-        ),
-        (
-            PainterIcon::DistributeRight,
-            "Distribute Right Edges (3+ items)",
-            DistributeMode::Right,
-        ),
-    ];
-    for (icon, tip, mode) in dist_specs {
-        if toolbar_icon_btn(ui, icon, tip, can_dist) {
-            action = MoveToolbarAction::Distribute(mode);
-        }
-    }
-
-    // 5. Patchy's `•••` More menu (Distribute Spacing H/V + Align To Selection / Canvas)
-    let more_resp = sharp_icon_button(
-        ui,
-        PainterIcon::MoreHorizontal,
-        Vec2::new(22.0, 22.0),
-        false,
-        "Distribute spacing and choose what to align to",
-    );
-    egui::Popup::menu(&more_resp)
-        .id(ui.make_persistent_id("move_align_more_popup"))
-        .frame(sharp_popup_frame(ui.ctx()))
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(204.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.add_enabled_ui(can_dist, |ui| {
-                if sharp_menu_item(ui, "Distribute Horizontal Spacing", None) {
-                    action = MoveToolbarAction::Distribute(DistributeMode::SpacingH);
-                    ui.close();
-                }
-                if sharp_menu_item(ui, "Distribute Vertical Spacing", None) {
-                    action = MoveToolbarAction::Distribute(DistributeMode::SpacingV);
-                    ui.close();
-                }
-            });
-            ui.add_space(2.0);
-            ui.separator();
-            ui.add_space(2.0);
-            let mut align_sel = !state.align_to_canvas;
-            if sharp_checkbox(ui, &mut align_sel, "Align to Selection / Auto").changed()
-                && align_sel
-            {
-                state.align_to_canvas = false;
-                ui.close();
-            }
-            let mut align_canvas = state.align_to_canvas;
-            if sharp_checkbox(ui, &mut align_canvas, "Align to Canvas").changed() && align_canvas {
-                state.align_to_canvas = true;
-                ui.close();
-            }
-        });
-
-    if state.selected_targets.len() >= 2 {
-        let p = sharp_palette(ui.ctx());
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(format!("{} selected", state.selected_targets.len()))
-                .small()
-                .color(p.text_secondary),
-        );
-    }
-
-    action
-}
-
-/// Convert a document-space AABB `[min_x, min_y, max_x, max_y]` into 4 screen-space corners
-/// `[TL, TR, BR, BL]` compatible with `hit_test_transform_handle`.
-pub fn passive_transform_screen_corners(tf: &CanvasViewTransform, bounds: [f32; 4]) -> [Pos2; 4] {
-    [
-        tf.map_to_widget(Pos2::new(bounds[0], bounds[1])),
-        tf.map_to_widget(Pos2::new(bounds[2], bounds[1])),
-        tf.map_to_widget(Pos2::new(bounds[2], bounds[3])),
-        tf.map_to_widget(Pos2::new(bounds[0], bounds[3])),
-    ]
-}
-
 /// Paint the Move Tool hover outline around the layer/group that clicking will pick.
 pub fn paint_move_hover_outline(
     painter: &Painter,
@@ -391,12 +160,7 @@ pub fn paint_move_hover_outline(
     bounds: [f32; 4],
     accent: Color32,
 ) {
-    let corners = passive_transform_screen_corners(tf, bounds);
-    let hover_color = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190);
-    let stroke = Stroke::new(1.25, hover_color);
-    for i in 0..4 {
-        painter.line_segment([corners[i], corners[(i + 1) % 4]], stroke);
-    }
+    paint_move_hover_outline_overlay(painter, tf, bounds, accent);
 }
 
 /// Paint the Move Tool rubber-band marquee selection rectangle + live outlines on matching layers.
@@ -408,18 +172,5 @@ pub fn paint_move_marquee_overlay(
     preview_bounds: &[[f32; 4]],
     accent: Color32,
 ) {
-    for &b in preview_bounds {
-        paint_move_hover_outline(painter, tf, b, accent);
-    }
-    let pa = tf.map_to_widget(a_doc);
-    let pb = tf.map_to_widget(b_doc);
-    let rect = Rect::from_two_pos(pa, pb);
-    let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36);
-    painter.rect_filled(rect, CornerRadius::ZERO, fill);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::ZERO,
-        Stroke::new(1.0, accent),
-        StrokeKind::Inside,
-    );
+    paint_move_marquee_overlay_ui(painter, tf, a_doc, b_doc, preview_bounds, accent);
 }

@@ -335,88 +335,27 @@ impl PainterGuiApp {
         }
         let paths = std::mem::take(&mut self.pending_open_paths);
         for path in paths {
-            self.open_path_into_workspace(&path);
+            self.record_recent_file(&path);
+            self.dispatch(AppCommand::OpenFile {
+                path: path.to_string_lossy().into_owned(),
+            });
         }
     }
 
     pub(super) fn open_path_into_workspace(&mut self, path: &Path) {
-        match open_document_path(path) {
-            Ok(loaded) => {
-                self.record_recent_file(&loaded.source_path);
-                let path_str = loaded.source_path.to_string_lossy().into_owned();
-                let (file_path, import_path) = if loaded.is_ora {
-                    (Some(path_str.clone()), None)
-                } else {
-                    (None, Some(path_str.clone()))
-                };
-                let layer_items: Vec<LayerItem> = loaded
-                    .layers
-                    .iter()
-                    .map(|l| {
-                        if let Some(metadata) = &l.metadata {
-                            return metadata.clone();
-                        }
-                        let kind = if l.is_vector {
-                            LayerNodeKind::Vector
-                        } else {
-                            LayerNodeKind::Paint
-                        };
-                        let mut item = LayerItem::new_of_kind(0, kind, l.name.clone(), None);
-                        item.visible = l.visible;
-                        item.opacity_pct = l.opacity_pct;
-                        item.blend_mode = l.blend_mode;
-                        item
-                    })
-                    .collect();
-                self.dispatch(AppCommand::OpenDocument {
-                    title: loaded.title.clone(),
-                    width: loaded.width,
-                    height: loaded.height,
-                    dpi: loaded.dpi,
-                    file_path,
-                    import_path,
-                    background_rgba: Some(loaded.background_rgba),
-                    layers: layer_items,
-                });
-                // Associate decoded RGBA8 pixel buffers + Vector/Text objects with newly assigned IDs
-                let next_state = self.host.core.latest_snapshot();
-                if let Some(doc) = next_state.active_document() {
-                    for (item, pix) in doc.layers.iter().zip(loaded.layers) {
-                        if pix.is_vector
-                            && let Some(vjson) = pix.vector_json.as_deref()
-                            && let Ok(mut vec_items) =
-                                serde_json::from_str::<Vec<VectorShapeItem>>(vjson)
-                        {
-                            for vi in &mut vec_items {
-                                if vi.id >= self.next_vector_item_id {
-                                    self.next_vector_item_id = vi.id.saturating_add(1);
-                                }
-                                if vi.is_text() {
-                                    vi.sync_text_nodes();
-                                }
-                            }
-                            self.restore_vector_layer_snapshot(
-                                item.id, pix.width, pix.height, vec_items,
-                            );
-                            continue;
-                        }
-                        if let Some((ox, oy, rw, rh, raw)) = pix.surface_pixels {
-                            self.layer_surfaces.insert(
-                                item.id,
-                                painter_core::engine::TiledSurface::from_flat_rgba_at(
-                                    ox, oy, rw, rh, &raw,
-                                ),
-                            );
-                        }
-                        if !pix.rgba8.is_empty() {
-                            self.layer_pixels
-                                .insert(item.id, (pix.width, pix.height, pix.rgba8));
-                        }
-                        self.layer_textures.remove(&item.id);
+        let path_str = path.to_string_lossy().into_owned();
+        match self.dispatch_with_result(AppCommand::OpenFile { path: path_str }) {
+            Ok(()) => {
+                let state = self.host.core.latest_snapshot();
+                self.sync_layer_buffers_from_core(&state);
+                if let Some(doc) = state.active_document() {
+                    if let Some(src) = doc.file_path.as_deref().or(doc.import_path.as_deref()) {
+                        self.record_recent_file(Path::new(src));
+                    } else {
+                        self.record_recent_file(path);
                     }
-                    self.note_doc_pixels_changed(doc.id);
+                    self.status_notice = Some(format!("Opened {}", doc.title));
                 }
-                self.status_notice = Some(format!("Opened {}", loaded.title));
             }
             Err(err) => {
                 self.status_notice = Some(format!("Open failed: {err}"));

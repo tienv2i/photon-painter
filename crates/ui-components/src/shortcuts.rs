@@ -2,7 +2,10 @@
 //! and **Krita** presets, shared across the GUI key handler, Menu Bar labels, Tooltips, and the
 //! `Keyboard Shortcuts (F1)` dialog.
 
-use egui::{InputState, Key};
+use egui::{Context, InputState, Key};
+
+use crate::dialog::SharpDialogState;
+use crate::i18n::Strings;
 
 /// User-selectable keyboard shortcut preset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -963,9 +966,133 @@ pub fn shortcut_triggered(
     })
 }
 
+/// Build the categorized keyboard shortcut reference table for `preset` using localized labels from `s`.
+pub fn shortcut_reference_groups(
+    preset: UiShortcutPreset,
+    s: &Strings,
+) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    let mirror_key = shortcut_label(preset, ShortcutAction::ViewMirror);
+    let marquee_key = shortcut_label(preset, ShortcutAction::ToolMarquee);
+    let view_rot_label = match preset {
+        UiShortcutPreset::Photoshop => "Shift+4 / Shift+5 / Shift+6",
+        UiShortcutPreset::Krita => "4 / 5 / 6",
+    };
+    let view_zoom_label = match preset {
+        UiShortcutPreset::Photoshop => "Ctrl+1 / Ctrl+0 / Ctrl+Alt+0",
+        UiShortcutPreset::Krita => "1 / 2 / 3 / Ctrl+Alt+0",
+    };
+    vec![
+        (
+            s.menu_file,
+            vec![
+                ("Ctrl+N", s.new_document),
+                ("Ctrl+Alt+N", s.menu_new_from_clipboard),
+                ("Ctrl+O", s.open_file),
+                ("Ctrl+S / Ctrl+Shift+S", s.save),
+                ("Ctrl+Shift+E", s.export),
+                ("Ctrl+W / Ctrl+Alt+W", s.close_tab),
+                ("Ctrl+Q", s.quit),
+            ],
+        ),
+        (
+            s.menu_edit,
+            vec![
+                ("Ctrl+Z / Ctrl+Y", s.undo),
+                ("Ctrl+X / Ctrl+C / Ctrl+V", s.menu_paste),
+                ("Ctrl+Shift+C", s.menu_copy_merged),
+                ("Ctrl+Shift+V", s.menu_paste_into_selection),
+                (
+                    "Alt+Bksp / Ctrl+Bksp / Shift+F5",
+                    "Fill FG / BG / Fill Dialog",
+                ),
+                ("Ctrl+T", s.menu_free_transform),
+                (
+                    "1-5 / Alt+H,V,R / Enter / Esc",
+                    "Transform Mode / Flip / Commit",
+                ),
+                ("Del", s.menu_clear),
+                ("Ctrl+K", s.preferences),
+            ],
+        ),
+        (
+            s.menu_layer,
+            vec![
+                ("Ctrl+Shift+N", s.new_layer),
+                ("Ctrl+J / Ctrl+G", s.menu_duplicate_layer),
+                ("Ctrl+E / Ctrl+Alt+E", s.menu_merge_down),
+                ("Alt+[ / Alt+]", "Select Layer Below / Above"),
+                ("/", s.menu_toggle_alpha_lock),
+                ("F2", s.menu_rename_layer),
+            ],
+        ),
+        (
+            s.menu_select,
+            vec![
+                ("Ctrl+A / Ctrl+D", s.sel_select_all),
+                ("Ctrl+Shift+D / Ctrl+Shift+I", s.menu_reselect),
+                ("Ctrl+Alt+J", s.menu_sel_to_new_layer),
+                ("Shift+F6", s.menu_sel_feather),
+                ("Ctrl+H / Q", s.menu_sel_show_edges),
+                ("Arrows / Shift+Arrows", "Nudge 1px / 10px"),
+            ],
+        ),
+        (
+            s.menu_filter,
+            vec![
+                ("Ctrl+U / Ctrl+L / Ctrl+M", s.menu_hsl),
+                ("Ctrl+I / Ctrl+Shift+U", s.menu_invert),
+                ("Ctrl+Shift+X", s.menu_liquify),
+            ],
+        ),
+        (
+            s.menu_view,
+            vec![
+                ("+ / - / Ctrl+0 / Ctrl+1", s.zoom_in),
+                (view_zoom_label, s.fit_canvas),
+                (view_rot_label, s.tool_rotate_view),
+                (mirror_key, s.menu_mirror_view),
+                ("Ctrl+R / Ctrl+' / Ctrl+;", s.show_rulers),
+                ("Ctrl+Shift+; / Ctrl+Alt+;", "Snap / Lock Guides"),
+                ("Ctrl+Shift+H", s.show_extras),
+                ("Space+Drag / Tab / F11", s.menu_canvas_only),
+            ],
+        ),
+        (
+            "Tools",
+            vec![
+                ("V / L / W / C", s.tool_move),
+                (marquee_key, s.tool_marquee_rect),
+                ("I / B / E / G / Shift+G", s.tool_brush),
+                ("S / Shift+R / O", s.tool_clone),
+                ("A / P / T / U", s.tool_select_shape),
+                ("H / R / Z", s.tool_hand),
+                ("[ / ] / Shift+[ / Shift+]", "Brush Size / Hardness"),
+                ("X / D", "Swap / Reset FG & BG Colors"),
+            ],
+        ),
+    ]
+}
+
+/// Render the Keyboard Shortcuts reference dialog (`F1`) for `preset`. Returns `true` when closed.
+pub fn show_shortcuts_dialog_for_preset(
+    ctx: &Context,
+    state: &mut SharpDialogState,
+    preset: UiShortcutPreset,
+    s: &Strings,
+) -> bool {
+    let owned = shortcut_reference_groups(preset, s);
+    let groups: Vec<(&str, &[(&str, &str)])> = owned
+        .iter()
+        .map(|(title, rows)| (*title, rows.as_slice()))
+        .collect();
+    crate::studio_dialogs::show_shortcuts_dialog(ctx, state, &groups, s)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+
+    use crate::i18n::UiLocale;
 
     use super::*;
 
@@ -1011,5 +1138,67 @@ mod tests {
             shortcut_label(UiShortcutPreset::Photoshop, ShortcutAction::ViewZoom100),
             "Ctrl+1"
         );
+    }
+
+    #[test]
+    fn shortcut_reference_groups_cover_all_groups_for_presets_and_locales() {
+        for locale in UiLocale::ALL {
+            let s = Strings::for_locale(locale);
+            let expected_titles = [
+                s.menu_file,
+                s.menu_edit,
+                s.menu_layer,
+                s.menu_select,
+                s.menu_filter,
+                s.menu_view,
+                "Tools",
+            ];
+            for preset in UiShortcutPreset::ALL {
+                let groups = shortcut_reference_groups(preset, &s);
+                let titles: Vec<&str> = groups.iter().map(|(title, _)| *title).collect();
+                assert_eq!(titles, expected_titles);
+                for (title, rows) in &groups {
+                    assert!(!title.is_empty());
+                    assert!(!rows.is_empty());
+                    for (key, desc) in rows {
+                        assert!(!key.is_empty(), "empty key in group {title}");
+                        assert!(!desc.is_empty(), "empty desc in group {title} ({key})");
+                    }
+                }
+
+                let view_rows = &groups[5].1;
+                let tools_rows = &groups[6].1;
+                match preset {
+                    UiShortcutPreset::Photoshop => {
+                        assert_eq!(view_rows[1].0, "Ctrl+1 / Ctrl+0 / Ctrl+Alt+0");
+                        assert_eq!(view_rows[2].0, "Shift+4 / Shift+5 / Shift+6");
+                        assert_eq!(view_rows[3].0, "Shift+M");
+                        assert_eq!(tools_rows[1].0, "M");
+                    }
+                    UiShortcutPreset::Krita => {
+                        assert_eq!(view_rows[1].0, "1 / 2 / 3 / Ctrl+Alt+0");
+                        assert_eq!(view_rows[2].0, "4 / 5 / 6");
+                        assert_eq!(view_rows[3].0, "M");
+                        assert_eq!(tools_rows[1].0, "Shift+M");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn show_shortcuts_dialog_for_preset_renders_cleanly_in_en_and_vi() {
+        let ctx = Context::default();
+        for locale in UiLocale::ALL {
+            let s = Strings::for_locale(locale);
+            for preset in UiShortcutPreset::ALL {
+                let mut state = SharpDialogState::default();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let closed = show_shortcuts_dialog_for_preset(ui.ctx(), &mut state, preset, &s);
+                    assert!(!closed);
+                });
+                out.textures_delta.clear();
+            }
+        }
     }
 }

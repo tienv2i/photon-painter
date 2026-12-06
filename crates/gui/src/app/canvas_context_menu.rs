@@ -10,9 +10,15 @@
 
 use super::*;
 use painter_core::engine::{BooleanPathOp, cut_vector_path_at_node};
-use painter_ui_components::{
-    QuickBrushPresetItem, sharp_popup_frame, show_quick_brush_popover_contents,
+use painter_ui_components::intent::{
+    UiBlendPathOp, UiPathBooleanOp, UiSelectionModifyKind, UiTransformMode,
 };
+use painter_ui_components::menubar::{
+    CanvasContextMenuAction, CanvasContextMenuKind as UiCanvasContextMenuKind,
+    CanvasContextMenuOutcome, CanvasContextMenuProps, CanvasContextMoveHitItem, UiGuideOrientation,
+    render_canvas_context_menu as render_tier2_canvas_context_menu,
+};
+use painter_ui_components::{QuickBrushPresetItem, sharp_popup_frame};
 
 #[derive(Debug, Clone)]
 pub(crate) struct CanvasContextMenu {
@@ -346,7 +352,66 @@ impl PainterGuiApp {
             return;
         }
 
-        let mut close_menu = false;
+        let custom_ids: Vec<String> = if matches!(menu.kind, CanvasContextMenuKind::QuickBrush) {
+            (0..self.custom_brush_presets.len())
+                .map(|i| format!("custom:{i}"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut brush_presets: Vec<QuickBrushPresetItem<'_>> = Vec::new();
+        if matches!(menu.kind, CanvasContextMenuKind::QuickBrush) {
+            brush_presets.extend(BUILTIN_BRUSH_PRESETS.iter().enumerate().map(|(idx, bp)| {
+                QuickBrushPresetItem {
+                    id: bp.id,
+                    name: bp.name,
+                    active: self.active_brush_preset == BrushPresetRef::BuiltIn(idx),
+                }
+            }));
+            for (idx, cp) in self.custom_brush_presets.iter().enumerate() {
+                brush_presets.push(QuickBrushPresetItem {
+                    id: custom_ids[idx].as_str(),
+                    name: cp.name.as_str(),
+                    active: self.active_brush_preset == BrushPresetRef::Custom(idx),
+                });
+            }
+        }
+
+        let ui_kind = self.to_ui_context_menu_kind(&menu.kind);
+        let free_transform_mode = match self
+            .free_transform
+            .as_ref()
+            .map_or(TransformMode::Free, |ft| ft.mode)
+        {
+            TransformMode::Free => UiTransformMode::Free,
+            TransformMode::Skew => UiTransformMode::Skew,
+            TransformMode::Distort => UiTransformMode::Distort,
+            TransformMode::Perspective => UiTransformMode::Perspective,
+            TransformMode::Warp => UiTransformMode::Warp,
+        };
+        let props = CanvasContextMenuProps {
+            kind: &ui_kind,
+            free_transform_mode,
+            pen_draft_node_count: self.pen_tool.draft_nodes.len(),
+            poly_lasso_point_count: self.polygonal_lasso_points.len(),
+            show_guides: state.show_guides,
+            guides_locked: state.guides_locked,
+            has_guides: !doc.guides.is_empty(),
+            brush_size_px: state.brush_size as f32,
+            brush_hardness_pct: state.brush_hardness as f32,
+            brush_opacity_pct: state.brush_opacity as f32,
+            brush_flow_pct: state.brush_flow as f32,
+            brush_presets: &brush_presets,
+            can_reselect: self.last_deselected_by_doc.contains_key(&doc.id),
+            has_copied_layer_style: self.copied_layer_style.is_some(),
+            can_delete_active_layer: doc.layers.len() > 1,
+            has_last_transform_each: self.last_transform_each.is_some(),
+            eyedropper_sample_radius: self.eyedropper_tool.sample_radius,
+            eyedropper_sample_all_layers: self.eyedropper_tool.sample_all_layers,
+            view_mirrored: self.views_by_doc.get(&doc.id).is_some_and(|v| v.mirrored_x),
+        };
+
+        let mut outcome = CanvasContextMenuOutcome::default();
         let area_resp = egui::Area::new(egui::Id::unique("unified_canvas_context_menu"))
             .fixed_pos(menu.anchor_screen)
             .constrain(true)
@@ -354,135 +419,13 @@ impl PainterGuiApp {
             .show(ctx, |ui| {
                 sharp_popup_frame(ctx).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    match &menu.kind {
-                        CanvasContextMenuKind::FreeTransform => {
-                            self.render_ctx_free_transform(ui, s, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::SelectionTransform => {
-                            self.render_ctx_selection_transform(ui, s, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::Crop => {
-                            self.render_ctx_crop(ui, ctx, doc, state, s, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::GradientPreview => {
-                            self.render_ctx_gradient_preview(ui, state, s, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::TextEdit => {
-                            self.render_ctx_text_edit(ui, doc, state, s, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::PenDraft => {
-                            self.render_ctx_pen_draft(ui, doc, state, s, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::PolyLassoDraft => {
-                            self.render_ctx_poly_lasso_draft(ui, doc, state, s, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::Guide {
-                            guide_id,
-                            orientation,
-                            pos_px,
-                        } => {
-                            self.render_ctx_guide(
-                                ui,
-                                doc,
-                                state,
-                                s,
-                                *guide_id,
-                                *orientation,
-                                *pos_px,
-                                &mut close_menu,
-                            );
-                        }
-                        CanvasContextMenuKind::Ruler { orientation } => {
-                            self.render_ctx_ruler(ui, doc, state, s, *orientation, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::QuickBrush => {
-                            self.render_ctx_quick_brush(ui, state, s, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::Selection { has_selection } => {
-                            self.render_ctx_selection(
-                                ui,
-                                doc,
-                                state,
-                                s,
-                                *has_selection,
-                                &mut close_menu,
-                            );
-                        }
-                        CanvasContextMenuKind::Move { hits } => {
-                            self.render_ctx_move(ui, doc, state, s, hits, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::SelectShape {
-                            hit_text_item,
-                            selected_count,
-                            has_two_closed,
-                        } => {
-                            self.render_ctx_select_shape(
-                                ui,
-                                doc,
-                                state,
-                                s,
-                                *hit_text_item,
-                                *selected_count,
-                                *has_two_closed,
-                                &mut close_menu,
-                            );
-                        }
-                        CanvasContextMenuKind::DirectSelectNode {
-                            item_idx,
-                            node_idx,
-                            can_delete,
-                        } => {
-                            self.render_ctx_direct_node(
-                                ui,
-                                doc,
-                                s,
-                                *item_idx,
-                                *node_idx,
-                                *can_delete,
-                                &mut close_menu,
-                            );
-                        }
-                        CanvasContextMenuKind::DirectSelectSegment {
-                            item_idx,
-                            seg_idx,
-                            is_closed,
-                            click_doc,
-                        } => {
-                            self.render_ctx_direct_segment(
-                                ui,
-                                doc,
-                                s,
-                                *item_idx,
-                                *seg_idx,
-                                *is_closed,
-                                *click_doc,
-                                &mut close_menu,
-                            );
-                        }
-                        CanvasContextMenuKind::DirectSelectCorner {
-                            item_id,
-                            corner_idx,
-                            current_radius,
-                        } => {
-                            self.render_ctx_direct_corner(
-                                ui,
-                                doc,
-                                s,
-                                *item_id,
-                                *corner_idx,
-                                *current_radius,
-                                &mut close_menu,
-                            );
-                        }
-                        CanvasContextMenuKind::Eyedropper { sampled_hex } => {
-                            self.render_ctx_eyedropper(ui, ctx, s, sampled_hex, &mut close_menu);
-                        }
-                        CanvasContextMenuKind::ViewNav => {
-                            self.render_ctx_view_nav(ui, doc, state, s, &mut close_menu);
-                        }
-                    }
+                    outcome = render_tier2_canvas_context_menu(ui, &props, s);
                 });
             });
+
+        for action in outcome.actions {
+            self.dispatch_canvas_context_menu_action(ctx, doc, state, s, &menu.kind, action);
+        }
 
         let clicked_outside = !just_opened_secondary
             && ctx.input(|i| i.pointer.any_click())
@@ -490,1139 +433,777 @@ impl PainterGuiApp {
                 .response
                 .rect
                 .contains(ctx.input(|i| i.pointer.interact_pos().unwrap_or(Pos2::ZERO)));
-        if close_menu || clicked_outside {
+        if outcome.close_menu || clicked_outside {
             self.canvas_context_menu = None;
         }
     }
 
-    fn render_ctx_free_transform(&mut self, ui: &mut Ui, s: &Strings, close: &mut bool) {
-        ui.set_width(196.0);
-        let cur_mode = self
-            .free_transform
-            .as_ref()
-            .map_or(TransformMode::Free, |ft| ft.mode);
-        for (mode, lbl) in [
-            (TransformMode::Free, s.menu_free_transform),
-            (TransformMode::Skew, "Skew"),
-            (TransformMode::Distort, "Distort"),
-            (TransformMode::Perspective, "Perspective"),
-            (TransformMode::Warp, "Warp"),
-        ] {
-            if sharp_menu_selectable_item(ui, lbl, cur_mode == mode) {
+    fn to_ui_context_menu_kind(&self, kind: &CanvasContextMenuKind) -> UiCanvasContextMenuKind {
+        let map_orient = |orient: GuideOrientation| match orient {
+            GuideOrientation::Vertical => UiGuideOrientation::Vertical,
+            GuideOrientation::Horizontal => UiGuideOrientation::Horizontal,
+        };
+        match kind {
+            CanvasContextMenuKind::FreeTransform => UiCanvasContextMenuKind::FreeTransform,
+            CanvasContextMenuKind::SelectionTransform => {
+                UiCanvasContextMenuKind::SelectionTransform
+            }
+            CanvasContextMenuKind::Crop => UiCanvasContextMenuKind::Crop,
+            CanvasContextMenuKind::GradientPreview => UiCanvasContextMenuKind::GradientPreview,
+            CanvasContextMenuKind::TextEdit => UiCanvasContextMenuKind::TextEdit,
+            CanvasContextMenuKind::PenDraft => UiCanvasContextMenuKind::PenDraft,
+            CanvasContextMenuKind::PolyLassoDraft => UiCanvasContextMenuKind::PolyLassoDraft,
+            CanvasContextMenuKind::Guide {
+                guide_id,
+                orientation,
+                pos_px,
+            } => UiCanvasContextMenuKind::Guide {
+                guide_id: *guide_id,
+                orientation: map_orient(*orientation),
+                pos_px: *pos_px,
+            },
+            CanvasContextMenuKind::Ruler { orientation } => UiCanvasContextMenuKind::Ruler {
+                orientation: map_orient(*orientation),
+            },
+            CanvasContextMenuKind::QuickBrush => UiCanvasContextMenuKind::QuickBrush,
+            CanvasContextMenuKind::Selection { has_selection } => {
+                UiCanvasContextMenuKind::Selection {
+                    has_selection: *has_selection,
+                }
+            }
+            CanvasContextMenuKind::Move { hits } => UiCanvasContextMenuKind::Move {
+                hits: hits
+                    .iter()
+                    .map(|(target, label)| CanvasContextMoveHitItem {
+                        label: label.clone(),
+                        selected: self.move_tool.selected_targets.contains(target),
+                    })
+                    .collect(),
+            },
+            CanvasContextMenuKind::SelectShape {
+                hit_text_item,
+                selected_count,
+                has_two_closed,
+            } => UiCanvasContextMenuKind::SelectShape {
+                has_hit_text_item: hit_text_item.is_some(),
+                selected_count: *selected_count,
+                has_two_closed: *has_two_closed,
+            },
+            CanvasContextMenuKind::DirectSelectNode {
+                item_idx,
+                node_idx,
+                can_delete,
+            } => UiCanvasContextMenuKind::DirectSelectNode {
+                item_idx: *item_idx,
+                node_idx: *node_idx,
+                can_delete: *can_delete,
+            },
+            CanvasContextMenuKind::DirectSelectSegment {
+                item_idx,
+                seg_idx,
+                is_closed,
+                click_doc,
+            } => UiCanvasContextMenuKind::DirectSelectSegment {
+                item_idx: *item_idx,
+                seg_idx: *seg_idx,
+                is_closed: *is_closed,
+                click_doc: *click_doc,
+            },
+            CanvasContextMenuKind::DirectSelectCorner {
+                item_id,
+                corner_idx,
+                current_radius,
+            } => UiCanvasContextMenuKind::DirectSelectCorner {
+                item_id: *item_id,
+                corner_idx: *corner_idx,
+                current_radius: *current_radius,
+            },
+            CanvasContextMenuKind::Eyedropper { sampled_hex } => {
+                UiCanvasContextMenuKind::Eyedropper {
+                    sampled_hex: sampled_hex.clone(),
+                }
+            }
+            CanvasContextMenuKind::ViewNav => UiCanvasContextMenuKind::ViewNav,
+        }
+    }
+
+    fn dispatch_canvas_context_menu_action(
+        &mut self,
+        ctx: &Context,
+        doc: &DocumentTab,
+        state: &AppState,
+        s: &Strings,
+        kind: &CanvasContextMenuKind,
+        action: CanvasContextMenuAction,
+    ) {
+        let map_orient = |orient: UiGuideOrientation| match orient {
+            UiGuideOrientation::Vertical => GuideOrientation::Vertical,
+            UiGuideOrientation::Horizontal => GuideOrientation::Horizontal,
+        };
+        match action {
+            // Free Transform
+            CanvasContextMenuAction::SetFreeTransformMode(ui_mode) => {
+                let mode = match ui_mode {
+                    UiTransformMode::Free => TransformMode::Free,
+                    UiTransformMode::Skew => TransformMode::Skew,
+                    UiTransformMode::Distort => TransformMode::Distort,
+                    UiTransformMode::Perspective => TransformMode::Perspective,
+                    UiTransformMode::Warp => TransformMode::Warp,
+                };
                 if let Some(ft) = self.free_transform.as_mut() {
                     ft.set_mode(mode);
                 }
                 self.update_free_transform_preview();
-                *close = true;
             }
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.menu_rotate_90_cw, None) {
-            if let Some(ft) = self.free_transform.as_mut() {
-                ft.rotate_by(std::f32::consts::FRAC_PI_2);
+            CanvasContextMenuAction::FreeTransformRotate90Cw => {
+                if let Some(ft) = self.free_transform.as_mut() {
+                    ft.rotate_by(std::f32::consts::FRAC_PI_2);
+                }
+                self.update_free_transform_preview();
             }
-            self.update_free_transform_preview();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_rotate_90_ccw, None) {
-            if let Some(ft) = self.free_transform.as_mut() {
-                ft.rotate_by(-std::f32::consts::FRAC_PI_2);
+            CanvasContextMenuAction::FreeTransformRotate90Ccw => {
+                if let Some(ft) = self.free_transform.as_mut() {
+                    ft.rotate_by(-std::f32::consts::FRAC_PI_2);
+                }
+                self.update_free_transform_preview();
             }
-            self.update_free_transform_preview();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_rotate_180, None) {
-            if let Some(ft) = self.free_transform.as_mut() {
-                ft.rotate_by(std::f32::consts::PI);
+            CanvasContextMenuAction::FreeTransformRotate180 => {
+                if let Some(ft) = self.free_transform.as_mut() {
+                    ft.rotate_by(std::f32::consts::PI);
+                }
+                self.update_free_transform_preview();
             }
-            self.update_free_transform_preview();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_flip_horizontal, Some("Alt+H")) {
-            if let Some(ft) = self.free_transform.as_mut() {
-                ft.session.transform.scale_x = -ft.session.transform.scale_x;
+            CanvasContextMenuAction::FreeTransformFlipHorizontal => {
+                if let Some(ft) = self.free_transform.as_mut() {
+                    ft.session.transform.scale_x = -ft.session.transform.scale_x;
+                }
+                self.update_free_transform_preview();
             }
-            self.update_free_transform_preview();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_flip_vertical, Some("Alt+V")) {
-            if let Some(ft) = self.free_transform.as_mut() {
-                ft.session.transform.scale_y = -ft.session.transform.scale_y;
+            CanvasContextMenuAction::FreeTransformFlipVertical => {
+                if let Some(ft) = self.free_transform.as_mut() {
+                    ft.session.transform.scale_y = -ft.session.transform.scale_y;
+                }
+                self.update_free_transform_preview();
             }
-            self.update_free_transform_preview();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_reset_pivot, None) {
-            if let Some(ft) = self.free_transform.as_mut() {
-                ft.reset_pivot_to_center();
+            CanvasContextMenuAction::FreeTransformResetPivot => {
+                if let Some(ft) = self.free_transform.as_mut() {
+                    ft.reset_pivot_to_center();
+                }
             }
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.dialog_ok, Some("Enter")) {
-            self.commit_free_transform();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.dialog_cancel, Some("Esc")) {
-            self.cancel_free_transform();
-            *close = true;
-        }
-    }
+            CanvasContextMenuAction::FreeTransformCommit => self.commit_free_transform(),
+            CanvasContextMenuAction::FreeTransformCancel => self.cancel_free_transform(),
 
-    fn render_ctx_selection_transform(&mut self, ui: &mut Ui, s: &Strings, close: &mut bool) {
-        ui.set_width(184.0);
-        if sharp_menu_item(ui, s.menu_rotate_90_cw, None) {
-            if let Some(st) = self.selection_transform.as_mut() {
-                st.xform.angle_rad += std::f32::consts::FRAC_PI_2;
+            // Selection Transform
+            CanvasContextMenuAction::SelectionTransformRotate90Cw => {
+                if let Some(st) = self.selection_transform.as_mut() {
+                    st.xform.angle_rad += std::f32::consts::FRAC_PI_2;
+                }
+                self.apply_selection_transform_preview();
             }
-            self.apply_selection_transform_preview();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_rotate_90_ccw, None) {
-            if let Some(st) = self.selection_transform.as_mut() {
-                st.xform.angle_rad -= std::f32::consts::FRAC_PI_2;
+            CanvasContextMenuAction::SelectionTransformRotate90Ccw => {
+                if let Some(st) = self.selection_transform.as_mut() {
+                    st.xform.angle_rad -= std::f32::consts::FRAC_PI_2;
+                }
+                self.apply_selection_transform_preview();
             }
-            self.apply_selection_transform_preview();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_flip_horizontal, None) {
-            if let Some(st) = self.selection_transform.as_mut() {
-                st.xform.scale_x = -st.xform.scale_x;
+            CanvasContextMenuAction::SelectionTransformFlipHorizontal => {
+                if let Some(st) = self.selection_transform.as_mut() {
+                    st.xform.scale_x = -st.xform.scale_x;
+                }
+                self.apply_selection_transform_preview();
             }
-            self.apply_selection_transform_preview();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_flip_vertical, None) {
-            if let Some(st) = self.selection_transform.as_mut() {
-                st.xform.scale_y = -st.xform.scale_y;
+            CanvasContextMenuAction::SelectionTransformFlipVertical => {
+                if let Some(st) = self.selection_transform.as_mut() {
+                    st.xform.scale_y = -st.xform.scale_y;
+                }
+                self.apply_selection_transform_preview();
             }
-            self.apply_selection_transform_preview();
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.dialog_ok, Some("Enter")) {
-            self.commit_selection_transform();
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.dialog_cancel, Some("Esc")) {
-            self.cancel_selection_transform();
-            *close = true;
-        }
-    }
+            CanvasContextMenuAction::SelectionTransformCommit => self.commit_selection_transform(),
+            CanvasContextMenuAction::SelectionTransformCancel => self.cancel_selection_transform(),
 
-    fn render_ctx_crop(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &Context,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        close: &mut bool,
-    ) {
-        ui.set_width(184.0);
-        if sharp_menu_item(ui, s.dialog_ok, Some("Enter")) {
-            if let Some(rect) = self.crop_tool.rect {
-                self.apply_document_crop(ctx, state, rect, "Crop");
+            // Crop
+            CanvasContextMenuAction::CropCommit => {
+                if let Some(rect) = self.crop_tool.rect {
+                    self.apply_document_crop(ctx, state, rect, "Crop");
+                }
             }
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_swap_wh, None) {
-            if let Some(r) = self.crop_tool.rect {
-                let cx = (r.x0 + r.x1) as i64 / 2;
-                let cy = (r.y0 + r.y1) as i64 / 2;
-                let new_w = r.height().max(1) as i64;
-                let new_h = r.width().max(1) as i64;
-                let x0 = (cx - new_w / 2).clamp(0, doc.width as i64 - 1);
-                let y0 = (cy - new_h / 2).clamp(0, doc.height as i64 - 1);
-                let x1 = (x0 + new_w).clamp(x0 + 1, doc.width as i64);
-                let y1 = (y0 + new_h).clamp(y0 + 1, doc.height as i64);
+            CanvasContextMenuAction::CropSwapWidthHeight => {
+                if let Some(r) = self.crop_tool.rect {
+                    let cx = (r.x0 + r.x1) as i64 / 2;
+                    let cy = (r.y0 + r.y1) as i64 / 2;
+                    let new_w = r.height().max(1) as i64;
+                    let new_h = r.width().max(1) as i64;
+                    let x0 = (cx - new_w / 2).clamp(0, doc.width as i64 - 1);
+                    let y0 = (cy - new_h / 2).clamp(0, doc.height as i64 - 1);
+                    let x1 = (x0 + new_w).clamp(x0 + 1, doc.width as i64);
+                    let y1 = (y0 + new_h).clamp(y0 + 1, doc.height as i64);
+                    self.crop_tool.rect = Some(PixelRect {
+                        x0: x0 as u32,
+                        y0: y0 as u32,
+                        x1: x1 as u32,
+                        y1: y1 as u32,
+                    });
+                }
+            }
+            CanvasContextMenuAction::CropReset => {
                 self.crop_tool.rect = Some(PixelRect {
-                    x0: x0 as u32,
-                    y0: y0 as u32,
-                    x1: x1 as u32,
-                    y1: y1 as u32,
+                    x0: 0,
+                    y0: 0,
+                    x1: doc.width,
+                    y1: doc.height,
                 });
             }
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_reset_crop, None) {
-            self.crop_tool.rect = Some(PixelRect {
-                x0: 0,
-                y0: 0,
-                x1: doc.width,
-                y1: doc.height,
-            });
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.dialog_cancel, Some("Esc")) {
-            self.crop_tool.clear();
-            *close = true;
-        }
-    }
+            CanvasContextMenuAction::CropCancel => self.crop_tool.clear(),
 
-    fn render_ctx_gradient_preview(
-        &mut self,
-        ui: &mut Ui,
-        state: &AppState,
-        s: &Strings,
-        close: &mut bool,
-    ) {
-        ui.set_width(192.0);
-        if sharp_menu_item(ui, s.ctx_reverse_gradient, None) {
-            self.gradient_tool.reverse = !self.gradient_tool.reverse;
-            self.update_gradient_live_preview(state);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_swap_endpoints, None) {
-            if let Some(draft) = self.gradient_tool.live_draft.as_mut() {
-                std::mem::swap(&mut draft.start, &mut draft.end);
+            // Gradient Preview
+            CanvasContextMenuAction::GradientReverse => {
+                self.gradient_tool.reverse = !self.gradient_tool.reverse;
+                self.update_gradient_live_preview(state);
             }
-            self.update_gradient_live_preview(state);
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.dialog_ok, Some("Enter")) {
-            self.commit_gradient_live_draft(state);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.dialog_cancel, Some("Esc")) {
-            self.cancel_gradient_live_draft();
-            *close = true;
-        }
-    }
-
-    fn render_ctx_text_edit(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        close: &mut bool,
-    ) {
-        ui.set_width(196.0);
-        if sharp_menu_item(ui, s.dialog_ok, Some("Ctrl+Enter")) {
-            self.commit_text_draft(doc, state, s);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.dialog_cancel, Some("Esc")) {
-            self.text_tool.clear_draft();
-            *close = true;
-        }
-    }
-
-    fn render_ctx_pen_draft(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        close: &mut bool,
-    ) {
-        ui.set_width(196.0);
-        if self.pen_tool.draft_nodes.len() >= 3
-            && sharp_menu_item(ui, s.ctx_close_finish_path, None)
-        {
-            self.commit_pen_draft(doc, state, true, s);
-            *close = true;
-        }
-        if self.pen_tool.draft_nodes.len() >= 2
-            && sharp_menu_item(ui, s.ctx_finish_open_path, Some("Enter"))
-        {
-            self.commit_pen_draft(doc, state, false, s);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_undo_last_point, Some("Backspace")) {
-            self.pen_tool.draft_nodes.pop();
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.ctx_cancel_draft, Some("Esc")) {
-            self.pen_tool.clear_draft();
-            *close = true;
-        }
-    }
-
-    fn render_ctx_poly_lasso_draft(
-        &mut self,
-        ui: &mut Ui,
-        _doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        close: &mut bool,
-    ) {
-        ui.set_width(196.0);
-        if self.polygonal_lasso_points.len() >= 3
-            && sharp_menu_item(ui, s.ctx_close_finish_path, Some("Enter"))
-        {
-            self.commit_polygonal_lasso(state);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_undo_last_point, Some("Backspace")) {
-            self.polygonal_lasso_points.pop();
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.ctx_cancel_draft, Some("Esc")) {
-            self.polygonal_lasso_points.clear();
-            *close = true;
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_ctx_guide(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        guide_id: u64,
-        orientation: GuideOrientation,
-        pos_px: f32,
-        close: &mut bool,
-    ) {
-        let p = sharp_palette(ui.ctx());
-        ui.set_width(204.0);
-        let orient_lbl = match orientation {
-            GuideOrientation::Vertical => s.ctx_guide_vertical,
-            GuideOrientation::Horizontal => s.ctx_guide_horizontal,
-        };
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(format!("{orient_lbl} — {:.0} px", pos_px))
-                    .small()
-                    .strong()
-                    .color(p.text_secondary),
-            );
-        });
-        ui.add_space(2.0);
-        sharp_menu_separator(ui);
-
-        let locked = state.guides_locked;
-        if ui
-            .add_enabled_ui(!locked, |ui| sharp_menu_item(ui, s.ctx_guide_center, None))
-            .inner
-        {
-            let center_px = match orientation {
-                GuideOrientation::Vertical => doc.width as f32 * 0.5,
-                GuideOrientation::Horizontal => doc.height as f32 * 0.5,
-            };
-            self.dispatch(AppCommand::MoveGuide {
-                id: guide_id,
-                pos_px: center_px.round(),
-            });
-            *close = true;
-        }
-        if ui
-            .add_enabled_ui(!locked, |ui| sharp_menu_item(ui, s.ctx_guide_flip, None))
-            .inner
-        {
-            let new_orient = match orientation {
-                GuideOrientation::Vertical => GuideOrientation::Horizontal,
-                GuideOrientation::Horizontal => GuideOrientation::Vertical,
-            };
-            let new_pos = match new_orient {
-                GuideOrientation::Vertical => pos_px.clamp(0.0, doc.width as f32),
-                GuideOrientation::Horizontal => pos_px.clamp(0.0, doc.height as f32),
-            };
-            self.dispatch(AppCommand::RemoveGuide { id: guide_id });
-            self.dispatch(AppCommand::AddGuide {
-                orientation: new_orient,
-                pos_px: new_pos.round(),
-            });
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        let lock_lbl = if locked {
-            s.ctx_unlock_guides
-        } else {
-            s.ctx_lock_guides
-        };
-        if sharp_menu_item(ui, lock_lbl, Some("Ctrl+Alt+;")) {
-            self.dispatch(AppCommand::ToggleLockGuides);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_hide_guides, Some("Ctrl+;")) {
-            self.dispatch(AppCommand::ToggleGuides);
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if ui
-            .add_enabled_ui(!locked, |ui| sharp_menu_item(ui, s.ctx_guide_delete, None))
-            .inner
-        {
-            self.dispatch(AppCommand::RemoveGuide { id: guide_id });
-            *close = true;
-        }
-        if !doc.guides.is_empty() && sharp_menu_item(ui, s.menu_clear_guides, None) {
-            self.dispatch(AppCommand::ClearGuides);
-            *close = true;
-        }
-    }
-
-    fn render_ctx_ruler(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        _orientation: GuideOrientation,
-        close: &mut bool,
-    ) {
-        ui.set_width(196.0);
-        if sharp_menu_item(ui, s.menu_new_guide, None) {
-            self.active_new_guide_dialog = Some(NewGuideDialogState::open());
-            *close = true;
-        }
-        if sharp_menu_selectable_item_shortcut(ui, s.show_guides, state.show_guides, Some("Ctrl+;"))
-        {
-            self.dispatch(AppCommand::ToggleGuides);
-            *close = true;
-        }
-        if sharp_menu_selectable_item_shortcut(
-            ui,
-            s.menu_lock_guides,
-            state.guides_locked,
-            Some("Ctrl+Alt+;"),
-        ) {
-            self.dispatch(AppCommand::ToggleLockGuides);
-            *close = true;
-        }
-        if !doc.guides.is_empty() && sharp_menu_item(ui, s.menu_clear_guides, None) {
-            self.dispatch(AppCommand::ClearGuides);
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.ctx_hide_rulers, Some("Ctrl+R")) {
-            self.dispatch(AppCommand::ToggleRulers);
-            *close = true;
-        }
-    }
-
-    fn render_ctx_quick_brush(
-        &mut self,
-        ui: &mut Ui,
-        state: &AppState,
-        s: &Strings,
-        close: &mut bool,
-    ) {
-        let mut size_px = state.brush_size as f32;
-        let mut hardness_pct = state.brush_hardness as f32;
-        let mut opacity_pct = state.brush_opacity as f32;
-        let mut flow_pct = state.brush_flow as f32;
-        let mut presets: Vec<QuickBrushPresetItem<'_>> = BUILTIN_BRUSH_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(idx, bp)| QuickBrushPresetItem {
-                id: bp.id,
-                name: bp.name,
-                active: self.active_brush_preset == BrushPresetRef::BuiltIn(idx),
-            })
-            .collect();
-        let custom_ids: Vec<String> = (0..self.custom_brush_presets.len())
-            .map(|i| format!("custom:{i}"))
-            .collect();
-        for (idx, cp) in self.custom_brush_presets.iter().enumerate() {
-            presets.push(QuickBrushPresetItem {
-                id: custom_ids[idx].as_str(),
-                name: cp.name.as_str(),
-                active: self.active_brush_preset == BrushPresetRef::Custom(idx),
-            });
-        }
-        let out = show_quick_brush_popover_contents(
-            ui,
-            s.ctx_quick_brush,
-            &mut size_px,
-            &mut hardness_pct,
-            &mut opacity_pct,
-            &mut flow_pct,
-            &presets,
-            s,
-        );
-        if out.size_changed || out.hardness_changed || out.opacity_changed || out.flow_changed {
-            self.dispatch(AppCommand::SetBrushOptions {
-                size: out
-                    .size_changed
-                    .then(|| size_px.round().clamp(1.0, 500.0) as u16),
-                hardness: out
-                    .hardness_changed
-                    .then(|| hardness_pct.round().clamp(0.0, 100.0) as u8),
-                opacity: out
-                    .opacity_changed
-                    .then(|| opacity_pct.round().clamp(1.0, 100.0) as u8),
-                flow: out
-                    .flow_changed
-                    .then(|| flow_pct.round().clamp(1.0, 100.0) as u8),
-            });
-        }
-        if let Some(pid) = out.selected_preset {
-            if let Some(rest) = pid.strip_prefix("custom:")
-                && let Ok(idx) = rest.parse::<usize>()
-                && let Some(cp) = self.custom_brush_presets.get(idx).cloned()
-            {
-                self.active_brush_preset = BrushPresetRef::Custom(idx);
-                self.brush_style = style_config_from_ui_spec(&cp.spec);
-                save_active_brush_style(&self.host.paths.config_dir, &self.brush_style);
-                self.active_brush_custom_tip = custom_tip_from_ui(&cp.spec.custom_tip);
-                self.active_art_ribbon = art_ribbon_from_ui(&cp.spec.art_ribbon_image);
-            } else if let Some((idx, bp)) = BUILTIN_BRUSH_PRESETS
-                .iter()
-                .enumerate()
-                .find(|(_, bp)| bp.id == pid)
-            {
-                self.active_brush_preset = BrushPresetRef::BuiltIn(idx);
-                self.brush_style = bp.style_config();
-                save_active_brush_style(&self.host.paths.config_dir, &self.brush_style);
-                self.active_brush_custom_tip = None;
-                self.active_art_ribbon = None;
-                self.apply_builtin_preset(bp.id);
+            CanvasContextMenuAction::GradientSwapEndpoints => {
+                if let Some(draft) = self.gradient_tool.live_draft.as_mut() {
+                    std::mem::swap(&mut draft.start, &mut draft.end);
+                }
+                self.update_gradient_live_preview(state);
             }
-            *close = true;
-        }
-    }
+            CanvasContextMenuAction::GradientCommit => self.commit_gradient_live_draft(state),
+            CanvasContextMenuAction::GradientCancel => self.cancel_gradient_live_draft(),
 
-    fn render_ctx_selection(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        has_selection: bool,
-        close: &mut bool,
-    ) {
-        ui.set_width(210.0);
-        if has_selection {
-            if sharp_menu_item(ui, s.sel_deselect, Some("Ctrl+D")) {
-                self.deselect_active(state);
-                *close = true;
+            // Text Edit
+            CanvasContextMenuAction::TextCommit => self.commit_text_draft(doc, state, s),
+            CanvasContextMenuAction::TextCancel => self.text_tool.clear_draft(),
+
+            // Pen Draft
+            CanvasContextMenuAction::PenDraftCloseAndFinish => {
+                self.commit_pen_draft(doc, state, true, s);
             }
-            if sharp_menu_item(ui, s.sel_invert, Some("Ctrl+Shift+I")) {
-                self.invert_selection_active(state);
-                *close = true;
+            CanvasContextMenuAction::PenDraftFinishOpen => {
+                self.commit_pen_draft(doc, state, false, s);
             }
-            sharp_menu_separator(ui);
-            if sharp_menu_item(ui, s.menu_sel_feather, Some("Shift+F6")) {
-                self.open_selection_modify_dialog(state, SelectionModifyKind::Feather);
-                *close = true;
+            CanvasContextMenuAction::PenDraftUndoLastPoint => {
+                self.pen_tool.draft_nodes.pop();
             }
-            if sharp_menu_item(ui, s.menu_sel_expand, None) {
-                self.open_selection_modify_dialog(state, SelectionModifyKind::Expand);
-                *close = true;
+            CanvasContextMenuAction::PenDraftCancel => self.pen_tool.clear_draft(),
+
+            // Polygonal Lasso Draft
+            CanvasContextMenuAction::PolyLassoCommit => self.commit_polygonal_lasso(state),
+            CanvasContextMenuAction::PolyLassoUndoLastPoint => {
+                self.polygonal_lasso_points.pop();
             }
-            if sharp_menu_item(ui, s.menu_sel_contract, None) {
-                self.open_selection_modify_dialog(state, SelectionModifyKind::Contract);
-                *close = true;
+            CanvasContextMenuAction::PolyLassoCancel => self.polygonal_lasso_points.clear(),
+
+            // Guides & Rulers
+            CanvasContextMenuAction::GuideCenter {
+                guide_id,
+                orientation,
+            } => {
+                let center_px = match map_orient(orientation) {
+                    GuideOrientation::Vertical => doc.width as f32 * 0.5,
+                    GuideOrientation::Horizontal => doc.height as f32 * 0.5,
+                };
+                self.dispatch(AppCommand::MoveGuide {
+                    id: guide_id,
+                    pos_px: center_px.round(),
+                });
             }
-            if sharp_menu_item(ui, s.menu_select_transform, None) {
+            CanvasContextMenuAction::GuideFlip {
+                guide_id,
+                orientation,
+                pos_px,
+            } => {
+                let new_orient = match map_orient(orientation) {
+                    GuideOrientation::Vertical => GuideOrientation::Horizontal,
+                    GuideOrientation::Horizontal => GuideOrientation::Vertical,
+                };
+                let new_pos = match new_orient {
+                    GuideOrientation::Vertical => pos_px.clamp(0.0, doc.width as f32),
+                    GuideOrientation::Horizontal => pos_px.clamp(0.0, doc.height as f32),
+                };
+                self.dispatch(AppCommand::RemoveGuide { id: guide_id });
+                self.dispatch(AppCommand::AddGuide {
+                    orientation: new_orient,
+                    pos_px: new_pos.round(),
+                });
+            }
+            CanvasContextMenuAction::GuideDelete { guide_id } => {
+                self.dispatch(AppCommand::RemoveGuide { id: guide_id });
+            }
+            CanvasContextMenuAction::ToggleLockGuides => {
+                self.dispatch(AppCommand::ToggleLockGuides);
+            }
+            CanvasContextMenuAction::ToggleGuides => {
+                self.dispatch(AppCommand::ToggleGuides);
+            }
+            CanvasContextMenuAction::ClearGuides => {
+                self.dispatch(AppCommand::ClearGuides);
+            }
+            CanvasContextMenuAction::OpenNewGuideDialog => {
+                self.active_new_guide_dialog = Some(NewGuideDialogState::open());
+            }
+            CanvasContextMenuAction::ToggleRulers => {
+                self.dispatch(AppCommand::ToggleRulers);
+            }
+
+            // Quick Brush
+            CanvasContextMenuAction::SetBrushOptions {
+                size_px,
+                hardness_pct,
+                opacity_pct,
+                flow_pct,
+            } => {
+                self.dispatch(AppCommand::SetBrushOptions {
+                    size: size_px.map(|v| v.round().clamp(1.0, 500.0) as u16),
+                    hardness: hardness_pct.map(|v| v.round().clamp(0.0, 100.0) as u8),
+                    opacity: opacity_pct.map(|v| v.round().clamp(1.0, 100.0) as u8),
+                    flow: flow_pct.map(|v| v.round().clamp(1.0, 100.0) as u8),
+                });
+            }
+            CanvasContextMenuAction::SelectBrushPreset(pid) => {
+                if let Some(rest) = pid.strip_prefix("custom:")
+                    && let Ok(idx) = rest.parse::<usize>()
+                    && let Some(cp) = self.custom_brush_presets.get(idx).cloned()
+                {
+                    self.active_brush_preset = BrushPresetRef::Custom(idx);
+                    self.brush_style = style_config_from_ui_spec(&cp.spec);
+                    save_active_brush_style(&self.host.paths.config_dir, &self.brush_style);
+                    self.active_brush_custom_tip = custom_tip_from_ui(&cp.spec.custom_tip);
+                    self.active_art_ribbon = art_ribbon_from_ui(&cp.spec.art_ribbon_image);
+                } else if let Some((idx, bp)) = BUILTIN_BRUSH_PRESETS
+                    .iter()
+                    .enumerate()
+                    .find(|(_, bp)| bp.id == pid)
+                {
+                    self.active_brush_preset = BrushPresetRef::BuiltIn(idx);
+                    self.brush_style = bp.style_config();
+                    save_active_brush_style(&self.host.paths.config_dir, &self.brush_style);
+                    self.active_brush_custom_tip = None;
+                    self.active_art_ribbon = None;
+                    self.apply_builtin_preset(bp.id);
+                }
+            }
+
+            // Selection
+            CanvasContextMenuAction::SelectionDeselect => self.deselect_active(state),
+            CanvasContextMenuAction::SelectionInvert => self.invert_selection_active(state),
+            CanvasContextMenuAction::SelectionModify(kind) => {
+                let core_kind = match kind {
+                    UiSelectionModifyKind::Feather => SelectionModifyKind::Feather,
+                    UiSelectionModifyKind::Expand => SelectionModifyKind::Expand,
+                    UiSelectionModifyKind::Contract => SelectionModifyKind::Contract,
+                    UiSelectionModifyKind::Border => SelectionModifyKind::Border,
+                    UiSelectionModifyKind::Smooth => SelectionModifyKind::Smooth,
+                };
+                self.open_selection_modify_dialog(state, core_kind);
+            }
+            CanvasContextMenuAction::SelectionBeginTransform => {
                 self.begin_selection_transform(state);
-                *close = true;
             }
-            if sharp_menu_item(ui, s.menu_selection_to_path, None) {
-                self.selection_to_path(state);
-                *close = true;
-            }
-            sharp_menu_separator(ui);
-            if sharp_menu_item(ui, s.menu_edit_fill, Some("Shift+F5")) {
-                self.open_edit_fill_dialog(state);
-                *close = true;
-            }
-            if sharp_menu_item(ui, s.menu_stroke_selection, None) {
+            CanvasContextMenuAction::SelectionToPath => self.selection_to_path(state),
+            CanvasContextMenuAction::SelectionOpenFillDialog => self.open_edit_fill_dialog(state),
+            CanvasContextMenuAction::SelectionOpenStrokeDialog => {
                 self.open_stroke_selection_dialog(state, s);
-                *close = true;
             }
-            if sharp_menu_item(ui, s.menu_sel_to_new_layer, Some("Ctrl+J")) {
-                self.selection_to_new_layer(state, s);
-                *close = true;
-            }
-            if sharp_menu_item(ui, s.menu_clear, Some("Del")) {
+            CanvasContextMenuAction::SelectionToNewLayer => self.selection_to_new_layer(state, s),
+            CanvasContextMenuAction::SelectionClearPixels => {
                 self.clear_active_layer_pixels(state, s);
-                *close = true;
             }
-        } else {
-            if sharp_menu_item(ui, s.sel_select_all, Some("Ctrl+A")) {
-                self.select_all_active(state);
-                *close = true;
-            }
-            let can_reselect = self.last_deselected_by_doc.contains_key(&doc.id);
-            if ui
-                .add_enabled_ui(can_reselect, |ui| {
-                    sharp_menu_item(ui, s.menu_reselect, Some("Ctrl+Shift+D"))
-                })
-                .inner
-            {
-                self.reselect_active(state);
-                *close = true;
-            }
-            if sharp_menu_item(ui, s.menu_select_color_range, None) {
+            CanvasContextMenuAction::SelectionSelectAll => self.select_all_active(state),
+            CanvasContextMenuAction::SelectionReselect => self.reselect_active(state),
+            CanvasContextMenuAction::SelectionOpenColorRangeDialog => {
                 self.open_color_range_dialog(state);
-                *close = true;
             }
-            if sharp_menu_item(ui, s.menu_sel_from_layer_alpha, None) {
+            CanvasContextMenuAction::SelectionFromLayerAlpha => {
                 self.select_from_layer_alpha(state, doc.active_layer_id, SelectionOp::Replace);
-                *close = true;
             }
-        }
-    }
 
-    fn render_ctx_move(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        hits: &[(MoveTarget, String)],
-        close: &mut bool,
-    ) {
-        ui.set_width(214.0);
-        if !hits.is_empty() {
-            for (target, label) in hits {
-                let selected = self.move_tool.selected_targets.contains(target);
-                if sharp_menu_selectable_item(ui, label, selected) {
+            // Move
+            CanvasContextMenuAction::MoveSelectHit(idx) => {
+                if let CanvasContextMenuKind::Move { hits } = kind
+                    && let Some((target, _)) = hits.get(idx)
+                {
                     self.move_tool.set_targets(vec![*target]);
                     self.dispatch(AppCommand::SelectLayer {
                         id: target.layer_id(),
                     });
-                    *close = true;
                 }
             }
-            if hits.len() >= 2 && sharp_menu_item(ui, s.ctx_select_all_objects_here, None) {
-                self.move_tool
-                    .set_targets(hits.iter().map(|(t, _)| *t).collect());
-                self.dispatch(AppCommand::SelectLayer {
-                    id: hits[0].0.layer_id(),
-                });
-                *close = true;
+            CanvasContextMenuAction::MoveSelectAllHits => {
+                if let CanvasContextMenuKind::Move { hits } = kind
+                    && !hits.is_empty()
+                {
+                    self.move_tool
+                        .set_targets(hits.iter().map(|(t, _)| *t).collect());
+                    self.dispatch(AppCommand::SelectLayer {
+                        id: hits[0].0.layer_id(),
+                    });
+                }
             }
-            sharp_menu_separator(ui);
-        }
-        if sharp_menu_item(ui, s.menu_free_transform, Some("Ctrl+T")) {
-            self.begin_free_transform(state, s);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_transform_each, Some("Ctrl+Alt+Shift+D")) {
-            self.open_transform_each_dialog(state, s);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.layer_ctx_duplicate, Some("Ctrl+J")) {
-            self.dispatch(AppCommand::DuplicateLayer {
-                id: doc.active_layer_id,
-            });
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.ls_blending_options, None) {
-            self.open_layer_style_dialog(state, doc.active_layer_id);
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ls_copy_style, None) {
-            if let Some(layer) = doc.layers.iter().find(|l| l.id == doc.active_layer_id) {
-                self.copied_layer_style = Some((
-                    layer.opacity_pct,
-                    layer.fill_pct,
-                    layer.blend_mode,
-                    layer.style.clone(),
-                ));
+            CanvasContextMenuAction::MoveBeginFreeTransform => {
+                self.begin_free_transform(state, s);
             }
-            *close = true;
-        }
-        if ui
-            .add_enabled_ui(self.copied_layer_style.is_some(), |ui| {
-                sharp_menu_item(ui, s.ls_paste_style, None)
-            })
-            .inner
-        {
-            if let Some((opacity_pct, fill_pct, blend_mode, style)) =
-                self.copied_layer_style.clone()
-            {
-                self.dispatch(AppCommand::SetLayerStyle {
+            CanvasContextMenuAction::OpenTransformEachDialog => {
+                self.open_transform_each_dialog(state, s);
+            }
+            CanvasContextMenuAction::MoveDuplicateActiveLayer => {
+                self.dispatch(AppCommand::DuplicateLayer {
                     id: doc.active_layer_id,
-                    style,
-                    opacity_pct: Some(opacity_pct),
-                    fill_pct: Some(fill_pct),
-                    blend_mode: Some(blend_mode),
                 });
             }
-            *close = true;
-        }
-        if doc.layers.len() > 1 && sharp_menu_item(ui, s.delete_layer, None) {
-            self.dispatch(AppCommand::RemoveLayer {
-                id: doc.active_layer_id,
-            });
-            *close = true;
-        }
-    }
+            CanvasContextMenuAction::MoveOpenLayerStyleDialog => {
+                self.open_layer_style_dialog(state, doc.active_layer_id);
+            }
+            CanvasContextMenuAction::MoveCopyLayerStyle => {
+                if let Some(layer) = doc.layers.iter().find(|l| l.id == doc.active_layer_id) {
+                    self.copied_layer_style = Some((
+                        layer.opacity_pct,
+                        layer.fill_pct,
+                        layer.blend_mode,
+                        layer.style.clone(),
+                    ));
+                }
+            }
+            CanvasContextMenuAction::MovePasteLayerStyle => {
+                if let Some((opacity_pct, fill_pct, blend_mode, style)) =
+                    self.copied_layer_style.clone()
+                {
+                    self.dispatch(AppCommand::SetLayerStyle {
+                        id: doc.active_layer_id,
+                        style,
+                        opacity_pct: Some(opacity_pct),
+                        fill_pct: Some(fill_pct),
+                        blend_mode: Some(blend_mode),
+                    });
+                }
+            }
+            CanvasContextMenuAction::MoveDeleteActiveLayer => {
+                self.dispatch(AppCommand::RemoveLayer {
+                    id: doc.active_layer_id,
+                });
+            }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_ctx_select_shape(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        hit_text_item: Option<u64>,
-        selected_count: usize,
-        has_two_closed: bool,
-        close: &mut bool,
-    ) {
-        ui.set_width(216.0);
-        if hit_text_item.is_some() {
-            if sharp_menu_item(ui, s.menu_path_convert_text, None) {
+            // SelectShape
+            CanvasContextMenuAction::SelectShapeConvertTextToPath => {
                 self.convert_selected_text_to_path(state);
-                *close = true;
             }
-            if sharp_menu_item(ui, s.ctx_rasterize_text, None) {
+            CanvasContextMenuAction::SelectShapeRasterizeText => {
                 self.rasterize_selected_text_objects(doc, "Rasterize Text");
-                *close = true;
             }
-            sharp_menu_separator(ui);
-        }
-        if sharp_menu_item(ui, s.menu_transform_each, Some("Ctrl+Alt+Shift+D")) {
-            self.open_transform_each_dialog(state, s);
-            *close = true;
-        }
-        if self.last_transform_each.is_some()
-            && sharp_menu_item(ui, s.menu_transform_again, Some("Ctrl+Shift+T"))
-        {
-            self.apply_transform_again(state, s);
-            *close = true;
-        }
-        if selected_count > 0 {
-            sharp_menu_separator(ui);
-            if has_two_closed {
-                if sharp_menu_item(ui, s.menu_path_union, None) {
-                    self.apply_boolean_vector_paths(state, BooleanPathOp::Union, "Unite Paths");
-                    *close = true;
-                }
-                if sharp_menu_item(ui, s.menu_path_subtract, None) {
-                    self.apply_boolean_vector_paths(
-                        state,
-                        BooleanPathOp::Subtract,
-                        "Subtract Paths",
-                    );
-                    *close = true;
-                }
-                if sharp_menu_item(ui, s.menu_path_intersect, None) {
-                    self.apply_boolean_vector_paths(
-                        state,
-                        BooleanPathOp::Intersect,
-                        "Intersect Paths",
-                    );
-                    *close = true;
-                }
-                if sharp_menu_item(ui, s.menu_path_exclude, None) {
-                    self.apply_boolean_vector_paths(state, BooleanPathOp::Exclude, "Exclude Paths");
-                    *close = true;
-                }
-                sharp_menu_separator(ui);
+            CanvasContextMenuAction::SelectShapeTransformAgain => {
+                self.apply_transform_again(state, s);
             }
-            if sharp_menu_item(ui, s.menu_path_expand_stroke, None) {
+            CanvasContextMenuAction::SelectShapeBoolean(op) => {
+                let (core_op, label) = match op {
+                    UiPathBooleanOp::Union => (BooleanPathOp::Union, "Unite Paths"),
+                    UiPathBooleanOp::Subtract => (BooleanPathOp::Subtract, "Subtract Paths"),
+                    UiPathBooleanOp::Intersect => (BooleanPathOp::Intersect, "Intersect Paths"),
+                    UiPathBooleanOp::Exclude => (BooleanPathOp::Exclude, "Exclude Paths"),
+                };
+                self.apply_boolean_vector_paths(state, core_op, label);
+            }
+            CanvasContextMenuAction::SelectShapeExpandStroke => {
                 self.apply_expand_or_offset_vector_paths(state, None, "Expand Stroke");
-                *close = true;
             }
-            if sharp_menu_item(ui, s.menu_path_offset_out, None) {
+            CanvasContextMenuAction::SelectShapeOffsetOut => {
                 self.apply_expand_or_offset_vector_paths(state, Some(8), "Offset Path (+8 px)");
-                *close = true;
             }
-            if sharp_menu_item(ui, s.menu_path_join, None) {
+            CanvasContextMenuAction::SelectShapeJoin => {
                 self.apply_join_selected_vector_paths(state);
-                *close = true;
             }
-            sharp_menu(ui, "Blend", |ui| {
-                if sharp_menu_item(ui, "Make Blend", Some("Ctrl+Alt+B")) {
-                    self.make_blend_from_selection(state);
-                    *close = true;
-                }
-                if sharp_menu_item(ui, "Blend Options...", None) {
-                    self.open_blend_options_dialog(state);
-                    *close = true;
-                }
-                sharp_menu_separator(ui);
-                if sharp_menu_item(ui, "Replace Spine", None) {
-                    self.replace_selected_blend_spine(state);
-                    *close = true;
-                }
-                if sharp_menu_item(ui, "Reverse Spine", None) {
-                    self.reverse_selected_blend_spine(state);
-                    *close = true;
-                }
-                if sharp_menu_item(ui, "Reverse Front to Back", None) {
-                    self.reverse_selected_blend_stack(state);
-                    *close = true;
-                }
-                sharp_menu_separator(ui);
-                if sharp_menu_item(ui, "Expand Blend", None) {
-                    self.expand_selected_blend(state);
-                    *close = true;
-                }
-                if sharp_menu_item(ui, "Release Blend", None) {
-                    self.release_selected_blend(state);
-                    *close = true;
-                }
-            });
-            if sharp_menu_item(ui, s.menu_path_to_selection, None) {
+            CanvasContextMenuAction::SelectShapeBlendOp(op) => match op {
+                UiBlendPathOp::Make => self.make_blend_from_selection(state),
+                UiBlendPathOp::OpenOptions => self.open_blend_options_dialog(state),
+                UiBlendPathOp::ReplaceSpine => self.replace_selected_blend_spine(state),
+                UiBlendPathOp::ReverseSpine => self.reverse_selected_blend_spine(state),
+                UiBlendPathOp::ReverseStack => self.reverse_selected_blend_stack(state),
+                UiBlendPathOp::Expand => self.expand_selected_blend(state),
+                UiBlendPathOp::Release => self.release_selected_blend(state),
+            },
+            CanvasContextMenuAction::SelectShapeToSelection => {
                 self.vector_shapes_to_selection(state);
-                *close = true;
             }
-            sharp_menu_separator(ui);
-            if sharp_menu_item(ui, s.menu_path_duplicate, Some("Ctrl+D")) {
+            CanvasContextMenuAction::SelectShapeDuplicate => {
                 self.duplicate_selected_vector_shapes(state, s);
-                *close = true;
             }
-            if sharp_menu_item(ui, s.menu_path_delete, Some("Del")) {
+            CanvasContextMenuAction::SelectShapeDelete => {
                 self.delete_selected_vector_shapes(state, s);
-                *close = true;
             }
-        }
-    }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_ctx_direct_node(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        s: &Strings,
-        item_idx: usize,
-        node_idx: usize,
-        can_delete: bool,
-        close: &mut bool,
-    ) {
-        ui.set_width(196.0);
-        if sharp_menu_item(ui, s.ctx_toggle_smooth_node, None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get_mut(item_idx)
-                {
-                    toggle_node_smooth(item, node_idx);
+            // Direct Selection: Node
+            CanvasContextMenuAction::DirectNodeToggleSmooth { item_idx, node_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.get_mut(item_idx)
+                    {
+                        toggle_node_smooth(item, node_idx);
+                    }
+                    self.rerender_vector_layer(doc, lid, Some(before), Some("Toggle Smooth Node"));
                 }
-                self.rerender_vector_layer(doc, lid, Some(before), Some("Toggle Smooth Node"));
             }
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_cusp_node, None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get_mut(item_idx)
-                {
-                    set_vector_node_kind(item, node_idx, VectorNodeKind::Cusp);
+            CanvasContextMenuAction::DirectNodeCusp { item_idx, node_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.get_mut(item_idx)
+                    {
+                        set_vector_node_kind(item, node_idx, VectorNodeKind::Cusp);
+                    }
+                    self.rerender_vector_layer(
+                        doc,
+                        lid,
+                        Some(before),
+                        Some("Break Node Corner (Cusp)"),
+                    );
                 }
-                self.rerender_vector_layer(
-                    doc,
-                    lid,
-                    Some(before),
-                    Some("Break Node Corner (Cusp)"),
-                );
             }
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_split_segment, None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get_mut(item_idx)
-                {
-                    split_segment_at_midpoint(item, node_idx);
+            CanvasContextMenuAction::DirectNodeSplitSegment { item_idx, node_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.get_mut(item_idx)
+                    {
+                        split_segment_at_midpoint(item, node_idx);
+                    }
+                    self.rerender_vector_layer(
+                        doc,
+                        lid,
+                        Some(before),
+                        Some("Split Vector Segment"),
+                    );
                 }
-                self.rerender_vector_layer(doc, lid, Some(before), Some("Split Vector Segment"));
             }
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.menu_path_cut_node, None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get(item_idx).cloned()
-                {
-                    let mut next_id = items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
-                    let pieces = cut_vector_path_at_node(&item, node_idx, &mut next_id);
-                    if !pieces.is_empty() {
-                        items.splice(item_idx..=item_idx, pieces);
+            CanvasContextMenuAction::DirectNodeCutPath { item_idx, node_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.get(item_idx).cloned()
+                    {
+                        let mut next_id = items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+                        let pieces = cut_vector_path_at_node(&item, node_idx, &mut next_id);
+                        if !pieces.is_empty() {
+                            items.splice(item_idx..=item_idx, pieces);
+                            self.select_shape_tool.selected_nodes.clear();
+                        }
+                    }
+                    self.rerender_vector_layer(doc, lid, Some(before), Some("Cut Path at Node"));
+                }
+            }
+            CanvasContextMenuAction::DirectNodeDelete { item_idx, node_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.get_mut(item_idx)
+                        && node_idx < item.nodes.len()
+                    {
+                        item.nodes.remove(node_idx);
+                        item.live_shape = None;
+                        let next_sel = node_idx.min(item.nodes.len().saturating_sub(1));
+                        self.pen_tool.selected_node_idx = Some(next_sel);
                         self.select_shape_tool.selected_nodes.clear();
                     }
+                    self.rerender_vector_layer(doc, lid, Some(before), Some("Delete Vector Node"));
                 }
-                self.rerender_vector_layer(doc, lid, Some(before), Some("Cut Path at Node"));
             }
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if ui
-            .add_enabled_ui(can_delete, |ui| {
-                sharp_menu_item(ui, s.ctx_delete_node, Some("Del"))
-            })
-            .inner
-        {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get_mut(item_idx)
-                    && node_idx < item.nodes.len()
-                {
-                    item.nodes.remove(node_idx);
-                    item.live_shape = None;
-                    let next_sel = node_idx.min(item.nodes.len().saturating_sub(1));
-                    self.pen_tool.selected_node_idx = Some(next_sel);
-                    self.select_shape_tool.selected_nodes.clear();
-                }
-                self.rerender_vector_layer(doc, lid, Some(before), Some("Delete Vector Node"));
-            }
-            *close = true;
-        }
-    }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_ctx_direct_segment(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        s: &Strings,
-        item_idx: usize,
-        seg_idx: usize,
-        _is_closed: bool,
-        click_doc: [f32; 2],
-        close: &mut bool,
-    ) {
-        ui.set_width(210.0);
-        if sharp_menu_item(ui, s.ctx_split_segment, None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get_mut(item_idx)
-                {
-                    let t = closest_t_on_segment(item, seg_idx, click_doc);
-                    split_segment_at_t(item, seg_idx, t);
-                    self.select_shape_tool.selected_segment = None;
-                    self.select_shape_tool.selected_nodes = vec![(item.id, seg_idx + 1)];
-                }
-                self.rerender_vector_layer(doc, lid, Some(before), Some("Split Vector Segment"));
-            }
-            *close = true;
-        }
-        if sharp_menu_item(ui, "Convert Segment to Line", None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                let mut changed = false;
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get_mut(item_idx)
-                {
-                    changed = convert_segment_to_line(item, seg_idx);
-                }
-                if changed {
-                    self.rerender_vector_layer(
-                        doc,
-                        lid,
-                        Some(before),
-                        Some("Convert Segment to Line"),
-                    );
-                }
-            }
-            *close = true;
-        }
-        if sharp_menu_item(ui, "Convert Segment to Curve", None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                let mut changed = false;
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get_mut(item_idx)
-                {
-                    changed = convert_segment_to_curve(item, seg_idx);
-                }
-                if changed {
-                    self.rerender_vector_layer(
-                        doc,
-                        lid,
-                        Some(before),
-                        Some("Convert Segment to Curve"),
-                    );
-                }
-            }
-            *close = true;
-        }
-        ui.separator();
-        if sharp_menu_item(ui, "Detach Segment", None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                let new_id = self.alloc_vector_item_id();
-                let detached = self
-                    .vector_layers
-                    .get(&lid)
-                    .and_then(|items| items.get(item_idx))
-                    .and_then(|item| detach_vector_segment(item, seg_idx, new_id));
-                if let Some(seg) = detached {
-                    if let Some(items) = self.vector_layers.get_mut(&lid) {
-                        items.push(seg);
-                    }
-                    self.select_shape_tool.selected_segment = Some((new_id, 0, 1));
-                    self.select_shape_tool.selected_nodes = vec![(new_id, 0), (new_id, 1)];
-                    self.rerender_vector_layer(doc, lid, Some(before), Some("Detach Segment"));
-                }
-            }
-            *close = true;
-        }
-        if sharp_menu_item(ui, "Break / Delete Segment", Some("Del")) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                let pieces = self
-                    .vector_layers
-                    .get(&lid)
-                    .and_then(|items| items.get(item_idx))
-                    .and_then(|item| {
-                        break_vector_segment(item, seg_idx, &mut self.next_vector_item_id)
-                    });
-                if let Some(pieces) = pieces {
+            // Direct Selection: Segment
+            CanvasContextMenuAction::DirectSegmentSplit {
+                item_idx,
+                seg_idx,
+                click_doc,
+            } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
                     if let Some(items) = self.vector_layers.get_mut(&lid)
-                        && item_idx < items.len()
+                        && let Some(item) = items.get_mut(item_idx)
                     {
-                        items.splice(item_idx..=item_idx, pieces);
+                        let t = closest_t_on_segment(item, seg_idx, click_doc);
+                        split_segment_at_t(item, seg_idx, t);
+                        self.select_shape_tool.selected_segment = None;
+                        self.select_shape_tool.selected_nodes = vec![(item.id, seg_idx + 1)];
                     }
-                    self.select_shape_tool.selected_segment = None;
-                    self.select_shape_tool.selected_nodes.clear();
-                    self.rerender_vector_layer(doc, lid, Some(before), Some("Break Segment"));
+                    self.rerender_vector_layer(
+                        doc,
+                        lid,
+                        Some(before),
+                        Some("Split Vector Segment"),
+                    );
                 }
             }
-            *close = true;
-        }
-        ui.separator();
-        if sharp_menu_item(ui, s.ctx_toggle_closed_path, None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.get_mut(item_idx)
-                {
-                    item.closed = !item.closed;
-                    item.live_shape = None;
+            CanvasContextMenuAction::DirectSegmentToLine { item_idx, seg_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    let mut changed = false;
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.get_mut(item_idx)
+                    {
+                        changed = convert_segment_to_line(item, seg_idx);
+                    }
+                    if changed {
+                        self.rerender_vector_layer(
+                            doc,
+                            lid,
+                            Some(before),
+                            Some("Convert Segment to Line"),
+                        );
+                    }
                 }
-                self.rerender_vector_layer(doc, lid, Some(before), Some("Toggle Path Closed"));
             }
-            *close = true;
-        }
-    }
+            CanvasContextMenuAction::DirectSegmentToCurve { item_idx, seg_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    let mut changed = false;
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.get_mut(item_idx)
+                    {
+                        changed = convert_segment_to_curve(item, seg_idx);
+                    }
+                    if changed {
+                        self.rerender_vector_layer(
+                            doc,
+                            lid,
+                            Some(before),
+                            Some("Convert Segment to Curve"),
+                        );
+                    }
+                }
+            }
+            CanvasContextMenuAction::DirectSegmentDetach { item_idx, seg_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    let new_id = self.alloc_vector_item_id();
+                    let detached = self
+                        .vector_layers
+                        .get(&lid)
+                        .and_then(|items| items.get(item_idx))
+                        .and_then(|item| detach_vector_segment(item, seg_idx, new_id));
+                    if let Some(seg) = detached {
+                        if let Some(items) = self.vector_layers.get_mut(&lid) {
+                            items.push(seg);
+                        }
+                        self.select_shape_tool.selected_segment = Some((new_id, 0, 1));
+                        self.select_shape_tool.selected_nodes = vec![(new_id, 0), (new_id, 1)];
+                        self.rerender_vector_layer(doc, lid, Some(before), Some("Detach Segment"));
+                    }
+                }
+            }
+            CanvasContextMenuAction::DirectSegmentBreak { item_idx, seg_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    let pieces = self
+                        .vector_layers
+                        .get(&lid)
+                        .and_then(|items| items.get(item_idx))
+                        .and_then(|item| {
+                            break_vector_segment(item, seg_idx, &mut self.next_vector_item_id)
+                        });
+                    if let Some(pieces) = pieces {
+                        if let Some(items) = self.vector_layers.get_mut(&lid)
+                            && item_idx < items.len()
+                        {
+                            items.splice(item_idx..=item_idx, pieces);
+                        }
+                        self.select_shape_tool.selected_segment = None;
+                        self.select_shape_tool.selected_nodes.clear();
+                        self.rerender_vector_layer(doc, lid, Some(before), Some("Break Segment"));
+                    }
+                }
+            }
+            CanvasContextMenuAction::DirectSegmentToggleClosed { item_idx } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.get_mut(item_idx)
+                    {
+                        item.closed = !item.closed;
+                        item.live_shape = None;
+                    }
+                    self.rerender_vector_layer(doc, lid, Some(before), Some("Toggle Path Closed"));
+                }
+            }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_ctx_direct_corner(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        s: &Strings,
-        item_id: u64,
-        corner_idx: usize,
-        current_radius: f32,
-        close: &mut bool,
-    ) {
-        ui.set_width(216.0);
-        if sharp_menu_item(ui, s.ctx_corner_reset, None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.iter_mut().find(|it| it.id == item_id)
-                {
-                    item.set_live_corner_radius(Some(corner_idx), 0.0);
+            // Direct Selection: Corner
+            CanvasContextMenuAction::DirectCornerReset {
+                item_id,
+                corner_idx,
+            } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.iter_mut().find(|it| it.id == item_id)
+                    {
+                        item.set_live_corner_radius(Some(corner_idx), 0.0);
+                    }
+                    self.rerender_vector_layer(doc, lid, Some(before), Some("Reset Corner Radius"));
                 }
-                self.rerender_vector_layer(doc, lid, Some(before), Some("Reset Corner Radius"));
             }
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.ctx_corner_apply_all, None) {
-            if let Ok(lid) = self.check_vector_edit_target(doc) {
-                let before = self.snapshot_vector_items(lid);
-                if let Some(items) = self.vector_layers.get_mut(&lid)
-                    && let Some(item) = items.iter_mut().find(|it| it.id == item_id)
-                {
-                    item.set_live_corner_radius(None, current_radius);
+            CanvasContextMenuAction::DirectCornerApplyAll {
+                item_id,
+                current_radius,
+            } => {
+                if let Ok(lid) = self.check_vector_edit_target(doc) {
+                    let before = self.snapshot_vector_items(lid);
+                    if let Some(items) = self.vector_layers.get_mut(&lid)
+                        && let Some(item) = items.iter_mut().find(|it| it.id == item_id)
+                    {
+                        item.set_live_corner_radius(None, current_radius);
+                    }
+                    self.rerender_vector_layer(
+                        doc,
+                        lid,
+                        Some(before),
+                        Some("Apply Corner Radius to All"),
+                    );
                 }
-                self.rerender_vector_layer(
-                    doc,
-                    lid,
-                    Some(before),
-                    Some("Apply Corner Radius to All"),
-                );
             }
-            *close = true;
-        }
-    }
 
-    fn render_ctx_eyedropper(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &Context,
-        s: &Strings,
-        sampled_hex: &str,
-        close: &mut bool,
-    ) {
-        ui.set_width(204.0);
-        let copy_lbl = format!("{} ({})", s.ctx_copy_hex, sampled_hex);
-        if sharp_menu_item(ui, &copy_lbl, None) {
-            ctx.copy_text(sampled_hex.to_owned());
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        for (radius, lbl) in [
-            (0u32, "1×1 Point"),
-            (1u32, "3×3 Average"),
-            (2u32, "5×5 Average"),
-        ] {
-            if sharp_menu_selectable_item(ui, lbl, self.eyedropper_tool.sample_radius == radius) {
+            // Eyedropper
+            CanvasContextMenuAction::EyedropperCopyHex(hex) => {
+                ctx.copy_text(hex);
+            }
+            CanvasContextMenuAction::EyedropperSetSampleRadius(radius) => {
                 self.eyedropper_tool.sample_radius = radius;
-                *close = true;
             }
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_selectable_item(
-            ui,
-            s.ctx_sample_all_layers,
-            self.eyedropper_tool.sample_all_layers,
-        ) {
-            self.eyedropper_tool.sample_all_layers = !self.eyedropper_tool.sample_all_layers;
-            *close = true;
-        }
-    }
+            CanvasContextMenuAction::EyedropperToggleSampleAllLayers => {
+                self.eyedropper_tool.sample_all_layers = !self.eyedropper_tool.sample_all_layers;
+            }
 
-    fn render_ctx_view_nav(
-        &mut self,
-        ui: &mut Ui,
-        doc: &DocumentTab,
-        state: &AppState,
-        s: &Strings,
-        close: &mut bool,
-    ) {
-        let ppp = ui.ctx().pixels_per_point();
-        let vp = self.last_viewport_rect;
-        let doc_size = Vec2::new(doc.width as f32, doc.height as f32);
-        ui.set_width(196.0);
-        if sharp_menu_item(ui, s.fit_canvas, Some("Ctrl+0")) {
-            if let Some(v) = self.views_by_doc.get_mut(&doc.id) {
-                v.fit_to_view(vp, doc_size, ppp);
-                let pct = v.view_zoom_pct(ppp);
-                self.sync_core_zoom_pct(pct);
+            // View Navigation
+            CanvasContextMenuAction::ViewFitCanvas => {
+                let ppp = ctx.pixels_per_point();
+                let vp = self.last_viewport_rect;
+                let doc_size = Vec2::new(doc.width as f32, doc.height as f32);
+                if let Some(v) = self.views_by_doc.get_mut(&doc.id) {
+                    v.fit_to_view(vp, doc_size, ppp);
+                    let pct = v.view_zoom_pct(ppp);
+                    self.sync_core_zoom_pct(pct);
+                }
             }
-            *close = true;
-        }
-        if sharp_menu_item(ui, s.actual_size, Some("Ctrl+1")) {
-            if let Some(v) = self.views_by_doc.get_mut(&doc.id) {
-                v.set_view_zoom_centered(100.0, ppp, vp, doc_size);
-                self.sync_core_zoom_pct(100.0);
+            CanvasContextMenuAction::ViewActualSize => {
+                let ppp = ctx.pixels_per_point();
+                let vp = self.last_viewport_rect;
+                let doc_size = Vec2::new(doc.width as f32, doc.height as f32);
+                if let Some(v) = self.views_by_doc.get_mut(&doc.id) {
+                    v.set_view_zoom_centered(100.0, ppp, vp, doc_size);
+                    self.sync_core_zoom_pct(100.0);
+                }
             }
-            *close = true;
-        }
-        if sharp_menu_item(ui, "200%", None) {
-            if let Some(v) = self.views_by_doc.get_mut(&doc.id) {
-                v.set_view_zoom_centered(200.0, ppp, vp, doc_size);
-                self.sync_core_zoom_pct(200.0);
+            CanvasContextMenuAction::ViewZoom200 => {
+                let ppp = ctx.pixels_per_point();
+                let vp = self.last_viewport_rect;
+                let doc_size = Vec2::new(doc.width as f32, doc.height as f32);
+                if let Some(v) = self.views_by_doc.get_mut(&doc.id) {
+                    v.set_view_zoom_centered(200.0, ppp, vp, doc_size);
+                    self.sync_core_zoom_pct(200.0);
+                }
             }
-            *close = true;
-        }
-        sharp_menu_separator(ui);
-        if sharp_menu_item(ui, s.reset_rotation, Some("Ctrl+Shift+0")) {
-            if let Some(v) = self.views_by_doc.get_mut(&doc.id) {
-                v.angle_deg = 0.0;
+            CanvasContextMenuAction::ViewResetRotation => {
+                if let Some(v) = self.views_by_doc.get_mut(&doc.id) {
+                    v.angle_deg = 0.0;
+                }
             }
-            *close = true;
-        }
-        let mirrored = self.views_by_doc.get(&doc.id).is_some_and(|v| v.mirrored_x);
-        if sharp_menu_selectable_item(ui, s.menu_mirror_view, mirrored) {
-            self.toggle_active_mirror_x(state);
-            *close = true;
+            CanvasContextMenuAction::ViewToggleMirror => {
+                self.toggle_active_mirror_x(state);
+            }
         }
     }
 }

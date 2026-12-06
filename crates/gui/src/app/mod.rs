@@ -111,10 +111,8 @@ use crate::drawing_tools::{
     move_vector_node_or_handle, paint_direct_select_overlay, paint_gradient_drag_preview,
     paint_measure_overlay, paint_pen_draft_overlay, paint_select_shape_overlay,
     paint_symmetry_overlay, paint_vector_edit_overlay, paint_vector_item_preview,
-    render_direct_select_options, render_eyedropper_options, render_fill_options,
-    render_gradient_options, render_measure_options, render_pen_options,
-    render_select_shape_options, render_shape_options, render_vector_style_controls,
-    shape_kind_label, snap_angle_15_deg, toggle_node_smooth,
+    render_eyedropper_options, render_fill_options, render_measure_options, shape_kind_label,
+    snap_angle_15_deg, toggle_node_smooth,
 };
 
 use crate::filters::{
@@ -126,14 +124,13 @@ use crate::io::{
 };
 use crate::liquify_dialog::{LiquifyDialog, LiquifyOutcome};
 use crate::move_tool::{
-    MoveAutoSelectTarget, MoveTarget, MoveToolState, MoveToolbarAction, MultiLayerMoveDrag,
-    paint_move_hover_outline, paint_move_marquee_overlay, render_move_toolbar,
+    MoveAutoSelectTarget, MoveTarget, MoveToolState, MultiLayerMoveDrag, paint_move_hover_outline,
+    paint_move_marquee_overlay,
 };
 use crate::retouch_text_tools::{
     BlurBrushToolState, CloneToolMode, CloneToolState, DodgeToolState, TextToolState,
     paint_clone_source_overlay, paint_spot_healing_overlay, paint_text_draft_overlay,
-    rasterize_vector_text_item, render_blur_brush_toolbar, render_clone_toolbar,
-    render_dodge_toolbar, render_text_toolbar,
+    rasterize_vector_text_item,
 };
 use crate::screen_picker::PendingScreenColorPick;
 use crate::selection_ui::{
@@ -151,41 +148,42 @@ use crate::size_dialogs::{
     paint_warp_overlay, rect_from_new_crop_drag,
 };
 use painter_ui_components::{
-    BrushManagerDialogState, BrushPresetRef, BrushStyleDialogState, ButtonVariant, CanvasViewState,
-    CanvasViewTransform, ColorPickTarget, ColorPickerDialogState, ColorRangeDialogState,
-    ColorRangeLabels, DefinePatternDialogState, DocBgMode, DocBitDepth, DocColorModel,
-    DocColorProfile, DocTabItem, DocUnit, EditFillDialogState, EmbeddedFont, EmbeddedFontManager,
-    GradientEditorDialogState, GradientManagerDialogState, GradientPresetRef, GridSnapDialogState,
-    ICON_BTN_SIZE, KritaLayerRowSpec, LayerStyleDialogState, NewDocumentDialogState,
+    BottomDocInfo, BottomPanelProps, BrushManagerDialogState, BrushPresetRef,
+    BrushStyleDialogState, ButtonVariant, CanvasViewState, CanvasViewTransform, ColorPanelProps,
+    ColorPanelState, ColorPanelViewMode, ColorPickTarget, ColorPickerDialogState,
+    ColorRangeDialogState, ColorRangeLabels, DefinePatternDialogState, DocBgMode, DocBitDepth,
+    DocColorModel, DocColorProfile, DocTabItem, DocUnit, EditFillDialogState, EmbeddedFont,
+    EmbeddedFontManager, GradientEditorDialogState, GradientManagerDialogState, GradientPresetRef,
+    GridSnapDialogState, ICON_BTN_SIZE, LayerStyleDialogState, NewDocumentDialogState,
     NewDocumentDraft, NewDocumentPersistence, NewGuideDialogState, PainterIcon, PanelTabSpec,
-    SharpDialogSpec, SharpDialogState, SharpThemeController, ShortcutAction, ShortcutContext,
-    Strings, StrokeSelectionDialogState, TOOLBAR_GAP, TransformEachDialogState, TransformRotateHud,
-    UiAnchor3x3, UiBlendIfRange, UiEditFillContent, UiGridConfig, UiGridStyle, UiGuideLine,
-    UiGuideOrientation, UiLocale, UiPatternEntry, UiShortcutPreset, UiSmartGuideKind,
-    UiSmartGuideSegment, UiSnapConfig, UiStrokeColorSource, UiStrokeDrawMode, UiStrokeFillMode,
-    UiStrokePosition, UserBrushPreset, UserGradientPreset, ZOOM_CLICK_SLOP_PX,
-    ZOOM_DRAG_FACTOR_PER_PX, background_layer_row, brush_preset_dropdown, color_channel_slider,
-    color_cube_picker, compact_anchor_3x3, display_texture_filter, dock_panel, dock_panel_flex,
-    dock_panel_with_header_action, dock_sidebar_right, dock_tool_rail_left_with_toggle,
-    document_tab_bar, enable_svg_icons, fg_bg_swatch_pair, format_bytes_human, hsv_to_rgb,
-    krita_layer_row, layer_row_tinted_resp, menubar_strip, next_zoom_ladder_step,
-    paint_brush_cursor_outline, paint_brush_size_hud, paint_compass_hud, paint_configurable_grid,
-    paint_crop_overlay, paint_doc_quad, paint_dynamic_rulers, paint_eyedropper_ring,
-    paint_full_texture_mesh, paint_pixel_grid, paint_selection_marching_ants, paint_smart_guides,
-    paint_svg_icon, paint_transform_overlay, paint_transform_overlay_ex, paint_user_guides,
-    rgb_to_hsv, setting_row, sharp_button, sharp_checkbox, sharp_dropdown, sharp_dropdown_tipped,
-    sharp_icon_button, sharp_inline_slider_row, sharp_menu, sharp_menu_item,
-    sharp_menu_selectable_item, sharp_menu_selectable_item_shortcut, sharp_menu_separator,
-    sharp_modal_dialog, sharp_palette, sharp_popup_frame, sharp_scrubber, sharp_segmented_control,
-    sharp_text_input, sharp_tool_button_flyout, sharp_value_toggle_button, shortcut_label,
-    shortcut_triggered, show_about_dialog, show_blend_options_dialog, show_brush_manager_dialog,
+    PreferencesDraft, SelectionModifyDialogState, SharpDialogSpec, SharpDialogState,
+    SharpThemeController, ShortcutAction, ShortcutContext, StatusBarDocProps, StatusBarProps,
+    Strings, StrokeSelectionDialogState, TOOLBAR_GAP, TabContextMenuProps, ToolRailProps,
+    TransformEachDialogState, TransformRotateHud, UiAnchor3x3, UiAntiAliasingChoice,
+    UiBlendIfRange, UiBlurMode, UiCloneMode, UiDodgeMode, UiEditFillContent, UiEditPathSubMode,
+    UiEyedropperSubMode, UiGridConfig, UiGridStyle, UiGuideLine, UiGuideOrientation, UiIntent,
+    UiLassoMode, UiLocale, UiMagicWandMode, UiPathSelectMode, UiPatternEntry, UiPrefTab,
+    UiSelectionModifyKind, UiShapeKind, UiShortcutPreset, UiSmartGuideKind, UiSmartGuideSegment,
+    UiSnapConfig, UiStrokeColorSource, UiStrokeDrawMode, UiStrokeFillMode, UiStrokePosition,
+    UiThemeChoice, UiToolId, UiTransformMode, UserBrushPreset, UserGradientPreset,
+    ZOOM_CLICK_SLOP_PX, ZOOM_DRAG_FACTOR_PER_PX, brush_preset_dropdown, compact_anchor_3x3,
+    display_texture_filter, dock_panel_flex, dock_sidebar_right, document_tab_bar,
+    enable_svg_icons, next_zoom_ladder_step, paint_brush_cursor_outline, paint_brush_size_hud,
+    paint_compass_hud, paint_configurable_grid, paint_crop_overlay, paint_doc_quad,
+    paint_dynamic_rulers, paint_eyedropper_ring, paint_full_texture_mesh, paint_pixel_grid,
+    paint_selection_marching_ants, paint_smart_guides, paint_svg_icon, paint_transform_overlay,
+    paint_transform_overlay_ex, paint_user_guides, render_studio_bottom_panel,
+    render_studio_color_panel, render_studio_status_bar, render_studio_tool_rail, sharp_button,
+    sharp_dropdown_tipped, sharp_icon_button, sharp_menu, sharp_menu_item, sharp_menu_separator,
+    sharp_modal_dialog, sharp_palette, sharp_scrubber, shortcut_label, shortcut_triggered,
+    show_about_dialog, show_blend_options_dialog, show_brush_manager_dialog,
     show_brush_style_dialog, show_color_picker_dialog, show_color_range_dialog,
     show_crash_log_dialog, show_define_pattern_dialog, show_edit_fill_dialog,
     show_gradient_editor_dialog, show_gradient_manager_dialog, show_grid_snap_dialog,
     show_layer_style_dialog, show_new_document_dialog, show_new_guide_dialog,
-    show_shortcuts_dialog, show_stroke_selection_dialog, show_transform_each_dialog,
-    show_unsaved_close_dialog, status_bar_strip, status_zoom_control, tool_rail_group_divider,
-    toolbar_divider, toolbar_strip, vertical_spring_reserved,
+    show_preferences_dialog, show_selection_modify_dialog, show_shortcuts_dialog,
+    show_stroke_selection_dialog, show_tab_context_menu, show_transform_each_dialog,
+    show_unsaved_close_dialog, toolbar_divider, toolbar_strip, ui_tool_icon,
 };
 
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -210,25 +208,13 @@ const PRESET_SWATCHES: [[u8; 3]; 16] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrefTab {
-    Appearance,
-    Workspace,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LayerSliderDrawer {
     None,
     Opacity,
     Fill,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ColorPanelView {
-    HueCube,
-    RgbSliders,
-    HsbSliders,
-    CmykSliders,
-}
+type VectorWidthUndoSnapshot = (u64, Vec<(u64, Vec<VectorShapeItem>)>);
 
 /// Snapshot payload for an in-flight `SelectShape` / vector `Move` drag. The enum itself only
 /// records which gesture is active; everything needed to apply/commit it lives here.
@@ -236,9 +222,12 @@ enum ColorPanelView {
 struct SelectShapeDragSession {
     mode: SelectShapeDragMode,
     doc_id: u64,
-    layer_id: u64,
     start_doc: [f32; 2],
-    before_items: Vec<VectorShapeItem>,
+    last_doc: [f32; 2],
+    before_by_layer: Vec<(u64, Vec<VectorShapeItem>)>,
+    drag_origin_by_layer: Vec<(u64, Vec<VectorShapeItem>)>,
+    cloned: bool,
+    pending_collapse: Option<(u64, u64)>,
     start_bounds: [f32; 4],
     start_obb_angle: f32,
     pivot: [f32; 2],
@@ -266,6 +255,12 @@ enum CanvasModalSession {
     ColorRange,
     GuideDrag,
     FloatingSelection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerDragPayload {
+    Layer(u64),
+    VectorItem { layer_id: u64, item_id: u64 },
 }
 
 /// How to resolve an active [`CanvasModalSession`] when switching tools, layers, tabs, or saving.
@@ -376,7 +371,7 @@ pub struct PainterGuiApp {
     // Right sidebar panel UI state (Patchy 3-section stack)
     color_panel_tab: usize,
     color_panel_collapsed: bool,
-    color_panel_view: ColorPanelView,
+    color_panel_view: ColorPanelViewMode,
     custom_swatches: Vec<[u8; 3]>,
     layers_group_tab: usize,
     layers_panel_collapsed: bool,
@@ -397,6 +392,7 @@ pub struct PainterGuiApp {
     renaming_shape: Option<(u64, u64)>,
     renaming_layer_id: Option<u64>,
     renaming_layer_buf: String,
+    layers_drag_payload: Option<LayerDragPayload>,
     hex_input: String,
     bg_hex_input: String,
     last_fg_for_hex: [u8; 3],
@@ -461,7 +457,7 @@ pub struct PainterGuiApp {
     wand_sample_all_layers: bool,
     show_selection_edges: bool,
     last_deselected_by_doc: HashMap<u64, Vec<u8>>,
-    active_selection_modify_dialog: Option<SelectionModifyDialog>,
+    active_selection_modify_dialog: Option<SelectionModifyDialogState>,
     active_gradient_editor: Option<GradientEditorDialogState>,
     active_gradient_manager: Option<GradientManagerDialogState>,
     undo_stack: Vec<HistoryTransaction>,
@@ -477,7 +473,7 @@ pub struct PainterGuiApp {
 
     // Preferences dialog state
     pref_open: bool,
-    pref_tab: PrefTab,
+    pref_tab: UiPrefTab,
     pref_draft: PreferencesState,
     pref_live_preview: bool,
     pref_dialog_state: SharpDialogState,
@@ -573,7 +569,7 @@ pub struct PainterGuiApp {
     vector_paste_step: u32,
     /// Coalesces continuous Inspector Stroke Width scrubbing into one Undo transaction:
     /// `(doc_id, layer_id, before_items)`.
-    vector_width_undo: Option<(u64, u64, Vec<VectorShapeItem>)>,
+    vector_width_undo: Option<VectorWidthUndoSnapshot>,
     /// Right-clicked document tab `(doc_id, screen_pos)` for tab context menu popup.
     tab_context_menu: Option<(u64, Pos2)>,
     /// Unified 5-tier Canvas & Ruler right-click context menu.
@@ -608,8 +604,13 @@ pub struct PainterGuiApp {
     nav_drag_active: bool,
     debug_bridge: GuiDebugBridge,
     status_notice: Option<String>,
-    /// Files requested by the OS (argv or forwarded IPC) that still need opening.
+    /// Files requested by the OS argv on initial GUI launch.
     pending_open_paths: Vec<std::path::PathBuf>,
+    /// Last `PainterCore` render store generation synced into GPU textures & view projections.
+    synced_core_generation: u64,
+    synced_layer_revisions: HashMap<u64, u64>,
+    synced_selection_revisions: HashMap<u64, u64>,
+    synced_ui_state: Option<painter_protocol::WorkspaceUiState>,
 }
 
 /// Conservative texture side limit until the renderer reports its own.
@@ -790,7 +791,7 @@ impl PainterGuiApp {
             theme: SharpThemeController::new(),
             color_panel_tab: 0,
             color_panel_collapsed: false,
-            color_panel_view: ColorPanelView::HueCube,
+            color_panel_view: ColorPanelViewMode::HueCube,
             custom_swatches: PRESET_SWATCHES.to_vec(),
             layers_group_tab: 0,
             layers_panel_collapsed: false,
@@ -811,6 +812,7 @@ impl PainterGuiApp {
             renaming_shape: None,
             renaming_layer_id: None,
             renaming_layer_buf: String::new(),
+            layers_drag_payload: None,
             hex_input,
             bg_hex_input: "FFFFFF".to_owned(),
             last_fg_for_hex: initial.fg_color,
@@ -882,7 +884,7 @@ impl PainterGuiApp {
             rotate_start_pointer_angle: 0.0,
             rotate_start_view_angle: 0.0,
             pref_open: false,
-            pref_tab: PrefTab::Appearance,
+            pref_tab: UiPrefTab::Appearance,
             pref_draft: initial.preferences.clone(),
             pref_live_preview: initial.preferences.live_preview_default,
             pref_dialog_state: SharpDialogState::new(
@@ -1003,6 +1005,10 @@ impl PainterGuiApp {
             debug_bridge: GuiDebugBridge::new(debug_rx, screenshot_dir),
             status_notice: None,
             pending_open_paths: Vec::new(),
+            synced_core_generation: 0,
+            synced_layer_revisions: HashMap::new(),
+            synced_selection_revisions: HashMap::new(),
+            synced_ui_state: None,
         };
         app.load_tool_flyouts();
         app
@@ -1118,16 +1124,32 @@ impl PainterGuiApp {
         }
     }
 
-    fn dispatch(&self, cmd: AppCommand) {
+    fn dispatch_with_result(&self, cmd: AppCommand) -> Result<(), String> {
         let req_id = format!("gui-{}", REQ_SEQ.fetch_add(1, Ordering::Relaxed));
         let env = Envelope::new(req_id, ClientKind::Gui, cmd);
         let core = self.host.core.clone();
         match self.rt.block_on(core.dispatch(env.clone())) {
-            Ok(resp) => self.host.record_dispatch(&env, &resp),
-            Err(err) => self
-                .host
-                .record_error(format!("dispatch_error {}: {}", err.code, err.message)),
+            Ok(resp) => {
+                self.host.record_dispatch(&env, &resp);
+                if resp.ok {
+                    Ok(())
+                } else {
+                    Err(resp
+                        .error
+                        .map(|e| e.message)
+                        .unwrap_or_else(|| "Command failed".to_owned()))
+                }
+            }
+            Err(err) => {
+                let msg = format!("dispatch_error {}: {}", err.code, err.message);
+                self.host.record_error(msg.clone());
+                Err(msg)
+            }
         }
+    }
+
+    fn dispatch(&self, cmd: AppCommand) {
+        let _ = self.dispatch_with_result(cmd);
     }
 
     fn build_active_brush_params(
@@ -1179,12 +1201,15 @@ impl PainterGuiApp {
             .get(&doc.active_layer_id)
             .cloned()
             .unwrap_or_default();
-        let target_items: Vec<VectorShapeItem> = if self.select_shape_tool.selected_ids.is_empty() {
+        let sel_in_layer = self
+            .select_shape_tool
+            .selected_ids_for_layer(doc.active_layer_id);
+        let target_items: Vec<VectorShapeItem> = if sel_in_layer.is_empty() {
             all_items
         } else {
             all_items
                 .into_iter()
-                .filter(|it| self.select_shape_tool.selected_ids.contains(&it.id))
+                .filter(|it| sel_in_layer.contains(&it.id))
                 .collect()
         };
         if target_items.is_empty() {
@@ -1525,6 +1550,132 @@ impl PainterGuiApp {
         self.debug_bridge = bridge;
     }
 
+    /// Synchronize authoritative pixel, vector, selection, and UI state mutated inside
+    /// `PainterCore` (via CLI, MCP, or GUI dispatch) into the GUI's GPU texture caches.
+    pub(super) fn sync_layer_buffers_from_core(&mut self, state: &AppState) -> bool {
+        let mut changed = false;
+        let current_gen = self.host.render_store.generation();
+        if current_gen != self.synced_core_generation {
+            self.synced_core_generation = current_gen;
+            let snap = self.host.render_store.snapshot();
+            for doc in &state.documents {
+                let mut doc_touched = false;
+                for layer in &doc.layers {
+                    let lid = layer.id;
+                    let Some(&rev) = snap.layer_revisions.get(&lid) else {
+                        continue;
+                    };
+                    if self.synced_layer_revisions.get(&lid).copied() == Some(rev) {
+                        continue;
+                    }
+                    self.synced_layer_revisions.insert(lid, rev);
+                    if let Some((w, h, px_arc)) = snap.layer_pixels.get(&lid) {
+                        self.layer_pixels.insert(lid, (*w, *h, (**px_arc).clone()));
+                        self.layer_textures.remove(&lid);
+                        doc_touched = true;
+                    }
+                    if let Some(surf_arc) = snap.layer_surfaces.get(&lid) {
+                        self.layer_surfaces.insert(lid, (**surf_arc).clone());
+                    }
+                    if let Some(vec_arc) = snap.vector_layers.get(&lid) {
+                        let items = (**vec_arc).clone();
+                        for vi in &items {
+                            if vi.id >= self.next_vector_item_id {
+                                self.next_vector_item_id = vi.id.saturating_add(1);
+                            }
+                        }
+                        let has_text = items.iter().any(VectorShapeItem::is_text);
+                        self.vector_layers.insert(lid, items.clone());
+                        if has_text {
+                            let rendered = render_vector_layer_rgba_with_text(
+                                &items,
+                                doc.width,
+                                doc.height,
+                                rasterize_vector_text_item,
+                            );
+                            self.layer_pixels
+                                .insert(lid, (doc.width, doc.height, rendered));
+                            self.layer_textures.remove(&lid);
+                        }
+                        doc_touched = true;
+                    } else if layer.kind != LayerNodeKind::Vector {
+                        self.vector_layers.remove(&lid);
+                    }
+                }
+                if let Some(&srev) = snap.selection_revisions.get(&doc.id)
+                    && self.synced_selection_revisions.get(&doc.id).copied() != Some(srev)
+                {
+                    self.synced_selection_revisions.insert(doc.id, srev);
+                    if let Some(mask_arc) = snap.selections_by_doc.get(&doc.id) {
+                        self.selections_by_doc.insert(doc.id, (**mask_arc).clone());
+                    } else {
+                        self.selections_by_doc.remove(&doc.id);
+                    }
+                    changed = true;
+                }
+                if doc_touched {
+                    self.note_doc_pixels_changed(doc.id);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub(super) fn sync_from_core_store(&mut self, ctx: &Context, state: &AppState) -> bool {
+        let mut changed = self.sync_layer_buffers_from_core(state);
+
+        if self.synced_ui_state.as_ref() != Some(&state.ui) {
+            let prev = self.synced_ui_state.clone();
+            let prev_dlg = prev.as_ref().and_then(|u| u.active_dialog.clone());
+            self.synced_ui_state = Some(state.ui.clone());
+            self.show_tool_rail = state.ui.show_tool_rail;
+            self.show_toolbar = state.ui.show_toolbar;
+            self.show_right_sidebar = state.ui.show_right_sidebar;
+            self.show_statusbar = state.ui.show_statusbar;
+            self.canvas_only_mode = state.ui.canvas_only_mode;
+            if let Some(doc_id) = state.active_doc_id
+                && let Some(prev_ui) = &prev
+            {
+                let view = self.views_by_doc.entry(doc_id).or_default();
+                if (prev_ui.pan_x_px, prev_ui.pan_y_px) != (state.ui.pan_x_px, state.ui.pan_y_px) {
+                    view.pan = Pos2::new(state.ui.pan_x_px as f32, state.ui.pan_y_px as f32);
+                }
+                if prev_ui.rotation_cdeg != state.ui.rotation_cdeg {
+                    view.angle_deg = f64::from(state.ui.rotation_cdeg) / 100.0;
+                }
+                if prev_ui.mirror_view != state.ui.mirror_view {
+                    view.mirrored_x = state.ui.mirror_view;
+                }
+            }
+            if prev_dlg != state.ui.active_dialog {
+                match state.ui.active_dialog.as_deref() {
+                    None => {
+                        self.pref_open = false;
+                        self.about_open = false;
+                        self.new_doc_open = false;
+                        self.color_picker_open = false;
+                        self.shortcuts_open = false;
+                        self.crash_log_open = false;
+                    }
+                    Some("preferences") => self.open_preferences(state),
+                    Some("new_document") => self.open_new_document(state),
+                    Some("about") => self.about_open = true,
+                    Some("shortcuts") => self.shortcuts_open = true,
+                    Some("color_picker") => {
+                        self.open_color_picker(ColorPickTarget::Foreground, state);
+                    }
+                    _ => {}
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            ctx.request_repaint();
+        }
+        changed
+    }
+
     fn render_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if *self.host.quit_rx.borrow() {
@@ -1533,15 +1684,11 @@ impl PainterGuiApp {
         }
 
         let mut state = self.host.core.latest_snapshot();
-        // An OS "Open With" request arrives as a core command; the GUI owns decoding, so pick the
-        // path up from the newest command and open it once the frame has a valid context.
-        if let Some(path) = self.host.take_pending_open_path() {
-            self.pending_open_paths.push(path);
-        }
         if !self.pending_open_paths.is_empty() {
             self.drain_pending_open_paths();
             state = self.host.core.latest_snapshot();
         }
+        self.sync_from_core_store(&ctx, &state);
         self.prune_layer_resources(&state);
 
         // Auto-commit active Pen Tool draft whenever the user switches away from Pen or
@@ -2272,17 +2419,6 @@ impl eframe::App for PainterGuiApp {
     }
 }
 
-fn parse_hex_rgb(input: &str) -> Option<[u8; 3]> {
-    let s = input.trim().trim_start_matches('#');
-    if s.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
-    Some([r, g, b])
-}
-
 fn map_theme(t: ThemePref) -> ThemeMode {
     match t {
         ThemePref::System => ThemeMode::System,
@@ -2318,29 +2454,58 @@ fn map_aa(a: AntiAliasingPref) -> AntiAliasingMode {
     }
 }
 
-fn map_tool_icon(tool: ToolId) -> PainterIcon {
+const fn proto_to_ui_tool(tool: ToolId) -> UiToolId {
     match tool {
-        ToolId::Move => PainterIcon::Move,
-        ToolId::MarqueeRect => PainterIcon::MarqueeRect,
-        ToolId::Lasso => PainterIcon::Lasso,
-        ToolId::MagicWand => PainterIcon::MagicWand,
-        ToolId::Crop => PainterIcon::Crop,
-        ToolId::Eyedropper => PainterIcon::Eyedropper,
-        ToolId::Brush => PainterIcon::Brush,
-        ToolId::Eraser => PainterIcon::Eraser,
-        ToolId::Fill => PainterIcon::FillBucket,
-        ToolId::Gradient => PainterIcon::Gradient,
-        ToolId::Clone => PainterIcon::CloneStamp,
-        ToolId::Blur => PainterIcon::BlurDrop,
-        ToolId::Dodge => PainterIcon::DodgeSun,
-        ToolId::SelectShape => PainterIcon::SelectShape,
-        ToolId::Pen => PainterIcon::PenTool,
-        ToolId::Text => PainterIcon::TextTool,
-        ToolId::Shape => PainterIcon::ShapeTool,
-        ToolId::Hand => PainterIcon::HandPan,
-        ToolId::RotateView => PainterIcon::RotateView,
-        ToolId::Zoom => PainterIcon::ZoomLens,
+        ToolId::Move => UiToolId::Move,
+        ToolId::MarqueeRect => UiToolId::MarqueeRect,
+        ToolId::Lasso => UiToolId::Lasso,
+        ToolId::MagicWand => UiToolId::MagicWand,
+        ToolId::Crop => UiToolId::Crop,
+        ToolId::Eyedropper => UiToolId::Eyedropper,
+        ToolId::Brush => UiToolId::Brush,
+        ToolId::Eraser => UiToolId::Eraser,
+        ToolId::Fill => UiToolId::Fill,
+        ToolId::Gradient => UiToolId::Gradient,
+        ToolId::Clone => UiToolId::Clone,
+        ToolId::Blur => UiToolId::Blur,
+        ToolId::Dodge => UiToolId::Dodge,
+        ToolId::SelectShape => UiToolId::SelectShape,
+        ToolId::Pen => UiToolId::Pen,
+        ToolId::Text => UiToolId::Text,
+        ToolId::Shape => UiToolId::Shape,
+        ToolId::Hand => UiToolId::Hand,
+        ToolId::RotateView => UiToolId::RotateView,
+        ToolId::Zoom => UiToolId::Zoom,
     }
+}
+
+const fn ui_to_proto_tool(tool: UiToolId) -> ToolId {
+    match tool {
+        UiToolId::Move => ToolId::Move,
+        UiToolId::MarqueeRect => ToolId::MarqueeRect,
+        UiToolId::Lasso => ToolId::Lasso,
+        UiToolId::MagicWand => ToolId::MagicWand,
+        UiToolId::Crop => ToolId::Crop,
+        UiToolId::Eyedropper => ToolId::Eyedropper,
+        UiToolId::Brush => ToolId::Brush,
+        UiToolId::Eraser => ToolId::Eraser,
+        UiToolId::Fill => ToolId::Fill,
+        UiToolId::Gradient => ToolId::Gradient,
+        UiToolId::Clone => ToolId::Clone,
+        UiToolId::Blur => ToolId::Blur,
+        UiToolId::Dodge => ToolId::Dodge,
+        UiToolId::SelectShape => ToolId::SelectShape,
+        UiToolId::Pen => ToolId::Pen,
+        UiToolId::Text => ToolId::Text,
+        UiToolId::Shape => ToolId::Shape,
+        UiToolId::Hand => ToolId::Hand,
+        UiToolId::RotateView => ToolId::RotateView,
+        UiToolId::Zoom => ToolId::Zoom,
+    }
+}
+
+fn map_tool_icon(tool: ToolId) -> PainterIcon {
+    ui_tool_icon(proto_to_ui_tool(tool))
 }
 
 /// Ask the GL driver for its maximum 2D texture side, mirroring what `egui_glow` asserts on.
@@ -2452,48 +2617,6 @@ fn map_bg_mode(m: DocBgMode) -> BackgroundMode {
     match m {
         DocBgMode::AsFirstLayer => BackgroundMode::AsFirstLayer,
         DocBgMode::AsCanvasColor => BackgroundMode::AsCanvasColor,
-    }
-}
-
-fn rgb_to_cmyk(rgb: [u8; 3]) -> [f32; 4] {
-    let r = rgb[0] as f32 / 255.0;
-    let g = rgb[1] as f32 / 255.0;
-    let b = rgb[2] as f32 / 255.0;
-    let k = 1.0 - r.max(g).max(b);
-    if k >= 0.9999 {
-        return [0.0, 0.0, 0.0, 100.0];
-    }
-    let inv = 1.0 - k;
-    let c = ((1.0 - r - k) / inv * 100.0).round().clamp(0.0, 100.0);
-    let m = ((1.0 - g - k) / inv * 100.0).round().clamp(0.0, 100.0);
-    let y = ((1.0 - b - k) / inv * 100.0).round().clamp(0.0, 100.0);
-    [c, m, y, (k * 100.0).round().clamp(0.0, 100.0)]
-}
-
-fn cmyk_to_rgb(c_pct: f32, m_pct: f32, y_pct: f32, k_pct: f32) -> [u8; 3] {
-    let c = (c_pct / 100.0).clamp(0.0, 1.0);
-    let m = (m_pct / 100.0).clamp(0.0, 1.0);
-    let y = (y_pct / 100.0).clamp(0.0, 1.0);
-    let k = (k_pct / 100.0).clamp(0.0, 1.0);
-    let r = ((1.0 - c) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
-    let g = ((1.0 - m) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
-    let b = ((1.0 - y) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
-    [r, g, b]
-}
-
-fn map_layer_kind_icon(kind: LayerNodeKind) -> PainterIcon {
-    match kind {
-        LayerNodeKind::Paint => PainterIcon::Brush,
-        LayerNodeKind::Vector => PainterIcon::PenTool,
-        LayerNodeKind::Group => PainterIcon::Folder,
-        LayerNodeKind::Fill => PainterIcon::FillBucket,
-        LayerNodeKind::Clone => PainterIcon::CloneStamp,
-        LayerNodeKind::Filter => PainterIcon::Sliders,
-        LayerNodeKind::File => PainterIcon::OpenFile,
-        LayerNodeKind::TransparencyMask
-        | LayerNodeKind::FilterMask
-        | LayerNodeKind::TransformMask
-        | LayerNodeKind::SelectionMask => PainterIcon::Mask,
     }
 }
 
@@ -2697,38 +2820,7 @@ fn save_user_patterns(config_dir: &Path, patterns: &[PatternTile]) {
     }
 }
 
-/// Composite the fully-evaluated `source` RGBA over the raw `target` layer buffer.
-///
-/// The target's masks/effects have already been baked into `target`; its opacity/blend stay in
-/// the merged layer metadata. `clip_alpha` applies a clipped source's inherited alpha, and
-/// `blend_mode` is the source layer's blend mode against the target (not transparency).
-fn composite_layers_below_with_source(
-    target: &[u8],
-    source: &[u8],
-    clip_alpha: Option<&[u8]>,
-    blend_mode: BlendMode,
-) -> Vec<u8> {
-    use painter_core::engine::blend::composite_stroke_pixel;
-
-    let mut merged = target.to_vec();
-    for (index, (dst, src)) in merged
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(source.as_chunks::<4>().0)
-        .enumerate()
-    {
-        let mut sa = f32::from(src[3]) / 255.0;
-        if let Some(clip) = clip_alpha {
-            sa *= f32::from(clip.get(index * 4 + 3).copied().unwrap_or(0)) / 255.0;
-        }
-        if sa <= 0.0001 {
-            continue;
-        }
-        *dst = composite_stroke_pixel(*dst, [src[0], src[1], src[2]], sa, blend_mode, false, false);
-    }
-    merged
-}
+use painter_core::engine::composite_layers_below_with_source;
 
 /// Premultiplied-safe 2x2 box-filter downscale for anti-shimmer display proxy textures.
 fn downsample_rgba_box2x(src: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {

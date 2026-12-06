@@ -41,12 +41,30 @@ relink-dev:
 uninstall-dev:
     python3 scripts/install_dev.py uninstall-dev
 
-# Release install into ~/.local (no sudo)
+# Release / prod install into ~/.local (no sudo)
 install-user *args:
     python3 scripts/install_dev.py install-user {{args}}
 
+install-prod *args:
+    python3 scripts/install_dev.py install-prod {{args}}
+
 uninstall-user:
     python3 scripts/install_dev.py uninstall-user
+
+uninstall-prod:
+    python3 scripts/install_dev.py uninstall-prod
+
+# Remove all local installations (both dev and prod)
+uninstall:
+    python3 scripts/install_dev.py uninstall-all
+
+# Clean Cargo build artifacts and packaged dist/ outputs
+clean:
+    cargo clean
+    rm -rf dist
+
+# Full clean reinstall of prod release build into ~/.local
+reinstall-prod: uninstall clean install-prod
 
 test *args:
     cargo test --workspace {{args}}

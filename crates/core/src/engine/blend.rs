@@ -356,6 +356,35 @@ pub fn composite_stroke_pixel(
     out
 }
 
+/// Composite an isolated `source` layer subtree over a `target` layer below using
+/// `blend_mode` and optional `clip_alpha` mask, leaving `target` opacity/blend metadata
+/// separate for the merged Paint layer.
+pub fn composite_layers_below_with_source(
+    target: &[u8],
+    source: &[u8],
+    clip_alpha: Option<&[u8]>,
+    blend_mode: BlendMode,
+) -> Vec<u8> {
+    let mut merged = target.to_vec();
+    for (index, (dst, src)) in merged
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(source.as_chunks::<4>().0)
+        .enumerate()
+    {
+        let mut sa = f32::from(src[3]) / 255.0;
+        if let Some(clip) = clip_alpha {
+            sa *= f32::from(clip.get(index * 4 + 3).copied().unwrap_or(0)) / 255.0;
+        }
+        if sa <= 0.0001 {
+            continue;
+        }
+        *dst = composite_stroke_pixel(*dst, [src[0], src[1], src[2]], sa, blend_mode, false, false);
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

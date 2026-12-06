@@ -1,7 +1,7 @@
 //! Tier 3 Drawing & Vector Tools: Eyedropper, Flood Fill, Gradient, Parametric Shapes,
 //! Cubic Bézier Pen & Vector Node Editing, plus Krita Quick Brush Resize & Color Sampler helpers.
 
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Color32, Painter, Pos2, Ui, Vec2};
 use painter_core::engine::{
     BezierNode, LiveCornerWidget, SymmetryMode, VectorFillRule, VectorLineCap, VectorLineJoin,
     VectorShapeItem, VectorStrokeAlign, combined_vector_obb, flatten_bezier_path,
@@ -10,12 +10,19 @@ use painter_core::engine::{
 use painter_protocol::{
     BlendMode, GradientKind, GradientParams, GradientRepeat, GradientStop, ShapeKind, ToolId,
 };
+use painter_ui_components::gradient_ui::{
+    UiCornerWidgetOverlay, UiDirectSelectCornerOverlay, UiDirectSelectNodeOverlay,
+    UiDirectSelectOverlayProps, UiSelectShapeItemPreview, UiSelectShapeOverlayProps,
+    UiSymmetryOverlayConfig, UiSymmetryOverlayMode, UiVectorEditOverlayProps,
+    UiVectorEditPathPreview, UiVectorOverlayNode, corner_widget_screen_pos_ui,
+    paint_direct_select_overlay_ui, paint_gradient_drag_preview_overlay, paint_measure_overlay_ui,
+    paint_pen_draft_overlay_ui, paint_select_shape_overlay_ui, paint_symmetry_overlay_ui,
+    paint_vector_edit_overlay_ui, paint_vector_item_preview_overlay,
+};
 use painter_ui_components::{
-    ButtonVariant, CanvasViewTransform, GradientPresetEntry, GradientPresetRef, PainterIcon,
-    Strings, TransformRotateHud, UiGradientStop, UserGradientPreset, VectorSwatchOutcome,
-    gradient_preset_dropdown, paint_transform_overlay_ex, paint_vector_nodes_overlay, sharp_button,
-    sharp_checkbox, sharp_dropdown_tipped, sharp_icon_button, sharp_palette, sharp_scrubber,
-    toolbar_divider, vector_style_swatch_popup,
+    CanvasViewTransform, FillToolUiParams, GradientPresetEntry, GradientPresetRef, MeasureUnitUi,
+    Strings, TransformRotateHud, UiGradientStop, UserGradientPreset, render_eyedropper_options_bar,
+    render_fill_options_bar, render_measure_options_bar,
 };
 
 /// Tools that support Krita `Shift + Left-Drag` quick brush size resize.
@@ -117,70 +124,7 @@ pub enum EyedropperSubMode {
     Measure,
 }
 
-/// Display units for the Measure / Ruler tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MeasureUnit {
-    #[default]
-    Px,
-    Mm,
-    In,
-}
-
-impl MeasureUnit {
-    /// Short unit suffix for toolbar and canvas badge readouts.
-    pub const fn suffix(self) -> &'static str {
-        match self {
-            Self::Px => "px",
-            Self::Mm => "mm",
-            Self::In => "in",
-        }
-    }
-
-    /// Multiplicative conversion factor from document pixels to this unit.
-    pub fn scale_from_px(self, dpi: f32) -> f32 {
-        match self {
-            Self::Px => 1.0,
-            Self::In => 1.0 / dpi.max(1.0),
-            Self::Mm => 25.4 / dpi.max(1.0),
-        }
-    }
-}
-
-struct MeasureMetrics {
-    dist: f32,
-    dx: f32,
-    dy: f32,
-    angle_deg: f32,
-    unit_str: &'static str,
-}
-
-fn compute_measure_metrics(
-    start: [f32; 2],
-    end: [f32; 2],
-    dpi: f32,
-    unit: MeasureUnit,
-) -> MeasureMetrics {
-    let dx_px = end[0] - start[0];
-    let dy_px = end[1] - start[1];
-    let dist_px = dx_px.hypot(dy_px);
-    let mut angle_deg = if dist_px <= 1e-4 {
-        0.0
-    } else {
-        (-dy_px).atan2(dx_px).to_degrees()
-    };
-    if angle_deg.abs() < 0.05 {
-        angle_deg = 0.0;
-    }
-    let scale = unit.scale_from_px(dpi);
-    let clean_zero = |v: f32| if v.abs() < 0.05 { 0.0 } else { v };
-    MeasureMetrics {
-        dist: dist_px * scale,
-        dx: clean_zero(dx_px * scale),
-        dy: clean_zero(dy_px * scale),
-        angle_deg,
-        unit_str: unit.suffix(),
-    }
-}
+pub type MeasureUnit = MeasureUnitUi;
 
 /// Eyedropper / Quick Color Sampler & Measure tool state.
 pub struct EyedropperToolState {
@@ -256,16 +200,6 @@ pub struct GradientLiveDraft {
     pub before_buf: Vec<u8>,
     /// Whether `selections_by_doc` had a mask before Quick Mask previewing.
     pub before_sel_present: bool,
-}
-
-/// Result returned by [`render_gradient_options`].
-#[derive(Debug, Default, Clone, Copy)]
-pub struct GradientToolbarOutcome {
-    pub params_changed: bool,
-    pub open_editor: bool,
-    pub open_manager: bool,
-    pub apply: bool,
-    pub cancel: bool,
 }
 
 pub fn builtin_gradient_preset_name(idx: usize, s: &Strings) -> &'static str {
@@ -1022,13 +956,15 @@ pub struct SelectShapeToolState {
     pub mode: PathSelectMode,
     /// Active sub-mode inside `Edit Path` (`DirectSelection`) flyout.
     pub edit_path_sub_mode: EditPathSubMode,
-    /// Shape/path ids selected on `active_layer_id` (Path Selection).
+    /// Cross-layer selected vector/text objects `(layer_id, item_id)` (Path Selection).
+    pub selected_objects: Vec<(u64, u64)>,
+    /// Shape/path ids selected on `active_layer_id` (kept in sync with `selected_objects`).
     pub selected_ids: Vec<u64>,
     /// Multi-node selection `(item_id, node_idx)` (Direct Selection).
     pub selected_nodes: Vec<(u64, usize)>,
     /// Selected single segment `(item_id, seg_idx, next_idx)` (Direct Selection).
     pub selected_segment: Option<(u64, usize, usize)>,
-    /// Layer the selection belongs to; cleared when the active layer changes.
+    /// Active Vector layer focus for Direct Selection & single-layer ops.
     pub active_layer_id: Option<u64>,
     /// Document the selection belongs to; cleared when the active document changes.
     pub active_doc_id: Option<u64>,
@@ -1054,12 +990,67 @@ pub struct SelectShapeToolState {
 
 impl SelectShapeToolState {
     pub fn clear(&mut self) {
+        self.selected_objects.clear();
         self.selected_ids.clear();
         self.selected_nodes.clear();
         self.selected_segment = None;
         self.drag_mode = SelectShapeDragMode::None;
         self.custom_pivot = None;
         self.clear_direct_drag();
+    }
+
+    pub fn sync_legacy_ids(&mut self) {
+        self.selected_ids = if let Some(lid) = self.active_layer_id {
+            self.selected_objects
+                .iter()
+                .filter_map(|&(ol, oid)| (ol == lid).then_some(oid))
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+
+    pub fn set_single_object(&mut self, doc_id: u64, layer_id: u64, item_id: u64) {
+        self.active_doc_id = Some(doc_id);
+        self.active_layer_id = Some(layer_id);
+        self.selected_objects = vec![(layer_id, item_id)];
+        self.custom_pivot = None;
+        self.sync_legacy_ids();
+    }
+
+    pub fn set_objects(&mut self, doc_id: u64, active_layer_id: u64, objects: Vec<(u64, u64)>) {
+        self.active_doc_id = Some(doc_id);
+        self.active_layer_id = Some(active_layer_id);
+        self.selected_objects = objects;
+        self.custom_pivot = None;
+        self.sync_legacy_ids();
+    }
+
+    pub fn toggle_object(&mut self, doc_id: u64, layer_id: u64, item_id: u64) -> bool {
+        self.active_doc_id = Some(doc_id);
+        self.active_layer_id = Some(layer_id);
+        let key = (layer_id, item_id);
+        let added = if let Some(pos) = self.selected_objects.iter().position(|&k| k == key) {
+            self.selected_objects.remove(pos);
+            false
+        } else {
+            self.selected_objects.push(key);
+            true
+        };
+        self.custom_pivot = None;
+        self.sync_legacy_ids();
+        added
+    }
+
+    pub fn selected_ids_for_layer(&self, layer_id: u64) -> Vec<u64> {
+        self.selected_objects
+            .iter()
+            .filter_map(|&(lid, oid)| (lid == layer_id).then_some(oid))
+            .collect()
+    }
+
+    pub fn has_objects(&self) -> bool {
+        !self.selected_objects.is_empty()
     }
 
     pub fn clear_direct_drag(&mut self) {
@@ -1074,8 +1065,12 @@ impl SelectShapeToolState {
         self.direct_corner_live_radius = None;
     }
 
-    /// Drop ids/nodes that no longer exist on the layer (e.g. after Undo/Redo or deletion).
+    /// Drop ids/nodes that no longer exist on the active layer (e.g. after Undo/Redo or deletion).
     pub fn prune(&mut self, live_ids: &[u64]) {
+        if let Some(lid) = self.active_layer_id {
+            self.selected_objects
+                .retain(|&(ol, oid)| ol != lid || live_ids.contains(&oid));
+        }
         self.selected_ids.retain(|id| live_ids.contains(id));
         self.selected_nodes.retain(|(id, _)| live_ids.contains(id));
         if let Some((sid, _, _)) = self.selected_segment
@@ -1083,7 +1078,7 @@ impl SelectShapeToolState {
         {
             self.selected_segment = None;
         }
-        if self.selected_ids.is_empty() {
+        if self.selected_objects.is_empty() {
             self.drag_mode = SelectShapeDragMode::None;
         }
     }
@@ -1123,508 +1118,37 @@ pub enum SelectShapeInspectorAction {
     TransformEach,
 }
 
-/// Compact Fill / Stroke / Width / Align controls shared by `Select Shape` and `Edit Path`.
-#[allow(clippy::too_many_arguments)]
-pub fn render_vector_style_controls(
-    ui: &mut Ui,
-    id_prefix: &str,
-    selected: &[&VectorShapeItem],
-    fg_color: [u8; 3],
-    bg_color: [u8; 3],
-    compact: bool,
-    s: &Strings,
-) -> Option<SelectShapeInspectorAction> {
-    let fg_rgba = [fg_color[0], fg_color[1], fg_color[2], 255];
-    let mut action = None;
-
-    // --- Style: Fill (Checkbox synced with both solid fill and gradient fill + real color swatch popup) ---
-    let fill_on = selected
-        .iter()
-        .all(|item| item.fill.is_some() || item.fill_gradient.is_some());
-    let current_fill = selected.iter().find_map(|item| item.fill);
-    let current_grad = selected
-        .iter()
-        .find_map(|item| item.fill_gradient.map(|g| (g.start_color, g.end_color)));
-    let fallback_fill = current_fill
-        .or_else(|| current_grad.map(|(st, _)| st))
-        .unwrap_or(fg_rgba);
-    let mut next_fill_on = fill_on;
-    if sharp_checkbox(ui, &mut next_fill_on, s.vector_fill).changed() {
-        action = Some(SelectShapeInspectorAction::SetFill(if next_fill_on {
-            Some(fallback_fill)
-        } else {
-            None
-        }));
-    }
-    if let Some(out) = vector_style_swatch_popup(
-        ui,
-        &format!("{id_prefix}_fill_swatch"),
-        s.vector_fill,
-        current_fill,
-        current_grad,
-        true,
-        fg_color,
-        bg_color,
-        s.vector_fill,
-    ) {
-        action = Some(match out {
-            VectorSwatchOutcome::SetNone => SelectShapeInspectorAction::SetFill(None),
-            VectorSwatchOutcome::SetSolid(rgba) => SelectShapeInspectorAction::SetFill(Some(rgba)),
-            VectorSwatchOutcome::ToggleGradient(st, en) => {
-                SelectShapeInspectorAction::ToggleGradientFill(st, en)
-            }
-        });
-    }
-
-    toolbar_divider(ui);
-
-    // --- Style: Stroke + Width ---
-    let stroke_on = selected.iter().all(|item| item.stroke.is_some());
-    let current_stroke = selected.iter().find_map(|item| item.stroke);
-    let fallback_stroke = current_stroke.unwrap_or(fg_rgba);
-    let mut next_stroke_on = stroke_on;
-    if sharp_checkbox(ui, &mut next_stroke_on, s.vector_stroke).changed() {
-        action = Some(SelectShapeInspectorAction::SetStroke(if next_stroke_on {
-            Some(fallback_stroke)
-        } else {
-            None
-        }));
-    }
-    if let Some(out) = vector_style_swatch_popup(
-        ui,
-        &format!("{id_prefix}_stroke_swatch"),
-        s.vector_stroke,
-        current_stroke,
-        None,
-        false,
-        fg_color,
-        bg_color,
-        s.vector_stroke,
-    ) {
-        action = Some(match out {
-            VectorSwatchOutcome::SetNone => SelectShapeInspectorAction::SetStroke(None),
-            VectorSwatchOutcome::SetSolid(rgba) => {
-                SelectShapeInspectorAction::SetStroke(Some(rgba))
-            }
-            VectorSwatchOutcome::ToggleGradient(st, _) => {
-                SelectShapeInspectorAction::SetStroke(Some(st))
-            }
-        });
-    }
-    let mut stroke_width = selected
-        .first()
-        .map(|item| item.stroke_width)
-        .unwrap_or(1.0)
-        .clamp(1.0, 64.0);
-    if sharp_scrubber(
-        ui,
-        s.vector_stroke_width,
-        &mut stroke_width,
-        1.0..=64.0,
-        " px",
-        if compact { 82.0 } else { 96.0 },
-    ) {
-        action = Some(SelectShapeInspectorAction::SetStrokeWidth(stroke_width));
-    }
-
-    if !compact {
-        let mut dash_preset: u8 = selected
-            .first()
-            .map(|it| {
-                if it.stroke_dash.is_empty() {
-                    0
-                } else if it.stroke_dash[0] <= 3.5 {
-                    2
-                } else {
-                    1
-                }
-            })
-            .unwrap_or(0);
-        let prev_dash = dash_preset;
-        sharp_dropdown_tipped(
-            ui,
-            format!("{id_prefix}_dash_dd"),
-            &mut dash_preset,
-            &[(0u8, "Solid"), (1u8, "Dash"), (2u8, "Dot")],
-            56.0,
-            s.vector_tip_dash,
-        );
-        if dash_preset != prev_dash {
-            action = Some(SelectShapeInspectorAction::SetStrokeDashPreset(dash_preset));
-        }
-        let mut align = selected
-            .first()
-            .map(|it| it.stroke_align)
-            .unwrap_or(VectorStrokeAlign::Center);
-        let prev_align = align;
-        sharp_dropdown_tipped(
-            ui,
-            format!("{id_prefix}_align_dd"),
-            &mut align,
-            &[
-                (VectorStrokeAlign::Center, "Ctr"),
-                (VectorStrokeAlign::Inside, "In"),
-                (VectorStrokeAlign::Outside, "Out"),
-            ],
-            48.0,
-            s.vector_tip_stroke_align,
-        );
-        if align != prev_align {
-            action = Some(SelectShapeInspectorAction::SetStrokeAlign(align));
-        }
-        let mut fill_rule = selected
-            .first()
-            .map(|it| it.fill_rule)
-            .unwrap_or(VectorFillRule::NonZero);
-        let prev_rule = fill_rule;
-        sharp_dropdown_tipped(
-            ui,
-            format!("{id_prefix}_rule_dd"),
-            &mut fill_rule,
-            &[
-                (VectorFillRule::NonZero, "NZ"),
-                (VectorFillRule::EvenOdd, "EO"),
-            ],
-            42.0,
-            s.vector_tip_fill_rule,
-        );
-        if fill_rule != prev_rule {
-            action = Some(SelectShapeInspectorAction::SetFillRule(fill_rule));
-        }
-    }
-
-    action
-}
-
-/// Options bar Inspector for `ToolId::SelectShape` (Krita "Select Shapes" tool).
-///
-/// Returns at most one action per frame; the app applies it to every shape in `selected_ids`
-/// and commits a single `UndoDelta::VectorLayerPatch`.
-pub fn render_select_shape_options(
-    ui: &mut Ui,
-    items: &[VectorShapeItem],
-    selected_ids: &[u64],
-    fg_color: [u8; 3],
-    bg_color: [u8; 3],
-    s: &Strings,
-) -> Option<SelectShapeInspectorAction> {
-    let p = sharp_palette(ui.ctx());
-    let selected: Vec<&VectorShapeItem> = items
-        .iter()
-        .filter(|item| selected_ids.contains(&item.id))
-        .collect();
-    if selected.is_empty() {
-        ui.label(egui::RichText::new("0").small().color(p.text_muted))
-            .on_hover_text(s.vector_select_hint);
-        return None;
-    }
-
-    let mut action =
-        render_vector_style_controls(ui, "sel_shape", &selected, fg_color, bg_color, false, s);
-
-    toolbar_divider(ui);
-
-    // --- Arrange (Z-order) — Icon-first ---
-    let ib = Vec2::new(24.0, 22.0);
-    if sharp_icon_button(ui, PainterIcon::OrderFront, ib, false, s.vector_bring_front).clicked() {
-        action = Some(SelectShapeInspectorAction::BringToFront);
-    }
-    if sharp_icon_button(ui, PainterIcon::OrderForward, ib, false, s.vector_raise).clicked() {
-        action = Some(SelectShapeInspectorAction::Raise);
-    }
-    if sharp_icon_button(ui, PainterIcon::OrderBackward, ib, false, s.vector_lower).clicked() {
-        action = Some(SelectShapeInspectorAction::Lower);
-    }
-    if sharp_icon_button(ui, PainterIcon::OrderBack, ib, false, s.vector_send_back).clicked() {
-        action = Some(SelectShapeInspectorAction::SendToBack);
-    }
-
-    toolbar_divider(ui);
-
-    // --- Actions — Icon-first ---
-    if sharp_icon_button(ui, PainterIcon::Plus, ib, false, s.vector_tip_duplicate).clicked() {
-        action = Some(SelectShapeInspectorAction::Duplicate);
-    }
-    if sharp_icon_button(ui, PainterIcon::Trash, ib, false, s.vector_tip_delete).clicked() {
-        action = Some(SelectShapeInspectorAction::Delete);
-    }
-    if sharp_icon_button(
-        ui,
-        PainterIcon::MarqueeRect,
-        ib,
-        false,
-        "Convert selected vector/text objects into a pixel selection",
-    )
-    .clicked()
-    {
-        action = Some(SelectShapeInspectorAction::ToSelection);
-    }
-    if sharp_icon_button(ui, PainterIcon::Transform, ib, false, s.menu_transform_each).clicked() {
-        action = Some(SelectShapeInspectorAction::TransformEach);
-    }
-
-    action
-}
-
 /// Options bar for `ToolId::Eyedropper`.
 pub fn render_eyedropper_options(ui: &mut Ui, tool: &mut EyedropperToolState, s: &Strings) {
-    let sample_opts = [(0u32, "Point (1x1)"), (1u32, "3x3 Avg"), (2u32, "5x5 Avg")];
-    sharp_dropdown_tipped(
-        ui,
-        "eyedropper_sample_dd",
-        &mut tool.sample_radius,
-        &sample_opts,
-        96.0,
-        "Eyedropper sample area size",
-    );
-    toolbar_divider(ui);
-    sharp_checkbox(ui, &mut tool.sample_all_layers, s.eyedropper_all_layers)
-        .on_hover_text("Sample composite color across all visible layers");
+    render_eyedropper_options_bar(ui, &mut tool.sample_radius, &mut tool.sample_all_layers, s);
 }
 
 /// Options bar for the Measure / Ruler sub-mode of `ToolId::Eyedropper`.
 pub fn render_measure_options(ui: &mut Ui, tool: &mut EyedropperToolState, dpi: f32, s: &Strings) {
-    let p = sharp_palette(ui.ctx());
-    let unit_opts = [
-        (MeasureUnit::Px, "px"),
-        (MeasureUnit::Mm, "mm"),
-        (MeasureUnit::In, "in"),
-    ];
-    let unit_tip = format!("{} ({})", s.tool_measure, s.new_doc_unit);
-    sharp_dropdown_tipped(
-        ui,
-        "measure_unit_dd",
-        &mut tool.measure_unit,
-        &unit_opts,
-        64.0,
-        &unit_tip,
-    );
-    toolbar_divider(ui);
-    if let (Some(a), Some(b)) = (tool.measure_start, tool.measure_end) {
-        let m = compute_measure_metrics(a, b, dpi, tool.measure_unit);
-        let readout = format!(
-            "D: {:.1} {}  Δx: {:.1}  Δy: {:.1}  ∠: {:.1}°",
-            m.dist, m.unit_str, m.dx, m.dy, m.angle_deg
-        );
-        ui.label(
-            egui::RichText::new(readout)
-                .monospace()
-                .color(p.text_primary),
-        );
-        ui.add_space(4.0);
-        if sharp_icon_button(
-            ui,
-            PainterIcon::Close,
-            Vec2::new(24.0, 22.0),
-            false,
-            "Clear measurement",
-        )
-        .clicked()
-        {
-            tool.measure_start = None;
-            tool.measure_end = None;
-            tool.measure_dragging = false;
-        }
-    } else {
-        ui.label(egui::RichText::new("D: —").monospace().color(p.text_muted))
-            .on_hover_text("Drag on canvas to measure distance and angle");
+    let endpoints = tool.measure_start.zip(tool.measure_end);
+    if render_measure_options_bar(ui, &mut tool.measure_unit, endpoints, dpi, s) {
+        tool.measure_start = None;
+        tool.measure_end = None;
+        tool.measure_dragging = false;
     }
 }
 
 /// Options bar for `ToolId::Fill`.
 pub fn render_fill_options(ui: &mut Ui, tool: &mut FillToolState, s: &Strings) {
-    let mut tol = tool.tolerance as f32;
-    if sharp_scrubber(ui, s.fill_tolerance, &mut tol, 0.0..=255.0, "", 104.0) {
-        tool.tolerance = tol.round().clamp(0.0, 255.0) as u8;
+    let mut params = FillToolUiParams {
+        tolerance: tool.tolerance,
+        grow_px: tool.grow_px,
+        contiguous: tool.contiguous,
+        sample_all_layers: tool.sample_all_layers,
+        use_bg_color: tool.use_bg_color,
+    };
+    if render_fill_options_bar(ui, &mut params, s) {
+        tool.tolerance = params.tolerance;
+        tool.grow_px = params.grow_px;
+        tool.contiguous = params.contiguous;
+        tool.sample_all_layers = params.sample_all_layers;
+        tool.use_bg_color = params.use_bg_color;
     }
-    let mut grow = tool.grow_px as f32;
-    if sharp_scrubber(ui, s.fill_grow_px, &mut grow, 0.0..=8.0, " px", 88.0) {
-        tool.grow_px = grow.round().clamp(0.0, 8.0) as u32;
-    }
-    toolbar_divider(ui);
-    sharp_checkbox(ui, &mut tool.contiguous, s.sel_contiguous)
-        .on_hover_text("Fill only adjacent connected pixels");
-    ui.add_space(4.0);
-    sharp_checkbox(ui, &mut tool.sample_all_layers, s.sel_sample_all_layers)
-        .on_hover_text("Detect fill boundaries across all visible layers");
-    toolbar_divider(ui);
-    let src_opts = [(false, s.fill_fg), (true, s.fill_bg)];
-    sharp_dropdown_tipped(
-        ui,
-        "fill_src_dd",
-        &mut tool.use_bg_color,
-        &src_opts,
-        84.0,
-        "Fill color source (Foreground or Background)",
-    );
-}
-
-/// Options bar for `ToolId::Gradient`.
-pub fn render_gradient_options(
-    ui: &mut Ui,
-    tool: &mut GradientToolState,
-    fg_color: [u8; 3],
-    bg_color: [u8; 3],
-    editor_open: bool,
-    manager_open: bool,
-    s: &Strings,
-) -> GradientToolbarOutcome {
-    let mut out = GradientToolbarOutcome::default();
-    if tool.sync_dynamic_colors(fg_color, bg_color) {
-        out.params_changed = true;
-    }
-
-    // 1. Read-only Tier 2 Gradient Preset Dropdown + dedicated Edit / Manage dialog buttons
-    let builtins = builtin_gradient_entries(fg_color, bg_color, s);
-    let label = tool.active_preset_label(s);
-    if let Some(picked) = gradient_preset_dropdown(
-        ui,
-        &tool.stops,
-        &label,
-        tool.active_preset,
-        tool.reverse,
-        &builtins,
-        &tool.custom_presets,
-    ) {
-        match picked {
-            GradientPresetRef::BuiltIn(idx) => {
-                tool.apply_builtin_preset(idx, fg_color, bg_color, s);
-                out.params_changed = true;
-            }
-            GradientPresetRef::Custom(idx) => {
-                tool.apply_custom_preset(idx);
-                out.params_changed = true;
-            }
-            GradientPresetRef::Detached => {}
-        }
-    }
-
-    if sharp_icon_button(
-        ui,
-        PainterIcon::Sliders,
-        Vec2::new(24.0, 22.0),
-        editor_open,
-        "Edit Gradient...",
-    )
-    .clicked()
-    {
-        out.open_editor = true;
-    }
-    if sharp_icon_button(
-        ui,
-        PainterIcon::Settings,
-        Vec2::new(24.0, 22.0),
-        manager_open,
-        "Manage Gradient Presets...",
-    )
-    .clicked()
-    {
-        out.open_manager = true;
-    }
-
-    toolbar_divider(ui);
-
-    // 2. Geometry Type, Repeat, Blend Mode, Opacity
-    let kind_opts: Vec<(GradientKind, &str)> =
-        GradientKind::ALL.iter().map(|&k| (k, k.label())).collect();
-    if sharp_dropdown_tipped(
-        ui,
-        "grad_kind_dd",
-        &mut tool.kind,
-        &kind_opts,
-        82.0,
-        "Gradient geometry type",
-    ) {
-        out.params_changed = true;
-    }
-    ui.add_space(4.0);
-
-    let repeat_opts: Vec<(GradientRepeat, &str)> = GradientRepeat::ALL
-        .iter()
-        .map(|&r| (r, r.label()))
-        .collect();
-    if sharp_dropdown_tipped(
-        ui,
-        "grad_repeat_dd",
-        &mut tool.repeat,
-        &repeat_opts,
-        82.0,
-        "Gradient repeat mode",
-    ) {
-        out.params_changed = true;
-    }
-    ui.add_space(4.0);
-
-    let blend_opts: Vec<(BlendMode, &str)> =
-        BlendMode::ALL.iter().map(|&b| (b, b.label())).collect();
-    if sharp_dropdown_tipped(
-        ui,
-        "grad_blend_dd",
-        &mut tool.blend_mode,
-        &blend_opts,
-        86.0,
-        "Gradient blend mode",
-    ) {
-        out.params_changed = true;
-    }
-    ui.add_space(4.0);
-
-    if sharp_scrubber(
-        ui,
-        s.opt_opacity,
-        &mut tool.opacity_pct,
-        1.0..=100.0,
-        "%",
-        90.0,
-    ) {
-        out.params_changed = true;
-    }
-
-    toolbar_divider(ui);
-    if sharp_checkbox(ui, &mut tool.reverse, s.grad_reverse)
-        .on_hover_text("Reverse gradient color direction")
-        .changed()
-    {
-        out.params_changed = true;
-    }
-    ui.add_space(4.0);
-    if sharp_checkbox(ui, &mut tool.dither, s.grad_dither)
-        .on_hover_text("Reduce color banding with subtle dithering")
-        .changed()
-    {
-        out.params_changed = true;
-    }
-
-    // 3. Apply / Cancel when an interactive live gradient preview is active
-    if tool.live_draft.is_some() {
-        toolbar_divider(ui);
-        if sharp_button(
-            ui,
-            s.apply_action,
-            Some(PainterIcon::Check),
-            ButtonVariant::Primary,
-            Vec2::new(68.0, 22.0),
-        )
-        .on_hover_text("Apply Gradient (Enter)")
-        .clicked()
-        {
-            out.apply = true;
-        }
-        if sharp_button(
-            ui,
-            s.dialog_cancel,
-            Some(PainterIcon::CancelCircle),
-            ButtonVariant::Danger,
-            Vec2::new(68.0, 22.0),
-        )
-        .on_hover_text("Cancel Gradient (Esc)")
-        .clicked()
-        {
-            out.cancel = true;
-        }
-    }
-
-    out
 }
 
 /// Where newly drawn Shape / Pen items are committed.
@@ -1635,74 +1159,6 @@ pub enum VectorDrawTarget {
     VectorLayer,
     /// Rasterize / flatten directly onto the active Paint layer (or append if active layer is Vector).
     FlattenToLayer,
-}
-
-/// Options bar for `ToolId::Shape`.
-pub fn render_shape_options(
-    ui: &mut Ui,
-    tool: &mut ShapeToolState,
-    target: &mut VectorDrawTarget,
-    s: &Strings,
-) {
-    let target_opts = [
-        (VectorDrawTarget::VectorLayer, "Vector Layer"),
-        (VectorDrawTarget::FlattenToLayer, "Flatten Layer"),
-    ];
-    sharp_dropdown_tipped(
-        ui,
-        "shape_target_dd",
-        target,
-        &target_opts,
-        108.0,
-        "Vector Layer: auto-create/use a Vector layer; Flatten Layer: rasterize directly onto active layer",
-    );
-    toolbar_divider(ui);
-    let kind_opts: Vec<(ShapeKind, &str)> = ShapeKind::ALL
-        .iter()
-        .map(|&k| (k, shape_kind_label(s, k)))
-        .collect();
-    sharp_dropdown_tipped(
-        ui,
-        "shape_kind_dd",
-        &mut tool.kind,
-        &kind_opts,
-        112.0,
-        "Vector shape type",
-    );
-    toolbar_divider(ui);
-    if tool.kind != ShapeKind::Line {
-        sharp_checkbox(ui, &mut tool.fill_enabled, s.shape_fill)
-            .on_hover_text("Enable shape interior fill");
-        ui.add_space(4.0);
-        sharp_checkbox(ui, &mut tool.stroke_enabled, s.shape_stroke)
-            .on_hover_text("Enable shape outline stroke");
-        ui.add_space(4.0);
-    }
-    sharp_scrubber(
-        ui,
-        s.shape_stroke_width,
-        &mut tool.stroke_width,
-        1.0..=64.0,
-        " px",
-        104.0,
-    );
-    if tool.kind == ShapeKind::RoundedRect {
-        toolbar_divider(ui);
-        sharp_scrubber(
-            ui,
-            s.shape_corner_radius,
-            &mut tool.corner_radius,
-            0.0..=128.0,
-            " px",
-            104.0,
-        );
-    } else if matches!(tool.kind, ShapeKind::Polygon | ShapeKind::Star) {
-        toolbar_divider(ui);
-        let mut sides = tool.sides as f32;
-        if sharp_scrubber(ui, s.shape_sides, &mut sides, 3.0..=24.0, "", 82.0) {
-            tool.sides = sides.round().clamp(3.0, 24.0) as u32;
-        }
-    }
 }
 
 /// Choose a visible stroke/border color when both Fill and Stroke are enabled.
@@ -1722,104 +1178,32 @@ fn visible_filled_stroke_color(fg: [u8; 3], bg: [u8; 3]) -> [u8; 4] {
     }
 }
 
-/// Outcome returned by [`render_pen_options`] when the user finishes or cancels an active curve.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PenOptionsOutcome {
-    pub commit_draft: bool,
-    pub cancel_draft: bool,
+fn to_ui_vector_node(n: &BezierNode) -> UiVectorOverlayNode {
+    UiVectorOverlayNode {
+        pos: n.pos,
+        h_in: n.handle_in,
+        h_out: n.handle_out,
+        smooth: n.smooth,
+    }
 }
 
-/// Options bar for `ToolId::Pen`.
-pub fn render_pen_options(
-    ui: &mut Ui,
-    tool: &mut PenToolState,
-    target: &mut VectorDrawTarget,
-    s: &Strings,
-) -> PenOptionsOutcome {
-    let mut outcome = PenOptionsOutcome::default();
-    let p = sharp_palette(ui.ctx());
-    let target_opts = [
-        (VectorDrawTarget::VectorLayer, "Vector Layer"),
-        (VectorDrawTarget::FlattenToLayer, "Flatten Layer"),
-    ];
-    sharp_dropdown_tipped(
-        ui,
-        "pen_target_dd",
-        target,
-        &target_opts,
-        108.0,
-        "Vector Layer: auto-create/use a Vector layer; Flatten Layer: rasterize directly onto active layer",
-    );
-    toolbar_divider(ui);
-    let prev_mode = tool.mode;
-    let mode_opts = [
-        (PenToolMode::DrawCurve, s.pen_draw_mode),
-        (PenToolMode::EditNodes, s.pen_node_edit),
-    ];
-    sharp_dropdown_tipped(
-        ui,
-        "pen_mode_dd",
-        &mut tool.mode,
-        &mode_opts,
-        108.0,
-        "Pen mode: Draw new Bézier curve or Edit existing anchor nodes",
-    );
-    if tool.mode != prev_mode {
-        if prev_mode == PenToolMode::DrawCurve && tool.draft_nodes.len() >= 2 {
-            outcome.commit_draft = true;
-        } else {
-            tool.clear_draft();
-        }
-        tool.drag_target = PenNodeDragTarget::None;
-        tool.node_menu = None;
+fn eval_cubic_segment(a: &BezierNode, b: &BezierNode, steps: usize) -> Vec<[f32; 2]> {
+    let mut pts = Vec::with_capacity(steps + 1);
+    pts.push(a.pos);
+    for step in 1..=steps {
+        let t = step as f32 / steps as f32;
+        let u = 1.0 - t;
+        let px = u * u * u * a.pos[0]
+            + 3.0 * u * u * t * a.handle_out[0]
+            + 3.0 * u * t * t * b.handle_in[0]
+            + t * t * t * b.pos[0];
+        let py = u * u * u * a.pos[1]
+            + 3.0 * u * u * t * a.handle_out[1]
+            + 3.0 * u * t * t * b.handle_in[1]
+            + t * t * t * b.pos[1];
+        pts.push([px, py]);
     }
-    toolbar_divider(ui);
-    sharp_checkbox(ui, &mut tool.fill_enabled, s.shape_fill)
-        .on_hover_text("Fill closed path interior");
-    ui.add_space(4.0);
-    sharp_checkbox(ui, &mut tool.stroke_enabled, s.shape_stroke)
-        .on_hover_text("Stroke path outline");
-    ui.add_space(4.0);
-    sharp_scrubber(
-        ui,
-        s.shape_stroke_width,
-        &mut tool.stroke_width,
-        1.0..=64.0,
-        " px",
-        104.0,
-    );
-    if tool.mode == PenToolMode::DrawCurve && tool.draft_nodes.len() >= 2 {
-        toolbar_divider(ui);
-        if sharp_icon_button(
-            ui,
-            PainterIcon::Check,
-            Vec2::new(24.0, 22.0),
-            false,
-            "Finish path (Enter / Double-click)",
-        )
-        .clicked()
-        {
-            outcome.commit_draft = true;
-        }
-        if sharp_icon_button(
-            ui,
-            PainterIcon::Close,
-            Vec2::new(24.0, 22.0),
-            false,
-            "Cancel draft path (Esc)",
-        )
-        .clicked()
-        {
-            outcome.cancel_draft = true;
-        }
-    }
-    toolbar_divider(ui);
-    ui.label(
-        egui::RichText::new(s.pen_node_hint)
-            .small()
-            .color(p.text_muted),
-    );
-    outcome
+    pts
 }
 
 /// Paint crisp `start -> end` gradient vector overlay on canvas.
@@ -1829,24 +1213,7 @@ pub fn paint_gradient_drag_preview(
     start: [f32; 2],
     end: [f32; 2],
 ) {
-    let a = tf.map_to_widget(Pos2::new(start[0], start[1]));
-    let b = tf.map_to_widget(Pos2::new(end[0], end[1]));
-    painter.line_segment(
-        [a, b],
-        Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 200)),
-    );
-    painter.line_segment([a, b], Stroke::new(1.2, Color32::WHITE));
-
-    painter.circle_filled(a, 4.0, Color32::WHITE);
-    painter.circle_stroke(a, 4.0, Stroke::new(1.5, Color32::BLACK));
-    let end_rect = Rect::from_center_size(b, Vec2::splat(7.0));
-    painter.rect_filled(end_rect, CornerRadius::ZERO, Color32::WHITE);
-    painter.rect_stroke(
-        end_rect,
-        CornerRadius::ZERO,
-        Stroke::new(1.5, Color32::BLACK),
-        StrokeKind::Outside,
-    );
+    paint_gradient_drag_preview_overlay(painter, tf, start, end);
 }
 
 /// Paint Measure / Ruler tool overlay on canvas with endpoints, horizontal angle reference,
@@ -1860,86 +1227,7 @@ pub fn paint_measure_overlay(
     unit: MeasureUnit,
     accent: Color32,
 ) {
-    let a = tf.map_to_widget(Pos2::new(start[0], start[1]));
-    let b = tf.map_to_widget(Pos2::new(end[0], end[1]));
-    let halo = Color32::from_rgba_unmultiplied(0, 0, 0, 200);
-
-    // Horizontal reference tick from `a` (24px) so angle is visually clear
-    let ref_end = a + Vec2::new(24.0, 0.0);
-    painter.line_segment(
-        [a, ref_end],
-        Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150)),
-    );
-    painter.line_segment(
-        [a, ref_end],
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 170)),
-    );
-
-    // Primary measurement segment
-    painter.line_segment([a, b], Stroke::new(2.5, halo));
-    painter.line_segment([a, b], Stroke::new(1.25, accent));
-
-    // Crisp 6px crosshairs at `a` and `b`
-    let arm = 6.0_f32;
-    let halo_stroke = Stroke::new(2.5, halo);
-    let fg_stroke = Stroke::new(1.25, accent);
-    for pt in [a, b] {
-        let h = [Pos2::new(pt.x - arm, pt.y), Pos2::new(pt.x + arm, pt.y)];
-        let v = [Pos2::new(pt.x, pt.y - arm), Pos2::new(pt.x, pt.y + arm)];
-        painter.line_segment(h, halo_stroke);
-        painter.line_segment(v, halo_stroke);
-        painter.line_segment(h, fg_stroke);
-        painter.line_segment(v, fg_stroke);
-    }
-
-    // Sharp dark-background badge near midpoint
-    let m = compute_measure_metrics(start, end, dpi, unit);
-    let badge_text = format!("{:.1} {} ({:.1}°)", m.dist, m.unit_str, m.angle_deg);
-    let galley = painter.layout_no_wrap(badge_text, egui::FontId::monospace(11.0), Color32::WHITE);
-    let pad = Vec2::new(6.0, 3.0);
-    let badge_size = galley.size() + pad * 2.0;
-    let mid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-    let badge_rect = Rect::from_center_size(
-        Pos2::new(mid.x, mid.y - badge_size.y * 0.5 - 8.0),
-        badge_size,
-    );
-    painter.rect_filled(
-        badge_rect,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(16, 18, 22, 225),
-    );
-    painter.rect_stroke(
-        badge_rect,
-        CornerRadius::ZERO,
-        Stroke::new(1.0, accent),
-        StrokeKind::Inside,
-    );
-    painter.galley(
-        Pos2::new(
-            badge_rect.left() + pad.x,
-            badge_rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        Color32::WHITE,
-    );
-}
-
-fn draw_dashed_segment(painter: &Painter, p0: Pos2, p1: Pos2, stroke: Stroke) {
-    let delta = p1 - p0;
-    let len = delta.length();
-    if len <= 1.0 {
-        return;
-    }
-    let dir = delta / len;
-    let dash = 6.0_f32;
-    let gap = 4.0_f32;
-    let step = dash + gap;
-    let mut t = 0.0_f32;
-    while t < len {
-        let t_end = (t + dash).min(len);
-        painter.line_segment([p0 + dir * t, p0 + dir * t_end], stroke);
-        t += step;
-    }
+    paint_measure_overlay_ui(painter, tf, start, end, dpi, unit, accent);
 }
 
 /// Paint Symmetry axis guide lines (Vertical, Horizontal, DualAxis, or N-fold Radial)
@@ -1952,61 +1240,19 @@ pub fn paint_symmetry_overlay(
     cfg: &painter_core::engine::SymmetryConfig,
     accent: Color32,
 ) {
-    if !cfg.is_active() {
-        return;
-    }
-    let w = doc_w as f32;
-    let h = doc_h as f32;
-    let halo_stroke = Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
-    let line_stroke = Stroke::new(1.25, accent);
-    let draw_guide = |doc_p0: Pos2, doc_p1: Pos2| {
-        let p0 = tf.map_to_widget(doc_p0);
-        let p1 = tf.map_to_widget(doc_p1);
-        draw_dashed_segment(painter, p0, p1, halo_stroke);
-        draw_dashed_segment(painter, p0, p1, line_stroke);
+    let ui_cfg = UiSymmetryOverlayConfig {
+        mode: match cfg.mode {
+            SymmetryMode::Off => UiSymmetryOverlayMode::None,
+            SymmetryMode::Vertical => UiSymmetryOverlayMode::Vertical,
+            SymmetryMode::Horizontal => UiSymmetryOverlayMode::Horizontal,
+            SymmetryMode::DualAxis => UiSymmetryOverlayMode::Quad,
+            SymmetryMode::Radial => UiSymmetryOverlayMode::Radial,
+        },
+        center_doc: [cfg.axis_x, cfg.axis_y],
+        show_axis: cfg.is_active(),
+        radial_segments: cfg.clamped_radial_segments(),
     };
-
-    match cfg.mode {
-        SymmetryMode::Off => return,
-        SymmetryMode::Vertical => {
-            draw_guide(Pos2::new(cfg.axis_x, 0.0), Pos2::new(cfg.axis_x, h));
-        }
-        SymmetryMode::Horizontal => {
-            draw_guide(Pos2::new(0.0, cfg.axis_y), Pos2::new(w, cfg.axis_y));
-        }
-        SymmetryMode::DualAxis => {
-            draw_guide(Pos2::new(cfg.axis_x, 0.0), Pos2::new(cfg.axis_x, h));
-            draw_guide(Pos2::new(0.0, cfg.axis_y), Pos2::new(w, cfg.axis_y));
-        }
-        SymmetryMode::Radial => {
-            let n = cfg.clamped_radial_segments();
-            let radius = w.max(h);
-            let origin = Pos2::new(cfg.axis_x, cfg.axis_y);
-            for k in 0..n {
-                let angle = f32::from(k) * std::f32::consts::TAU / f32::from(n);
-                let (sin_a, cos_a) = angle.sin_cos();
-                draw_guide(
-                    origin,
-                    Pos2::new(cfg.axis_x + radius * cos_a, cfg.axis_y + radius * sin_a),
-                );
-            }
-        }
-    }
-
-    // Crisp 8×8 diamond center marker at (axis_x, axis_y)
-    let center = tf.map_to_widget(Pos2::new(cfg.axis_x, cfg.axis_y));
-    let r = 4.0_f32;
-    let diamond = vec![
-        Pos2::new(center.x, center.y - r),
-        Pos2::new(center.x + r, center.y),
-        Pos2::new(center.x, center.y + r),
-        Pos2::new(center.x - r, center.y),
-    ];
-    painter.add(Shape::convex_polygon(
-        diamond,
-        Color32::from_rgba_unmultiplied(16, 18, 22, 220),
-        Stroke::new(1.5, accent),
-    ));
+    paint_symmetry_overlay_ui(painter, tf, doc_w, doc_h, &ui_cfg, accent);
 }
 
 /// Paint a flattened cubic Bézier [`VectorShapeItem`] preview polyline in screen space.
@@ -2017,26 +1263,7 @@ pub fn paint_vector_item_preview(
     accent: Color32,
 ) {
     let poly = flatten_bezier_path(item, 20);
-    if poly.len() < 2 {
-        return;
-    }
-    let pts: Vec<Pos2> = poly
-        .into_iter()
-        .map(|[x, y]| tf.map_to_widget(Pos2::new(x, y)))
-        .collect();
-    if item.closed && pts.len() >= 3 {
-        painter.add(Shape::closed_line(
-            pts.clone(),
-            Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
-        ));
-        painter.add(Shape::closed_line(pts, Stroke::new(1.2, accent)));
-    } else {
-        painter.add(Shape::line(
-            pts.clone(),
-            Stroke::new(2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
-        ));
-        painter.add(Shape::line(pts, Stroke::new(1.2, accent)));
-    }
+    paint_vector_item_preview_overlay(painter, tf, &poly, item.closed, accent);
 }
 
 /// Paint live Pen tool draft curve + nodes + rubber-band segment to cursor.
@@ -2050,14 +1277,14 @@ pub fn paint_pen_draft_overlay(
     if nodes.is_empty() {
         return;
     }
-    if nodes.len() >= 2 {
+    let flattened_curve = if nodes.len() >= 2 {
         let tmp = VectorShapeItem {
             name: String::new(),
             shape_kind: None,
             visible: true,
             locked: false,
             opacity_pct: 100,
-            blend_mode: painter_protocol::BlendMode::Normal,
+            blend_mode: BlendMode::Normal,
             id: 0,
             closed: false,
             nodes: nodes.to_vec(),
@@ -2075,34 +1302,18 @@ pub fn paint_pen_draft_overlay(
             text: None,
             blend: None,
         };
-        paint_vector_item_preview(painter, tf, &tmp, accent);
-    }
-    if let (Some(last), Some(cur)) = (nodes.last(), cursor_doc) {
-        let a = tf.map_to_widget(Pos2::new(last.pos[0], last.pos[1]));
-        let b = tf.map_to_widget(cur);
-        painter.line_segment(
-            [a, b],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 160)),
-        );
-    }
-    let screen_nodes: Vec<([Pos2; 3], bool)> = nodes
-        .iter()
-        .map(|n| {
-            (
-                [
-                    tf.map_to_widget(Pos2::new(n.pos[0], n.pos[1])),
-                    tf.map_to_widget(Pos2::new(n.handle_in[0], n.handle_in[1])),
-                    tf.map_to_widget(Pos2::new(n.handle_out[0], n.handle_out[1])),
-                ],
-                n.smooth,
-            )
-        })
-        .collect();
-    paint_vector_nodes_overlay(
+        flatten_bezier_path(&tmp, 20)
+    } else {
+        Vec::new()
+    };
+    let ui_nodes: Vec<UiVectorOverlayNode> = nodes.iter().map(to_ui_vector_node).collect();
+    paint_pen_draft_overlay_ui(
         painter,
-        &screen_nodes,
-        false,
-        Some(nodes.len().saturating_sub(1)),
+        tf,
+        &flattened_curve,
+        &ui_nodes,
+        cursor_doc.map(|p| [p.x, p.y]),
+        accent,
     );
 }
 
@@ -2122,266 +1333,50 @@ pub fn paint_vector_edit_overlay(
         .filter(|&i| i < items.len())
         .unwrap_or(items.len() - 1);
 
-    for (idx, item) in items.iter().enumerate() {
-        let col = if idx == active_idx {
-            accent
-        } else {
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 100)
-        };
-        paint_vector_item_preview(painter, tf, item, col);
-    }
-
-    if let Some(item) = items.get(active_idx) {
-        let screen_nodes: Vec<([Pos2; 3], bool)> = item
-            .nodes
-            .iter()
-            .map(|n| {
-                (
-                    [
-                        tf.map_to_widget(Pos2::new(n.pos[0], n.pos[1])),
-                        tf.map_to_widget(Pos2::new(n.handle_in[0], n.handle_in[1])),
-                        tf.map_to_widget(Pos2::new(n.handle_out[0], n.handle_out[1])),
-                    ],
-                    n.smooth,
-                )
-            })
-            .collect();
-        paint_vector_nodes_overlay(painter, &screen_nodes, item.closed, selected_node_idx);
-    }
+    let paths: Vec<UiVectorEditPathPreview> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| UiVectorEditPathPreview {
+            poly_doc: flatten_bezier_path(item, 20),
+            closed: item.closed,
+            is_active: idx == active_idx,
+        })
+        .collect();
+    let (active_nodes, active_closed) = items
+        .get(active_idx)
+        .map(|item| {
+            (
+                item.nodes.iter().map(to_ui_vector_node).collect::<Vec<_>>(),
+                item.closed,
+            )
+        })
+        .unwrap_or_default();
+    paint_vector_edit_overlay_ui(
+        painter,
+        tf,
+        UiVectorEditOverlayProps {
+            paths: &paths,
+            active_nodes: &active_nodes,
+            active_closed,
+            selected_node_idx,
+            accent,
+        },
+    );
 }
 
 /// Options bar Inspector for `Direct Selection` (`A` flyout sub-tool):
 /// node count badge, Corner/Smooth toggle, Add Node (Split), Delete Node(s), and Close/Open Path.
-/// Options bar Inspector for `Edit Path` (`DirectSelection`), including the 5-mode switcher,
-/// node-type controls (`Corner` / `Cusp` / `Smooth`), `Cut at Node`, segment ops, and path close/delete.
-pub fn render_direct_select_options(
-    ui: &mut Ui,
-    sub_mode: &mut EditPathSubMode,
-    items: &[VectorShapeItem],
-    selected_nodes: &[(u64, usize)],
-    selected_segment: Option<(u64, usize, usize)>,
-    s: &Strings,
-) -> Option<DirectSelectInspectorAction> {
-    let mut action = None;
-    let p = sharp_palette(ui.ctx());
-    let has_nodes = !selected_nodes.is_empty();
-    let has_seg = selected_segment.is_some();
-    let ib = Vec2::new(24.0, 22.0);
-
-    // 5-mode Edit Path switcher
-    for (mode, icon, tip) in [
-        (
-            EditPathSubMode::Select,
-            PainterIcon::DirectSelect,
-            s.tool_edit_path,
-        ),
-        (
-            EditPathSubMode::AddNode,
-            PainterIcon::NodeAdd,
-            s.tool_edit_path_add,
-        ),
-        (
-            EditPathSubMode::DeleteNode,
-            PainterIcon::NodeDelete,
-            s.tool_edit_path_delete,
-        ),
-        (
-            EditPathSubMode::SlicePath,
-            PainterIcon::PathSlice,
-            s.tool_edit_path_slice,
-        ),
-        (
-            EditPathSubMode::ConvertPoint,
-            PainterIcon::NodeCusp,
-            s.tool_edit_path_convert,
-        ),
-    ] {
-        if sharp_icon_button(ui, icon, ib, *sub_mode == mode, tip).clicked() {
-            *sub_mode = mode;
-        }
-    }
-    toolbar_divider(ui);
-
-    // Compact numeric readout only (zero prose clutter — all hints live in tooltips)
-    if let Some((iid, nidx)) = selected_nodes.first().copied()
-        && selected_nodes.len() == 1
-        && !has_seg
-        && let Some(node) = items
-            .iter()
-            .find(|it| it.id == iid)
-            .and_then(|it| it.nodes.get(nidx))
-    {
-        ui.label(
-            egui::RichText::new(format!("{:.0}, {:.0}", node.pos[0], node.pos[1]))
-                .monospace()
-                .small()
-                .color(p.text_secondary),
-        )
-        .on_hover_text("Selected anchor node coordinates (px)");
-        toolbar_divider(ui);
-    } else if has_seg {
-        ui.label(egui::RichText::new("1 seg").small().color(p.text_secondary))
-            .on_hover_text("Selected segment (Del = Break, Double-click = Split at cursor)");
-        toolbar_divider(ui);
-    } else if selected_nodes.len() > 1 {
-        ui.label(
-            egui::RichText::new(format!("{}", selected_nodes.len()))
-                .small()
-                .color(p.text_secondary),
-        )
-        .on_hover_text("Selected anchor nodes");
-        toolbar_divider(ui);
-    }
-
-    if has_seg {
-        if sharp_icon_button(
-            ui,
-            PainterIcon::SegmentToLine,
-            ib,
-            false,
-            "Convert selected segment to a straight line",
-        )
-        .clicked()
-        {
-            action = Some(DirectSelectInspectorAction::SegmentToLine);
-        }
-        if sharp_icon_button(
-            ui,
-            PainterIcon::SegmentToCurve,
-            ib,
-            false,
-            "Convert selected segment to an editable cubic Bézier curve",
-        )
-        .clicked()
-        {
-            action = Some(DirectSelectInspectorAction::SegmentToCurve);
-        }
-        if sharp_icon_button(
-            ui,
-            PainterIcon::SegmentSplit,
-            ib,
-            false,
-            "Split segment at midpoint (or double-click segment to split at cursor)",
-        )
-        .clicked()
-        {
-            action = Some(DirectSelectInspectorAction::SplitSegment);
-        }
-        if sharp_icon_button(
-            ui,
-            PainterIcon::SegmentDetach,
-            ib,
-            false,
-            "Detach segment as an independent open path",
-        )
-        .clicked()
-        {
-            action = Some(DirectSelectInspectorAction::DetachSegment);
-        }
-        if sharp_icon_button(
-            ui,
-            PainterIcon::SegmentBreak,
-            ib,
-            false,
-            "Break / delete selected segment while keeping both anchor nodes (Del)",
-        )
-        .clicked()
-        {
-            action = Some(DirectSelectInspectorAction::BreakSegment);
-        }
-    } else {
-        ui.add_enabled_ui(has_nodes, |ui| {
-            if sharp_icon_button(
-                ui,
-                PainterIcon::NodeCorner,
-                ib,
-                false,
-                "Convert selected anchor node(s) to sharp corner (collapse handles)",
-            )
-            .clicked()
-            {
-                action = Some(DirectSelectInspectorAction::SetNodeCorner);
-            }
-            if sharp_icon_button(ui, PainterIcon::NodeCusp, ib, false, s.ctx_cusp_node).clicked() {
-                action = Some(DirectSelectInspectorAction::SetNodeCusp);
-            }
-            if sharp_icon_button(
-                ui,
-                PainterIcon::NodeSmooth,
-                ib,
-                false,
-                "Convert selected anchor node(s) to smooth mirrored tangents",
-            )
-            .clicked()
-            {
-                action = Some(DirectSelectInspectorAction::SetNodeSmooth);
-            }
-            if sharp_icon_button(ui, PainterIcon::PathSlice, ib, false, s.ctx_cut_at_node).clicked()
-            {
-                action = Some(DirectSelectInspectorAction::CutAtNode);
-            }
-            if sharp_icon_button(
-                ui,
-                PainterIcon::SegmentSplit,
-                ib,
-                false,
-                "Insert midpoint anchor node after selected node (de Casteljau)",
-            )
-            .clicked()
-            {
-                action = Some(DirectSelectInspectorAction::SplitSegment);
-            }
-            if selected_nodes.len() == 2
-                && sharp_icon_button(
-                    ui,
-                    PainterIcon::PathJoin,
-                    ib,
-                    false,
-                    "Connect two selected open endpoint nodes with a segment",
-                )
-                .clicked()
-            {
-                action = Some(DirectSelectInspectorAction::JoinEndpoints);
-            }
-            if sharp_icon_button(
-                ui,
-                PainterIcon::PathClose,
-                ib,
-                false,
-                "Toggle open / closed path",
-            )
-            .clicked()
-            {
-                action = Some(DirectSelectInspectorAction::ToggleClosed);
-            }
-            if sharp_icon_button(
-                ui,
-                PainterIcon::Trash,
-                ib,
-                false,
-                "Delete selected anchor node(s) (Del)",
-            )
-            .clicked()
-            {
-                action = Some(DirectSelectInspectorAction::DeleteNodes);
-            }
-        });
-    }
-
-    action
-}
-
 /// Compute the screen-space position of a [`LiveCornerWidget`] along its inward bisector at
 /// `max(14px_screen, current_radius_screen)`.
 pub fn corner_widget_screen_pos(tf: &CanvasViewTransform, w: &LiveCornerWidget) -> Pos2 {
-    let v_scr = tf.map_to_widget(Pos2::new(w.vertex_doc[0], w.vertex_doc[1]));
-    let tip_scr = tf.map_to_widget(Pos2::new(
-        w.vertex_doc[0] + w.inward_dir[0],
-        w.vertex_doc[1] + w.inward_dir[1],
-    ));
-    let dir_scr = (tip_scr - v_scr).normalized();
-    let dist_scr = (w.current_radius * tf.zoom() as f32).max(14.0);
-    v_scr + dir_scr * dist_scr
+    corner_widget_screen_pos_ui(
+        tf,
+        &UiCornerWidgetOverlay {
+            vertex_doc: w.vertex_doc,
+            inward_dir: w.inward_dir,
+            current_radius: w.current_radius,
+        },
+    )
 }
 
 /// Generous, closest-wins hit-test for `Direct Selection`:
@@ -2542,102 +1537,44 @@ pub fn paint_direct_select_overlay(
     marquee: Option<[f32; 4]>,
     accent: Color32,
 ) {
-    let path_stroke = Stroke::new(
-        1.25,
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 210),
-    );
-    let hover_seg_stroke = Stroke::new(2.5, Color32::from_rgb(56, 189, 248));
-    let handle_line = Stroke::new(1.25, Color32::from_rgb(56, 189, 248));
-    let halo_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+    let mut path_polylines_doc = Vec::new();
+    let mut blend_keyframe_polylines_doc = Vec::new();
+    let mut selected_segment_poly_doc = None;
+    let mut hovered_segment_poly_doc = None;
+    let mut nodes = Vec::new();
+    let mut corner_widgets = Vec::new();
 
     for item in items {
         if item.is_text() || item.nodes.is_empty() {
             continue;
         }
-        // Thin vector path contour
-        let poly = flatten_bezier_path(item, 16);
-        for seg in poly.windows(2) {
-            let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
-            let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
-            painter.line_segment([a, b], path_stroke);
-        }
-        // For Live Blend objects, also sketch subtle contours of the first & last keyframe shapes
+        path_polylines_doc.push(flatten_bezier_path(item, 16));
         if item.is_blend() {
             let steps = painter_core::engine::evaluate_vector_blend(item);
-            let kf_stroke = Stroke::new(
-                1.0,
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120),
-            );
             for kf in [steps.first(), steps.last()].into_iter().flatten() {
-                let kpoly = flatten_bezier_path(kf, 12);
-                for seg in kpoly.windows(2) {
-                    let a = tf.map_to_widget(Pos2::new(seg[0][0], seg[0][1]));
-                    let b = tf.map_to_widget(Pos2::new(seg[1][0], seg[1][1]));
-                    painter.line_segment([a, b], kf_stroke);
-                }
+                blend_keyframe_polylines_doc.push(flatten_bezier_path(kf, 12));
             }
         }
-
-        // Highlight selected segment distinctly from hover
         if let Some((sid, si, next_i)) = selected_segment
             && sid == item.id
             && si < item.nodes.len()
             && next_i < item.nodes.len()
         {
-            let a = &item.nodes[si];
-            let b = &item.nodes[next_i];
-            let steps = 20usize;
-            let sel_halo = Stroke::new(4.5, Color32::from_rgba_unmultiplied(255, 255, 255, 210));
-            let sel_stroke = Stroke::new(2.5, accent);
-            let mut prev_pt = tf.map_to_widget(Pos2::new(a.pos[0], a.pos[1]));
-            for step in 1..=steps {
-                let t = step as f32 / steps as f32;
-                let u = 1.0 - t;
-                let px = u * u * u * a.pos[0]
-                    + 3.0 * u * u * t * a.handle_out[0]
-                    + 3.0 * u * t * t * b.handle_in[0]
-                    + t * t * t * b.pos[0];
-                let py = u * u * u * a.pos[1]
-                    + 3.0 * u * u * t * a.handle_out[1]
-                    + 3.0 * u * t * t * b.handle_in[1]
-                    + t * t * t * b.pos[1];
-                let cur_pt = tf.map_to_widget(Pos2::new(px, py));
-                painter.line_segment([prev_pt, cur_pt], sel_halo);
-                painter.line_segment([prev_pt, cur_pt], sel_stroke);
-                prev_pt = cur_pt;
-            }
+            selected_segment_poly_doc =
+                Some(eval_cubic_segment(&item.nodes[si], &item.nodes[next_i], 20));
         }
-
-        // Highlight hovered segment so user clearly sees they can drag it
         if let DirectSelectHoverTarget::Segment(hid, si, next_i) = hover_target
             && hid == item.id
             && si < item.nodes.len()
             && next_i < item.nodes.len()
         {
-            let a = &item.nodes[si];
-            let b = &item.nodes[next_i];
-            let steps = 16usize;
-            let mut prev_pt = tf.map_to_widget(Pos2::new(a.pos[0], a.pos[1]));
-            for step in 1..=steps {
-                let t = step as f32 / steps as f32;
-                let u = 1.0 - t;
-                let px = u * u * u * a.pos[0]
-                    + 3.0 * u * u * t * a.handle_out[0]
-                    + 3.0 * u * t * t * b.handle_in[0]
-                    + t * t * t * b.pos[0];
-                let py = u * u * u * a.pos[1]
-                    + 3.0 * u * u * t * a.handle_out[1]
-                    + 3.0 * u * t * t * b.handle_in[1]
-                    + t * t * t * b.pos[1];
-                let cur_pt = tf.map_to_widget(Pos2::new(px, py));
-                painter.line_segment([prev_pt, cur_pt], hover_seg_stroke);
-                prev_pt = cur_pt;
-            }
+            hovered_segment_poly_doc =
+                Some(eval_cubic_segment(&item.nodes[si], &item.nodes[next_i], 16));
         }
 
         let n = item.nodes.len();
         for (nidx, node) in item.nodes.iter().enumerate() {
-            let is_sel = selected_nodes.contains(&(item.id, nidx));
+            let is_selected = selected_nodes.contains(&(item.id, nidx));
             let is_adj = if n >= 2 {
                 let prev = if nidx == 0 {
                     if item.closed { Some(n - 1) } else { None }
@@ -2654,141 +1591,50 @@ pub fn paint_direct_select_overlay(
             } else {
                 false
             };
-            let pos = tf.map_to_widget(Pos2::new(node.pos[0], node.pos[1]));
-
-            if is_sel || is_adj {
-                if node.handle_in != node.pos {
-                    let hi = tf.map_to_widget(Pos2::new(node.handle_in[0], node.handle_in[1]));
-                    let hovered = hover_target == DirectSelectHoverTarget::HandleIn(item.id, nidx);
-                    let r = if hovered { 6.5 } else { 5.0 };
-                    painter.line_segment([pos, hi], handle_line);
-                    painter.circle_filled(
-                        hi,
-                        r,
-                        if hovered {
-                            Color32::from_rgb(56, 189, 248)
-                        } else {
-                            Color32::WHITE
-                        },
-                    );
-                    painter.circle_stroke(hi, r, Stroke::new(1.5, Color32::from_rgb(14, 116, 144)));
-                }
-                if node.handle_out != node.pos {
-                    let ho = tf.map_to_widget(Pos2::new(node.handle_out[0], node.handle_out[1]));
-                    let hovered = hover_target == DirectSelectHoverTarget::HandleOut(item.id, nidx);
-                    let r = if hovered { 6.5 } else { 5.0 };
-                    painter.line_segment([pos, ho], handle_line);
-                    painter.circle_filled(
-                        ho,
-                        r,
-                        if hovered {
-                            Color32::from_rgb(56, 189, 248)
-                        } else {
-                            Color32::WHITE
-                        },
-                    );
-                    painter.circle_stroke(ho, r, Stroke::new(1.5, Color32::from_rgb(14, 116, 144)));
-                }
-            }
-
-            // High-visibility anchor square (8x8 unselected, 10x10 selected/hovered) with dark halo
-            let is_hovered = hover_target == DirectSelectHoverTarget::Anchor(item.id, nidx);
-            let (sz, fill, border) = if is_sel {
-                (10.0, accent, Stroke::new(1.5, Color32::WHITE))
-            } else if is_hovered {
-                (
-                    10.0,
-                    Color32::from_rgb(56, 189, 248),
-                    Stroke::new(1.5, Color32::WHITE),
-                )
-            } else {
-                (8.0, Color32::WHITE, Stroke::new(1.5, accent))
-            };
-            let rect = Rect::from_center_size(pos, Vec2::splat(sz));
-            painter.rect_stroke(
-                rect.expand(1.0),
-                CornerRadius::ZERO,
-                halo_stroke,
-                StrokeKind::Outside,
-            );
-            painter.rect_filled(rect, CornerRadius::ZERO, fill);
-            painter.rect_stroke(rect, CornerRadius::ZERO, border, StrokeKind::Inside);
+            nodes.push(UiDirectSelectNodeOverlay {
+                node: to_ui_vector_node(node),
+                is_selected,
+                is_hovered: hover_target == DirectSelectHoverTarget::Anchor(item.id, nidx),
+                show_handles: is_selected || is_adj,
+                handle_in_hovered: hover_target == DirectSelectHoverTarget::HandleIn(item.id, nidx),
+                handle_out_hovered: hover_target
+                    == DirectSelectHoverTarget::HandleOut(item.id, nidx),
+            });
         }
 
-        // Live Corner Widgets (only rendered in DirectSelection for parametric shapes)
         if item.is_editable() && item.live_shape.is_some() {
-            let p = sharp_palette(painter.ctx());
-            let dark_halo = Color32::from_rgba_unmultiplied(0, 0, 0, 175);
             for w in item.live_corner_widgets() {
-                let pos = corner_widget_screen_pos(tf, &w);
-                let is_hovered =
-                    hover_target == DirectSelectHoverTarget::CornerWidget(item.id, w.corner_idx);
-                let is_active = active_corner_hud
-                    .is_some_and(|(aid, aci, _)| aid == item.id && aci == w.corner_idx);
-                let r = if is_hovered || is_active { 6.0 } else { 5.0 };
-                let ring_col = if is_active || is_hovered {
-                    Color32::from_rgb(56, 189, 248)
-                } else {
-                    accent
-                };
-                painter.circle_filled(pos, r + 1.0, dark_halo);
-                painter.circle_filled(pos, r, Color32::WHITE);
-                painter.circle_stroke(pos, r, Stroke::new(1.5, ring_col));
-                painter.circle_filled(pos, 1.8, ring_col);
-
-                if let Some((aid, aci, rad)) = active_corner_hud
-                    && aid == item.id
-                    && aci == w.corner_idx
-                {
-                    let v_scr = tf.map_to_widget(Pos2::new(w.vertex_doc[0], w.vertex_doc[1]));
-                    painter.line_segment([v_scr, pos], Stroke::new(1.2, ring_col));
-                    let label = format!("R: {rad:.1}px");
-                    let galley = painter.layout_no_wrap(
-                        label,
-                        egui::FontId::proportional(11.0),
-                        p.text_primary,
-                    );
-                    let pad_x = 6.0;
-                    let pad_y = 3.0;
-                    let bsize =
-                        Vec2::new(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
-                    let brect = Rect::from_min_size(pos + Vec2::new(12.0, -bsize.y - 8.0), bsize);
-                    painter.rect_filled(brect, CornerRadius::same(2), p.bg_surface);
-                    painter.rect_stroke(
-                        brect,
-                        CornerRadius::same(2),
-                        Stroke::new(1.0, p.accent),
-                        StrokeKind::Inside,
-                    );
-                    painter.galley(
-                        Pos2::new(
-                            brect.left() + pad_x,
-                            brect.center().y - galley.size().y * 0.5,
-                        ),
-                        galley,
-                        p.text_primary,
-                    );
-                }
+                let active_hud_radius = active_corner_hud.and_then(|(aid, aci, rad)| {
+                    (aid == item.id && aci == w.corner_idx).then_some(rad)
+                });
+                corner_widgets.push(UiDirectSelectCornerOverlay {
+                    widget: UiCornerWidgetOverlay {
+                        vertex_doc: w.vertex_doc,
+                        inward_dir: w.inward_dir,
+                        current_radius: w.current_radius,
+                    },
+                    hovered: hover_target
+                        == DirectSelectHoverTarget::CornerWidget(item.id, w.corner_idx),
+                    active_hud_radius,
+                });
             }
         }
     }
 
-    if let Some([x0, y0, x1, y1]) = marquee {
-        let a = tf.map_to_widget(Pos2::new(x0, y0));
-        let b = tf.map_to_widget(Pos2::new(x1, y1));
-        let rect = Rect::from_two_pos(a, b);
-        painter.rect_filled(
-            rect,
-            CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36),
-        );
-        painter.rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0, accent),
-            StrokeKind::Inside,
-        );
-    }
+    paint_direct_select_overlay_ui(
+        painter,
+        tf,
+        UiDirectSelectOverlayProps {
+            path_polylines_doc: &path_polylines_doc,
+            blend_keyframe_polylines_doc: &blend_keyframe_polylines_doc,
+            selected_segment_poly_doc: selected_segment_poly_doc.as_deref(),
+            hovered_segment_poly_doc: hovered_segment_poly_doc.as_deref(),
+            nodes: &nodes,
+            corner_widgets: &corner_widgets,
+            marquee_doc: marquee,
+            accent,
+        },
+    );
 }
 
 /// Paint the `SelectShape` (object-level) overlay: a thin highlight per selected shape, the
@@ -2806,44 +1652,33 @@ pub fn paint_select_shape_overlay(
     marquee_rect_doc: Option<[f32; 4]>,
     accent: Color32,
 ) {
-    let dark = Color32::from_rgba_unmultiplied(0, 0, 0, 190);
-    let to_screen = |p: [f32; 2]| tf.map_to_widget(Pos2::new(p[0], p[1]));
+    let selected_items: Vec<UiSelectShapeItemPreview> = items
+        .iter()
+        .filter(|it| selected_ids.contains(&it.id))
+        .map(|item| UiSelectShapeItemPreview {
+            poly_doc: flatten_bezier_path(item, 20),
+            closed: item.closed,
+            spine_anchors_doc: if item.is_blend() {
+                item.nodes.iter().map(|nd| nd.pos).collect()
+            } else {
+                Vec::new()
+            },
+        })
+        .collect();
+    let obb_corners_doc = combined_vector_obb(items, selected_ids).map(|(corners, _)| corners);
 
-    for item in items.iter().filter(|it| selected_ids.contains(&it.id)) {
-        paint_vector_item_preview(painter, tf, item, accent);
-        if item.is_blend() {
-            // Draw Spine endpoint anchors so the user immediately sees the Illustrator-style live Spine
-            for nd in &item.nodes {
-                let p = to_screen(nd.pos);
-                painter.circle_filled(p, 3.5, Color32::WHITE);
-                painter.circle_stroke(p, 3.5, Stroke::new(1.25, accent));
-            }
-        }
-    }
-
-    if let Some((obb_corners, _angle)) = combined_vector_obb(items, selected_ids) {
-        let screen_corners = obb_corners.map(to_screen);
-        let pivot_doc = custom_pivot_doc.unwrap_or([
-            (obb_corners[0][0] + obb_corners[1][0] + obb_corners[2][0] + obb_corners[3][0]) * 0.25,
-            (obb_corners[0][1] + obb_corners[1][1] + obb_corners[2][1] + obb_corners[3][1]) * 0.25,
-        ]);
-        let pivot_screen = to_screen(pivot_doc);
-        paint_transform_overlay_ex(painter, screen_corners, pivot_screen, rotate_hud);
-    }
-
-    if let Some([ax, ay, bx, by]) = marquee_rect_doc {
-        let (x0, x1) = (ax.min(bx), ax.max(bx));
-        let (y0, y1) = (ay.min(by), ay.max(by));
-        let c0 = to_screen([x0, y0]);
-        let c1 = to_screen([x1, y0]);
-        let c2 = to_screen([x1, y1]);
-        let c3 = to_screen([x0, y1]);
-        let edges = [(c0, c1), (c1, c2), (c2, c3), (c3, c0)];
-        for (a, b) in edges {
-            paint_dashed_segment(painter, a, b, 6.0, 4.0, Stroke::new(1.0, dark));
-            paint_dashed_segment(painter, a, b, 6.0, 4.0, Stroke::new(1.0, accent));
-        }
-    }
+    paint_select_shape_overlay_ui(
+        painter,
+        tf,
+        UiSelectShapeOverlayProps {
+            selected_items: &selected_items,
+            obb_corners_doc,
+            custom_pivot_doc,
+            rotate_hud,
+            marquee_rect_doc,
+            accent,
+        },
+    );
 }
 
 /// Cursor icon for hovering a vector selection handle.
@@ -2856,21 +1691,6 @@ pub fn cursor_for_transform_handle(handle: TransformHandle) -> egui::CursorIcon 
         TransformHandle::Scale(ScaleHandle::E | ScaleHandle::W) => CursorIcon::ResizeHorizontal,
         TransformHandle::Scale(ScaleHandle::NW | ScaleHandle::SE) => CursorIcon::ResizeNwSe,
         TransformHandle::Scale(ScaleHandle::NE | ScaleHandle::SW) => CursorIcon::ResizeNeSw,
-    }
-}
-
-/// Draw one dashed line segment in screen space (egui strokes have no dash pattern).
-fn paint_dashed_segment(painter: &Painter, a: Pos2, b: Pos2, dash: f32, gap: f32, stroke: Stroke) {
-    let total = (b - a).length();
-    if total <= 1e-3 {
-        return;
-    }
-    let dir = (b - a) / total;
-    let mut t = 0.0;
-    while t < total {
-        let t1 = (t + dash).min(total);
-        painter.line_segment([a + dir * t, a + dir * t1], stroke);
-        t = t1 + gap;
     }
 }
 

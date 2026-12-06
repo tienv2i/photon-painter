@@ -17,5 +17,6 @@ fw-observe = { workspace = true, features = ["subscriber"] }
 fw-protocol = { workspace = true }
 fw-storage = { workspace = true }
 painter-protocol = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

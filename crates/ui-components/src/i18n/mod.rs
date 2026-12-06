@@ -791,6 +791,9 @@ pub struct Strings {
     pub tool_edit_path_delete: &'static str,
     pub tool_edit_path_slice: &'static str,
     pub tool_edit_path_convert: &'static str,
+    pub shape_move_to_layer: &'static str,
+    pub layer_ctx_move_to_group: &'static str,
+    pub layer_ctx_move_to_root: &'static str,
 }
 
 impl Strings {

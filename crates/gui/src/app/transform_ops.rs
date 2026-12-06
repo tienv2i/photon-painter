@@ -1410,7 +1410,14 @@ impl PainterGuiApp {
         if !self.has_active_selection(doc.id) {
             return;
         }
-        self.active_selection_modify_dialog = Some(SelectionModifyDialog::new(kind));
+        let ui_kind = match kind {
+            SelectionModifyKind::Feather => UiSelectionModifyKind::Feather,
+            SelectionModifyKind::Expand => UiSelectionModifyKind::Expand,
+            SelectionModifyKind::Contract => UiSelectionModifyKind::Contract,
+            SelectionModifyKind::Border => UiSelectionModifyKind::Border,
+            SelectionModifyKind::Smooth => UiSelectionModifyKind::Smooth,
+        };
+        self.active_selection_modify_dialog = Some(SelectionModifyDialogState::open(ui_kind));
     }
 
     pub(super) fn render_selection_modify_dialog(
@@ -1422,36 +1429,31 @@ impl PainterGuiApp {
         let Some(mut dlg) = self.active_selection_modify_dialog.take() else {
             return;
         };
-        let spec = SharpDialogSpec {
-            id: "selection_modify_dialog",
-            title: dlg.title(s),
-            ok_label: s.dialog_ok,
-            cancel_label: s.dialog_cancel,
-            reset_label: None,
-            live_preview_label: None,
-            dim_backdrop: false,
-        };
-        let mut dialog_state = std::mem::replace(
-            &mut dlg.dialog_state,
-            SharpDialogState::new(Vec2::ZERO, Vec2::ZERO),
-        );
-        let out = sharp_modal_dialog(ctx, &mut dialog_state, &spec, None, |ui| {
-            dlg.render_body(ui, s);
-        });
-        dlg.dialog_state = dialog_state;
-        if out.ok {
+        let out = show_selection_modify_dialog(ctx, &mut dlg, s);
+        if out.applied {
+            let kind = match dlg.kind {
+                UiSelectionModifyKind::Feather => SelectionModifyKind::Feather,
+                UiSelectionModifyKind::Expand => SelectionModifyKind::Expand,
+                UiSelectionModifyKind::Contract => SelectionModifyKind::Contract,
+                UiSelectionModifyKind::Border => SelectionModifyKind::Border,
+                UiSelectionModifyKind::Smooth => SelectionModifyKind::Smooth,
+            };
             if let Some(doc) = state.active_document() {
                 let before = self
                     .selections_by_doc
                     .get(&doc.id)
                     .map(|m| m.raw_mask().to_vec());
                 if let Some(sel) = self.selections_by_doc.get_mut(&doc.id) {
-                    dlg.apply_to_mask(sel);
+                    let helper = SelectionModifyDialog {
+                        kind,
+                        radius_px: dlg.radius_px,
+                    };
+                    helper.apply_to_mask(sel);
                     let after = Some(sel.raw_mask().to_vec());
                     self.invalidate_quick_mask_texture(doc.id);
                     self.push_selection_undo(
                         doc.id,
-                        dlg.undo_label(),
+                        SelectionModifyDialog::undo_label(kind),
                         doc.width,
                         doc.height,
                         before,
@@ -1461,10 +1463,9 @@ impl PainterGuiApp {
             }
             return;
         }
-        if out.cancel {
-            return;
+        if out.open {
+            self.active_selection_modify_dialog = Some(dlg);
         }
-        self.active_selection_modify_dialog = Some(dlg);
     }
 
     pub(super) fn invert_selection_active(&mut self, state: &AppState) {

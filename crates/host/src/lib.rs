@@ -14,7 +14,7 @@ use fw_shell::{
     InstanceRecord, InstanceRegistrationGuard, LaunchLock, acquire_launch_lock, register_instance,
 };
 use fw_storage::{AppBranding, AppIdentity, AppPaths, Journal, Profile, now_ms};
-use painter_core::PainterCore;
+use painter_core::{PainterCore, RenderStoreHandle};
 use painter_protocol::{
     APP_DISPLAY_NAME, APP_ENV_PREFIX, APP_ID_BASE, APP_SLUG, AppCommand, AppEvent, AppQuery,
 };
@@ -27,11 +27,11 @@ pub struct StartedHost {
     pub paths: AppPaths,
     pub boot_id: String,
     pub core: CoreHandle<PainterCore>,
+    pub render_store: RenderStoreHandle,
     pub milestones: Arc<MilestoneTracker>,
     pub debug_router: DebugRouter,
     pub journal: Arc<Journal>,
     recent_errors: Arc<Mutex<Vec<String>>>,
-    pending_open_paths: Arc<Mutex<Vec<PathBuf>>>,
     pub quit_tx: watch::Sender<bool>,
     pub quit_rx: watch::Receiver<bool>,
     _logging_guard: Option<LoggingGuard>,
@@ -40,16 +40,6 @@ pub struct StartedHost {
 }
 
 impl StartedHost {
-    /// Take the next file the OS asked us to open (queued from a forwarded IPC command).
-    pub fn take_pending_open_path(&self) -> Option<PathBuf> {
-        let mut queue = self.pending_open_paths.lock().ok()?;
-        if queue.is_empty() {
-            None
-        } else {
-            Some(queue.remove(0))
-        }
-    }
-
     /// Record an error or recovered panic into the diagnostics ring buffer (returned by `Inspect`).
     pub fn record_error(&self, message: impl Into<String>) {
         if let Ok(mut errs) = self.recent_errors.lock() {
@@ -110,7 +100,9 @@ pub fn start_host_with_wake(
 
     let lock = acquire_launch_lock(&paths.socket_path, Duration::from_secs(2))
         .map_err(|e| e.to_string())?;
-    let core = CoreRuntime::spawn_on(rt, PainterCore::default(), RuntimeOptions::default());
+    let painter_core = PainterCore::default();
+    let render_store = painter_core.render_store();
+    let core = CoreRuntime::spawn_on(rt, painter_core, RuntimeOptions::default());
     let milestones = Arc::new(MilestoneTracker::new());
     milestones.mark_core_ready();
     let boot_id = format!("boot-{}-{}", now_ms(), std::process::id());
@@ -124,7 +116,6 @@ pub fn start_host_with_wake(
         .unwrap_or_else(|_| Journal::disabled()),
     );
     let recent_errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let pending_open_paths: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
 
     let rec = InstanceRecord::for_identity(&identity, &paths, mode);
     let reg = register_instance(&paths, &rec).map_err(|e| e.to_string())?;
@@ -138,6 +129,7 @@ pub fn start_host_with_wake(
     let mode_s = mode.to_owned();
     let boot_s = boot_id.clone();
     let core_c = core.clone();
+    let render_c = render_store.clone();
     let caps = debug_router.capabilities().clone();
     let ms = milestones.clone();
     let paths_c = paths.clone();
@@ -153,7 +145,7 @@ pub fn start_host_with_wake(
         protocol_version: 1,
         boot_id: boot_s.clone(),
         revision: core_c.latest_snapshot().revision,
-        content_generation: 0,
+        content_generation: render_c.generation(),
         shutting_down: *quit_rx_status.borrow(),
         readiness: ms.snapshot(),
         capabilities: caps.clone(),
@@ -164,7 +156,6 @@ pub fn start_host_with_wake(
 
     let journal_hook = journal.clone();
     let errs_hook = recent_errors.clone();
-    let open_hook = pending_open_paths.clone();
     let on_dispatch_done: fw_ipc::server::DispatchHook<AppCommand> = Arc::new(move |env, resp| {
         if let Err(err) = journal_hook.record_dispatch(env, resp)
             && let Ok(mut errs) = errs_hook.lock()
@@ -179,15 +170,6 @@ pub fn start_host_with_wake(
             if errs.len() > MAX_RECENT_ERRORS {
                 let overflow = errs.len() - MAX_RECENT_ERRORS;
                 errs.drain(0..overflow);
-            }
-        }
-        if let AppCommand::OpenExternalFile { path } = &env.command {
-            let path = PathBuf::from(path);
-            if path.is_file()
-                && let Ok(mut queue) = open_hook.lock()
-                && !queue.contains(&path)
-            {
-                queue.push(path);
             }
         }
         if let Some(wake) = &on_ipc_wake {
@@ -231,11 +213,11 @@ pub fn start_host_with_wake(
         paths,
         boot_id,
         core,
+        render_store,
         milestones,
         debug_router,
         journal,
         recent_errors,
-        pending_open_paths,
         quit_tx,
         quit_rx,
         _logging_guard: logging_guard,

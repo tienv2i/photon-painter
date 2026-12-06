@@ -1,20 +1,20 @@
-//! Tier 3 Manual Liquify Workspace Dialog (`Filter > Liquify...`, `Ctrl+Shift+X`),
-//! faithfully cloned from Patchy's proxy-backed Liquify workspace.
+//! Tier 3 Liquify Session Bridge (`Filter > Liquify...`, `Ctrl+Shift+X`).
+//!
+//! Owns the proxy `LiquifyMesh` session state + GPU preview textures and delegates
+//! all dialog layout, controls, mesh overlay rendering, and shortcuts to
+//! [`painter_ui_components::show_liquify_dialog`].
 
 use std::time::Instant;
 
-use egui::{
-    Color32, ColorImage, Context, CornerRadius, Frame, Key, Margin, Pos2, Rect, Sense, Stroke,
-    StrokeKind, TextureHandle, TextureOptions, Vec2,
-};
+use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use painter_core::engine::{
     LiquifyMesh, LiquifyTool, PixelPatchUndo, PixelRect, SelectionMask, extract_rgba_patch,
     proportional_brush_size, resample_mask, resample_rgba,
 };
 use painter_protocol::ResampleFilter;
 use painter_ui_components::{
-    ButtonVariant, SharpDialogSpec, SharpDialogState, Strings, sharp_button, sharp_checkbox,
-    sharp_modal_dialog, sharp_palette, sharp_scrubber,
+    LiquifyAction, LiquifyMeshGrid, LiquifyUiProps, LiquifyUiState, Strings, UiLiquifyTool,
+    show_liquify_dialog,
 };
 
 const MAX_PROXY_EDGE: u32 = 720;
@@ -33,27 +33,15 @@ pub struct LiquifyDialog {
     pub mesh: LiquifyMesh,
     undo_stack: Vec<LiquifyMesh>,
     redo_stack: Vec<LiquifyMesh>,
-    pub tool: LiquifyTool,
-    /// Brush diameter in document pixels (`5..=2000`).
-    pub brush_size: f32,
-    pub pressure: f32,
-    pub density: f32,
-    pub rate: f32,
-    pub show_mesh: bool,
-    pub preview: bool,
-    /// Live Reconstruct amount slider (`0..=100`).
     reconstruct_base: Option<LiquifyMesh>,
-    reconstruct_amount: f32,
-    // Stroke tracking
     stroke_active: bool,
     stroke_before: Option<LiquifyMesh>,
     last_proxy_pos: Option<[f64; 2]>,
     last_rate_dab: Instant,
-    // GPU texture caches
     mesh_dirty: bool,
     preview_tex: Option<TextureHandle>,
     orig_tex: Option<TextureHandle>,
-    pub dialog_state: SharpDialogState,
+    pub ui_state: LiquifyUiState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,16 +51,17 @@ pub enum LiquifyOutcome {
     Cancel,
 }
 
-fn tool_label(s: &Strings, tool: LiquifyTool) -> &'static str {
+fn to_core_tool(tool: UiLiquifyTool) -> LiquifyTool {
     match tool {
-        LiquifyTool::ForwardWarp => s.liq_warp,
-        LiquifyTool::Reconstruct => s.liq_reconstruct,
-        LiquifyTool::Smooth => s.liq_smooth,
-        LiquifyTool::TwirlClockwise | LiquifyTool::TwirlCounterClockwise => s.liq_twirl,
-        LiquifyTool::Pucker => s.liq_pucker,
-        LiquifyTool::Bloat => s.liq_bloat,
-        LiquifyTool::FreezeMask => s.liq_freeze,
-        LiquifyTool::ThawMask => s.liq_thaw,
+        UiLiquifyTool::ForwardWarp => LiquifyTool::ForwardWarp,
+        UiLiquifyTool::Reconstruct => LiquifyTool::Reconstruct,
+        UiLiquifyTool::Smooth => LiquifyTool::Smooth,
+        UiLiquifyTool::TwirlClockwise => LiquifyTool::TwirlClockwise,
+        UiLiquifyTool::TwirlCounterClockwise => LiquifyTool::TwirlCounterClockwise,
+        UiLiquifyTool::Pucker => LiquifyTool::Pucker,
+        UiLiquifyTool::Bloat => LiquifyTool::Bloat,
+        UiLiquifyTool::FreezeMask => LiquifyTool::FreezeMask,
+        UiLiquifyTool::ThawMask => LiquifyTool::ThawMask,
     }
 }
 
@@ -115,8 +104,6 @@ impl LiquifyDialog {
 
         let mesh = LiquifyMesh::new(proxy_w, proxy_h, 129);
         let default_brush = ((full_w.min(full_h) as f32) * 0.14).clamp(24.0, 200.0);
-        let dialog_state = SharpDialogState::new(Vec2::new(980.0, 680.0), Vec2::new(720.0, 520.0))
-            .with_viewport_height();
 
         Self {
             doc_id,
@@ -131,15 +118,7 @@ impl LiquifyDialog {
             mesh,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            tool: LiquifyTool::ForwardWarp,
-            brush_size: default_brush,
-            pressure: 50.0,
-            density: 50.0,
-            rate: 80.0,
-            show_mesh: false,
-            preview: true,
             reconstruct_base: None,
-            reconstruct_amount: 0.0,
             stroke_active: false,
             stroke_before: None,
             last_proxy_pos: None,
@@ -147,7 +126,7 @@ impl LiquifyDialog {
             mesh_dirty: true,
             preview_tex: None,
             orig_tex: None,
-            dialog_state,
+            ui_state: LiquifyUiState::new(default_brush),
         }
     }
 
@@ -184,7 +163,8 @@ impl LiquifyDialog {
     fn commit_reconstruct_if_pending(&mut self) {
         if let Some(base) = self.reconstruct_base.take() {
             self.push_undo(base);
-            self.reconstruct_amount = 0.0;
+            self.ui_state.reconstruct_amount = 0.0;
+            self.ui_state.reconstructing = false;
         }
     }
 
@@ -205,7 +185,6 @@ impl LiquifyDialog {
             let mut rendered = self
                 .mesh
                 .render_rgba(&self.proxy_src, self.proxy_w, self.proxy_h);
-            // Hard preview selection mask (keeps unselected pixels from proxy_src)
             if let Some(mask) = &self.proxy_sel_mask {
                 for (i, &m) in mask.iter().enumerate() {
                     if m < 128 {
@@ -230,497 +209,180 @@ impl LiquifyDialog {
         }
     }
 
-    fn handle_modal_keys(&mut self, ctx: &Context) {
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        ctx.input(|i| {
-            let ctrl = i.modifiers.command || i.modifiers.ctrl;
-            if ctrl && i.modifiers.shift && i.key_pressed(Key::Z) || ctrl && i.key_pressed(Key::Y) {
-                self.redo();
-                return;
-            }
-            if ctrl && i.key_pressed(Key::Z) {
-                self.undo();
-                return;
-            }
-            if ctrl {
-                return;
-            }
-            if i.key_pressed(Key::W) {
-                self.tool = LiquifyTool::ForwardWarp;
-            } else if i.key_pressed(Key::R) {
-                self.tool = LiquifyTool::Reconstruct;
-            } else if i.key_pressed(Key::E) {
-                self.tool = LiquifyTool::Smooth;
-            } else if i.key_pressed(Key::C) {
-                self.tool = LiquifyTool::TwirlClockwise;
-            } else if i.key_pressed(Key::S) {
-                self.tool = LiquifyTool::Pucker;
-            } else if i.key_pressed(Key::B) {
-                self.tool = LiquifyTool::Bloat;
-            } else if i.key_pressed(Key::F) {
-                self.tool = LiquifyTool::FreezeMask;
-            } else if i.key_pressed(Key::D) {
-                self.tool = LiquifyTool::ThawMask;
-            } else if i.key_pressed(Key::P) {
-                self.preview = !self.preview;
-            } else if i.key_pressed(Key::OpenBracket) {
-                let next = proportional_brush_size(self.brush_size.round() as u16, false) as f32;
-                self.brush_size = next.clamp(5.0, 2000.0);
-            } else if i.key_pressed(Key::CloseBracket) {
-                let next = proportional_brush_size(self.brush_size.round() as u16, true) as f32;
-                self.brush_size = next.clamp(5.0, 2000.0);
-            }
-        });
-    }
-
-    /// Render the full Liquify modal workspace.
+    /// Render the full Liquify modal workspace via the pure Tier 2 UI component.
     pub fn show(&mut self, ctx: &Context, s: &Strings) -> LiquifyOutcome {
-        self.handle_modal_keys(ctx);
         self.ensure_textures(ctx);
 
-        let p = sharp_palette(ctx);
-        let spec = SharpDialogSpec {
-            id: "liquify_workspace_dialog",
-            title: s.menu_liquify,
-            ok_label: s.dialog_ok,
-            cancel_label: s.dialog_cancel,
-            reset_label: None,
-            live_preview_label: None,
-            dim_backdrop: true,
+        let tex_id = if self.ui_state.preview {
+            self.preview_tex.as_ref().map(|t| t.id())
+        } else {
+            self.orig_tex.as_ref().map(|t| t.id())
         };
 
-        let mut dialog_state = std::mem::take(&mut self.dialog_state);
-        let out = sharp_modal_dialog(ctx, &mut dialog_state, &spec, None, |ui| {
-            let total_h = ui.available_height().floor().max(0.0);
-            ui.horizontal_top(|ui| {
-                let gap = 8.0;
-                ui.spacing_mut().item_spacing.x = gap;
-                let left_btn_w = 132.0;
-                let right_w = 216.0;
+        let mut grid_points = Vec::new();
+        let mesh_grid = if self.ui_state.show_mesh && self.ui_state.preview {
+            let cols = self.mesh.columns();
+            let rows = self.mesh.rows();
+            grid_points.reserve(cols * rows);
+            for r in 0..rows {
+                for c in 0..cols {
+                    grid_points.push(self.mesh.node_display_pos(c, r));
+                }
+            }
+            Some(LiquifyMeshGrid {
+                columns: cols,
+                rows,
+                nodes: &grid_points,
+            })
+        } else {
+            None
+        };
 
-                // 1. Left Tool Rail (8 manual Liquify tools)
-                Frame::NONE
-                    .fill(p.bg_surface)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .inner_margin(Margin::same(6))
-                    .show(ui, |ui| {
-                        ui.set_width(left_btn_w);
-                        ui.set_min_height((total_h - 12.0).max(0.0));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(0.0, 3.0);
-                            for &t in &LiquifyTool::WORKSPACE_TOOLS {
-                                let active = self.tool == t;
-                                let lbl = format!("{} ({})", tool_label(s, t), t.shortcut());
-                                let variant = if active {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                };
-                                let mut resp = sharp_button(
-                                    ui,
-                                    &lbl,
-                                    None,
-                                    variant,
-                                    Vec2::new(left_btn_w, 26.0),
-                                );
-                                if matches!(
-                                    t,
-                                    LiquifyTool::TwirlClockwise
-                                        | LiquifyTool::TwirlCounterClockwise
-                                ) {
-                                    resp = resp.on_hover_text(s.liq_twirl_tip);
-                                }
-                                if resp.clicked() {
-                                    self.tool = t;
-                                }
-                            }
-                        });
-                    });
+        let props = LiquifyUiProps {
+            proxy_w: self.proxy_w,
+            proxy_h: self.proxy_h,
+            proxy_scale: self.proxy_scale(),
+            texture: tex_id,
+            mesh_grid,
+            can_undo: !self.undo_stack.is_empty(),
+            can_redo: !self.redo_stack.is_empty(),
+        };
 
-                // 2. Center Interactive Proxy Preview Canvas
-                let canvas_w = (ui.available_width() - right_w - gap).max(220.0);
-                let canvas_h = total_h;
-                let (canvas_rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(canvas_w, canvas_h), Sense::click_and_drag());
-                let painter = ui.painter_at(canvas_rect);
-                painter.rect_filled(canvas_rect, CornerRadius::ZERO, p.bg_app);
-                painter.rect_stroke(
-                    canvas_rect,
-                    CornerRadius::ZERO,
-                    Stroke::new(1.0, p.border),
-                    StrokeKind::Inside,
-                );
+        let out = show_liquify_dialog(ctx, &mut self.ui_state, &props, s);
 
-                // Fit proxy image inside canvas_rect with 12px margin
-                let pad = 12.0;
-                let avail = Vec2::new(
-                    (canvas_rect.width() - pad * 2.0).max(16.0),
-                    (canvas_rect.height() - pad * 2.0).max(16.0),
-                );
-                let img_aspect = (self.proxy_w as f32) / (self.proxy_h.max(1) as f32);
-                let (disp_w, disp_h) = if avail.x / avail.y > img_aspect {
-                    (avail.y * img_aspect, avail.y)
-                } else {
-                    (avail.x, avail.x / img_aspect)
-                };
-                let img_rect =
-                    Rect::from_center_size(canvas_rect.center(), Vec2::new(disp_w, disp_h));
-
-                // Checkerboard backdrop for transparency
-                let cell = 8.0;
-                let cols_c = (img_rect.width() / cell).ceil() as i32;
-                let rows_c = (img_rect.height() / cell).ceil() as i32;
-                for cy in 0..rows_c {
-                    for cx in 0..cols_c {
-                        let c = if (cx + cy) % 2 == 0 {
-                            Color32::from_gray(200)
-                        } else {
-                            Color32::from_gray(165)
-                        };
-                        let r = Rect::from_min_max(
-                            Pos2::new(
-                                img_rect.left() + cx as f32 * cell,
-                                img_rect.top() + cy as f32 * cell,
-                            ),
-                            Pos2::new(
-                                (img_rect.left() + (cx + 1) as f32 * cell).min(img_rect.right()),
-                                (img_rect.top() + (cy + 1) as f32 * cell).min(img_rect.bottom()),
-                            ),
-                        );
-                        painter.rect_filled(r, CornerRadius::ZERO, c);
+        for action in out.actions {
+            match action {
+                LiquifyAction::Undo => self.undo(),
+                LiquifyAction::Redo => self.redo(),
+                LiquifyAction::ReconstructChanged(amt) => {
+                    if self.reconstruct_base.is_none() {
+                        self.reconstruct_base = Some(self.mesh.clone());
+                        self.ui_state.reconstructing = true;
+                    }
+                    self.ui_state.reconstruct_amount = amt;
+                    if let Some(base) = &self.reconstruct_base {
+                        self.mesh = base.clone();
+                        self.mesh.reconstruct(amt as f64);
+                        self.mesh_dirty = true;
                     }
                 }
-
-                // Draw proxy image (or original if Preview is OFF)
-                let tex_opt = if self.preview {
-                    self.preview_tex.as_ref()
-                } else {
-                    self.orig_tex.as_ref()
-                };
-                if let Some(tex) = tex_opt {
-                    painter.image(
-                        tex.id(),
-                        img_rect,
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-
-                // Show Mesh overlay (draws deformed grid lines)
-                if self.show_mesh && self.preview {
-                    let sx = img_rect.width() / (self.proxy_w.max(1) as f32);
-                    let sy = img_rect.height() / (self.proxy_h.max(1) as f32);
-                    let step_c = ((self.mesh.columns() as f32 * 16.0 / img_rect.width().max(1.0))
-                        .ceil() as usize)
-                        .max(1);
-                    let step_r = ((self.mesh.rows() as f32 * 16.0 / img_rect.height().max(1.0))
-                        .ceil() as usize)
-                        .max(1);
-                    let dark_s = Stroke::new(1.5, Color32::from_rgba_unmultiplied(0, 0, 0, 120));
-                    let light_s =
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 160));
-                    let to_scr = |p_mesh: [f32; 2]| {
-                        Pos2::new(
-                            img_rect.left() + p_mesh[0] * sx,
-                            img_rect.top() + p_mesh[1] * sy,
-                        )
-                    };
-                    for r in (0..self.mesh.rows()).step_by(step_r) {
-                        for c in 0..self.mesh.columns().saturating_sub(1) {
-                            let a = to_scr(self.mesh.node_display_pos(c, r));
-                            let b = to_scr(self.mesh.node_display_pos(c + 1, r));
-                            painter.line_segment([a, b], dark_s);
-                            painter.line_segment([a, b], light_s);
-                        }
-                    }
-                    for c in (0..self.mesh.columns()).step_by(step_c) {
-                        for r in 0..self.mesh.rows().saturating_sub(1) {
-                            let a = to_scr(self.mesh.node_display_pos(c, r));
-                            let b = to_scr(self.mesh.node_display_pos(c, r + 1));
-                            painter.line_segment([a, b], dark_s);
-                            painter.line_segment([a, b], light_s);
-                        }
+                LiquifyAction::CommitReconstruct => self.commit_reconstruct_if_pending(),
+                LiquifyAction::CancelReconstruct => {
+                    if let Some(base) = self.reconstruct_base.take() {
+                        self.mesh = base;
+                        self.ui_state.reconstruct_amount = 0.0;
+                        self.ui_state.reconstructing = false;
+                        self.mesh_dirty = true;
                     }
                 }
-
-                // Pointer interaction on proxy canvas
-                let alt_down = ctx.input(|i| i.modifiers.alt);
-                let eff_tool = if self.tool == LiquifyTool::TwirlClockwise && alt_down {
-                    LiquifyTool::TwirlCounterClockwise
-                } else {
-                    self.tool
-                };
-                let proxy_w_f = self.proxy_w as f32;
-                let proxy_h_f = self.proxy_h as f32;
-                let proxy_brush_size = (self.brush_size as f64 * self.proxy_scale()).max(2.0);
-                let to_proxy = |pos: Pos2| -> [f64; 2] {
-                    [
-                        ((pos.x - img_rect.left()) / img_rect.width().max(1.0) * proxy_w_f) as f64,
-                        ((pos.y - img_rect.top()) / img_rect.height().max(1.0) * proxy_h_f) as f64,
-                    ]
-                };
-
-                if resp.drag_started() || resp.clicked() {
-                    if let Some(pos) = resp.interact_pointer_pos() {
-                        self.commit_reconstruct_if_pending();
-                        let before = self.mesh.clone();
-                        let pt = to_proxy(pos);
-                        if eff_tool.supports_stationary_rate()
-                            || matches!(eff_tool, LiquifyTool::FreezeMask | LiquifyTool::ThawMask)
-                        {
-                            self.mesh.apply_stroke(
-                                eff_tool,
-                                pt[0],
-                                pt[1],
-                                pt[0],
-                                pt[1],
-                                proxy_brush_size,
-                                self.pressure as f64,
-                                self.density as f64,
-                            );
-                            self.mesh_dirty = true;
-                        }
-                        if resp.clicked() && !resp.dragged() {
+                LiquifyAction::RestoreAll => {
+                    self.commit_reconstruct_if_pending();
+                    let before = self.mesh.clone();
+                    self.mesh.reset();
+                    self.push_undo(before);
+                    self.mesh_dirty = true;
+                }
+                LiquifyAction::CanvasDragEnded => {
+                    if self.stroke_active {
+                        self.stroke_active = false;
+                        self.last_proxy_pos = None;
+                        if let Some(before) = self.stroke_before.take() {
                             self.push_undo(before);
-                        } else {
-                            self.stroke_active = true;
-                            self.stroke_before = Some(before);
-                            self.last_proxy_pos = Some(pt);
-                            self.last_rate_dab = Instant::now();
                         }
                     }
-                } else if resp.dragged()
-                    && self.stroke_active
-                    && let Some(pos) = resp.interact_pointer_pos()
+                }
+                LiquifyAction::BrushSizeStep { increase } => {
+                    let next =
+                        proportional_brush_size(self.ui_state.brush_size.round() as u16, increase)
+                            as f32;
+                    self.ui_state.brush_size = next.clamp(5.0, 2000.0);
+                }
+            }
+        }
+
+        if let Some(ev) = out.canvas_event {
+            let eff_tool = if self.ui_state.tool == UiLiquifyTool::TwirlClockwise && ev.alt_down {
+                LiquifyTool::TwirlCounterClockwise
+            } else {
+                to_core_tool(self.ui_state.tool)
+            };
+            let proxy_brush_size = (self.ui_state.brush_size as f64 * self.proxy_scale()).max(2.0);
+            let pressure = self.ui_state.pressure as f64;
+            let density = self.ui_state.density as f64;
+
+            if ev.drag_started {
+                self.commit_reconstruct_if_pending();
+                let before = self.mesh.clone();
+                if eff_tool.supports_stationary_rate()
+                    || matches!(eff_tool, LiquifyTool::FreezeMask | LiquifyTool::ThawMask)
                 {
-                    let pt = to_proxy(pos);
-                    let prev = self.last_proxy_pos.unwrap_or(pt);
-                    let moved = (pt[0] - prev[0]).hypot(pt[1] - prev[1]);
-                    if moved >= 0.25 {
+                    self.mesh.apply_stroke(
+                        eff_tool,
+                        ev.proxy_pos[0],
+                        ev.proxy_pos[1],
+                        ev.proxy_pos[0],
+                        ev.proxy_pos[1],
+                        proxy_brush_size,
+                        pressure,
+                        density,
+                    );
+                    self.mesh_dirty = true;
+                }
+                if ev.clicked_only {
+                    self.push_undo(before);
+                } else {
+                    self.stroke_active = true;
+                    self.stroke_before = Some(before);
+                    self.last_proxy_pos = Some(ev.proxy_pos);
+                    self.last_rate_dab = Instant::now();
+                }
+            } else if ev.dragged && self.stroke_active {
+                let pt = ev.proxy_pos;
+                let prev = self.last_proxy_pos.unwrap_or(pt);
+                let moved = (pt[0] - prev[0]).hypot(pt[1] - prev[1]);
+                if moved >= 0.25 {
+                    self.mesh.apply_stroke(
+                        eff_tool,
+                        prev[0],
+                        prev[1],
+                        pt[0],
+                        pt[1],
+                        proxy_brush_size,
+                        pressure,
+                        density,
+                    );
+                    self.last_proxy_pos = Some(pt);
+                    self.last_rate_dab = Instant::now();
+                    self.mesh_dirty = true;
+                } else if eff_tool.supports_stationary_rate() {
+                    let interval_ms =
+                        (1000.0 / (self.ui_state.rate.clamp(1.0, 100.0) * 0.6)).max(16.0);
+                    if self.last_rate_dab.elapsed().as_secs_f32() * 1000.0 >= interval_ms {
                         self.mesh.apply_stroke(
                             eff_tool,
-                            prev[0],
-                            prev[1],
+                            pt[0],
+                            pt[1],
                             pt[0],
                             pt[1],
                             proxy_brush_size,
-                            self.pressure as f64,
-                            self.density as f64,
+                            pressure,
+                            density,
                         );
-                        self.last_proxy_pos = Some(pt);
                         self.last_rate_dab = Instant::now();
                         self.mesh_dirty = true;
-                    } else if eff_tool.supports_stationary_rate() {
-                        // Rate 1..100 -> up to 60 stationary dabs/sec
-                        let interval_ms = (1000.0 / (self.rate.clamp(1.0, 100.0) * 0.6)).max(16.0);
-                        if self.last_rate_dab.elapsed().as_secs_f32() * 1000.0 >= interval_ms {
-                            self.mesh.apply_stroke(
-                                eff_tool,
-                                pt[0],
-                                pt[1],
-                                pt[0],
-                                pt[1],
-                                proxy_brush_size,
-                                self.pressure as f64,
-                                self.density as f64,
-                            );
-                            self.last_rate_dab = Instant::now();
-                            self.mesh_dirty = true;
-                        }
-                        ctx.request_repaint();
                     }
+                    ctx.request_repaint();
                 }
-                if resp.drag_stopped() && self.stroke_active {
-                    self.stroke_active = false;
-                    self.last_proxy_pos = None;
-                    if let Some(before) = self.stroke_before.take() {
-                        self.push_undo(before);
-                    }
-                }
+            }
+        }
 
-                // Dual-contrast brush cursor outline
-                if let Some(hover_pos) = resp.hover_pos()
-                    && canvas_rect.contains(hover_pos)
-                {
-                    let screen_radius = ((proxy_brush_size * 0.5) as f32
-                        * (img_rect.width() / self.proxy_w.max(1) as f32))
-                        .max(3.0);
-                    painter.circle_stroke(
-                        hover_pos,
-                        screen_radius,
-                        Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
-                    );
-                    painter.circle_stroke(
-                        hover_pos,
-                        screen_radius,
-                        Stroke::new(1.0, Color32::WHITE),
-                    );
-                }
-
-                // 3. Right Controls Panel
-                Frame::NONE
-                    .fill(p.bg_surface)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        let inner_w = right_w - 16.0;
-                        ui.set_width(inner_w);
-                        ui.set_min_height((total_h - 16.0).max(0.0));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
-                            let w_ctrl = inner_w;
-                            sharp_scrubber(
-                                ui,
-                                s.opt_size,
-                                &mut self.brush_size,
-                                5.0..=2000.0,
-                                " px",
-                                w_ctrl,
-                            );
-                            sharp_scrubber(
-                                ui,
-                                s.liq_pressure,
-                                &mut self.pressure,
-                                1.0..=100.0,
-                                "%",
-                                w_ctrl,
-                            );
-                            sharp_scrubber(
-                                ui,
-                                s.liq_density,
-                                &mut self.density,
-                                1.0..=100.0,
-                                "%",
-                                w_ctrl,
-                            );
-                            sharp_scrubber(
-                                ui,
-                                s.liq_rate,
-                                &mut self.rate,
-                                1.0..=100.0,
-                                "%",
-                                w_ctrl,
-                            );
-
-                            ui.add_space(4.0);
-                            // Local Undo / Redo
-                            ui.horizontal(|ui| {
-                                let hw = (w_ctrl - 4.0) * 0.5;
-                                ui.add_enabled_ui(!self.undo_stack.is_empty(), |ui| {
-                                    if sharp_button(
-                                        ui,
-                                        s.undo,
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        Vec2::new(hw, 24.0),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.undo();
-                                    }
-                                });
-                                ui.add_enabled_ui(!self.redo_stack.is_empty(), |ui| {
-                                    if sharp_button(
-                                        ui,
-                                        s.redo,
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        Vec2::new(hw, 24.0),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.redo();
-                                    }
-                                });
-                            });
-
-                            ui.add_space(4.0);
-                            // Live Reconstruct Amount slider (respects Freeze Mask)
-                            let mut amt = self.reconstruct_amount;
-                            if sharp_scrubber(
-                                ui,
-                                s.liq_reconstruct_amt,
-                                &mut amt,
-                                0.0..=100.0,
-                                "%",
-                                w_ctrl,
-                            ) {
-                                if self.reconstruct_base.is_none() {
-                                    self.reconstruct_base = Some(self.mesh.clone());
-                                }
-                                self.reconstruct_amount = amt;
-                                if let Some(base) = &self.reconstruct_base {
-                                    self.mesh = base.clone();
-                                    self.mesh.reconstruct(amt as f64);
-                                    self.mesh_dirty = true;
-                                }
-                            }
-                            if self.reconstruct_base.is_some() {
-                                ui.horizontal(|ui| {
-                                    let hw = (w_ctrl - 4.0) * 0.5;
-                                    if sharp_button(
-                                        ui,
-                                        s.dialog_ok,
-                                        None,
-                                        ButtonVariant::Primary,
-                                        Vec2::new(hw, 22.0),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.commit_reconstruct_if_pending();
-                                    }
-                                    if sharp_button(
-                                        ui,
-                                        s.dialog_cancel,
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        Vec2::new(hw, 22.0),
-                                    )
-                                    .clicked()
-                                        && let Some(base) = self.reconstruct_base.take()
-                                    {
-                                        self.mesh = base;
-                                        self.reconstruct_amount = 0.0;
-                                        self.mesh_dirty = true;
-                                    }
-                                });
-                            }
-
-                            ui.add_space(4.0);
-                            if sharp_button(
-                                ui,
-                                s.liq_restore_all,
-                                None,
-                                ButtonVariant::Secondary,
-                                Vec2::new(w_ctrl, 24.0),
-                            )
-                            .clicked()
-                            {
-                                self.commit_reconstruct_if_pending();
-                                let before = self.mesh.clone();
-                                self.mesh.reset();
-                                self.push_undo(before);
-                                self.mesh_dirty = true;
-                            }
-
-                            ui.add_space(8.0);
-                            sharp_checkbox(ui, &mut self.show_mesh, s.liq_show_mesh);
-                            sharp_checkbox(ui, &mut self.preview, s.liq_preview);
-                        });
-                    });
-            });
-        });
-
-        self.dialog_state = dialog_state;
-        if out.ok {
-            self.commit_reconstruct_if_pending();
-            LiquifyOutcome::Apply
-        } else if out.cancel {
-            LiquifyOutcome::Cancel
-        } else {
-            LiquifyOutcome::Open
+        match out.dialog {
+            Some(true) => {
+                self.commit_reconstruct_if_pending();
+                LiquifyOutcome::Apply
+            }
+            Some(false) => LiquifyOutcome::Cancel,
+            None => LiquifyOutcome::Open,
         }
     }
 

@@ -9,7 +9,10 @@ use egui::{
 };
 
 use crate::button::sharp_segmented_control;
-use crate::dialog::sharp_checkbox;
+use crate::chrome::{sharp_dropdown, sharp_inline_slider_row, sharp_scrubber};
+use crate::dialog::{setting_row, sharp_checkbox};
+use crate::gradient_ui::{UiGradientStop, paint_gradient_swatch};
+use crate::i18n::Strings;
 use crate::theme::sharp_palette;
 
 const HISTOGRAM_HEIGHT: f32 = 110.0;
@@ -673,6 +676,689 @@ fn remove_interior_curve_point(points: &mut Vec<(f32, f32)>, idx: usize) -> bool
     }
 }
 
+/// Borrowed 256-bin channel histograms for Levels & Curves dialog UIs.
+#[derive(Debug, Clone, Copy)]
+pub struct UiHistogramRef<'a> {
+    pub luma: &'a [u32; 256],
+    pub r: &'a [u32; 256],
+    pub g: &'a [u32; 256],
+    pub b: &'a [u32; 256],
+}
+
+impl<'a> UiHistogramRef<'a> {
+    /// Zeroed histogram reference useful for tests or empty documents.
+    pub fn zero() -> Self {
+        static ZERO: [u32; 256] = [0; 256];
+        Self {
+            luma: &ZERO,
+            r: &ZERO,
+            g: &ZERO,
+            b: &ZERO,
+        }
+    }
+
+    pub fn bins_for_channel(&self, channel: UiChannelTarget) -> &'a [u32; 256] {
+        match channel {
+            UiChannelTarget::Rgb => self.luma,
+            UiChannelTarget::Red => self.r,
+            UiChannelTarget::Green => self.g,
+            UiChannelTarget::Blue => self.b,
+        }
+    }
+}
+
+/// Pure UI identifier tuple for Sharpen / Unsharp Mask controls.
+struct SharpenIds<'a>(&'a str, &'a str, &'a str);
+
+/// Pure Tier 2 parameter DTOs for every interactive Filter & Adjustment dialog body.
+#[derive(Debug, Clone)]
+pub enum FilterDialogBodyKind {
+    BrightnessContrast {
+        brightness: f32,
+        contrast: f32,
+    },
+    Hsl {
+        hue_deg: f32,
+        saturation: f32,
+        lightness: f32,
+    },
+    Levels {
+        channel: UiChannelTarget,
+        in_black: u8,
+        gamma: f32,
+        in_white: u8,
+        out_black: u8,
+        out_white: u8,
+    },
+    Curves {
+        channel: UiChannelTarget,
+        points: Vec<(f32, f32)>,
+        lut_preview: Box<[u8; 256]>,
+    },
+    GaussianBlur {
+        radius_x: f32,
+        radius_y: f32,
+        link_axes: bool,
+    },
+    Sharpen {
+        amount: f32,
+        radius: f32,
+        threshold: u8,
+    },
+    BoxBlur {
+        radius_x: f32,
+        radius_y: f32,
+        iterations: u8,
+        link_axes: bool,
+    },
+    MotionBlur {
+        angle_deg: f32,
+        distance: f32,
+    },
+    SurfaceBlur {
+        radius: u32,
+        threshold: u8,
+    },
+    UnsharpMask {
+        amount: f32,
+        radius: f32,
+        threshold: u8,
+    },
+    HighPass {
+        radius: f32,
+    },
+    AddNoise {
+        amount: f32,
+        monochromatic: bool,
+        seed: u32,
+    },
+    ColorBalance {
+        shadows: [f32; 3],
+        midtones: [f32; 3],
+        highlights: [f32; 3],
+        preserve_luminosity: bool,
+        active_tone: u8,
+    },
+    Threshold {
+        level: u8,
+    },
+    Posterize {
+        levels: u8,
+    },
+    GradientMap {
+        preset_idx: usize,
+        stops: Vec<UiGradientStop>,
+        reverse: bool,
+    },
+}
+
+impl FilterDialogBodyKind {
+    pub fn supports_selection_mask(&self) -> bool {
+        !matches!(
+            self,
+            Self::Hsl { .. }
+                | Self::AddNoise { .. }
+                | Self::ColorBalance { .. }
+                | Self::GradientMap { .. }
+        )
+    }
+}
+
+/// Mutable pure UI state for the Filter & Adjustment dialog body.
+#[derive(Debug, Clone)]
+pub struct FilterDialogBodyState {
+    pub target: UiApplyTarget,
+    pub clip_to_selection: bool,
+    pub kind: FilterDialogBodyKind,
+}
+
+/// Immutable display context passed to [`render_filter_dialog_body_ui`].
+#[derive(Debug, Clone, Copy)]
+pub struct FilterDialogBodyProps<'a> {
+    pub histogram: UiHistogramRef<'a>,
+    pub is_blocked: bool,
+    pub target_summary: &'a str,
+    pub has_selection: bool,
+    pub supports_selection_mask: bool,
+}
+
+/// Outcome flags emitted by [`render_filter_dialog_body_ui`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FilterDialogUiOutcome {
+    pub target_changed: bool,
+    pub params_changed: bool,
+    pub gradient_preset_changed: bool,
+}
+
+fn render_channel_selector(ui: &mut Ui, channel: &mut UiChannelTarget, s: &Strings) -> bool {
+    let p = sharp_palette(ui.ctx());
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(s.channel).color(p.text_secondary));
+        let options = [
+            (UiChannelTarget::Rgb, s.channel_rgb),
+            (UiChannelTarget::Red, s.channel_red),
+            (UiChannelTarget::Green, s.channel_green),
+            (UiChannelTarget::Blue, s.channel_blue),
+        ];
+        let seg_w = ui.available_width().max(180.0);
+        ui.allocate_ui(Vec2::new(seg_w, 22.0), |ui| {
+            ui.set_width(seg_w);
+            if sharp_segmented_control(ui, channel, &options, 22.0) {
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+fn render_labeled_slider(
+    ui: &mut Ui,
+    label: &str,
+    id_salt: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) -> bool {
+    let p = sharp_palette(ui.ctx());
+    ui.label(RichText::new(label).color(p.text_secondary));
+    let (changed, _committed) = sharp_inline_slider_row(ui, id_salt, value, range, suffix);
+    changed
+}
+
+fn render_u8_slider(
+    ui: &mut Ui,
+    label: &str,
+    id_salt: &str,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) -> bool {
+    let mut v = *value as f32;
+    if render_labeled_slider(ui, label, id_salt, &mut v, range.clone(), suffix) {
+        *value = v.round().clamp(*range.start(), *range.end()) as u8;
+        true
+    } else {
+        false
+    }
+}
+
+fn render_linked_xy_sliders(
+    ui: &mut Ui,
+    id_x: &str,
+    id_y: &str,
+    radius_x: &mut f32,
+    radius_y: &mut f32,
+    link_axes: bool,
+    s: &Strings,
+) -> bool {
+    let mut changed = false;
+    let prev_x = *radius_x;
+    let prev_y = *radius_y;
+    if render_labeled_slider(ui, s.radius_x, id_x, radius_x, 0.0..=100.0, " px") {
+        if link_axes && (*radius_x - prev_x).abs() > 1e-4 {
+            *radius_y = *radius_x;
+        }
+        changed = true;
+    }
+    ui.add_space(6.0);
+    if render_labeled_slider(ui, s.radius_y, id_y, radius_y, 0.0..=100.0, " px") {
+        if link_axes && (*radius_y - prev_y).abs() > 1e-4 {
+            *radius_x = *radius_y;
+        }
+        changed = true;
+    }
+    changed
+}
+
+fn render_sharpen_controls(
+    ui: &mut Ui,
+    ids: SharpenIds<'_>,
+    amount: &mut f32,
+    radius: &mut f32,
+    radius_max: f32,
+    threshold: &mut u8,
+    s: &Strings,
+) -> bool {
+    let SharpenIds(id_amount, id_radius, id_threshold) = ids;
+    let mut changed = false;
+    let mut amount_pct = (*amount * 100.0).clamp(0.0, 500.0);
+    if render_labeled_slider(ui, s.amount, id_amount, &mut amount_pct, 0.0..=500.0, "%") {
+        *amount = amount_pct / 100.0;
+        changed = true;
+    }
+    ui.add_space(6.0);
+    if render_labeled_slider(ui, s.radius, id_radius, radius, 0.1..=radius_max, " px") {
+        changed = true;
+    }
+    ui.add_space(6.0);
+    if render_u8_slider(ui, s.threshold, id_threshold, threshold, 0.0..=255.0, "") {
+        changed = true;
+    }
+    changed
+}
+
+/// Pure Tier 2 renderer for the Filter & Adjustment dialog body (`apply_target_bar` + controls).
+pub fn render_filter_dialog_body_ui(
+    ui: &mut Ui,
+    state: &mut FilterDialogBodyState,
+    props: &FilterDialogBodyProps<'_>,
+    s: &Strings,
+) -> FilterDialogUiOutcome {
+    let p = sharp_palette(ui.ctx());
+    let labels = ApplyTargetLabels {
+        apply_to: s.apply_to,
+        active_layer: s.apply_active_layer,
+        all_layers: s.apply_all_layers,
+        selection_mask: s.apply_selection_mask,
+        clip_to_selection: s.clip_to_selection,
+    };
+
+    let target_changed = apply_target_bar(
+        ui,
+        &mut state.target,
+        &mut state.clip_to_selection,
+        props.has_selection,
+        props.supports_selection_mask,
+        props.target_summary,
+        props.is_blocked,
+        &labels,
+    );
+    let mut outcome = FilterDialogUiOutcome {
+        target_changed,
+        ..Default::default()
+    };
+
+    ui.add_space(6.0);
+    let targeting_mask = state.target == UiApplyTarget::SelectionMask;
+
+    ui.add_enabled_ui(!props.is_blocked, |ui| match &mut state.kind {
+        FilterDialogBodyKind::BrightnessContrast {
+            brightness,
+            contrast,
+        } => {
+            if render_labeled_slider(
+                ui,
+                s.brightness,
+                "bc_brightness",
+                brightness,
+                -100.0..=100.0,
+                "",
+            ) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(ui, s.contrast, "bc_contrast", contrast, -100.0..=100.0, "") {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::Hsl {
+            hue_deg,
+            saturation,
+            lightness,
+        } => {
+            if render_labeled_slider(ui, s.hue, "hsl_hue", hue_deg, -180.0..=180.0, "°") {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(
+                ui,
+                s.saturation,
+                "hsl_saturation",
+                saturation,
+                -100.0..=100.0,
+                "",
+            ) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(
+                ui,
+                s.lightness,
+                "hsl_lightness",
+                lightness,
+                -100.0..=100.0,
+                "",
+            ) {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::Levels {
+            channel,
+            in_black,
+            gamma,
+            in_white,
+            out_black,
+            out_white,
+        } => {
+            if !targeting_mask {
+                if render_channel_selector(ui, channel, s) {
+                    outcome.params_changed = true;
+                }
+                ui.add_space(6.0);
+            }
+            let bins = props.histogram.bins_for_channel(*channel);
+            if levels_histogram_widget(ui, bins, in_black, gamma, in_white, out_black, out_white) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {} · {}: {:.2} · {}",
+                        s.input_levels, *in_black, s.gamma, *gamma, *in_white
+                    ))
+                    .small()
+                    .color(p.text_secondary),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {} – {}",
+                        s.output_levels, *out_black, *out_white
+                    ))
+                    .small()
+                    .color(p.text_secondary),
+                );
+            });
+        }
+        FilterDialogBodyKind::Curves {
+            channel,
+            points,
+            lut_preview,
+        } => {
+            if !targeting_mask {
+                if render_channel_selector(ui, channel, s) {
+                    outcome.params_changed = true;
+                }
+                ui.add_space(6.0);
+            }
+            let bins = props.histogram.bins_for_channel(*channel);
+            if curves_editor_widget(ui, bins, points, lut_preview) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(s.curves_hint).small().color(p.text_muted));
+        }
+        FilterDialogBodyKind::GaussianBlur {
+            radius_x,
+            radius_y,
+            link_axes,
+        } => {
+            if render_linked_xy_sliders(
+                ui,
+                "blur_radius_x",
+                "blur_radius_y",
+                radius_x,
+                radius_y,
+                *link_axes,
+                s,
+            ) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, link_axes, s.link_axes).changed() && *link_axes {
+                *radius_y = *radius_x;
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::Sharpen {
+            amount,
+            radius,
+            threshold,
+        } => {
+            if render_sharpen_controls(
+                ui,
+                SharpenIds("sharpen_amount", "sharpen_radius", "sharpen_threshold"),
+                amount,
+                radius,
+                20.0,
+                threshold,
+                s,
+            ) {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::BoxBlur {
+            radius_x,
+            radius_y,
+            iterations,
+            link_axes,
+        } => {
+            if render_linked_xy_sliders(
+                ui,
+                "box_blur_radius_x",
+                "box_blur_radius_y",
+                radius_x,
+                radius_y,
+                *link_axes,
+                s,
+            ) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_u8_slider(
+                ui,
+                s.filter_iterations,
+                "box_blur_iterations",
+                iterations,
+                1.0..=5.0,
+                "",
+            ) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, link_axes, s.link_axes).changed() && *link_axes {
+                *radius_y = *radius_x;
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::MotionBlur {
+            angle_deg,
+            distance,
+        } => {
+            if render_labeled_slider(
+                ui,
+                s.filter_angle,
+                "motion_blur_angle",
+                angle_deg,
+                -180.0..=180.0,
+                "°",
+            ) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(
+                ui,
+                s.filter_distance,
+                "motion_blur_distance",
+                distance,
+                0.0..=200.0,
+                " px",
+            ) {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::SurfaceBlur { radius, threshold } => {
+            let mut radius_f = *radius as f32;
+            if render_labeled_slider(
+                ui,
+                s.radius,
+                "surface_blur_radius",
+                &mut radius_f,
+                0.0..=25.0,
+                " px",
+            ) {
+                *radius = radius_f.round().clamp(0.0, 25.0) as u32;
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_u8_slider(
+                ui,
+                s.threshold,
+                "surface_blur_threshold",
+                threshold,
+                1.0..=255.0,
+                "",
+            ) {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::UnsharpMask {
+            amount,
+            radius,
+            threshold,
+        } => {
+            if render_sharpen_controls(
+                ui,
+                SharpenIds("usm_amount", "usm_radius", "usm_threshold"),
+                amount,
+                radius,
+                50.0,
+                threshold,
+                s,
+            ) {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::HighPass { radius } => {
+            if render_labeled_slider(ui, s.radius, "high_pass_radius", radius, 0.1..=100.0, " px") {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::AddNoise {
+            amount,
+            monochromatic,
+            seed,
+        } => {
+            if render_labeled_slider(ui, s.amount, "add_noise_amount", amount, 0.0..=100.0, "%") {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            let mut seed_f = (*seed % 100_000) as f32;
+            setting_row(ui, s.filter_seed, |ui| {
+                let w = ui.available_width().max(80.0);
+                if sharp_scrubber(ui, "", &mut seed_f, 0.0..=99_999.0, "", w) {
+                    *seed = seed_f.round().clamp(0.0, 99_999.0) as u32;
+                    outcome.params_changed = true;
+                }
+            });
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, monochromatic, s.filter_monochromatic).changed() {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::ColorBalance {
+            shadows,
+            midtones,
+            highlights,
+            preserve_luminosity,
+            active_tone,
+        } => {
+            let tone_options = [
+                (0u8, s.filter_shadows),
+                (1u8, s.filter_midtones),
+                (2u8, s.filter_highlights),
+            ];
+            let seg_w = ui.available_width().max(180.0);
+            ui.allocate_ui(Vec2::new(seg_w, 22.0), |ui| {
+                ui.set_width(seg_w);
+                sharp_segmented_control(ui, active_tone, &tone_options, 22.0);
+            });
+            ui.add_space(6.0);
+            let (vals, id_cr, id_mg, id_yb) = match *active_tone {
+                0 => (shadows, "cb_s_cr", "cb_s_mg", "cb_s_yb"),
+                2 => (highlights, "cb_h_cr", "cb_h_mg", "cb_h_yb"),
+                _ => (midtones, "cb_m_cr", "cb_m_mg", "cb_m_yb"),
+            };
+            if render_labeled_slider(ui, "Cyan – Red", id_cr, &mut vals[0], -100.0..=100.0, "") {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(
+                ui,
+                "Magenta – Green",
+                id_mg,
+                &mut vals[1],
+                -100.0..=100.0,
+                "",
+            ) {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if render_labeled_slider(ui, "Yellow – Blue", id_yb, &mut vals[2], -100.0..=100.0, "")
+            {
+                outcome.params_changed = true;
+            }
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, preserve_luminosity, s.filter_preserve_luma).changed() {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::Threshold { level } => {
+            if render_u8_slider(
+                ui,
+                s.filter_threshold_level,
+                "threshold_level",
+                level,
+                0.0..=255.0,
+                "",
+            ) {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::Posterize { levels } => {
+            if render_u8_slider(
+                ui,
+                s.filter_posterize_levels,
+                "posterize_levels",
+                levels,
+                2.0..=64.0,
+                "",
+            ) {
+                outcome.params_changed = true;
+            }
+        }
+        FilterDialogBodyKind::GradientMap {
+            preset_idx,
+            stops,
+            reverse,
+        } => {
+            let options = [
+                (0usize, "Sunset"),
+                (1usize, "Black & White"),
+                (2usize, "Sepia"),
+                (3usize, "Cyber Teal"),
+            ];
+            setting_row(ui, s.filter_gradient_preset, |ui| {
+                let w = ui.available_width().max(120.0);
+                if sharp_dropdown(ui, "gradient_map_preset", preset_idx, &options, w) {
+                    outcome.gradient_preset_changed = true;
+                    outcome.params_changed = true;
+                    ui.ctx().request_repaint();
+                }
+            });
+            ui.add_space(6.0);
+            let preview_w = ui.available_width().max(120.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_w, 22.0), Sense::hover());
+            paint_gradient_swatch(
+                ui.painter(),
+                rect,
+                stops,
+                *reverse,
+                Stroke::new(1.0, p.border_strong),
+            );
+            ui.add_space(6.0);
+            if sharp_checkbox(ui, reverse, s.filter_reverse).changed() {
+                outcome.params_changed = true;
+            }
+        }
+    });
+
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,5 +1394,208 @@ mod tests {
         assert!(!remove_interior_curve_point(&mut pts, 2));
         assert!(remove_interior_curve_point(&mut pts, 1));
         assert_eq!(pts.len(), 2);
+    }
+
+    fn identity_lut_256() -> [u8; 256] {
+        let mut lut = [0u8; 256];
+        for (i, v) in lut.iter_mut().enumerate() {
+            *v = i as u8;
+        }
+        lut
+    }
+
+    fn all_filter_body_kinds() -> Vec<FilterDialogBodyKind> {
+        vec![
+            FilterDialogBodyKind::BrightnessContrast {
+                brightness: 10.0,
+                contrast: -5.0,
+            },
+            FilterDialogBodyKind::Hsl {
+                hue_deg: 15.0,
+                saturation: 20.0,
+                lightness: -10.0,
+            },
+            FilterDialogBodyKind::Levels {
+                channel: UiChannelTarget::Rgb,
+                in_black: 10,
+                gamma: 1.2,
+                in_white: 245,
+                out_black: 0,
+                out_white: 255,
+            },
+            FilterDialogBodyKind::Curves {
+                channel: UiChannelTarget::Red,
+                points: vec![(0.0, 0.0), (0.5, 0.6), (1.0, 1.0)],
+                lut_preview: Box::new(identity_lut_256()),
+            },
+            FilterDialogBodyKind::GaussianBlur {
+                radius_x: 3.0,
+                radius_y: 3.0,
+                link_axes: true,
+            },
+            FilterDialogBodyKind::Sharpen {
+                amount: 1.0,
+                radius: 1.5,
+                threshold: 4,
+            },
+            FilterDialogBodyKind::BoxBlur {
+                radius_x: 2.0,
+                radius_y: 4.0,
+                iterations: 2,
+                link_axes: false,
+            },
+            FilterDialogBodyKind::MotionBlur {
+                angle_deg: 45.0,
+                distance: 12.0,
+            },
+            FilterDialogBodyKind::SurfaceBlur {
+                radius: 5,
+                threshold: 20,
+            },
+            FilterDialogBodyKind::UnsharpMask {
+                amount: 1.5,
+                radius: 2.0,
+                threshold: 8,
+            },
+            FilterDialogBodyKind::HighPass { radius: 10.0 },
+            FilterDialogBodyKind::AddNoise {
+                amount: 12.5,
+                monochromatic: true,
+                seed: 1337,
+            },
+            FilterDialogBodyKind::ColorBalance {
+                shadows: [0.0; 3],
+                midtones: [10.0, -5.0, 2.0],
+                highlights: [0.0; 3],
+                preserve_luminosity: true,
+                active_tone: 1,
+            },
+            FilterDialogBodyKind::Threshold { level: 128 },
+            FilterDialogBodyKind::Posterize { levels: 6 },
+            FilterDialogBodyKind::GradientMap {
+                preset_idx: 0,
+                stops: vec![
+                    UiGradientStop {
+                        pos: 0.0,
+                        color: [20, 10, 40],
+                        alpha: 1.0,
+                    },
+                    UiGradientStop {
+                        pos: 1.0,
+                        color: [255, 190, 90],
+                        alpha: 1.0,
+                    },
+                ],
+                reverse: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn filter_dialog_body_renders_all_16_kinds_cleanly() {
+        use crate::i18n::UiLocale;
+
+        let ctx = egui::Context::default();
+        let mut hist = [0u32; 256];
+        hist[64] = 120;
+        hist[128] = 240;
+        hist[192] = 90;
+        let hist_ref = UiHistogramRef {
+            luma: &hist,
+            r: &hist,
+            g: &hist,
+            b: &hist,
+        };
+
+        for kind in all_filter_body_kinds() {
+            let supports_mask = kind.supports_selection_mask();
+            for (loc, is_blocked, has_sel) in
+                [(UiLocale::En, false, true), (UiLocale::Vi, true, false)]
+            {
+                let s = Strings::for_locale(loc);
+                let mut state = FilterDialogBodyState {
+                    target: UiApplyTarget::ActiveLayer,
+                    clip_to_selection: has_sel,
+                    kind: kind.clone(),
+                };
+                let props = FilterDialogBodyProps {
+                    histogram: hist_ref,
+                    is_blocked,
+                    target_summary: "Active Layer: Layer 1",
+                    has_selection: has_sel,
+                    supports_selection_mask: supports_mask,
+                };
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.set_width(400.0);
+                        let res = render_filter_dialog_body_ui(ui, &mut state, &props, &s);
+                        assert_eq!(res, FilterDialogUiOutcome::default());
+                    });
+                });
+                out.textures_delta.clear();
+            }
+        }
+    }
+
+    #[test]
+    fn filter_dialog_body_renders_selection_mask_mode_for_levels_and_curves() {
+        use crate::i18n::UiLocale;
+
+        let ctx = egui::Context::default();
+        let s = Strings::for_locale(UiLocale::En);
+        let props = FilterDialogBodyProps {
+            histogram: UiHistogramRef::zero(),
+            is_blocked: false,
+            target_summary: "Selection Mask",
+            has_selection: true,
+            supports_selection_mask: true,
+        };
+
+        for kind in [
+            FilterDialogBodyKind::Levels {
+                channel: UiChannelTarget::Rgb,
+                in_black: 0,
+                gamma: 1.0,
+                in_white: 255,
+                out_black: 0,
+                out_white: 255,
+            },
+            FilterDialogBodyKind::Curves {
+                channel: UiChannelTarget::Rgb,
+                points: vec![(0.0, 0.0), (1.0, 1.0)],
+                lut_preview: Box::new(identity_lut_256()),
+            },
+        ] {
+            assert!(kind.supports_selection_mask());
+            let mut state = FilterDialogBodyState {
+                target: UiApplyTarget::SelectionMask,
+                clip_to_selection: false,
+                kind,
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.set_width(400.0);
+                    let res = render_filter_dialog_body_ui(ui, &mut state, &props, &s);
+                    assert_eq!(res, FilterDialogUiOutcome::default());
+                });
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn filter_dialog_body_kind_selection_mask_support_matches_policy() {
+        let kinds = all_filter_body_kinds();
+        assert_eq!(kinds.len(), 16);
+        let mask_unsupported: Vec<bool> =
+            kinds.iter().map(|k| !k.supports_selection_mask()).collect();
+        // Hsl (1), AddNoise (11), ColorBalance (12), GradientMap (15) do not support selection mask
+        assert_eq!(
+            mask_unsupported,
+            vec![
+                false, true, false, false, false, false, false, false, false, false, false, true,
+                true, false, false, true,
+            ]
+        );
     }
 }

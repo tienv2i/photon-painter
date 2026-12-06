@@ -1534,6 +1534,368 @@ const fn default_one_f32() -> f32 {
     1.0
 }
 
+/// Authoritative UI & viewport state controlled via CLI/Protocol (`AppCommand`) and projected
+/// to Tier 2/Tier 3 pure UI components.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceUiState {
+    #[serde(default)]
+    pub active_dialog: Option<String>,
+    #[serde(default = "default_true")]
+    pub show_tool_rail: bool,
+    #[serde(default = "default_true")]
+    pub show_toolbar: bool,
+    #[serde(default = "default_true")]
+    pub show_right_sidebar: bool,
+    #[serde(default = "default_true")]
+    pub show_statusbar: bool,
+    #[serde(default)]
+    pub canvas_only_mode: bool,
+    /// Pan offset in document pixels (rounded integer for deterministic Eq/replay).
+    #[serde(default)]
+    pub pan_x_px: i32,
+    #[serde(default)]
+    pub pan_y_px: i32,
+    /// View rotation in centi-degrees (`1500` = `15.00°`).
+    #[serde(default)]
+    pub rotation_cdeg: i32,
+    #[serde(default)]
+    pub mirror_view: bool,
+    /// Active interactive session kind inside `PainterCore` (e.g. `"brush"`, `"marquee"`, `"shape"`).
+    #[serde(default)]
+    pub active_session: Option<String>,
+}
+
+impl Default for WorkspaceUiState {
+    fn default() -> Self {
+        Self {
+            active_dialog: None,
+            show_tool_rail: true,
+            show_toolbar: true,
+            show_right_sidebar: true,
+            show_statusbar: true,
+            canvas_only_mode: false,
+            pan_x_px: 0,
+            pan_y_px: 0,
+            rotation_cdeg: 0,
+            mirror_view: false,
+            active_session: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerButton {
+    #[default]
+    Primary,
+    Secondary,
+    Middle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentTransformOp {
+    Rotate90Cw,
+    Rotate90Ccw,
+    Rotate180,
+    FlipHorizontal,
+    FlipVertical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionModifyOp {
+    Feather,
+    Expand,
+    Contract,
+    Border,
+    Smooth,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetouchOpKind {
+    #[default]
+    CloneStamp,
+    HealingBrush,
+    SpotHeal,
+    Blur,
+    Sharpen,
+    Smudge,
+    Dodge,
+    Burn,
+    SpongeSaturate,
+    SpongeDesaturate,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetouchBlurMode {
+    #[default]
+    Blur,
+    Sharpen,
+    Smudge,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetouchDodgeMode {
+    #[default]
+    Dodge,
+    Burn,
+    SpongeSaturate,
+    SpongeDesaturate,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetouchToneRange {
+    Shadows,
+    #[default]
+    Midtones,
+    Highlights,
+}
+
+/// Stroke coordinate sample with normalized pen pressure (`0.0..=1.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StrokePoint {
+    pub x: f32,
+    pub y: f32,
+    #[serde(default = "default_one_f32")]
+    pub pressure: f32,
+}
+
+impl StrokePoint {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self {
+            x,
+            y,
+            pressure: 1.0,
+        }
+    }
+}
+
+impl From<[f32; 2]> for StrokePoint {
+    fn from([x, y]: [f32; 2]) -> Self {
+        Self::new(x, y)
+    }
+}
+
+const fn default_liquify_radius() -> f32 {
+    32.0
+}
+
+const fn default_liquify_pct() -> f32 {
+    50.0
+}
+
+/// Manual Liquify brush tool operation (`Push`, `Bloat`, `Pucker`, `TwirlCw`, `TwirlCcw`, `Smooth`, `Reconstruct`, `Freeze`, `Thaw`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LiquifyOpKind {
+    #[default]
+    Push,
+    Bloat,
+    Pucker,
+    TwirlCw,
+    TwirlCcw,
+    Smooth,
+    Reconstruct,
+    Freeze,
+    Thaw,
+}
+
+/// Alias matching UI Liquify operation naming.
+pub type UiLiquifyOp = LiquifyOpKind;
+
+/// Deterministic manual Liquify stroke specification in document coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LiquifyStrokeSpec {
+    #[serde(default)]
+    pub tool: LiquifyOpKind,
+    #[serde(default)]
+    pub points: Vec<StrokePoint>,
+    #[serde(default = "default_liquify_radius")]
+    pub radius: f32,
+    #[serde(default = "default_liquify_pct")]
+    pub strength: f32,
+    #[serde(default = "default_liquify_pct")]
+    pub density: f32,
+    #[serde(default = "default_liquify_pct")]
+    pub twirl_rate: f32,
+    #[serde(default)]
+    pub reconstruct_pct: f32,
+}
+
+/// Interactive floating transform mode (`Free`, `Skew`, `Distort`, `Perspective`, `Warp`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreTransformMode {
+    #[default]
+    Free,
+    Skew,
+    Distort,
+    Perspective,
+    Warp,
+}
+
+/// Target scope for an interactive Filter Preview session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreFilterTarget {
+    #[default]
+    ActiveLayer,
+    AllLayers,
+    SelectionMask,
+}
+
+/// Target color channel for Filter Preview adjustments.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreChannelTarget {
+    #[default]
+    Rgb,
+    Red,
+    Green,
+    Blue,
+}
+
+/// Boolean set operation for combining closed vector paths.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreBooleanPathOp {
+    #[default]
+    Union,
+    Subtract,
+    Intersect,
+    Exclude,
+}
+
+/// Horizontal alignment for editable Vector Text Objects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreTextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// Content source for Photoshop-style `Edit -> Fill...` (`AppCommand::EditFill`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreEditFillKind {
+    #[default]
+    Foreground,
+    Background,
+    Color,
+    Pattern,
+    Clear,
+}
+
+/// Stroke placement relative to the active selection boundary (`AppCommand::StrokeSelection`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreStrokePosition {
+    Inside,
+    #[default]
+    Center,
+    Outside,
+}
+
+/// Alignment edge or center axis (`AppCommand::AlignLayers`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreAlignEdge {
+    #[default]
+    Left,
+    CenterH,
+    Right,
+    Top,
+    CenterV,
+    Bottom,
+}
+
+/// Distribution mode across 3+ layers (`AppCommand::DistributeLayers`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreDistributeMode {
+    Left,
+    CenterH,
+    Right,
+    Top,
+    CenterV,
+    Bottom,
+    #[default]
+    SpacingH,
+    SpacingV,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FilterSpec {
+    Invert,
+    Desaturate,
+    AutoContrast,
+    AutoLevels,
+    AutoColor,
+    BrightnessContrast {
+        brightness: f32,
+        contrast: f32,
+    },
+    Hsl {
+        hue_deg: f32,
+        saturation: f32,
+        lightness: f32,
+    },
+    GaussianBlur {
+        radius: f32,
+    },
+    BoxBlur {
+        radius: u32,
+    },
+    MotionBlur {
+        angle_deg: f32,
+        distance_px: u32,
+    },
+    SurfaceBlur {
+        radius: u32,
+        threshold: u8,
+    },
+    Sharpen {
+        amount: f32,
+        radius: f32,
+    },
+    UnsharpMask {
+        amount_pct: f32,
+        radius_px: f32,
+        threshold: u8,
+    },
+    HighPass {
+        radius_px: f32,
+    },
+    AddNoise {
+        amount_pct: f32,
+        #[serde(default)]
+        monochromatic: bool,
+        #[serde(default)]
+        seed: u64,
+    },
+    Threshold {
+        level: u8,
+    },
+    Posterize {
+        levels: u8,
+    },
+    ColorBalance {
+        shadows: [f32; 3],
+        midtones: [f32; 3],
+        highlights: [f32; 3],
+        #[serde(default = "default_true")]
+        preserve_luminosity: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AppState {
     pub revision: u64,
@@ -1588,6 +1950,8 @@ pub struct AppState {
     pub right_sidebar_width: u16,
     pub preferences: PreferencesState,
     pub history_entries: Vec<String>,
+    #[serde(default)]
+    pub ui: WorkspaceUiState,
 }
 
 fn default_brush_preset_id() -> String {
@@ -1669,6 +2033,7 @@ impl Default for AppState {
             right_sidebar_width: 280,
             preferences: PreferencesState::default(),
             history_entries: vec!["New Document (1920×1080)".to_owned()],
+            ui: WorkspaceUiState::default(),
         }
     }
 }
@@ -1683,6 +2048,27 @@ impl AppState {
         let id = self.active_doc_id?;
         self.documents.iter_mut().find(|d| d.id == id)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VectorPathNode {
+    pub pos: [f32; 2],
+    #[serde(default)]
+    pub handle_in: Option<[f32; 2]>,
+    #[serde(default)]
+    pub handle_out: Option<[f32; 2]>,
+    #[serde(default)]
+    pub smooth: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VectorGradientSpec {
+    pub start_color: [u8; 4],
+    pub end_color: [u8; 4],
+    #[serde(default)]
+    pub angle_deg: f32,
+    #[serde(default)]
+    pub radial: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1822,6 +2208,14 @@ pub enum AppCommand {
         id: u64,
         up: bool,
     },
+    ReparentLayer {
+        id: u64,
+        new_parent_id: Option<u64>,
+        #[serde(default)]
+        insert_before_id: Option<u64>,
+        #[serde(default)]
+        insert_at_bottom: bool,
+    },
     RenameLayer {
         id: u64,
         name: String,
@@ -1888,6 +2282,30 @@ pub enum AppCommand {
         fill_pct: Option<u8>,
         blend_mode: Option<BlendMode>,
     },
+    /// Begin an interactive Layer Style (`fx`) live preview session on the active or specified layer.
+    BeginLayerStylePreview {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+    },
+    /// Update the active Layer Style (`fx`) live preview configuration.
+    UpdateLayerStylePreview {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        style: Option<LayerStyleConfig>,
+    },
+    /// Commit the active Layer Style (`fx`) live preview session as a single atomic Undo/Redo transaction.
+    CommitLayerStylePreview {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Cancel the active Layer Style (`fx`) live preview session and restore pre-session style without Undo history.
+    CancelLayerStylePreview {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
     SetZoom {
         zoom_pct: u32,
     },
@@ -1936,12 +2354,703 @@ pub enum AppCommand {
         preferences: PreferencesState,
     },
     ResetPreferences,
-    /// Ask the GUI to open a file chosen by the OS (file manager, `xdg-open`, forwarded argv).
-    ///
-    /// The GUI owns decoding and document creation, so the core only acknowledges the request.
+    /// Open a document file (`.ora`, PNG, JPEG, WebP, SVG, etc.) directly in `PainterCore`.
     OpenExternalFile {
         path: String,
     },
+    /// Open a document file (`.ora`, PNG, JPEG, WebP, SVG, etc.) directly in `PainterCore`.
+    OpenFile {
+        path: String,
+    },
+    /// Save a document to its existing `file_path` or to `path` (`.ora` or raster format).
+    SaveDocument {
+        #[serde(default)]
+        id: Option<u64>,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// Resample the active document (all raster layers, vector layers, and selection mask).
+    ResizeImage {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        filter: ResampleFilter,
+    },
+    /// Resize the canvas around a 3×3 anchor `[col, row]` (`0..=2`), padding or offsetting content.
+    ResizeCanvas {
+        width: u32,
+        height: u32,
+        #[serde(default = "default_center_anchor")]
+        anchor: [u8; 2],
+        #[serde(default)]
+        background_rgba: Option<[u8; 4]>,
+    },
+    /// Crop the active document to `(x, y, width, height)`.
+    CropDocument {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        delete_pixels: bool,
+    },
+    /// Begin an interactive Crop session on the active or specified document (defaults to full document bounds).
+    BeginCrop {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+        #[serde(default)]
+        delete_cropped_pixels: bool,
+    },
+    /// Update the active Crop session rectangle, straighten angle, and pixel-deletion flag.
+    UpdateCrop {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+        #[serde(default)]
+        angle_deg: Option<f32>,
+        #[serde(default)]
+        delete_cropped_pixels: Option<bool>,
+    },
+    /// Commit the active Crop session as a single atomic Undo/Redo transaction.
+    CommitCrop {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Cancel the active Crop session without modifying the document or Undo stack.
+    CancelCrop {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Crop the active document to the bounding box of the current selection.
+    CropToSelection,
+    /// Trim surrounding transparent pixels from all layers of the active document.
+    TrimTransparent,
+    /// Duplicate the active document (layers, pixel buffers, vector items, selection).
+    DuplicateActiveDocument {
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// Lossless whole-document rotation or flip (`90° CW/CCW`, `180°`, `Flip H/V`).
+    TransformDocument {
+        op: DocumentTransformOp,
+    },
+    /// Clear the active Paint layer (restricted to active selection if present).
+    ClearActiveLayer {
+        #[serde(default)]
+        layer_id: Option<u64>,
+    },
+    /// Fill the active Paint layer (or selection) with a solid RGBA color.
+    FillLayerWithColor {
+        #[serde(default)]
+        layer_id: Option<u64>,
+        #[serde(default)]
+        rgba: Option<[u8; 4]>,
+        #[serde(default)]
+        opacity_pct: Option<u8>,
+        #[serde(default)]
+        blend_mode: Option<BlendMode>,
+        #[serde(default)]
+        preserve_transparency: bool,
+    },
+    /// Composite all visible layers over background into a single Paint layer.
+    FlattenImage,
+    /// Merge all visible layers into one Paint layer while keeping hidden layers intact.
+    MergeVisibleLayers,
+    /// Rasterize an editable Vector layer into a Paint layer at document resolution.
+    RasterizeLayer {
+        #[serde(default)]
+        id: Option<u64>,
+    },
+    /// Translate a Paint or Vector layer by `(dx, dy)` pixels lossless via `TiledSurface` / `VectorShapeItem`.
+    TranslateLayer {
+        #[serde(default)]
+        id: Option<u64>,
+        dx: i32,
+        dy: i32,
+    },
+    /// Paint a brush (or eraser) stroke along `points` in document coordinates on the active Paint layer.
+    StrokeBrushPath {
+        #[serde(default)]
+        layer_id: Option<u64>,
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        eraser: bool,
+    },
+    /// Execute a deterministic retouch or healing stroke on a raster Paint layer.
+    RetouchStroke {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        op: RetouchOpKind,
+        points: Vec<StrokePoint>,
+        #[serde(default)]
+        radius: Option<f32>,
+        #[serde(default)]
+        hardness: Option<f32>,
+        #[serde(default)]
+        opacity: Option<f32>,
+        #[serde(default)]
+        flow: Option<f32>,
+        #[serde(default)]
+        source_x: Option<f32>,
+        #[serde(default)]
+        source_y: Option<f32>,
+        #[serde(default)]
+        aligned: Option<bool>,
+        #[serde(default)]
+        sample_all_layers: Option<bool>,
+        #[serde(default)]
+        blur_mode: Option<RetouchBlurMode>,
+        #[serde(default)]
+        strength: Option<f32>,
+        #[serde(default)]
+        dodge_mode: Option<RetouchDodgeMode>,
+        #[serde(default)]
+        tone_range: Option<RetouchToneRange>,
+        #[serde(default)]
+        exposure: Option<f32>,
+    },
+    /// Apply a deterministic manual Liquify stroke sequence onto a raster Paint layer.
+    ApplyLiquify {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        strokes: Vec<LiquifyStrokeSpec>,
+        #[serde(default)]
+        mesh_density: Option<usize>,
+    },
+    /// Begin an interactive floating Transform session on the active or specified layer.
+    BeginTransform {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        #[serde(default)]
+        mode: CoreTransformMode,
+    },
+    /// Update the active floating Transform session geometry and live preview.
+    UpdateTransform {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        dx: f32,
+        #[serde(default)]
+        dy: f32,
+        #[serde(default = "default_one_f32")]
+        scale_x: f32,
+        #[serde(default = "default_one_f32")]
+        scale_y: f32,
+        #[serde(default)]
+        angle_deg: f32,
+        #[serde(default)]
+        quad_corners: Option<[[f32; 2]; 4]>,
+        #[serde(default)]
+        mode: Option<CoreTransformMode>,
+    },
+    /// Commit the active floating Transform session as a single Undo/Redo transaction.
+    CommitTransform {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Cancel the active floating Transform session and restore exact pre-session pixels and selection.
+    CancelTransform {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Append a cubic Bézier path/shape onto a Vector layer (auto-creates one if needed).
+    AddVectorPath {
+        #[serde(default)]
+        layer_id: Option<u64>,
+        #[serde(default)]
+        name: Option<String>,
+        nodes: Vec<VectorPathNode>,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default)]
+        fill_rgba: Option<[u8; 4]>,
+        #[serde(default)]
+        fill_gradient: Option<VectorGradientSpec>,
+        #[serde(default)]
+        stroke_rgba: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke_width: f32,
+        #[serde(default)]
+        opacity_pct: Option<u8>,
+    },
+    /// Append a parametric Vector shape (`Rectangle`, `RoundedRect`, `Ellipse`, `Polygon`, `Star`, `Line`).
+    AddVectorShape {
+        #[serde(default)]
+        layer_id: Option<u64>,
+        #[serde(default)]
+        name: Option<String>,
+        kind: ShapeKind,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        corner_radius: Option<f32>,
+        #[serde(default)]
+        sides: Option<u8>,
+        #[serde(default)]
+        inner_ratio: Option<f32>,
+        #[serde(default)]
+        fill_rgba: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke_rgba: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke_width: Option<f32>,
+        #[serde(default)]
+        opacity_pct: Option<u8>,
+    },
+    /// Append a live editable Text Object onto a Vector layer (auto-creates one if needed).
+    AddVectorText {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        content: String,
+        #[serde(default = "default_text_font_key")]
+        font_key: String,
+        #[serde(default = "default_text_font_size")]
+        font_size: f32,
+        #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        italic: bool,
+        #[serde(default)]
+        align: CoreTextAlign,
+        #[serde(default)]
+        line_height: Option<f32>,
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        rotation_deg: Option<f32>,
+        #[serde(default)]
+        fill: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke_width: Option<f32>,
+    },
+    /// Update properties of an existing editable Text Object on a Vector layer.
+    UpdateVectorText {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        item_id: u64,
+        #[serde(default)]
+        content: Option<String>,
+        #[serde(default)]
+        font_key: Option<String>,
+        #[serde(default)]
+        font_size: Option<f32>,
+        #[serde(default)]
+        bold: Option<bool>,
+        #[serde(default)]
+        italic: Option<bool>,
+        #[serde(default)]
+        align: Option<CoreTextAlign>,
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(default)]
+        rotation_deg: Option<f32>,
+        #[serde(default)]
+        fill: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke: Option<Option<[u8; 4]>>,
+        #[serde(default)]
+        stroke_width: Option<f32>,
+    },
+    /// Rasterize a Vector Text layer cleanly into Paint pixels with atomic Undo/Redo.
+    RasterizeTextLayer {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+    },
+    /// Combine two or more closed vector paths via a Boolean set operation (`Union`, `Subtract`, `Intersect`, `Exclude`).
+    BooleanVectorPaths {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        item_ids: Vec<u64>,
+        op: CoreBooleanPathOp,
+    },
+    /// Expand (outline) a vector shape's stroke into filled closed contour path(s).
+    ExpandVectorStroke {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        item_id: u64,
+    },
+    /// Offset a closed vector shape outward (`offset_px > 0`) or inward (`offset_px < 0`).
+    OffsetVectorPath {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        item_id: u64,
+        offset_px: f32,
+    },
+    /// Join two or more open vector paths by connecting their closest endpoints into one continuous path.
+    JoinVectorPaths {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        item_ids: Vec<u64>,
+    },
+    /// Cut (split) a vector path at anchor `node_idx` (opening a closed path or splitting an open path in two).
+    CutVectorPath {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        item_id: u64,
+        node_idx: usize,
+    },
+    /// Flood-fill at `(x, y)` on the active Paint layer using the foreground (or background) color.
+    FloodFillAt {
+        #[serde(default)]
+        layer_id: Option<u64>,
+        x: u32,
+        y: u32,
+        #[serde(default)]
+        tolerance: Option<u8>,
+        #[serde(default)]
+        contiguous: Option<bool>,
+        #[serde(default)]
+        grow_px: Option<u8>,
+        #[serde(default)]
+        sample_all_layers: Option<bool>,
+        #[serde(default)]
+        use_bg_color: Option<bool>,
+    },
+    /// Render a gradient ramp across the active Paint layer (or selection/quick-mask).
+    ApplyGradient {
+        #[serde(default)]
+        layer_id: Option<u64>,
+        start: [f32; 2],
+        end: [f32; 2],
+        #[serde(default)]
+        kind: GradientKind,
+        #[serde(default)]
+        repeat: GradientRepeat,
+        #[serde(default)]
+        stops: Option<Vec<GradientStop>>,
+        #[serde(default)]
+        opacity_pct: Option<u8>,
+        #[serde(default)]
+        blend_mode: Option<BlendMode>,
+        #[serde(default)]
+        reverse: bool,
+        #[serde(default = "default_true")]
+        dither: bool,
+    },
+    /// Begin an interactive live Gradient session on the active/specified layer or Quick Mask.
+    BeginGradient {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        params: GradientParams,
+    },
+    /// Update the active Gradient session parameters and live preview.
+    UpdateGradient {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        params: GradientParams,
+    },
+    /// Commit the active Gradient session as a single Undo/Redo transaction.
+    CommitGradient {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Cancel the active Gradient session and restore exact pre-session pixels or selection.
+    CancelGradient {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Select the entire active document canvas.
+    SelectAll,
+    /// Deselect all pixels in the active document.
+    ClearSelection,
+    /// Restore the most recently deselected selection mask on the active document.
+    Reselect,
+    /// Invert the active selection mask.
+    InvertSelection,
+    /// Rectangular marquee selection.
+    SelectRect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        op: Option<SelectionOp>,
+        #[serde(default)]
+        feather_px: Option<f32>,
+    },
+    /// Elliptical marquee selection.
+    SelectEllipse {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        op: Option<SelectionOp>,
+        #[serde(default = "default_true")]
+        anti_alias: bool,
+        #[serde(default)]
+        feather_px: Option<f32>,
+    },
+    /// Freehand / polygonal lasso selection from document points.
+    SelectLasso {
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        op: Option<SelectionOp>,
+        #[serde(default = "default_true")]
+        anti_alias: bool,
+        #[serde(default)]
+        feather_px: Option<f32>,
+    },
+    /// Magic Wand color-region selection at `(x, y)`.
+    SelectMagicWand {
+        x: u32,
+        y: u32,
+        #[serde(default)]
+        tolerance: Option<u8>,
+        #[serde(default = "default_true")]
+        contiguous: bool,
+        #[serde(default)]
+        sample_all_layers: bool,
+        #[serde(default = "default_true")]
+        anti_alias: bool,
+        #[serde(default)]
+        op: Option<SelectionOp>,
+    },
+    /// Modify the active selection mask (`feather`, `expand`, `contract`, `border`, `smooth`).
+    ModifySelection {
+        op: SelectionModifyOp,
+        radius_px: f32,
+    },
+    /// Apply a raster adjustment or spatial filter to the active Paint layer / Group.
+    ApplyFilter {
+        spec: FilterSpec,
+        #[serde(default = "default_true")]
+        clip_to_selection: bool,
+    },
+    /// Begin an interactive live Filter Preview session.
+    BeginFilterPreview {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        #[serde(default)]
+        apply_target: Option<CoreFilterTarget>,
+    },
+    /// Update the active Filter Preview session with a filter specification and live preview.
+    UpdateFilterPreview {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        spec: FilterSpec,
+        #[serde(default)]
+        channel: Option<CoreChannelTarget>,
+    },
+    /// Commit the active Filter Preview session as a single Undo/Redo transaction.
+    CommitFilterPreview {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Cancel the active Filter Preview session and restore exact pre-preview pixels or selection.
+    CancelFilterPreview {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    /// Undo the latest `HistoryTransaction` on the active document.
+    Undo,
+    /// Redo the latest undone `HistoryTransaction` on the active document.
+    Redo,
+    /// Begin an interactive pointer gesture at `pos` in document coordinates using `active_tool`.
+    CanvasPointerDown {
+        pos: [f32; 2],
+        #[serde(default)]
+        button: PointerButton,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        alt: bool,
+        #[serde(default)]
+        pressure: Option<f32>,
+    },
+    /// Advance the active interactive pointer gesture to `pos` in document coordinates.
+    CanvasPointerMove {
+        pos: [f32; 2],
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        alt: bool,
+        #[serde(default)]
+        pressure: Option<f32>,
+    },
+    /// Complete and commit the active interactive pointer gesture at `pos`.
+    CanvasPointerUp {
+        pos: [f32; 2],
+        #[serde(default)]
+        button: PointerButton,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        alt: bool,
+    },
+    /// Mutate controllable UI chrome, open dialog, or viewport state via CLI/Protocol.
+    SetWorkspaceUi {
+        #[serde(default)]
+        active_dialog: Option<Option<String>>,
+        #[serde(default)]
+        show_tool_rail: Option<bool>,
+        #[serde(default)]
+        show_toolbar: Option<bool>,
+        #[serde(default)]
+        show_right_sidebar: Option<bool>,
+        #[serde(default)]
+        show_statusbar: Option<bool>,
+        #[serde(default)]
+        canvas_only_mode: Option<bool>,
+        #[serde(default)]
+        pan_x_px: Option<i32>,
+        #[serde(default)]
+        pan_y_px: Option<i32>,
+        #[serde(default)]
+        rotation_cdeg: Option<i32>,
+        #[serde(default)]
+        mirror_view: Option<bool>,
+    },
+    /// Export the active document to PNG/JPEG/WEBP, SVG, or `.ora`.
+    ExportImage {
+        path: String,
+    },
+    /// Fill the active/specified Paint layer (or active selection) with Foreground, Background,
+    /// Solid Color, Built-in Pattern, or Clear/Transparent.
+    EditFill {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        kind: CoreEditFillKind,
+        #[serde(default)]
+        color: Option<[u8; 4]>,
+        #[serde(default)]
+        pattern_index: Option<usize>,
+        #[serde(default = "default_100_f32")]
+        opacity_pct: f32,
+        #[serde(default)]
+        blend_mode: BlendMode,
+        #[serde(default)]
+        preserve_transparency: bool,
+    },
+    /// Stroke the active selection contour on the active/specified Paint layer.
+    StrokeSelection {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        width_px: f32,
+        color: [u8; 4],
+        #[serde(default)]
+        position: CoreStrokePosition,
+        #[serde(default = "default_100_f32")]
+        opacity_pct: f32,
+        #[serde(default)]
+        blend_mode: BlendMode,
+    },
+    /// Transform (or clone) a Paint layer/selection or Vector layer items around their anchor.
+    TransformEach {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+        #[serde(default = "default_100_f32")]
+        scale_x_pct: f32,
+        #[serde(default = "default_100_f32")]
+        scale_y_pct: f32,
+        #[serde(default)]
+        rotate_deg: f32,
+        #[serde(default)]
+        move_x: f32,
+        #[serde(default)]
+        move_y: f32,
+        #[serde(default)]
+        reflect_h: bool,
+        #[serde(default)]
+        reflect_v: bool,
+        #[serde(default)]
+        copy: bool,
+    },
+    /// Align specified (or selected/active) layers against canvas, selection, or union bounds.
+    AlignLayers {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_ids: Vec<u64>,
+        edge: CoreAlignEdge,
+        #[serde(default)]
+        align_to_canvas: bool,
+    },
+    /// Distribute 3+ specified (or selected) layers evenly by edge, center, or spacing gap.
+    DistributeLayers {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_ids: Vec<u64>,
+        mode: CoreDistributeMode,
+        #[serde(default)]
+        align_to_canvas: bool,
+    },
+}
+
+const fn default_center_anchor() -> [u8; 2] {
+    [1, 1]
+}
+
+const fn default_100_f32() -> f32 {
+    100.0
+}
+
+fn default_text_font_key() -> String {
+    "noto_sans".to_owned()
+}
+
+const fn default_text_font_size() -> f32 {
+    32.0
 }
 
 impl ProtocolCommand for AppCommand {
@@ -1974,6 +3083,7 @@ impl ProtocolCommand for AppCommand {
             Self::MergeLayerDown { .. } => "merge_layer_down",
             Self::GroupSelectedLayer { .. } => "group_selected_layer",
             Self::MoveLayerOrder { .. } => "move_layer_order",
+            Self::ReparentLayer { .. } => "reparent_layer",
             Self::RenameLayer { .. } => "rename_layer",
             Self::RemoveLayer { .. } => "remove_layer",
             Self::SelectLayer { .. } => "select_layer",
@@ -1992,6 +3102,10 @@ impl ProtocolCommand for AppCommand {
             Self::SetLayerFill { .. } => "set_layer_fill",
             Self::SetLayerBlendMode { .. } => "set_layer_blend_mode",
             Self::SetLayerStyle { .. } => "set_layer_style",
+            Self::BeginLayerStylePreview { .. } => "begin_layer_style_preview",
+            Self::UpdateLayerStylePreview { .. } => "update_layer_style_preview",
+            Self::CommitLayerStylePreview { .. } => "commit_layer_style_preview",
+            Self::CancelLayerStylePreview { .. } => "cancel_layer_style_preview",
             Self::SetZoom { .. } => "set_zoom",
             Self::ToggleQuickMask => "toggle_quick_mask",
             Self::ToggleRulers => "toggle_rulers",
@@ -2014,6 +3128,74 @@ impl ProtocolCommand for AppCommand {
             Self::UpdatePreferences { .. } => "update_preferences",
             Self::ResetPreferences => "reset_preferences",
             Self::OpenExternalFile { .. } => "open_external_file",
+            Self::OpenFile { .. } => "open_file",
+            Self::SaveDocument { .. } => "save_document",
+            Self::ResizeImage { .. } => "resize_image",
+            Self::ResizeCanvas { .. } => "resize_canvas",
+            Self::CropDocument { .. } => "crop_document",
+            Self::BeginCrop { .. } => "begin_crop",
+            Self::UpdateCrop { .. } => "update_crop",
+            Self::CommitCrop { .. } => "commit_crop",
+            Self::CancelCrop { .. } => "cancel_crop",
+            Self::CropToSelection => "crop_to_selection",
+            Self::TrimTransparent => "trim_transparent",
+            Self::DuplicateActiveDocument { .. } => "duplicate_active_document",
+            Self::TransformDocument { .. } => "transform_document",
+            Self::ClearActiveLayer { .. } => "clear_active_layer",
+            Self::FillLayerWithColor { .. } => "fill_layer_with_color",
+            Self::FlattenImage => "flatten_image",
+            Self::MergeVisibleLayers => "merge_visible_layers",
+            Self::RasterizeLayer { .. } => "rasterize_layer",
+            Self::TranslateLayer { .. } => "translate_layer",
+            Self::StrokeBrushPath { .. } => "stroke_brush_path",
+            Self::RetouchStroke { .. } => "retouch_stroke",
+            Self::ApplyLiquify { .. } => "apply_liquify",
+            Self::BeginTransform { .. } => "begin_transform",
+            Self::UpdateTransform { .. } => "update_transform",
+            Self::CommitTransform { .. } => "commit_transform",
+            Self::CancelTransform { .. } => "cancel_transform",
+            Self::AddVectorPath { .. } => "add_vector_path",
+            Self::AddVectorShape { .. } => "add_vector_shape",
+            Self::AddVectorText { .. } => "add_vector_text",
+            Self::UpdateVectorText { .. } => "update_vector_text",
+            Self::RasterizeTextLayer { .. } => "rasterize_text_layer",
+            Self::BooleanVectorPaths { .. } => "boolean_vector_paths",
+            Self::ExpandVectorStroke { .. } => "expand_vector_stroke",
+            Self::OffsetVectorPath { .. } => "offset_vector_path",
+            Self::JoinVectorPaths { .. } => "join_vector_paths",
+            Self::CutVectorPath { .. } => "cut_vector_path",
+            Self::FloodFillAt { .. } => "flood_fill_at",
+            Self::ApplyGradient { .. } => "apply_gradient",
+            Self::BeginGradient { .. } => "begin_gradient",
+            Self::UpdateGradient { .. } => "update_gradient",
+            Self::CommitGradient { .. } => "commit_gradient",
+            Self::CancelGradient { .. } => "cancel_gradient",
+            Self::SelectAll => "select_all",
+            Self::ClearSelection => "clear_selection",
+            Self::Reselect => "reselect",
+            Self::InvertSelection => "invert_selection",
+            Self::SelectRect { .. } => "select_rect",
+            Self::SelectEllipse { .. } => "select_ellipse",
+            Self::SelectLasso { .. } => "select_lasso",
+            Self::SelectMagicWand { .. } => "select_magic_wand",
+            Self::ModifySelection { .. } => "modify_selection",
+            Self::ApplyFilter { .. } => "apply_filter",
+            Self::BeginFilterPreview { .. } => "begin_filter_preview",
+            Self::UpdateFilterPreview { .. } => "update_filter_preview",
+            Self::CommitFilterPreview { .. } => "commit_filter_preview",
+            Self::CancelFilterPreview { .. } => "cancel_filter_preview",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::CanvasPointerDown { .. } => "canvas_pointer_down",
+            Self::CanvasPointerMove { .. } => "canvas_pointer_move",
+            Self::CanvasPointerUp { .. } => "canvas_pointer_up",
+            Self::SetWorkspaceUi { .. } => "set_workspace_ui",
+            Self::ExportImage { .. } => "export_image",
+            Self::EditFill { .. } => "edit_fill",
+            Self::StrokeSelection { .. } => "stroke_selection",
+            Self::TransformEach { .. } => "transform_each",
+            Self::AlignLayers { .. } => "align_layers",
+            Self::DistributeLayers { .. } => "distribute_layers",
         }
     }
 }
@@ -2025,6 +3207,32 @@ pub enum AppQuery {
     Preferences,
     ActiveDocument,
     Schema,
+    SamplePixel {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        x: u32,
+        y: u32,
+        #[serde(default = "default_true")]
+        merged: bool,
+    },
+    SelectionInfo {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    VectorItems {
+        #[serde(default)]
+        doc_id: Option<u64>,
+        #[serde(default)]
+        layer_id: Option<u64>,
+    },
+    History {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
+    Histogram {
+        #[serde(default)]
+        doc_id: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

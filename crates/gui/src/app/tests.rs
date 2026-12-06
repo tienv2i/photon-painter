@@ -1432,3 +1432,366 @@ fn live_vector_blend_make_options_spine_expand_and_release_work() {
     drop(app);
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+#[test]
+fn move_vector_objects_and_merge_vector_layers_stay_non_destructive() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tmp = std::env::temp_dir().join(format!(
+        "photon_painter_vec_move_merge_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (identity, paths) =
+        default_identity(Some("sandbox"), Some(tmp.clone()), Some("vec-move-merge")).unwrap();
+    let host = start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+    let ctx = Context::default();
+    let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+
+    let v1 = LayerItem::new_of_kind(10, LayerNodeKind::Vector, "Vec A", None);
+    let v2 = LayerItem::new_of_kind(11, LayerNodeKind::Vector, "Vec B", None);
+    app.dispatch(AppCommand::OpenDocument {
+        title: "Vec Move & Merge".into(),
+        width: 32,
+        height: 32,
+        dpi: 72,
+        file_path: None,
+        import_path: None,
+        background_rgba: Some([0; 4]),
+        layers: vec![v2, v1],
+    });
+    let s1 = VectorShapeItem::from_rect(
+        101,
+        2.0,
+        2.0,
+        10.0,
+        10.0,
+        0.0,
+        Some([255, 0, 0, 255]),
+        None,
+        0.0,
+    );
+    let s2 = VectorShapeItem::from_rect(
+        102,
+        12.0,
+        2.0,
+        20.0,
+        10.0,
+        0.0,
+        Some([0, 255, 0, 255]),
+        None,
+        0.0,
+    );
+    let s3 = VectorShapeItem::from_rect(
+        103,
+        2.0,
+        14.0,
+        10.0,
+        24.0,
+        0.0,
+        Some([0, 0, 255, 255]),
+        None,
+        0.0,
+    );
+    let state_init = app.host.core.latest_snapshot();
+    let doc_init = state_init.active_document().unwrap();
+    let v1_id = doc_init
+        .layers
+        .iter()
+        .find(|l| l.name == "Vec A")
+        .unwrap()
+        .id;
+    let v2_id = doc_init
+        .layers
+        .iter()
+        .find(|l| l.name == "Vec B")
+        .unwrap()
+        .id;
+    app.vector_layers.insert(v1_id, vec![s1, s2]);
+    app.vector_layers.insert(v2_id, vec![s3]);
+
+    // 1. Move s1 from Vec A -> Vec B with 1-step Undo
+    let state = app.host.core.latest_snapshot();
+    let doc = state.active_document().unwrap();
+    app.move_vector_objects_to_layer(doc, v1_id, &[101], v2_id, None);
+    assert_eq!(app.vector_layers[&v1_id].len(), 1);
+    assert_eq!(app.vector_layers[&v2_id].len(), 2);
+    assert_eq!(app.select_shape_tool.selected_ids, vec![101]);
+
+    // Undo restores s1 back to Vec A
+    let state2 = app.host.core.latest_snapshot();
+    app.undo_active_doc(&state2);
+    assert_eq!(app.vector_layers[&v1_id].len(), 2);
+    assert_eq!(app.vector_layers[&v2_id].len(), 1);
+
+    // 2. Merge Down Vec B (top, v2_id) onto Vec A (bottom, v1_id) -> remains Vector Layer!
+    let state3 = app.host.core.latest_snapshot();
+    app.merge_layer_down_with_pixels(&state3, v2_id);
+    let merged_snap = app.host.core.latest_snapshot();
+    let merged_doc = merged_snap.active_document().unwrap();
+    assert_eq!(merged_doc.layers.len(), 1);
+    assert_eq!(merged_doc.layers[0].kind, LayerNodeKind::Vector);
+    assert_eq!(app.vector_layers[&v1_id].len(), 3);
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn select_shape_collapse_and_cross_layer_multi_select() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tmp = std::env::temp_dir().join(format!(
+        "photon_painter_cross_layer_sel_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (identity, paths) =
+        default_identity(Some("sandbox"), Some(tmp.clone()), Some("cross-layer-sel")).unwrap();
+    let host = start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+    let ctx = Context::default();
+    let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+
+    let v1 = LayerItem::new_of_kind(10, LayerNodeKind::Vector, "Vec A", None);
+    let v2 = LayerItem::new_of_kind(11, LayerNodeKind::Vector, "Vec B", None);
+    app.dispatch(AppCommand::OpenDocument {
+        title: "Cross-layer Select".into(),
+        width: 256,
+        height: 256,
+        dpi: 72,
+        file_path: None,
+        import_path: None,
+        background_rgba: Some([0; 4]),
+        layers: vec![v2, v1],
+    });
+    let s1 = VectorShapeItem::from_rect(
+        201,
+        10.0,
+        10.0,
+        70.0,
+        70.0,
+        0.0,
+        Some([255, 0, 0, 255]),
+        None,
+        0.0,
+    );
+    let s2 = VectorShapeItem::from_rect(
+        202,
+        110.0,
+        10.0,
+        170.0,
+        70.0,
+        0.0,
+        Some([0, 255, 0, 255]),
+        None,
+        0.0,
+    );
+    let s3 = VectorShapeItem::from_rect(
+        203,
+        10.0,
+        110.0,
+        70.0,
+        170.0,
+        0.0,
+        Some([0, 0, 255, 255]),
+        None,
+        0.0,
+    );
+    let state0 = app.host.core.latest_snapshot();
+    let doc_id = state0.active_document().unwrap().id;
+    let v1_id = state0
+        .active_document()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.name == "Vec A")
+        .unwrap()
+        .id;
+    let v2_id = state0
+        .active_document()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.name == "Vec B")
+        .unwrap()
+        .id;
+    app.vector_layers.insert(v1_id, vec![s1, s2]);
+    app.vector_layers.insert(v2_id, vec![s3]);
+
+    let s = Strings::for_locale(UiLocale::En);
+    let tf = CanvasViewTransform::new(1.0, Pos2::ZERO, 0.0, Vec2::new(256.0, 256.0));
+
+    // 1. Same-layer multi-selection collapses to single object on a clean click (<2px jitter)
+    app.select_shape_tool
+        .set_objects(doc_id, v1_id, vec![(v1_id, 201), (v1_id, 202)]);
+    assert_eq!(app.select_shape_tool.selected_ids, vec![201, 202]);
+
+    {
+        let doc = state0.active_document().unwrap();
+        let ptr1 = tf.map_to_widget(Pos2::new(40.0, 40.0));
+        app.begin_select_shape_drag(doc, &tf, ptr1, [40.0, 40.0], false, false, false, &s);
+        // Simulate tiny 0.5px pointer jitter before mouse release
+        let ptr_jitter = tf.map_to_widget(Pos2::new(40.5, 40.0));
+        app.update_select_shape_drag(&state0, doc, 1.0, [40.5, 40.0], ptr_jitter, false);
+    }
+    let state1 = app.host.core.latest_snapshot();
+    app.finish_select_shape_drag(&state1, &s);
+    assert_eq!(app.select_shape_tool.selected_objects, vec![(v1_id, 201)]);
+    assert_eq!(app.select_shape_tool.selected_ids, vec![201]);
+
+    // 2. Marquee selects objects from BOTH Vector layers (v1_id and v2_id) simultaneously
+    {
+        let doc = state1.active_document().unwrap();
+        app.apply_select_shape_marquee(doc, [0.0, 0.0, 256.0, 256.0], false);
+    }
+    assert_eq!(app.select_shape_tool.selected_objects.len(), 3);
+    assert!(
+        app.select_shape_tool
+            .selected_objects
+            .contains(&(v1_id, 201))
+    );
+    assert!(
+        app.select_shape_tool
+            .selected_objects
+            .contains(&(v1_id, 202))
+    );
+    assert!(
+        app.select_shape_tool
+            .selected_objects
+            .contains(&(v2_id, 203))
+    );
+
+    // Switching active layer to Vec B must preserve cross-layer selected_objects
+    app.dispatch(AppCommand::SelectLayer { id: v2_id });
+    let state2 = app.host.core.latest_snapshot();
+    {
+        let doc = state2.active_document().unwrap();
+        app.sync_select_shape_scope(doc);
+    }
+    assert_eq!(app.select_shape_tool.selected_objects.len(), 3);
+    assert_eq!(app.select_shape_tool.selected_ids, vec![203]);
+
+    // 3. Ctrl+Drag clones selected objects across BOTH Vector layers in 1 Undo step
+    app.select_shape_tool
+        .set_objects(doc_id, v1_id, vec![(v1_id, 201), (v2_id, 203)]);
+    {
+        let doc = state2.active_document().unwrap();
+        app.begin_vector_objects_clone_drag(doc, &[(v1_id, 201), (v2_id, 203)], [40.0, 40.0]);
+        let ptr_moved = tf.map_to_widget(Pos2::new(50.0, 50.0));
+        app.update_select_shape_drag(&state2, doc, 1.0, [50.0, 50.0], ptr_moved, false);
+    }
+    let state3 = app.host.core.latest_snapshot();
+    app.finish_select_shape_drag(&state3, &s);
+    assert_eq!(app.vector_layers[&v1_id].len(), 3);
+    assert_eq!(app.vector_layers[&v2_id].len(), 2);
+
+    // 1 Undo removes cloned items on BOTH layers
+    let state4 = app.host.core.latest_snapshot();
+    app.undo_active_doc(&state4);
+    assert_eq!(app.vector_layers[&v1_id].len(), 2);
+    assert_eq!(app.vector_layers[&v2_id].len(), 1);
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn ctl_drawing_commands_paint_vector_and_export_png() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tmp = std::env::temp_dir().join(format!("photon_painter_ctl_draw_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (identity, paths) =
+        default_identity(Some("sandbox"), Some(tmp.clone()), Some("ctl-draw")).unwrap();
+    let host = start_host(rt.handle(), identity, paths, "gui", DebugRouter::headless()).unwrap();
+    let ctx = Context::default();
+    let mut app = PainterGuiApp::from_ctx(&ctx, rt.handle().clone(), host, true);
+
+    app.dispatch(AppCommand::NewDocument {
+        title: Some("CTL Art".into()),
+        width: Some(64),
+        height: Some(64),
+        dpi: Some(72),
+        unit: None,
+        color_model: None,
+        bit_depth: None,
+        color_profile: None,
+        background_mode: None,
+        background_rgba: Some([255, 255, 255, 255]),
+        add_empty_layer: Some(true),
+    });
+    app.dispatch(AppCommand::SetForegroundColor { rgb: [200, 30, 50] });
+    app.dispatch(AppCommand::SetBrushOptions {
+        size: Some(6),
+        hardness: Some(100),
+        opacity: Some(100),
+        flow: Some(100),
+    });
+    let st_paint = (*app.host.core.latest_snapshot()).clone();
+    let paint_lid = st_paint.active_document().unwrap().active_layer_id;
+
+    let out_png = tmp.join("ctl_rose_test.png");
+    app.dispatch(AppCommand::StrokeBrushPath {
+        layer_id: Some(paint_lid),
+        points: vec![[10.0, 10.0], [54.0, 54.0]],
+        eraser: false,
+    });
+    app.dispatch(AppCommand::AddVectorPath {
+        layer_id: None,
+        name: Some("Petal".into()),
+        nodes: vec![
+            painter_protocol::VectorPathNode {
+                pos: [32.0, 12.0],
+                handle_in: Some([20.0, 12.0]),
+                handle_out: Some([44.0, 12.0]),
+                smooth: true,
+            },
+            painter_protocol::VectorPathNode {
+                pos: [32.0, 50.0],
+                handle_in: Some([44.0, 42.0]),
+                handle_out: Some([20.0, 42.0]),
+                smooth: true,
+            },
+        ],
+        closed: true,
+        fill_rgba: Some([220, 40, 80, 255]),
+        fill_gradient: None,
+        stroke_rgba: None,
+        stroke_width: 0.0,
+        opacity_pct: Some(100),
+    });
+    app.dispatch(AppCommand::ExportImage {
+        path: out_png.to_string_lossy().into_owned(),
+    });
+
+    let doc_after = app.host.core.latest_snapshot();
+    app.sync_from_core_store(&ctx, &doc_after);
+
+    let (_, _, buf) = &app.layer_pixels[&paint_lid];
+    assert!(
+        buf.as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[3] > 0 && px[0] > 150)
+    );
+    let doc_after = app.host.core.latest_snapshot();
+    let vec_lid = doc_after
+        .active_document()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.kind == LayerNodeKind::Vector)
+        .unwrap()
+        .id;
+    assert_eq!(app.vector_layers[&vec_lid].len(), 1);
+    assert!(out_png.is_file());
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(tmp);
+}

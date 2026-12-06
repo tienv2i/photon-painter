@@ -292,7 +292,11 @@ def main() -> int:
     sub.add_parser("uninstall-dev", help="Remove side-by-side dev channel from ~/.local")
     p_usr = sub.add_parser("install-user", help="Install release channel to ~/.local")
     p_usr.add_argument("--skip-build", action="store_true")
+    p_prod = sub.add_parser("install-prod", help="Alias for install-user (release channel)")
+    p_prod.add_argument("--skip-build", action="store_true")
     sub.add_parser("uninstall-user", help="Remove release channel from ~/.local")
+    sub.add_parser("uninstall-prod", help="Alias for uninstall-user (release channel)")
+    sub.add_parser("uninstall-all", help="Remove both dev and release channels from ~/.local")
     sub.add_parser(
         "unset-default",
         help="Remove default-app associations left by older installs (keeps all other entries)",
@@ -303,9 +307,12 @@ def main() -> int:
         install_dev(skip_build=args.skip_build)
     elif args.cmd == "uninstall-dev":
         uninstall_dev()
-    elif args.cmd == "install-user":
+    elif args.cmd in ("install-user", "install-prod"):
         install_user(skip_build=args.skip_build)
-    elif args.cmd == "uninstall-user":
+    elif args.cmd in ("uninstall-user", "uninstall-prod"):
+        uninstall_user()
+    elif args.cmd == "uninstall-all":
+        uninstall_dev()
         uninstall_user()
     elif args.cmd == "unset-default":
         remove_default_entries()

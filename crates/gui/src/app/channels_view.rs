@@ -415,17 +415,25 @@ impl PainterGuiApp {
     pub(super) fn set_active_rotation(&mut self, state: &AppState, angle_deg: f64) {
         if let Some((id, doc_size)) = Self::active_doc_size(state) {
             let vp = self.last_viewport_rect;
-            let view = self.views_by_doc.entry(id).or_default();
-            view.set_rotation_about_center(angle_deg, vp, doc_size);
+            let next_cdeg = {
+                let view = self.views_by_doc.entry(id).or_default();
+                view.set_rotation_about_center(angle_deg, vp, doc_size);
+                (view.angle_deg * 100.0).round() as i32
+            };
+            self.dispatch_view_ui_transform(Some(next_cdeg), None);
         }
     }
 
     pub(super) fn rotate_active_by(&mut self, state: &AppState, delta_deg: f64) {
         if let Some((id, doc_size)) = Self::active_doc_size(state) {
             let vp = self.last_viewport_rect;
-            let view = self.views_by_doc.entry(id).or_default();
-            let next = view.angle_deg + delta_deg;
-            view.set_rotation_about_center(next, vp, doc_size);
+            let next_cdeg = {
+                let view = self.views_by_doc.entry(id).or_default();
+                let next = view.angle_deg + delta_deg;
+                view.set_rotation_about_center(next, vp, doc_size);
+                (view.angle_deg * 100.0).round() as i32
+            };
+            self.dispatch_view_ui_transform(Some(next_cdeg), None);
         }
     }
 
@@ -440,9 +448,28 @@ impl PainterGuiApp {
     pub(super) fn toggle_active_mirror_x(&mut self, state: &AppState) {
         if let Some((id, doc_size)) = Self::active_doc_size(state) {
             let vp = self.last_viewport_rect;
-            let view = self.views_by_doc.entry(id).or_default();
-            view.toggle_mirror_x(vp, doc_size);
+            let mirrored = {
+                let view = self.views_by_doc.entry(id).or_default();
+                view.toggle_mirror_x(vp, doc_size);
+                view.mirrored_x
+            };
+            self.dispatch_view_ui_transform(None, Some(mirrored));
         }
+    }
+
+    fn dispatch_view_ui_transform(&self, rotation_cdeg: Option<i32>, mirror_view: Option<bool>) {
+        self.dispatch(AppCommand::SetWorkspaceUi {
+            active_dialog: None,
+            show_tool_rail: None,
+            show_toolbar: None,
+            show_right_sidebar: None,
+            show_statusbar: None,
+            canvas_only_mode: None,
+            pan_x_px: None,
+            pan_y_px: None,
+            rotation_cdeg,
+            mirror_view,
+        });
     }
 
     pub(super) fn pan_active_by(&mut self, state: &AppState, dx: f32, dy: f32) {

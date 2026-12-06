@@ -2,23 +2,18 @@
 //! `Text Tool (T)` state, contextual toolbar controls, canvas overlays, and `usvg`/`resvg`
 //! anti-aliased multi-line Unicode/Vietnamese text rasterizer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use egui::{
-    Color32, ColorImage, Context, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Ui, Vec2,
-};
+use egui::{ColorImage, Context, Painter, Rect, TextureHandle, TextureOptions};
 use painter_core::engine::{
     BlurBrushMode, BlurBrushSession, CloneStampSession, DodgeBurnMode, DodgeBurnSession,
     PatternStampSession, RasterizedTextBitmap, SpotHealingSession, ToneRange, VectorShapeItem,
-    VectorTextData, builtin_patterns,
+    VectorTextData,
 };
-use painter_ui_components::{
-    ButtonVariant, CanvasViewTransform, EmbeddedFont, PainterIcon, Strings, sharp_button,
-    sharp_checkbox, sharp_dropdown_tipped, sharp_icon_button, sharp_palette, sharp_scrubber,
-    toolbar_divider,
-};
+use painter_ui_components::CanvasViewTransform;
+pub use painter_ui_components::EmbeddedFont;
+use painter_ui_components::fonts::{FontFamilyOption, embedded_font_family_options};
 
 pub use painter_core::engine::VectorTextAlign as TextAlign;
 
@@ -32,20 +27,6 @@ pub enum CloneToolMode {
     CloneStamp,
     PatternStamp,
     SpotHealing,
-}
-
-fn builtin_pattern_options() -> &'static [(usize, &'static str)] {
-    static OPTS: OnceLock<Vec<(usize, &'static str)>> = OnceLock::new();
-    OPTS.get_or_init(|| {
-        builtin_patterns()
-            .into_iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let name: &'static str = Box::leak(p.name.into_boxed_str());
-                (i, name)
-            })
-            .collect()
-    })
 }
 
 pub struct CloneToolState {
@@ -88,88 +69,6 @@ impl Default for CloneToolState {
     }
 }
 
-pub fn render_clone_toolbar(
-    ui: &mut Ui,
-    s: &Strings,
-    clone: &mut CloneToolState,
-    brush_size: &mut f32,
-    brush_hardness: &mut f32,
-    brush_opacity: &mut f32,
-) -> (bool, bool, bool) {
-    let mode_opts = [
-        (CloneToolMode::CloneStamp, s.tool_clone),
-        (CloneToolMode::PatternStamp, s.tool_pattern_stamp),
-        (CloneToolMode::SpotHealing, s.tool_spot_healing),
-    ];
-    sharp_dropdown_tipped(
-        ui,
-        "clone_mode_dd",
-        &mut clone.mode,
-        &mode_opts,
-        132.0,
-        "Retouch stamp mode: Clone Stamp, Pattern Stamp, or Spot Healing",
-    );
-    toolbar_divider(ui);
-    let sz_c = sharp_scrubber(ui, s.opt_size, brush_size, 1.0..=500.0, " px", 104.0);
-    let hd_c = sharp_scrubber(ui, s.opt_hardness, brush_hardness, 0.0..=100.0, "%", 104.0);
-    let op_c = sharp_scrubber(ui, s.opt_opacity, brush_opacity, 1.0..=100.0, "%", 104.0);
-    match clone.mode {
-        CloneToolMode::CloneStamp => {
-            toolbar_divider(ui);
-            sharp_checkbox(ui, &mut clone.aligned, s.clone_aligned)
-                .on_hover_text("Keep constant offset from Alt+Click source across strokes");
-            ui.add_space(6.0);
-            sharp_checkbox(ui, &mut clone.sample_all_layers, s.eyedropper_all_layers)
-                .on_hover_text("Sample clone source from all visible layers");
-            toolbar_divider(ui);
-            let p = sharp_palette(ui.ctx());
-            let hint = if let Some([sx, sy]) = clone.source_pos {
-                format!("Source: ({:.0}, {:.0}) · {}", sx, sy, s.clone_hint)
-            } else {
-                s.clone_hint.to_owned()
-            };
-            ui.label(egui::RichText::new(hint).small().color(p.text_muted));
-        }
-        CloneToolMode::PatternStamp => {
-            toolbar_divider(ui);
-            let pat_opts = builtin_pattern_options();
-            if clone.pattern_index >= pat_opts.len() {
-                clone.pattern_index = 0;
-            }
-            sharp_dropdown_tipped(
-                ui,
-                "pattern_stamp_dd",
-                &mut clone.pattern_index,
-                pat_opts,
-                128.0,
-                "Seamless pattern tile to stamp",
-            );
-            ui.add_space(4.0);
-            sharp_scrubber(
-                ui,
-                s.layer_mask_scale,
-                &mut clone.pattern_scale_pct,
-                10.0..=500.0,
-                "%",
-                104.0,
-            );
-            ui.add_space(6.0);
-            sharp_checkbox(ui, &mut clone.aligned, s.clone_aligned)
-                .on_hover_text("Keep pattern tiling aligned to canvas coordinates across strokes");
-        }
-        CloneToolMode::SpotHealing => {
-            toolbar_divider(ui);
-            let p = sharp_palette(ui.ctx());
-            ui.label(
-                egui::RichText::new("Paint over blemish to heal")
-                    .small()
-                    .color(p.text_muted),
-            );
-        }
-    }
-    (sz_c, hd_c, op_c)
-}
-
 /// Draw semi-transparent reddish-coral mask stroke while painting Spot Healing.
 pub fn paint_spot_healing_overlay(
     painter: &Painter,
@@ -177,30 +76,9 @@ pub fn paint_spot_healing_overlay(
     points: &[[f32; 2]],
     brush_size: f32,
 ) {
-    if points.is_empty() {
-        return;
-    }
-    let color = Color32::from_rgba_unmultiplied(230, 72, 72, 95);
-    let radius = (brush_size * 0.5 * xform.zoom() as f32).max(1.5);
-    let mut widget_pts: Vec<Pos2> = Vec::with_capacity(points.len());
-    for &[x, y] in points {
-        let p = xform.map_to_widget(Pos2::new(x, y));
-        if widget_pts
-            .last()
-            .is_none_or(|prev| prev.distance_sq(p) >= 0.25)
-        {
-            widget_pts.push(p);
-        }
-    }
-    if widget_pts.len() <= 1 {
-        let p = widget_pts
-            .first()
-            .copied()
-            .unwrap_or_else(|| xform.map_to_widget(Pos2::new(points[0][0], points[0][1])));
-        painter.circle_filled(p, radius, color);
-    } else {
-        painter.line(widget_pts, Stroke::new(radius * 2.0, color));
-    }
+    painter_ui_components::brush_ui::paint_spot_healing_overlay_ui(
+        painter, xform, points, brush_size,
+    );
 }
 
 /// Draw Clone Stamp source crosshair on the canvas.
@@ -210,40 +88,8 @@ pub fn paint_clone_source_overlay(
     source_doc: [f32; 2],
     brush_size: f32,
 ) {
-    let center = xform.map_to_widget(Pos2::new(source_doc[0], source_doc[1]));
-    let r = (brush_size * 0.5 * xform.zoom() as f32).max(6.0);
-    let arm = (r * 0.6).clamp(6.0, 14.0);
-    let dark = Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 200));
-    let light = Stroke::new(1.0, Color32::WHITE);
-    painter.circle_stroke(center, r, dark);
-    painter.circle_stroke(center, r, light);
-    painter.line_segment(
-        [
-            Pos2::new(center.x - arm, center.y),
-            Pos2::new(center.x + arm, center.y),
-        ],
-        dark,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x, center.y - arm),
-            Pos2::new(center.x, center.y + arm),
-        ],
-        dark,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x - arm, center.y),
-            Pos2::new(center.x + arm, center.y),
-        ],
-        light,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x, center.y - arm),
-            Pos2::new(center.x, center.y + arm),
-        ],
-        light,
+    painter_ui_components::brush_ui::paint_clone_source_overlay_ui(
+        painter, xform, source_doc, brush_size,
     );
 }
 
@@ -265,36 +111,6 @@ impl Default for BlurBrushToolState {
             active_session: None,
         }
     }
-}
-
-pub fn render_blur_brush_toolbar(
-    ui: &mut Ui,
-    s: &Strings,
-    tool: &mut BlurBrushToolState,
-    brush_size: &mut f32,
-    brush_hardness: &mut f32,
-) -> (bool, bool) {
-    let mode_opts = [
-        (BlurBrushMode::Blur, s.retouch_blur),
-        (BlurBrushMode::Sharpen, s.retouch_sharpen),
-        (BlurBrushMode::Smudge, s.retouch_smudge),
-    ];
-    sharp_dropdown_tipped(
-        ui,
-        "blur_mode_dd",
-        &mut tool.mode,
-        &mode_opts,
-        96.0,
-        "Retouch brush mode: Blur, Sharpen, or Smudge",
-    );
-    toolbar_divider(ui);
-    let sz_c = sharp_scrubber(ui, s.opt_size, brush_size, 1.0..=500.0, " px", 104.0);
-    let hd_c = sharp_scrubber(ui, s.opt_hardness, brush_hardness, 0.0..=100.0, "%", 104.0);
-    let mut st = tool.strength as f32;
-    if sharp_scrubber(ui, s.retouch_strength, &mut st, 1.0..=100.0, "%", 112.0) {
-        tool.strength = st.round().clamp(1.0, 100.0) as u8;
-    }
-    (sz_c, hd_c)
 }
 
 // ---------------------------------------------------------------------------
@@ -319,51 +135,6 @@ impl Default for DodgeToolState {
     }
 }
 
-pub fn render_dodge_toolbar(
-    ui: &mut Ui,
-    s: &Strings,
-    tool: &mut DodgeToolState,
-    brush_size: &mut f32,
-    brush_hardness: &mut f32,
-) -> (bool, bool) {
-    let mode_opts = [
-        (DodgeBurnMode::Dodge, s.dodge_mode),
-        (DodgeBurnMode::Burn, s.burn_mode),
-        (DodgeBurnMode::SpongeSaturate, s.sponge_sat),
-        (DodgeBurnMode::SpongeDesaturate, s.sponge_desat),
-    ];
-    sharp_dropdown_tipped(
-        ui,
-        "dodge_mode_dd",
-        &mut tool.mode,
-        &mode_opts,
-        104.0,
-        "Tonal / saturation brush mode",
-    );
-    ui.add_space(4.0);
-    let range_opts = [
-        (ToneRange::Shadows, s.tone_shadows),
-        (ToneRange::Midtones, s.tone_midtones),
-        (ToneRange::Highlights, s.tone_highlights),
-    ];
-    sharp_dropdown_tipped(
-        ui,
-        "dodge_range_dd",
-        &mut tool.range,
-        &range_opts,
-        96.0,
-        "Target luminance range: Shadows, Midtones, or Highlights",
-    );
-    toolbar_divider(ui);
-    let sz_c = sharp_scrubber(ui, s.opt_size, brush_size, 1.0..=500.0, " px", 100.0);
-    let hd_c = sharp_scrubber(ui, s.opt_hardness, brush_hardness, 0.0..=100.0, "%", 100.0);
-    let mut exp = tool.exposure as f32;
-    if sharp_scrubber(ui, s.dodge_exposure, &mut exp, 1.0..=100.0, "%", 112.0) {
-        tool.exposure = exp.round().clamp(1.0, 100.0) as u8;
-    }
-    (sz_c, hd_c)
-}
-
 // ---------------------------------------------------------------------------
 // 4. Text Tool State (`T`) & usvg/resvg Anti-Aliased Rasterizer
 // ---------------------------------------------------------------------------
@@ -371,8 +142,9 @@ pub fn render_dodge_toolbar(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TextCacheKey {
     text: String,
-    font: EmbeddedFont,
+    font_key: String,
     size_px_x10: u32,
+    line_height_x100: u16,
     bold: bool,
     italic: bool,
     align: TextAlign,
@@ -384,7 +156,7 @@ struct TextCacheKey {
 }
 
 pub struct TextToolState {
-    pub font: EmbeddedFont,
+    pub font_key: String,
     pub font_size: f32,
     pub bold: bool,
     pub italic: bool,
@@ -401,10 +173,12 @@ pub struct TextToolState {
     pub anchor_doc: Option<[f32; 2]>,
     pub layout_size: [f32; 2],
     pub content: String,
-    /// When editing an existing Text Object, preserves its own fill/outline colors unless user
-    /// changes toolbar fg/bg color.
+    /// When editing an existing Text Object or selecting from the Text Toolbar swatch, preserves
+    /// explicit fill/outline colors until the user changes toolbar FG/BG color.
     pub fill_override: Option<[u8; 3]>,
     pub outline_override: Option<[u8; 3]>,
+    last_fg_color: Option<[u8; 3]>,
+    last_bg_color: Option<[u8; 3]>,
     pub dragging_anchor: bool,
     pub drag_offset: [f32; 2],
     /// Cached rasterized preview RGBA & GPU texture.
@@ -418,7 +192,7 @@ pub struct TextToolState {
 impl Default for TextToolState {
     fn default() -> Self {
         Self {
-            font: EmbeddedFont::NotoSans,
+            font_key: EmbeddedFont::NotoSans.serde_key().to_owned(),
             font_size: 48.0,
             bold: false,
             italic: false,
@@ -434,6 +208,8 @@ impl Default for TextToolState {
             content: String::new(),
             fill_override: None,
             outline_override: None,
+            last_fg_color: None,
+            last_bg_color: None,
             dragging_anchor: false,
             drag_offset: [0.0, 0.0],
             cache_key: None,
@@ -445,17 +221,93 @@ impl Default for TextToolState {
 }
 
 impl TextToolState {
+    /// Lazily start the background OS system font scanner once when the Text Tool is activated.
+    pub fn ensure_system_fonts_started(&self, ctx: &Context) {
+        ensure_system_fonts_started_with_ctx(ctx);
+    }
+
+    pub fn is_system_fonts_loading(&self) -> bool {
+        is_system_fonts_loading()
+    }
+
+    pub fn font_options(&self) -> Vec<FontFamilyOption> {
+        available_font_options()
+    }
+
+    pub fn set_font_key(&mut self, font_key: impl Into<String>) {
+        let next = font_key.into();
+        if self.font_key != next {
+            self.font_key = next;
+            self.invalidate_cache();
+        }
+    }
+
+    pub fn set_fill_color(&mut self, rgb: [u8; 3]) {
+        if self.fill_override != Some(rgb) {
+            self.fill_override = Some(rgb);
+            self.invalidate_cache();
+        }
+    }
+
+    pub fn set_outline_color(&mut self, rgb: [u8; 3]) {
+        if self.outline_override != Some(rgb) {
+            self.outline_override = Some(rgb);
+            self.invalidate_cache();
+        }
+    }
+
+    /// Synchronize active draft/edit colors when the user changes global FG/BG palette colors.
+    pub fn sync_palette_colors(&mut self, fg_color: [u8; 3], bg_color: [u8; 3]) {
+        if self.last_fg_color != Some(fg_color) {
+            if self.last_fg_color.is_some() {
+                self.fill_override = Some(fg_color);
+                self.invalidate_cache();
+            }
+            self.last_fg_color = Some(fg_color);
+        }
+        if self.last_bg_color != Some(bg_color) {
+            if self.last_bg_color.is_some() {
+                self.outline_override = Some(bg_color);
+                self.invalidate_cache();
+            }
+            self.last_bg_color = Some(bg_color);
+        }
+    }
+
+    /// Oriented hit-test against the active text draft bounding box in document coordinates.
+    pub fn hit_test_draft_box(&self, doc_pt: [f32; 2], margin_doc: f32) -> bool {
+        let Some(anchor) = self.anchor_doc else {
+            return false;
+        };
+        let box_w = self.layout_size[0].max(48.0);
+        let box_h = self.layout_size[1].max((self.font_size * 1.25).max(24.0));
+        let cx = anchor[0] + box_w * 0.5;
+        let cy = anchor[1] + box_h * 0.5;
+        let dx = doc_pt[0] - cx;
+        let dy = doc_pt[1] - cy;
+        let (lx, ly) = if self.rotation_rad.abs() > 1e-4 {
+            let (sin, cos) = (-self.rotation_rad).sin_cos();
+            (dx * cos - dy * sin, dx * sin + dy * cos)
+        } else {
+            (dx, dy)
+        };
+        lx.abs() <= box_w * 0.5 + margin_doc && ly.abs() <= box_h * 0.5 + margin_doc
+    }
+
     pub fn has_draft(&self, doc_id: u64) -> bool {
         self.active_doc_id == Some(doc_id) && self.anchor_doc.is_some()
     }
 
     pub fn begin_draft(&mut self, doc_id: u64, pos: [f32; 2]) {
         self.active_doc_id = Some(doc_id);
-        self.editing_target = None;
+        if self.editing_target.take().is_some() {
+            self.fill_override = None;
+            self.outline_override = None;
+        }
+        self.last_fg_color = None;
+        self.last_bg_color = None;
         self.anchor_doc = Some(pos);
         self.rotation_rad = 0.0;
-        self.fill_override = None;
-        self.outline_override = None;
         if self.content.is_empty() {
             self.content = "Photon Painter".to_owned();
         }
@@ -471,7 +323,15 @@ impl TextToolState {
         self.editing_target = Some((layer_id, item.id));
         self.anchor_doc = Some(t.anchor);
         self.content = t.content.clone();
-        self.font = EmbeddedFont::from_serde_key(&t.font_key);
+        self.font_key = if let Some(emb) = EmbeddedFont::try_from_serde_key(&t.font_key) {
+            emb.serde_key().to_owned()
+        } else if t.font_key.starts_with("sys:") {
+            t.font_key.clone()
+        } else if !t.font_key.trim().is_empty() {
+            format!("sys:{}", t.font_key.trim())
+        } else {
+            EmbeddedFont::NotoSans.serde_key().to_owned()
+        };
         self.font_size = t.font_size.clamp(6.0, 512.0);
         self.bold = t.bold;
         self.italic = t.italic;
@@ -488,6 +348,8 @@ impl TextToolState {
             self.outline_enabled = false;
             self.outline_override = None;
         }
+        self.last_fg_color = None;
+        self.last_bg_color = None;
         self.dragging_anchor = false;
         self.invalidate_cache();
     }
@@ -498,6 +360,8 @@ impl TextToolState {
         self.anchor_doc = None;
         self.fill_override = None;
         self.outline_override = None;
+        self.last_fg_color = None;
+        self.last_bg_color = None;
         self.rotation_rad = 0.0;
         self.dragging_anchor = false;
         self.invalidate_cache();
@@ -543,7 +407,7 @@ impl TextToolState {
         };
         let data = VectorTextData {
             content: self.content.clone(),
-            font_key: self.font.serde_key().to_owned(),
+            font_key: self.font_key.clone(),
             font_size: self.font_size.clamp(6.0, 512.0),
             bold: self.bold,
             italic: self.italic,
@@ -561,12 +425,14 @@ impl TextToolState {
 
     /// Ensure cached RGBA & GPU preview texture match current text/style/colors.
     pub fn ensure_preview(&mut self, ctx: &Context, fg_color: [u8; 3], bg_color: [u8; 3]) {
+        self.sync_palette_colors(fg_color, bg_color);
         let eff_fg = self.effective_fg(fg_color);
         let eff_bg = self.effective_outline_rgb(bg_color);
         let key = TextCacheKey {
             text: self.content.clone(),
-            font: self.font,
+            font_key: self.font_key.clone(),
             size_px_x10: (self.font_size * 10.0).round() as u32,
+            line_height_x100: (self.line_height * 100.0).round() as u16,
             bold: self.bold,
             italic: self.italic,
             align: self.align,
@@ -588,7 +454,7 @@ impl TextToolState {
         let anchor = self.anchor_doc.unwrap_or([0.0, 0.0]);
         let data = VectorTextData {
             content: self.content.clone(),
-            font_key: self.font.serde_key().to_owned(),
+            font_key: self.font_key.clone(),
             font_size: self.font_size.clamp(6.0, 512.0),
             bold: self.bold,
             italic: self.italic,
@@ -622,175 +488,29 @@ impl TextToolState {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct TextToolbarOutcome {
-    pub commit: bool,
-    pub cancel: bool,
-}
-
-pub fn render_text_toolbar(
-    ui: &mut Ui,
-    s: &Strings,
-    text: &mut TextToolState,
-    has_draft: bool,
-) -> TextToolbarOutcome {
-    let mut out = TextToolbarOutcome::default();
-    let font_opts: Vec<(EmbeddedFont, &str)> =
-        EmbeddedFont::ALL.iter().map(|&f| (f, f.label())).collect();
-    sharp_dropdown_tipped(
-        ui,
-        "text_font_dd",
-        &mut text.font,
-        &font_opts,
-        132.0,
-        "Embedded typeface family",
-    );
-    ui.add_space(4.0);
-    let mut sz = text.font_size;
-    if sharp_scrubber(ui, s.text_size, &mut sz, 6.0..=512.0, " px", 96.0) {
-        text.font_size = sz.round().clamp(6.0, 512.0);
-    }
-    toolbar_divider(ui);
-    sharp_checkbox(ui, &mut text.bold, s.text_bold).on_hover_text("Toggle bold text weight");
-    ui.add_space(4.0);
-    sharp_checkbox(ui, &mut text.italic, s.text_italic).on_hover_text("Toggle italic slant");
-    ui.add_space(4.0);
-    sharp_checkbox(ui, &mut text.outline_enabled, s.text_outline)
-        .on_hover_text("Toggle text outline stroke");
-    if text.outline_enabled {
-        let mut ow = text.outline_width;
-        if sharp_scrubber(ui, "", &mut ow, 1.0..=32.0, " px", 52.0) {
-            text.outline_width = ow.round().clamp(1.0, 32.0);
-        }
-    }
-    toolbar_divider(ui);
-    if sharp_icon_button(
-        ui,
-        PainterIcon::AlignLeft,
-        Vec2::new(24.0, 22.0),
-        text.align == TextAlign::Left,
-        "Align Left",
-    )
-    .clicked()
-    {
-        text.align = TextAlign::Left;
-    }
-    if sharp_icon_button(
-        ui,
-        PainterIcon::AlignCenterH,
-        Vec2::new(24.0, 22.0),
-        text.align == TextAlign::Center,
-        "Align Center",
-    )
-    .clicked()
-    {
-        text.align = TextAlign::Center;
-    }
-    if sharp_icon_button(
-        ui,
-        PainterIcon::AlignRight,
-        Vec2::new(24.0, 22.0),
-        text.align == TextAlign::Right,
-        "Align Right",
-    )
-    .clicked()
-    {
-        text.align = TextAlign::Right;
-    }
-    toolbar_divider(ui);
-    if has_draft {
-        if sharp_button(
-            ui,
-            s.dialog_ok,
-            Some(PainterIcon::Check),
-            ButtonVariant::Primary,
-            Vec2::new(66.0, 22.0),
-        )
-        .on_hover_text("Commit Text Object (Ctrl+Enter)")
-        .clicked()
-        {
-            out.commit = true;
-        }
-        ui.add_space(4.0);
-        if sharp_button(
-            ui,
-            s.dialog_cancel,
-            Some(PainterIcon::CancelCircle),
-            ButtonVariant::Danger,
-            Vec2::new(68.0, 22.0),
-        )
-        .on_hover_text("Cancel text edit (Esc)")
-        .clicked()
-        {
-            out.cancel = true;
-        }
-    } else {
-        let p = sharp_palette(ui.ctx());
-        ui.label(egui::RichText::new(s.text_hint).small().color(p.text_muted));
-    }
-    out
-}
-
 /// Paint live Text Tool preview + bounding box on the canvas.
 pub fn paint_text_draft_overlay(
     painter: &Painter,
     xform: &CanvasViewTransform,
     text: &TextToolState,
 ) -> Option<Rect> {
-    let anchor = text.anchor_doc?;
-    if let (Some(tex), Some((bw, bh, _))) = (&text.preview_tex, &text.cached_rgba) {
-        let ox = anchor[0] + text.cached_origin_offset[0];
-        let oy = anchor[1] + text.cached_origin_offset[1];
-        let p0 = xform.map_to_widget(Pos2::new(ox, oy));
-        let p1 = xform.map_to_widget(Pos2::new(ox + *bw as f32, oy + *bh as f32));
-        painter.image(
-            tex.id(),
-            Rect::from_two_pos(p0, p1),
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-
-    let box_w = text.layout_size[0].max(48.0);
-    let box_h = text.layout_size[1].max((text.font_size * 1.25).max(24.0));
-    let b0 = xform.map_to_widget(Pos2::new(anchor[0], anchor[1]));
-    let b1 = xform.map_to_widget(Pos2::new(anchor[0] + box_w, anchor[1] + box_h));
-    let rect = Rect::from_two_pos(b0, b1);
-
-    if text.rotation_rad.abs() > 1e-4 {
-        let tmp = VectorTextData {
-            content: String::new(),
-            font_key: String::new(),
+    let preview_bitmap = text
+        .preview_tex
+        .as_ref()
+        .zip(text.cached_rgba.as_ref())
+        .map(|(tex, (bw, bh, _))| (tex.id(), *bw, *bh));
+    painter_ui_components::brush_ui::paint_text_draft_overlay_ui(
+        painter,
+        xform,
+        painter_ui_components::brush_ui::UiTextDraftOverlayProps {
+            anchor_doc: text.anchor_doc,
+            preview_bitmap,
+            origin_offset: text.cached_origin_offset,
+            layout_size: text.layout_size,
             font_size: text.font_size,
-            bold: false,
-            italic: false,
-            align: text.align,
-            box_width: None,
-            line_height: text.line_height,
-            anchor,
             rotation_rad: text.rotation_rad,
-            layout_size: [box_w, box_h],
-        };
-        let corners = tmp.oriented_corners();
-        let pts: Vec<Pos2> = corners
-            .iter()
-            .map(|c| xform.map_to_widget(Pos2::new(c[0], c[1])))
-            .collect();
-        for i in 0..4 {
-            painter.line_segment(
-                [pts[i], pts[(i + 1) % 4]],
-                Stroke::new(1.0, Color32::from_rgb(0x4d, 0x9c, 0xff)),
-            );
-        }
-    } else {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0, Color32::from_rgb(0x4d, 0x9c, 0xff)),
-            StrokeKind::Outside,
-        );
-    }
-    Some(rect)
+        },
+    )
 }
 
 fn xml_escape(input: &str) -> String {
@@ -834,8 +554,154 @@ fn cached_fontdb(font: EmbeddedFont) -> FontDbEntry {
     entry
 }
 
+enum SystemFontCatalogState {
+    Idle,
+    Loading,
+    Ready {
+        fontdb: Arc<usvg::fontdb::Database>,
+        options: Vec<FontFamilyOption>,
+    },
+}
+
+struct SystemFontCatalog {
+    state: Mutex<SystemFontCatalogState>,
+}
+
+fn system_font_catalog() -> &'static SystemFontCatalog {
+    static CATALOG: OnceLock<SystemFontCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| SystemFontCatalog {
+        state: Mutex::new(SystemFontCatalogState::Idle),
+    })
+}
+
+fn ensure_system_fonts_started_with_ctx(ctx: &Context) {
+    let catalog = system_font_catalog();
+    let should_spawn = {
+        let Ok(mut guard) = catalog.state.lock() else {
+            return;
+        };
+        if matches!(*guard, SystemFontCatalogState::Idle) {
+            *guard = SystemFontCatalogState::Loading;
+            true
+        } else {
+            false
+        }
+    };
+    if !should_spawn {
+        return;
+    }
+    let repaint_ctx = ctx.clone();
+    let spawn_res = std::thread::Builder::new()
+        .name("system-font-loader".to_owned())
+        .spawn(move || {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            let mut unique = HashSet::new();
+            for face in db.faces() {
+                if let Some((name, _)) = face.families.first() {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        unique.insert(trimmed.to_owned());
+                    }
+                }
+            }
+            let mut families: Vec<String> = unique.into_iter().collect();
+            families.sort_by(|a, b| {
+                a.to_lowercase()
+                    .cmp(&b.to_lowercase())
+                    .then_with(|| a.cmp(b))
+            });
+            let mut options = embedded_font_family_options();
+            options.extend(families.into_iter().map(FontFamilyOption::system));
+            if let Ok(mut guard) = system_font_catalog().state.lock() {
+                *guard = SystemFontCatalogState::Ready {
+                    fontdb: Arc::new(db),
+                    options,
+                };
+            }
+            repaint_ctx.request_repaint();
+        });
+    if spawn_res.is_err()
+        && let Ok(mut guard) = system_font_catalog().state.lock()
+    {
+        *guard = SystemFontCatalogState::Idle;
+    }
+}
+
+fn is_system_fonts_loading() -> bool {
+    system_font_catalog()
+        .state
+        .lock()
+        .is_ok_and(|g| matches!(*g, SystemFontCatalogState::Loading))
+}
+
+fn available_font_options() -> Vec<FontFamilyOption> {
+    if let Ok(guard) = system_font_catalog().state.lock()
+        && let SystemFontCatalogState::Ready { options, .. } = &*guard
+    {
+        return options.clone();
+    }
+    embedded_font_family_options()
+}
+
+fn system_fontdb() -> Option<Arc<usvg::fontdb::Database>> {
+    let guard = system_font_catalog().state.lock().ok()?;
+    if let SystemFontCatalogState::Ready { fontdb, .. } = &*guard {
+        Some(Arc::clone(fontdb))
+    } else {
+        None
+    }
+}
+
+/// Resolve a font key (embedded or `"sys:<family>"`) to `(fontdb, family_name, native_bold, native_italic)`.
+/// Falls back cleanly to embedded `NotoSans` while OS fonts are still loading or if a family is missing.
+fn resolve_fontdb_and_style(
+    font_key: &str,
+    want_bold: bool,
+    want_italic: bool,
+) -> (Arc<usvg::fontdb::Database>, String, bool, bool) {
+    if let Some(emb) = EmbeddedFont::try_from_serde_key(font_key) {
+        let (db, family) = cached_fontdb(emb);
+        return (db, family, false, false);
+    }
+    let req_family = font_key.strip_prefix("sys:").unwrap_or(font_key).trim();
+    if !req_family.is_empty()
+        && let Some(sys_db) = system_fontdb()
+    {
+        let query = usvg::fontdb::Query {
+            families: &[usvg::fontdb::Family::Name(req_family)],
+            weight: if want_bold {
+                usvg::fontdb::Weight::BOLD
+            } else {
+                usvg::fontdb::Weight::NORMAL
+            },
+            stretch: usvg::fontdb::Stretch::Normal,
+            style: if want_italic {
+                usvg::fontdb::Style::Italic
+            } else {
+                usvg::fontdb::Style::Normal
+            },
+        };
+        if let Some(face_id) = sys_db.query(&query)
+            && let Some(face) = sys_db.face(face_id)
+        {
+            let resolved_family = face
+                .families
+                .first()
+                .map(|(n, _)| n.clone())
+                .unwrap_or_else(|| req_family.to_owned());
+            let native_bold = want_bold && face.weight.0 >= 600;
+            let native_italic = want_italic && face.style != usvg::fontdb::Style::Normal;
+            return (sys_db, resolved_family, native_bold, native_italic);
+        }
+    }
+    let (db, family) = cached_fontdb(EmbeddedFont::NotoSans);
+    (db, family, false, false)
+}
+
 /// Build the inner `<g>` SVG markup for multi-line text, supporting Bold + Outline simultaneously
-/// without mutating baseline alignment.
+/// without mutating baseline alignment. Uses native font faces when available and synthetic
+/// stroke/skew fallback otherwise.
 #[allow(clippy::too_many_arguments)]
 fn build_text_group_svg(
     lines: &[&str],
@@ -846,6 +712,8 @@ fn build_text_group_svg(
     text_anchor: &str,
     bold: bool,
     italic: bool,
+    native_bold: bool,
+    native_italic: bool,
     fill_rgb: [u8; 3],
     outline: Option<([u8; 3], f32)>,
 ) -> String {
@@ -861,36 +729,48 @@ fn build_text_group_svg(
     let fill_hex = format!("#{:02x}{:02x}{:02x}", fill_rgb[0], fill_rgb[1], fill_rgb[2]);
     let bold_w = (fsz * 0.045).max(0.8);
     let fam_esc = xml_escape(family);
+    let weight_attr = if bold && native_bold {
+        r#" font-weight="bold""#
+    } else {
+        ""
+    };
+    let style_attr = if italic && native_italic {
+        r#" font-style="italic""#
+    } else {
+        ""
+    };
+    let synth_bold = bold && !native_bold;
+    let synth_italic = italic && !native_italic;
 
-    let text_elements = match (outline, bold) {
+    let text_elements = match (outline, synth_bold) {
         (Some((oc, ow)), true) => {
             let out_hex = format!("#{:02x}{:02x}{:02x}", oc[0], oc[1], oc[2]);
             let total_out = (ow * 2.0 + bold_w).max(1.0);
             format!(
-                r#"<text font-family="{fam_esc}" font-size="{fsz:.2}" fill="none" stroke="{out_hex}" stroke-width="{total_out:.2}" stroke-linejoin="round" text-anchor="{text_anchor}">{tspans}</text>
-    <text font-family="{fam_esc}" font-size="{fsz:.2}" fill="{fill_hex}" stroke="{fill_hex}" stroke-width="{bold_w:.2}" paint-order="stroke fill" stroke-linejoin="round" text-anchor="{text_anchor}">{tspans}</text>"#
+                r#"<text font-family="{fam_esc}"{weight_attr}{style_attr} font-size="{fsz:.2}" fill="none" stroke="{out_hex}" stroke-width="{total_out:.2}" stroke-linejoin="round" text-anchor="{text_anchor}">{tspans}</text>
+    <text font-family="{fam_esc}"{weight_attr}{style_attr} font-size="{fsz:.2}" fill="{fill_hex}" stroke="{fill_hex}" stroke-width="{bold_w:.2}" paint-order="stroke fill" stroke-linejoin="round" text-anchor="{text_anchor}">{tspans}</text>"#
             )
         }
         (Some((oc, ow)), false) => {
             let out_hex = format!("#{:02x}{:02x}{:02x}", oc[0], oc[1], oc[2]);
             format!(
-                r#"<text font-family="{fam_esc}" font-size="{fsz:.2}" fill="{fill_hex}" stroke="{out_hex}" stroke-width="{:.2}" paint-order="stroke fill" stroke-linejoin="round" text-anchor="{text_anchor}">{tspans}</text>"#,
+                r#"<text font-family="{fam_esc}"{weight_attr}{style_attr} font-size="{fsz:.2}" fill="{fill_hex}" stroke="{out_hex}" stroke-width="{:.2}" paint-order="stroke fill" stroke-linejoin="round" text-anchor="{text_anchor}">{tspans}</text>"#,
                 (ow * 2.0).max(1.0)
             )
         }
         (None, true) => {
             format!(
-                r#"<text font-family="{fam_esc}" font-size="{fsz:.2}" fill="{fill_hex}" stroke="{fill_hex}" stroke-width="{bold_w:.2}" paint-order="stroke fill" stroke-linejoin="round" text-anchor="{text_anchor}">{tspans}</text>"#
+                r#"<text font-family="{fam_esc}"{weight_attr}{style_attr} font-size="{fsz:.2}" fill="{fill_hex}" stroke="{fill_hex}" stroke-width="{bold_w:.2}" paint-order="stroke fill" stroke-linejoin="round" text-anchor="{text_anchor}">{tspans}</text>"#
             )
         }
         (None, false) => {
             format!(
-                r#"<text font-family="{fam_esc}" font-size="{fsz:.2}" fill="{fill_hex}" text-anchor="{text_anchor}">{tspans}</text>"#
+                r#"<text font-family="{fam_esc}"{weight_attr}{style_attr} font-size="{fsz:.2}" fill="{fill_hex}" text-anchor="{text_anchor}">{tspans}</text>"#
             )
         }
     };
 
-    if italic {
+    if synth_italic {
         // Skew around the vertical midpoint of the first line so horizontal drift stays minimal.
         let pivot_y = fsz * 0.5;
         format!(
@@ -905,7 +785,8 @@ fn build_text_group_svg(
 /// Generate the same aligned and rotated text geometry for standalone SVG export.
 pub fn vector_text_svg(item: &VectorShapeItem) -> Option<String> {
     let text = item.text.as_ref()?;
-    let (fontdb, family) = cached_fontdb(EmbeddedFont::from_serde_key(&text.font_key));
+    let (fontdb, family, native_bold, native_italic) =
+        resolve_fontdb_and_style(&text.font_key, text.bold, text.italic);
     let [r, g, b, alpha] = item.fill.unwrap_or([0, 0, 0, 255]);
     let outline = item
         .stroke
@@ -926,6 +807,8 @@ pub fn vector_text_svg(item: &VectorShapeItem) -> Option<String> {
         align,
         text.bold,
         text.italic,
+        native_bold,
+        native_italic,
         [r, g, b],
         outline,
     );
@@ -953,22 +836,29 @@ pub fn vector_text_svg(item: &VectorShapeItem) -> Option<String> {
     ))
 }
 
-/// Measure & rasterize a [`VectorTextData`] into a straight RGBA8 [`RasterizedTextBitmap`] with
-/// exact document coordinates (`origin_x`, `origin_y`) and stable baseline-relative `layout_size`
-/// (zero anchor jumping when typing Vietnamese diacritics, zero glyph clipping, Bold + Outline
-/// supported simultaneously, and crisp non-destructive rotation).
-pub fn rasterize_text_data(
-    data: &VectorTextData,
+struct PreparedTextLayout<'a> {
+    fontdb: Arc<usvg::fontdb::Database>,
+    family: String,
+    native_bold: bool,
+    native_italic: bool,
+    lines: Vec<&'a str>,
+    fsz: f32,
+    line_h: f32,
+    layout_size: [f32; 2],
+}
+
+fn prepare_text_layout<'a>(
+    data: &'a VectorTextData,
     fill_rgb: [u8; 3],
     outline: Option<([u8; 3], f32)>,
-) -> Option<(RasterizedTextBitmap, [f32; 2])> {
+) -> Option<PreparedTextLayout<'a>> {
     if data.content.is_empty() {
         return None;
     }
-    let font = EmbeddedFont::from_serde_key(&data.font_key);
-    let (fontdb, family) = cached_fontdb(font);
+    let (fontdb, family, native_bold, native_italic) =
+        resolve_fontdb_and_style(&data.font_key, data.bold, data.italic);
     let opts = usvg::Options {
-        fontdb,
+        fontdb: Arc::clone(&fontdb),
         ..usvg::Options::default()
     };
 
@@ -987,6 +877,8 @@ pub fn rasterize_text_data(
         "start",
         data.bold,
         data.italic,
+        native_bold,
+        native_italic,
         fill_rgb,
         outline,
     );
@@ -1001,7 +893,44 @@ pub fn rasterize_text_data(
         .map_or(measured_w, |bw| bw.max(measured_w))
         .ceil()
         .clamp(8.0, 4096.0);
-    let layout_size = [box_w, box_h];
+    Some(PreparedTextLayout {
+        fontdb,
+        family,
+        native_bold,
+        native_italic,
+        lines,
+        fsz,
+        line_h,
+        layout_size: [box_w, box_h],
+    })
+}
+
+/// Fast layout measurement using Pass 1 (`usvg::Tree` glyph bounds) without allocating or
+/// rendering a pixel buffer.
+pub fn measure_text_layout_size(
+    data: &VectorTextData,
+    fill_rgb: [u8; 3],
+    outline: Option<([u8; 3], f32)>,
+) -> Option<[f32; 2]> {
+    prepare_text_layout(data, fill_rgb, outline).map(|p| p.layout_size)
+}
+
+/// Measure & rasterize a [`VectorTextData`] into a straight RGBA8 [`RasterizedTextBitmap`] with
+/// exact document coordinates (`origin_x`, `origin_y`) and stable baseline-relative `layout_size`
+/// (zero anchor jumping when typing Vietnamese diacritics, zero glyph clipping, Bold + Outline
+/// supported simultaneously, and crisp non-destructive rotation).
+pub fn rasterize_text_data(
+    data: &VectorTextData,
+    fill_rgb: [u8; 3],
+    outline: Option<([u8; 3], f32)>,
+) -> Option<(RasterizedTextBitmap, [f32; 2])> {
+    let prepared = prepare_text_layout(data, fill_rgb, outline)?;
+    let opts = usvg::Options {
+        fontdb: prepared.fontdb,
+        ..usvg::Options::default()
+    };
+    let [box_w, box_h] = prepared.layout_size;
+    let fsz = prepared.fsz;
 
     // Pass 2: build aligned text inside local [0..box_w, 0..box_h], padded safely for diacritics,
     // descenders, italic overhang, outline stroke, and optional rotation.
@@ -1011,14 +940,16 @@ pub fn rasterize_text_data(
         TextAlign::Right => ("end", box_w),
     };
     let group_svg = build_text_group_svg(
-        &lines,
-        &family,
+        &prepared.lines,
+        &prepared.family,
         fsz,
-        line_h,
+        prepared.line_h,
         anchor_x,
         text_anchor,
         data.bold,
         data.italic,
+        prepared.native_bold,
+        prepared.native_italic,
         fill_rgb,
         outline,
     );
@@ -1111,7 +1042,7 @@ pub fn rasterize_text_data(
             origin_y,
             rgba: straight,
         },
-        layout_size,
+        prepared.layout_size,
     ))
 }
 
@@ -1143,7 +1074,7 @@ pub fn sync_vector_text_layout(item: &mut VectorShapeItem) {
         .stroke
         .filter(|st| st[3] > 0 && item.stroke_width > 0.0)
         .map(|st| ([st[0], st[1], st[2]], item.stroke_width));
-    if let Some((_, layout_size)) = rasterize_text_data(data, [fill[0], fill[1], fill[2]], outline)
+    if let Some(layout_size) = measure_text_layout_size(data, [fill[0], fill[1], fill[2]], outline)
         && let Some(t) = item.text.as_mut()
     {
         t.layout_size = layout_size;
@@ -1250,5 +1181,63 @@ mod tests {
         let bmp = rasterize_vector_text_item(&item).expect("rasterized rotated text");
         assert!(bmp.width > 40 && bmp.height > 40);
         assert!(bmp.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 200));
+    }
+
+    #[test]
+    fn palette_sync_overrides_existing_edit_color_on_fg_bg_change() {
+        let mut st = TextToolState::default();
+        let item = VectorShapeItem::from_text(
+            1,
+            VectorTextData {
+                content: "Color Test".to_owned(),
+                font_key: EmbeddedFont::NotoSans.serde_key().to_owned(),
+                font_size: 32.0,
+                bold: false,
+                italic: false,
+                align: TextAlign::Left,
+                box_width: None,
+                line_height: 1.25,
+                anchor: [10.0, 20.0],
+                rotation_rad: 0.0,
+                layout_size: [120.0, 40.0],
+            },
+            [200, 10, 10, 255],
+            Some([10, 200, 10, 255]),
+            2.0,
+        );
+        st.begin_edit_item(1, 2, &item);
+        // First frame initializes palette tracking without overwriting item's existing colors
+        st.sync_palette_colors([0, 0, 0], [255, 255, 255]);
+        assert_eq!(st.effective_fg([0, 0, 0]), [200, 10, 10]);
+        assert_eq!(st.effective_outline_rgb([255, 255, 255]), [10, 200, 10]);
+
+        // Changing FG/BG in Color Panel immediately updates active edit color
+        st.sync_palette_colors([25, 80, 240], [255, 255, 0]);
+        assert_eq!(st.effective_fg([25, 80, 240]), [25, 80, 240]);
+        assert_eq!(st.effective_outline_rgb([255, 255, 0]), [255, 255, 0]);
+    }
+
+    #[test]
+    fn hit_test_draft_box_handles_upright_and_rotated_boxes() {
+        let mut st = TextToolState::default();
+        st.begin_draft(1, [100.0, 100.0]);
+        st.font_size = 24.0;
+        st.layout_size = [100.0, 40.0];
+        assert!(st.hit_test_draft_box([150.0, 120.0], 4.0));
+        assert!(!st.hit_test_draft_box([300.0, 300.0], 4.0));
+
+        // Rotate 90 degrees around box center (150, 120) -> box spans x:[130..170], y:[70..170]
+        st.rotation_rad = std::f32::consts::FRAC_PI_2;
+        assert!(st.hit_test_draft_box([150.0, 75.0], 2.0));
+        assert!(!st.hit_test_draft_box([105.0, 120.0], 2.0));
+    }
+
+    #[test]
+    fn missing_system_font_falls_back_cleanly_to_embedded_noto_sans() {
+        let (db, fam, nb, ni) = resolve_fontdb_and_style("sys:NonExistentFont_XYZ_123", true, true);
+        assert!(!fam.is_empty());
+        assert!(!nb);
+        assert!(!ni);
+        assert!(db.faces().count() >= 1);
     }
 }

@@ -47,7 +47,8 @@ pub use apply::{
     default_apply_options, resolve_apply_targets,
 };
 pub use blend::{
-    blend_channel, blend_channel_u8, composite_layer_pixel_u8, composite_stroke_pixel,
+    blend_channel, blend_channel_u8, composite_layer_pixel_u8, composite_layers_below_with_source,
+    composite_stroke_pixel,
 };
 pub use blend_vector::{
     BlendOrientation, BlendSpacingMode, VectorBlendData, evaluate_vector_blend,

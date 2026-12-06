@@ -90,14 +90,19 @@ impl EmbeddedFont {
     }
 
     pub fn from_serde_key(key: &str) -> Self {
+        Self::try_from_serde_key(key).unwrap_or(Self::NotoSans)
+    }
+
+    pub fn try_from_serde_key(key: &str) -> Option<Self> {
         match key {
-            "roboto" => Self::Roboto,
-            "roboto_condensed" => Self::RobotoCondensed,
-            "noto_serif" => Self::NotoSerif,
-            "noto_serif_display" => Self::NotoSerifDisplay,
-            "liberation_serif" => Self::LiberationSerif,
-            "noto_sans_mono" => Self::NotoSansMono,
-            _ => Self::NotoSans,
+            "noto_sans" => Some(Self::NotoSans),
+            "roboto" => Some(Self::Roboto),
+            "roboto_condensed" => Some(Self::RobotoCondensed),
+            "noto_serif" => Some(Self::NotoSerif),
+            "noto_serif_display" => Some(Self::NotoSerifDisplay),
+            "liberation_serif" => Some(Self::LiberationSerif),
+            "noto_sans_mono" => Some(Self::NotoSansMono),
+            _ => None,
         }
     }
 
@@ -129,6 +134,43 @@ pub fn single_embedded_font_definitions(font: EmbeddedFont) -> FontDefinitions {
         .or_default()
         .push(key);
     defs
+}
+
+/// Lightweight font family descriptor used by Text Tool dropdowns without scanning OS fonts at
+/// startup.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FontFamilyOption {
+    pub serde_key: String,
+    pub label: String,
+    pub is_system: bool,
+}
+
+impl FontFamilyOption {
+    pub fn embedded(font: EmbeddedFont) -> Self {
+        Self {
+            serde_key: font.serde_key().to_owned(),
+            label: font.label().to_owned(),
+            is_system: false,
+        }
+    }
+
+    pub fn system(family: impl Into<String>) -> Self {
+        let label = family.into();
+        Self {
+            serde_key: format!("sys:{label}"),
+            label,
+            is_system: true,
+        }
+    }
+}
+
+/// Default list containing only the 7 built-in embedded fonts (`0ms` OS font scan).
+pub fn embedded_font_family_options() -> Vec<FontFamilyOption> {
+    EmbeddedFont::ALL
+        .iter()
+        .copied()
+        .map(FontFamilyOption::embedded)
+        .collect()
 }
 
 #[derive(Default)]
@@ -166,5 +208,24 @@ mod tests {
         for font in EmbeddedFont::ALL {
             mgr.sync(&ctx, font);
         }
+    }
+
+    #[test]
+    fn font_family_options_preserve_embedded_and_system_keys() {
+        let opts = embedded_font_family_options();
+        assert_eq!(opts.len(), EmbeddedFont::ALL.len());
+        assert!(!opts[0].is_system);
+        assert_eq!(opts[0].serde_key, "noto_sans");
+
+        assert_eq!(
+            EmbeddedFont::try_from_serde_key("roboto_condensed"),
+            Some(EmbeddedFont::RobotoCondensed)
+        );
+        assert_eq!(EmbeddedFont::try_from_serde_key("sys:DejaVu Sans"), None);
+
+        let sys = FontFamilyOption::system("DejaVu Sans");
+        assert!(sys.is_system);
+        assert_eq!(sys.serde_key, "sys:DejaVu Sans");
+        assert_eq!(sys.label, "DejaVu Sans");
     }
 }

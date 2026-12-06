@@ -2,10 +2,16 @@
 //! previews, and the compact `Select > Modify` modal dialog (`Feather`, `Expand`,
 //! `Contract`, `Border`, `Smooth`).
 
-use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
+use egui::{Color32, Pos2};
 use painter_core::engine::{BezierNode, BlurBrushMode, DodgeBurnMode, SelectionMask};
 use painter_protocol::ToolId;
-use painter_ui_components::{CanvasViewTransform, SharpDialogState, Strings, sharp_scrubber};
+use painter_ui_components::{
+    CanvasViewTransform, Strings,
+    canvas_view::{
+        UiSelectionBezierNode, paint_bezier_selection_preview_overlay,
+        paint_ellipse_selection_preview_overlay, paint_polygonal_lasso_preview_overlay,
+    },
+};
 
 use crate::retouch_text_tools::CloneToolMode;
 
@@ -122,80 +128,22 @@ pub fn paint_bezier_selection_preview(
     cursor_doc: Option<Pos2>,
     close_snap_radius_px: f32,
 ) {
-    if nodes.is_empty() {
-        return;
-    }
-    let dark = Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 210));
-    let light = Stroke::new(1.0, Color32::WHITE);
-    let handle_stroke = Stroke::new(1.0, Color32::from_rgb(70, 175, 255));
-
-    // Sample cubic segments between consecutive anchors.
-    let mut poly: Vec<Pos2> = Vec::new();
-    for pair in nodes.windows(2) {
-        let a = &pair[0];
-        let b = &pair[1];
-        let p0 = Pos2::new(a.pos[0], a.pos[1]);
-        let p1 = Pos2::new(a.handle_out[0], a.handle_out[1]);
-        let p3 = Pos2::new(b.pos[0], b.pos[1]);
-        let p2 = Pos2::new(b.handle_in[0], b.handle_in[1]);
-        const STEPS: usize = 20;
-        for s in 0..=STEPS {
-            let t = s as f32 / STEPS as f32;
-            let u = 1.0 - t;
-            let x = u * u * u * p0.x
-                + 3.0 * u * u * t * p1.x
-                + 3.0 * u * t * t * p2.x
-                + t * t * t * p3.x;
-            let y = u * u * u * p0.y
-                + 3.0 * u * u * t * p1.y
-                + 3.0 * u * t * t * p2.y
-                + t * t * t * p3.y;
-            poly.push(tf.map_to_widget(Pos2::new(x, y)));
-        }
-    }
-    if poly.len() >= 2 {
-        painter.add(egui::Shape::line(poly.clone(), dark));
-        painter.add(egui::Shape::line(poly, light));
-    }
-
-    // Rubber-band line from last anchor to cursor.
-    if let (Some(last), Some(cur)) = (nodes.last(), cursor_doc) {
-        let a = tf.map_to_widget(Pos2::new(last.pos[0], last.pos[1]));
-        let b = tf.map_to_widget(cur);
-        painter.line_segment([a, b], dark);
-        painter.line_segment([a, b], light);
-    }
-
-    // Draw control handles and anchor squares.
-    let first_screen = tf.map_to_widget(Pos2::new(nodes[0].pos[0], nodes[0].pos[1]));
-    let snap_close = nodes.len() >= 3
-        && cursor_doc
-            .is_some_and(|c| tf.map_to_widget(c).distance(first_screen) <= close_snap_radius_px);
-
-    for (idx, n) in nodes.iter().enumerate() {
-        let anchor = tf.map_to_widget(Pos2::new(n.pos[0], n.pos[1]));
-        for h in [n.handle_in, n.handle_out] {
-            if (h[0] - n.pos[0]).hypot(h[1] - n.pos[1]) > 0.5 {
-                let hp = tf.map_to_widget(Pos2::new(h[0], h[1]));
-                painter.line_segment([anchor, hp], handle_stroke);
-                painter.circle_filled(hp, 3.0, Color32::from_rgb(70, 175, 255));
-            }
-        }
-        let half = if idx == 0 && snap_close { 4.5 } else { 3.0 };
-        let fill = if idx == 0 && snap_close {
-            Color32::from_rgb(80, 220, 120)
-        } else {
-            Color32::WHITE
-        };
-        let rect = Rect::from_center_size(anchor, Vec2::splat(half * 2.0));
-        painter.rect_filled(rect, 0.0, fill);
-        painter.rect_stroke(
-            rect,
-            0.0,
-            Stroke::new(1.0, Color32::BLACK),
-            egui::StrokeKind::Outside,
-        );
-    }
+    let ui_nodes: Vec<UiSelectionBezierNode> = nodes
+        .iter()
+        .map(|n| UiSelectionBezierNode {
+            pos: n.pos,
+            h_in: n.handle_in,
+            h_out: n.handle_out,
+            smooth: n.smooth,
+        })
+        .collect();
+    paint_bezier_selection_preview_overlay(
+        painter,
+        tf,
+        &ui_nodes,
+        cursor_doc,
+        close_snap_radius_px,
+    );
 }
 
 /// Compute marquee bounding corners `(p0, p1)` in document coordinates.
@@ -227,28 +175,7 @@ pub fn compute_marquee_rect(
 /// Draw a high-contrast (black outer + white inner) elliptical marquee preview in widget space
 /// by transforming sampled document-space ellipse points through `tf` (handles rotation/mirror).
 pub fn paint_ellipse_preview(painter: &egui::Painter, tf: &CanvasViewTransform, a: Pos2, b: Pos2) {
-    let doc_rect = Rect::from_two_pos(a, b);
-    let rx = doc_rect.width() * 0.5;
-    let ry = doc_rect.height() * 0.5;
-    if rx < 0.25 && ry < 0.25 {
-        return;
-    }
-    let center = doc_rect.center();
-    const SEGMENTS: usize = 64;
-    let mut pts = Vec::with_capacity(SEGMENTS);
-    for i in 0..SEGMENTS {
-        let theta = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-        let doc_pt = Pos2::new(center.x + rx * theta.cos(), center.y + ry * theta.sin());
-        pts.push(tf.map_to_widget(doc_pt));
-    }
-    painter.add(egui::Shape::closed_line(
-        pts.clone(),
-        Stroke::new(2.0, Color32::BLACK),
-    ));
-    painter.add(egui::Shape::closed_line(
-        pts,
-        Stroke::new(1.0, Color32::WHITE),
-    ));
+    paint_ellipse_selection_preview_overlay(painter, tf, a, b);
 }
 
 /// Draw a live Polygonal Lasso polyline preview with vertex handles and a rubber-band segment
@@ -260,60 +187,7 @@ pub fn paint_polygonal_lasso_preview(
     hover_doc_pt: Option<Pos2>,
     accent: Color32,
 ) {
-    if points.is_empty() {
-        return;
-    }
-    let mut screen_pts: Vec<Pos2> = points
-        .iter()
-        .filter(|&&(x, y)| x.is_finite() && y.is_finite())
-        .map(|&(x, y)| tf.map_to_widget(Pos2::new(x, y)))
-        .filter(|p| p.x.is_finite() && p.y.is_finite())
-        .collect();
-    if screen_pts.is_empty() {
-        return;
-    }
-    if let Some(hp) = hover_doc_pt
-        && hp.x.is_finite()
-        && hp.y.is_finite()
-    {
-        let sp = tf.map_to_widget(hp);
-        if sp.x.is_finite() && sp.y.is_finite() {
-            screen_pts.push(sp);
-        }
-    }
-    if screen_pts.len() >= 2 {
-        painter.add(egui::Shape::line(
-            screen_pts.clone(),
-            Stroke::new(2.0, Color32::BLACK),
-        ));
-        painter.add(egui::Shape::line(
-            screen_pts,
-            Stroke::new(1.0, Color32::WHITE),
-        ));
-    }
-
-    // Check if cursor is within close-snap threshold of first vertex
-    let first_screen = tf.map_to_widget(Pos2::new(points[0].0, points[0].1));
-    let snap_close = points.len() >= 3
-        && hover_doc_pt.is_some_and(|hp| tf.map_to_widget(hp).distance(first_screen) <= 8.0);
-
-    for (idx, &(x, y)) in points.iter().enumerate() {
-        let sp = tf.map_to_widget(Pos2::new(x, y));
-        let half = if idx == 0 && snap_close { 4.0 } else { 2.5 };
-        let fill = if idx == 0 && snap_close {
-            accent
-        } else {
-            Color32::WHITE
-        };
-        let r = Rect::from_center_size(sp, Vec2::splat(half * 2.0));
-        painter.rect_filled(r, egui::CornerRadius::ZERO, fill);
-        painter.rect_stroke(
-            r,
-            egui::CornerRadius::ZERO,
-            Stroke::new(1.0, Color32::BLACK),
-            egui::StrokeKind::Outside,
-        );
-    }
+    paint_polygonal_lasso_preview_overlay(painter, tf, points, hover_doc_pt, accent);
 }
 
 /// Operation kind for `Select > Modify > ...` dialog.
@@ -326,14 +200,15 @@ pub enum SelectionModifyKind {
     Smooth,
 }
 
-/// Compact non-dimming modal dialog for `Select > Modify` operations.
+/// Thin compatibility descriptor for `Select > Modify` operations (UI moved to Tier 2
+/// `painter_ui_components::SelectionModifyDialogState`).
 pub struct SelectionModifyDialog {
     pub kind: SelectionModifyKind,
     pub radius_px: f32,
-    pub dialog_state: SharpDialogState,
 }
 
 impl SelectionModifyDialog {
+    #[cfg(test)]
     pub fn new(kind: SelectionModifyKind) -> Self {
         let default_radius = match kind {
             SelectionModifyKind::Feather => 5.0,
@@ -345,22 +220,11 @@ impl SelectionModifyDialog {
         Self {
             kind,
             radius_px: default_radius,
-            dialog_state: SharpDialogState::new(Vec2::new(340.0, 140.0), Vec2::new(280.0, 120.0)),
         }
     }
 
-    pub fn title<'a>(&self, s: &'a Strings) -> &'a str {
-        match self.kind {
-            SelectionModifyKind::Feather => s.menu_sel_feather,
-            SelectionModifyKind::Expand => s.menu_sel_expand,
-            SelectionModifyKind::Contract => s.menu_sel_contract,
-            SelectionModifyKind::Border => s.menu_sel_border,
-            SelectionModifyKind::Smooth => s.menu_sel_smooth,
-        }
-    }
-
-    pub fn undo_label(&self) -> &'static str {
-        match self.kind {
+    pub fn undo_label(kind: SelectionModifyKind) -> &'static str {
+        match kind {
             SelectionModifyKind::Feather => "Feather Selection",
             SelectionModifyKind::Expand => "Expand Selection",
             SelectionModifyKind::Contract => "Contract Selection",
@@ -377,27 +241,6 @@ impl SelectionModifyDialog {
             SelectionModifyKind::Border => sel.border(self.radius_px.round().max(1.0) as u32),
             SelectionModifyKind::Smooth => sel.smooth(self.radius_px.round().max(1.0) as u32),
         }
-    }
-
-    pub fn render_body(&mut self, ui: &mut Ui, s: &Strings) {
-        let range = match self.kind {
-            SelectionModifyKind::Feather => 0.5..=64.0,
-            SelectionModifyKind::Expand
-            | SelectionModifyKind::Contract
-            | SelectionModifyKind::Border
-            | SelectionModifyKind::Smooth => 1.0..=128.0,
-        };
-        ui.add_space(6.0);
-        let width = ui.available_width().max(180.0);
-        sharp_scrubber(
-            ui,
-            s.sel_radius_px,
-            &mut self.radius_px,
-            range,
-            " px",
-            width,
-        );
-        ui.add_space(4.0);
     }
 }
 
