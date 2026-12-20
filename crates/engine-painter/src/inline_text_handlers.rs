@@ -57,6 +57,10 @@ fn inline_summary(sess: &ActiveInlineTextSession) -> Value {
         "line_height_mul": sess.draft.line_height_mul,
         "tracking": sess.draft.tracking,
         "align": sess.draft.align.id(),
+        "bold": sess.draft.bold,
+        "italic": sess.draft.italic,
+        "underline": sess.draft.underline,
+        "strikethrough": sess.draft.strikethrough,
         "color": [sess.draft.color.r, sess.draft.color.g, sess.draft.color.b, sess.draft.color.a],
         "origin": sess.draft.origin,
         "mode": sess.mode.id(),
@@ -71,6 +75,10 @@ fn sync_ws_style_from_draft(session: &mut Session, draft: &TextLayerData) -> Res
         ws.type_line_height = draft.line_height_mul;
         ws.type_tracking = draft.tracking;
         ws.type_align = draft.align;
+        ws.type_bold = draft.bold;
+        ws.type_italic = draft.italic;
+        ws.type_underline = draft.underline;
+        ws.type_strikethrough = draft.strikethrough;
     }
     let docs = session.slot_mut::<PainterDocumentSlot>()?;
     if !draft.family.trim().is_empty() {
@@ -172,6 +180,19 @@ fn apply_draft_updates(sess: &mut ActiveInlineTextSession, args: &Value, cmd_id:
         sess.draft.align = align;
         raster_dirty = true;
         style_dirty = true;
+    }
+    for (key, slot) in [
+        ("bold", &mut sess.draft.bold),
+        ("italic", &mut sess.draft.italic),
+        ("underline", &mut sess.draft.underline),
+        ("strikethrough", &mut sess.draft.strikethrough),
+    ] {
+        if let Some(val) = args.get(key) {
+            let flag = val.as_bool().ok_or_else(|| invalid(cmd_id, format!("`{key}` must be a boolean")))?;
+            *slot = flag;
+            raster_dirty = true;
+            style_dirty = true;
+        }
     }
     if let Some(val) = args.get("color") {
         let color = parse_rgba(val).ok_or_else(|| invalid(cmd_id, "invalid `color` value"))?;
@@ -313,6 +334,10 @@ pub fn handle_inline_text_begin(session: &mut Session, args: &Value) -> Result<V
                 align: ws_snapshot.type_align,
                 line_height_mul: ws_snapshot.type_line_height,
                 tracking: ws_snapshot.type_tracking,
+                bold: ws_snapshot.type_bold,
+                italic: ws_snapshot.type_italic,
+                underline: ws_snapshot.type_underline,
+                strikethrough: ws_snapshot.type_strikethrough,
                 cache: TiledSurface::empty(),
             };
             let bounds = PixelRect::from_size(doc.size);
@@ -411,9 +436,19 @@ pub fn sync_active_inline_text_from_ws(session: &mut Session) -> Result<()> {
     let Some(mut sess) = session.slot_mut::<PainterState>()?.active_inline_text.take() else {
         return Ok(());
     };
-    let (size_pt, line_height, tracking, align, color) = {
+    let (size_pt, line_height, tracking, align, bold, italic, underline, strikethrough, color) = {
         let ws = session.slot::<PainterState>()?;
-        (ws.type_size_pt, ws.type_line_height, ws.type_tracking, ws.type_align, ws.fg_color)
+        (
+            ws.type_size_pt,
+            ws.type_line_height,
+            ws.type_tracking,
+            ws.type_align,
+            ws.type_bold,
+            ws.type_italic,
+            ws.type_underline,
+            ws.type_strikethrough,
+            ws.fg_color,
+        )
     };
     let family = session.slot::<PainterDocumentSlot>()?.fonts.active_family.clone();
     sess.draft.family = family;
@@ -421,6 +456,10 @@ pub fn sync_active_inline_text_from_ws(session: &mut Session) -> Result<()> {
     sess.draft.line_height_mul = line_height;
     sess.draft.tracking = tracking;
     sess.draft.align = align;
+    sess.draft.bold = bold;
+    sess.draft.italic = italic;
+    sess.draft.underline = underline;
+    sess.draft.strikethrough = strikethrough;
     sess.draft.color = color;
     let apply_res = apply_draft_to_doc(session, &mut sess);
     session.slot_mut::<PainterState>()?.active_inline_text = Some(sess);

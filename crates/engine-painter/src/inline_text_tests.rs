@@ -272,6 +272,10 @@ fn text_layout_metrics_caret_selection_and_hit_test() {
         align: TextAlign::Left,
         line_height_mul: 1.2,
         tracking: 0.0,
+        bold: false,
+        italic: false,
+        underline: false,
+        strikethrough: false,
         cache: TiledSurface::empty(),
     };
     let m_empty = compute_text_layout_metrics(&empty, 72, false);
@@ -360,4 +364,43 @@ fn inline_text_updates_record_bounded_dirty_rect_for_tiled_gpu_preview() {
             assert!(r.width() < 512 && r.height() < 512, "dirty_rect must stay local to text, got {r:?}");
         }
     }
+}
+
+#[test]
+fn text_styles_bold_italic_underline_and_strikethrough_rasterize_and_convert_to_path() {
+    let mut s = painter_session();
+    assert!(
+        s.execute(CommandInvocation::new(
+            "painter.text.inline.begin",
+            json!({ "x": 30.0, "y": 40.0, "body": "Style", "size_pt": 32.0 }),
+        ))
+        .is_ok()
+    );
+    let plain_cov = active_text_layer(&s)
+        .map_or(0usize, |t| t.cache.content_bounds().map_or(0, |b| (b.width() * b.height()) as usize));
+
+    // Toggle B/I/U/S via setStyle and verify inline draft syncs & increases rendered coverage/subpaths.
+    assert!(
+        s.execute(CommandInvocation::new(
+            "painter.text.setStyle",
+            json!({ "bold": true, "italic": true, "underline": true, "strikethrough": true }),
+        ))
+        .is_ok()
+    );
+    let styled = active_text_layer(&s);
+    assert!(styled.is_some());
+    if let Some(t) = styled {
+        assert!(t.bold && t.italic && t.underline && t.strikethrough);
+        let styled_cov = t.cache.content_bounds().map_or(0, |b| (b.width() * b.height()) as usize);
+        assert!(styled_cov >= plain_cov, "styled B/I/U/S text must render at least as much area as plain text");
+        let path = crate::text::text_to_vector_path(&t, 72, false);
+        assert!(
+            path.subpaths.len() >= 7,
+            "underline + strikethrough must add closed vector bars to text_to_vector_path"
+        );
+    }
+
+    // Invalid non-boolean style flag must fail with InvalidParams.
+    assert!(s.execute(CommandInvocation::new("painter.text.setStyle", json!({ "bold": "yes" }))).is_err());
+    assert!(s.execute(CommandInvocation::new("painter.text.inline.update", json!({ "underline": 123 }))).is_err());
 }

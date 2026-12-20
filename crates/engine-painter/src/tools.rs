@@ -1507,6 +1507,14 @@ pub struct PainterState {
     pub type_line_height: f32,
     #[serde(default)]
     pub type_tracking: f32,
+    #[serde(default)]
+    pub type_bold: bool,
+    #[serde(default)]
+    pub type_italic: bool,
+    #[serde(default)]
+    pub type_underline: bool,
+    #[serde(default)]
+    pub type_strikethrough: bool,
     #[serde(default = "default_brush_presets")]
     pub brush_presets: Vec<BrushPreset>,
     #[serde(default)]
@@ -1950,6 +1958,10 @@ impl Default for PainterState {
             type_align: TextAlign::Left,
             type_line_height: default_type_line_height(),
             type_tracking: 0.0,
+            type_bold: false,
+            type_italic: false,
+            type_underline: false,
+            type_strikethrough: false,
             workflow: Default::default(),
             geometry: Default::default(),
             brush_presets: default_brush_presets(),

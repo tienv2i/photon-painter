@@ -2544,6 +2544,24 @@ pub(crate) fn build_type_options(
         ),
         OptionControlSpec::Divider,
     ];
+    let style_items = [
+        ("bold", IconId::TextBold, "painter.type.style.bold", "bold", ws.type_bold),
+        ("italic", IconId::TextItalic, "painter.type.style.italic", "italic", ws.type_italic),
+        ("underline", IconId::TextUnderline, "painter.type.style.underline", "underline", ws.type_underline),
+        ("strike", IconId::TextStrike, "painter.type.style.strike", "strikethrough", ws.type_strikethrough),
+    ];
+    for (id, icon, key, param_key, active) in style_items {
+        controls.push(OptionControlSpec::IconAction {
+            id: format!("type.style.{id}"),
+            icon,
+            tooltip: tr(key),
+            command_id: "painter.text.setStyle".to_string(),
+            params: json!({ param_key: !active }),
+            active,
+            enabled: true,
+        });
+    }
+    controls.push(OptionControlSpec::Divider);
     let align_items = [
         (TextAlign::Left, IconId::AlignLeft, "painter.type.align.left"),
         (TextAlign::Center, IconId::AlignCenterH, "painter.type.align.center"),
@@ -2690,6 +2708,15 @@ mod wave25_options_tests {
                 .iter()
                 .any(|c| matches!(c, OptionControlSpec::Dropdown { id, .. } if id == "type.family"))
         );
+        for style_id in ["type.style.bold", "type.style.italic", "type.style.underline", "type.style.strike"] {
+            assert!(
+                type_bar
+                    .controls
+                    .iter()
+                    .any(|c| matches!(c, OptionControlSpec::IconAction { id, .. } if id == style_id)),
+                "missing {style_id} on Type toolbar"
+            );
+        }
         assert!(
             type_bar
                 .controls

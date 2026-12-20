@@ -89,6 +89,10 @@ pub const ALL_ICONS: &[IconId] = &[
     IconId::EyeOff,
     IconId::Lock,
     IconId::Unlock,
+    IconId::TextBold,
+    IconId::TextItalic,
+    IconId::TextUnderline,
+    IconId::TextStrike,
     IconId::LockAlpha,
     IconId::Folder,
     IconId::FolderOpen,
@@ -628,6 +632,45 @@ fn studio_primitives(icon: IconId, w: f32) -> Vec<IconPrimitive> {
             IconPrimitive::Segment { a: [0.76, 0.82], b: [0.24, 0.82], width: w },
             IconPrimitive::Segment { a: [0.24, 0.82], b: [0.24, 0.48], width: w },
             IconPrimitive::CircleFill { center: [0.50, 0.64], radius: 0.07 },
+        ],
+        IconId::TextBold => {
+            let bw = w * 1.45;
+            vec![
+                IconPrimitive::Segment { a: [0.28, 0.20], b: [0.28, 0.80], width: bw },
+                IconPrimitive::Segment { a: [0.28, 0.20], b: [0.54, 0.20], width: bw },
+                IconPrimitive::Segment { a: [0.28, 0.49], b: [0.57, 0.49], width: bw },
+                IconPrimitive::Segment { a: [0.28, 0.80], b: [0.57, 0.80], width: bw },
+                IconPrimitive::ArcStroke {
+                    center: [0.54, 0.345],
+                    radius: 0.145,
+                    start_deg: -90.0,
+                    end_deg: 90.0,
+                    width: bw,
+                },
+                IconPrimitive::ArcStroke {
+                    center: [0.57, 0.645],
+                    radius: 0.155,
+                    start_deg: -90.0,
+                    end_deg: 90.0,
+                    width: bw,
+                },
+            ]
+        }
+        IconId::TextItalic => vec![
+            IconPrimitive::Segment { a: [0.40, 0.20], b: [0.74, 0.20], width: w },
+            IconPrimitive::Segment { a: [0.57, 0.20], b: [0.43, 0.80], width: w * 1.15 },
+            IconPrimitive::Segment { a: [0.26, 0.80], b: [0.60, 0.80], width: w },
+        ],
+        IconId::TextUnderline => vec![
+            IconPrimitive::Segment { a: [0.30, 0.18], b: [0.30, 0.50], width: w },
+            IconPrimitive::Segment { a: [0.70, 0.18], b: [0.70, 0.50], width: w },
+            IconPrimitive::ArcStroke { center: [0.50, 0.50], radius: 0.20, start_deg: 0.0, end_deg: 180.0, width: w },
+            IconPrimitive::Segment { a: [0.22, 0.84], b: [0.78, 0.84], width: w },
+        ],
+        IconId::TextStrike => vec![
+            IconPrimitive::ArcStroke { center: [0.50, 0.34], radius: 0.15, start_deg: 115.0, end_deg: 350.0, width: w },
+            IconPrimitive::ArcStroke { center: [0.50, 0.66], radius: 0.16, start_deg: -65.0, end_deg: 170.0, width: w },
+            IconPrimitive::Segment { a: [0.16, 0.51], b: [0.84, 0.51], width: w * 1.1 },
         ],
         IconId::Unlock => vec![
             IconPrimitive::ArcStroke { center: [0.50, 0.34], radius: 0.18, start_deg: 195.0, end_deg: 345.0, width: w },

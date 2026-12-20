@@ -76,6 +76,10 @@ impl PainterApp {
                     tr("painter.type.align.left"),
                     tr("painter.type.align.center"),
                     tr("painter.type.align.right"),
+                    tr("painter.type.style.bold"),
+                    tr("painter.type.style.italic"),
+                    tr("painter.type.style.underline"),
+                    tr("painter.type.style.strike"),
                     tr("painter.options.color_short"),
                     tr("painter.type.x"),
                     tr("painter.type.y"),
@@ -104,6 +108,10 @@ impl PainterApp {
             line_height_mul: state.draft.line_height_mul,
             tracking: state.draft.tracking,
             align_id: state.draft.align.id().to_string(),
+            bold: state.draft.bold,
+            italic: state.draft.italic,
+            underline: state.draft.underline,
+            strikethrough: state.draft.strikethrough,
             color: self.read_active_inline_draft().map_or(state.draft.color, |d| d.color),
             origin_x: state.draft.origin[0],
             origin_y: state.draft.origin[1],
@@ -118,17 +126,21 @@ impl PainterApp {
             align_left_label: tr.8,
             align_center_label: tr.9,
             align_right_label: tr.10,
-            color_label: tr.11,
-            x_label: tr.12,
-            y_label: tr.13,
-            live_preview_label: tr.14,
-            lines_label: tr.15,
-            chars_label: tr.16,
-            reset_label: tr.17,
-            cancel_label: tr.18,
-            apply_label: tr.19,
-            on_label: tr.20,
-            off_label: tr.21,
+            bold_label: tr.11,
+            italic_label: tr.12,
+            underline_label: tr.13,
+            strike_label: tr.14,
+            color_label: tr.15,
+            x_label: tr.16,
+            y_label: tr.17,
+            live_preview_label: tr.18,
+            lines_label: tr.19,
+            chars_label: tr.20,
+            reset_label: tr.21,
+            cancel_label: tr.22,
+            apply_label: tr.23,
+            on_label: tr.24,
+            off_label: tr.25,
         })
     }
 
@@ -196,6 +208,38 @@ impl PainterApp {
                     if state.live_preview {
                         self.push_full_text_draft_hot(&state.draft);
                     }
+                }
+                self.full_text_editor = Some(state);
+                Task::none()
+            }
+            FullTextEditorEvent::ToggleBold(v) => {
+                state.draft.bold = v;
+                if state.live_preview {
+                    self.push_full_text_draft_hot(&state.draft);
+                }
+                self.full_text_editor = Some(state);
+                Task::none()
+            }
+            FullTextEditorEvent::ToggleItalic(v) => {
+                state.draft.italic = v;
+                if state.live_preview {
+                    self.push_full_text_draft_hot(&state.draft);
+                }
+                self.full_text_editor = Some(state);
+                Task::none()
+            }
+            FullTextEditorEvent::ToggleUnderline(v) => {
+                state.draft.underline = v;
+                if state.live_preview {
+                    self.push_full_text_draft_hot(&state.draft);
+                }
+                self.full_text_editor = Some(state);
+                Task::none()
+            }
+            FullTextEditorEvent::ToggleStrikethrough(v) => {
+                state.draft.strikethrough = v;
+                if state.live_preview {
+                    self.push_full_text_draft_hot(&state.draft);
                 }
                 self.full_text_editor = Some(state);
                 Task::none()
@@ -303,6 +347,10 @@ impl PainterApp {
                     "line_height_mul": draft.line_height_mul,
                     "tracking": draft.tracking,
                     "align": draft.align.id(),
+                    "bold": draft.bold,
+                    "italic": draft.italic,
+                    "underline": draft.underline,
+                    "strikethrough": draft.strikethrough,
                     "x": draft.origin[0],
                     "y": draft.origin[1],
                 }),

@@ -32,6 +32,10 @@ pub enum FullTextEditorEvent {
     SetLineHeight(f32),
     SetTracking(f32),
     SetAlign(String),
+    ToggleBold(bool),
+    ToggleItalic(bool),
+    ToggleUnderline(bool),
+    ToggleStrikethrough(bool),
     OpenColorPicker,
     SetOriginX(f32),
     SetOriginY(f32),
@@ -282,6 +286,35 @@ pub fn full_text_editor_dialog<'a, M: Clone + 'a>(
             true,
             move |v| tr_cb(FullTextEditorEvent::SetTracking(v)),
         ));
+
+    // Style toggles row: B / I / U / S
+    let style_opts: [(IconId, bool, FullTextEditorEvent); 4] = [
+        (IconId::TextBold, spec.bold, FullTextEditorEvent::ToggleBold(!spec.bold)),
+        (IconId::TextItalic, spec.italic, FullTextEditorEvent::ToggleItalic(!spec.italic)),
+        (IconId::TextUnderline, spec.underline, FullTextEditorEvent::ToggleUnderline(!spec.underline)),
+        (IconId::TextStrike, spec.strikethrough, FullTextEditorEvent::ToggleStrikethrough(!spec.strikethrough)),
+    ];
+    let mut style_row = row![].spacing(4).align_y(Alignment::Center).width(Length::Fill);
+    for (icon, active, ev) in style_opts {
+        let cb = on_event.clone();
+        let icon_col = if active { Color::WHITE } else { tokens.text };
+        let variant = if active { ButtonVariant::Primary } else { ButtonVariant::Secondary };
+        style_row = style_row.push(
+            button(
+                container(vector_icon_widget(icon, 14.0, icon_col))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(24.0))
+            .padding(0)
+            .style(move |_, status| tokens.button_style(status, variant, active))
+            .on_press(cb(ev)),
+        );
+    }
+    props_col = props_col.push(style_row);
 
     // Alignment segmented row
     let align_opts = [

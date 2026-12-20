@@ -704,6 +704,10 @@ impl SvgImportCtx {
             align,
             line_height_mul,
             tracking: 0.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
             cache: TiledSurface::empty(),
         };
         text_data.rebuild_cache(self.bounds, self.dpi, false);
@@ -1342,6 +1346,10 @@ mod tests {
             align: TextAlign::Left,
             line_height_mul: 1.2,
             tracking: 0.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
             cache: TiledSurface::empty(),
         };
         text_data.rebuild_cache(PixelRect::from_size(size), 72, false);

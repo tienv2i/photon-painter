@@ -680,6 +680,10 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "line_height": { "type": "number", "minimum": 0.5, "maximum": 4.0 },
                     "tracking": { "type": "number", "minimum": -50.0, "maximum": 200.0 },
                     "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "bold": { "type": "boolean" },
+                    "italic": { "type": "boolean" },
+                    "underline": { "type": "boolean" },
+                    "strikethrough": { "type": "boolean" },
                     "color": {},
                     "layer": { "type": "integer", "minimum": 1 }
                 }
@@ -737,6 +741,10 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "x": { "type": "number" },
                     "y": { "type": "number" },
                     "body": { "type": "string" },
+                    "bold": { "type": "boolean" },
+                    "italic": { "type": "boolean" },
+                    "underline": { "type": "boolean" },
+                    "strikethrough": { "type": "boolean" },
                     "mode": { "type": "string", "enum": ["edit", "move"] },
                     "preview_clean": { "type": "boolean" }
                 }
@@ -758,6 +766,10 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "line_height_mul": { "type": "number", "minimum": 0.5, "maximum": 4.0 },
                     "tracking": { "type": "number", "minimum": -50.0, "maximum": 200.0 },
                     "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "bold": { "type": "boolean" },
+                    "italic": { "type": "boolean" },
+                    "underline": { "type": "boolean" },
+                    "strikethrough": { "type": "boolean" },
                     "color": {},
                     "x": { "type": "number" },
                     "y": { "type": "number" },

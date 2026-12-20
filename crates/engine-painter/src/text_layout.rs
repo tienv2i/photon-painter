@@ -23,13 +23,22 @@ pub enum SystemFontLoadState {
     Ready,
 }
 
-type CachedFaceEntry = Option<(Arc<Vec<u8>>, u32)>;
+type CachedFaceEntry = Option<(Arc<Vec<u8>>, u32, bool, bool)>;
+type FontCacheKey = (String, bool, bool);
+
+/// Resolved font face bytes plus synthetic style fallback flags when a face lacks native bold/italic.
+pub(crate) struct ResolvedFont {
+    pub bytes: Option<Arc<Vec<u8>>>,
+    pub face_idx: u32,
+    pub synthetic_bold: bool,
+    pub synthetic_italic: bool,
+}
 
 struct SystemFontRegistryInner {
     state: SystemFontLoadState,
     db: Option<fontdb::Database>,
     families: Vec<String>,
-    bytes_by_family: BTreeMap<String, CachedFaceEntry>,
+    bytes_by_key: BTreeMap<FontCacheKey, CachedFaceEntry>,
 }
 
 static SYSTEM_FONT_REGISTRY: OnceLock<(Mutex<SystemFontRegistryInner>, Condvar)> = OnceLock::new();
@@ -41,7 +50,7 @@ fn registry() -> &'static (Mutex<SystemFontRegistryInner>, Condvar) {
                 state: SystemFontLoadState::Idle,
                 db: None,
                 families: vec!["Noto Sans".to_string()],
-                bytes_by_family: BTreeMap::new(),
+                bytes_by_key: BTreeMap::new(),
             }),
             Condvar::new(),
         )
@@ -138,40 +147,74 @@ fn scan_os_font_database() -> (fontdb::Database, Vec<String>) {
     (db, families)
 }
 
-/// Resolves face bytes for `family` from the shared registry when `allow_system_scan` is true.
+/// Resolves face bytes for `(family, bold, italic)` from the shared registry when `allow_system_scan` is true.
 ///
-/// Never triggers a duplicate OS scan; if `allow_system_scan` is false (or `Noto Sans`),
-/// returns `(None, 0)` immediately so the bundled font is used.
-pub(crate) fn resolve_font_data(family: &str, allow_system_scan: bool) -> (Option<Arc<Vec<u8>>>, u32) {
+/// Falls back to bundled `Noto Sans` with synthetic bold/italic flags when OS fonts are not loaded
+/// or the chosen font family does not ship a dedicated Bold/Italic face.
+pub(crate) fn resolve_font_data_styled(
+    family: &str,
+    bold: bool,
+    italic: bool,
+    allow_system_scan: bool,
+) -> ResolvedFont {
     let trimmed = family.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("Noto Sans") || !allow_system_scan {
-        return (None, 0);
+    let bundled_fallback = ResolvedFont { bytes: None, face_idx: 0, synthetic_bold: bold, synthetic_italic: italic };
+    if !allow_system_scan || (trimmed.is_empty() && !bold && !italic) {
+        return bundled_fallback;
+    }
+    let query_name = if trimmed.is_empty() { "Noto Sans" } else { trimmed };
+    if query_name.eq_ignore_ascii_case("Noto Sans") && !bold && !italic {
+        return bundled_fallback;
     }
     let (lock, cvar) = registry();
     if system_fonts_load_state() != SystemFontLoadState::Ready {
         let _ = start_system_fonts_scan_async();
     }
     let Ok(mut guard) = lock.lock() else {
-        return (None, 0);
+        return bundled_fallback;
     };
     while guard.state != SystemFontLoadState::Ready {
         let Ok(next) = cvar.wait(guard) else {
-            return (None, 0);
+            return bundled_fallback;
         };
         guard = next;
     }
-    if let Some(cached) = guard.bytes_by_family.get(trimmed) {
-        return cached.as_ref().map_or((None, 0), |(bytes, face_idx)| (Some(Arc::clone(bytes)), *face_idx));
+    let cache_key = (query_name.to_string(), bold, italic);
+    if let Some(cached) = guard.bytes_by_key.get(&cache_key) {
+        return match cached {
+            Some((bytes, face_idx, matched_bold, matched_italic)) => ResolvedFont {
+                bytes: Some(Arc::clone(bytes)),
+                face_idx: *face_idx,
+                synthetic_bold: bold && !*matched_bold,
+                synthetic_italic: italic && !*matched_italic,
+            },
+            None => bundled_fallback,
+        };
     }
     let query = fontdb::Query {
-        families: &[fontdb::Family::Name(trimmed)],
-        weight: fontdb::Weight::NORMAL,
+        families: &[fontdb::Family::Name(query_name)],
+        weight: if bold { fontdb::Weight::BOLD } else { fontdb::Weight::NORMAL },
         stretch: fontdb::Stretch::Normal,
-        style: fontdb::Style::Normal,
+        style: if italic { fontdb::Style::Italic } else { fontdb::Style::Normal },
     };
-    let loaded = guard.db.as_ref().and_then(|db| db.query(&query).and_then(|id| load_face_bytes(db, id)));
-    guard.bytes_by_family.insert(trimmed.to_string(), loaded.clone());
-    loaded.map_or((None, 0), |(bytes, face_idx)| (Some(bytes), face_idx))
+    let loaded = guard.db.as_ref().and_then(|db| {
+        let id = db.query(&query)?;
+        let info = db.face(id)?;
+        let matched_bold = info.weight.0 >= 600;
+        let matched_italic = info.style != fontdb::Style::Normal;
+        let (bytes, face_idx) = load_face_bytes(db, id)?;
+        Some((bytes, face_idx, matched_bold, matched_italic))
+    });
+    guard.bytes_by_key.insert(cache_key, loaded.clone());
+    match loaded {
+        Some((bytes, face_idx, matched_bold, matched_italic)) => ResolvedFont {
+            bytes: Some(bytes),
+            face_idx,
+            synthetic_bold: bold && !matched_bold,
+            synthetic_italic: italic && !matched_italic,
+        },
+        None => bundled_fallback,
+    }
 }
 
 fn load_face_bytes(db: &fontdb::Database, id: fontdb::ID) -> Option<(Arc<Vec<u8>>, u32)> {
@@ -210,9 +253,9 @@ pub struct TextLayoutMetrics {
 
 /// Computes exact doc-space line & character boundary metrics for `data`.
 pub fn compute_text_layout_metrics(data: &TextLayerData, dpi: u16, system_fonts_loaded: bool) -> TextLayoutMetrics {
-    let (sys_bytes, face_idx) = resolve_font_data(&data.family, system_fonts_loaded);
-    let font_slice: &[u8] = sys_bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
-    let face_opt = Face::parse(font_slice, face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)).ok();
+    let resolved = resolve_font_data_styled(&data.family, data.bold, data.italic, system_fonts_loaded);
+    let font_slice: &[u8] = resolved.bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
+    let face_opt = Face::parse(font_slice, resolved.face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)).ok();
 
     let px_per_em = f64::from(data.size_pt.clamp(4.0, 600.0)) * (f64::from(dpi.max(1)) / 72.0);
     let (scale, ascent, descent, line_height, fallback_adv) = if let Some(ref face) = face_opt {

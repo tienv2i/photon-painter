@@ -960,6 +960,15 @@ pub fn handle_text_set_style(session: &mut Session, args: &Value) -> Result<Valu
         .and_then(Value::as_str)
         .map(|s| TextAlign::from_id(s).ok_or_else(|| invalid("painter.text.setStyle", format!("unknown align `{s}`"))))
         .transpose()?;
+    let parse_opt_bool = |key: &str| -> Result<Option<bool>> {
+        args.get(key)
+            .map(|v| v.as_bool().ok_or_else(|| invalid("painter.text.setStyle", format!("`{key}` must be a boolean"))))
+            .transpose()
+    };
+    let bold = parse_opt_bool("bold")?;
+    let italic = parse_opt_bool("italic")?;
+    let underline = parse_opt_bool("underline")?;
+    let strikethrough = parse_opt_bool("strikethrough")?;
     let color = args.get("color").and_then(parse_rgba);
     let layer_ids: Vec<u64> = args
         .get("layer")
@@ -980,10 +989,22 @@ pub fn handle_text_set_style(session: &mut Session, args: &Value) -> Result<Valu
     if let Some(al) = align {
         session.slot_mut::<PainterState>()?.type_align = al;
     }
+    if let Some(b) = bold {
+        session.slot_mut::<PainterState>()?.type_bold = b;
+    }
+    if let Some(i) = italic {
+        session.slot_mut::<PainterState>()?.type_italic = i;
+    }
+    if let Some(u) = underline {
+        session.slot_mut::<PainterState>()?.type_underline = u;
+    }
+    if let Some(s) = strikethrough {
+        session.slot_mut::<PainterState>()?.type_strikethrough = s;
+    }
     if let Some(fam) = family {
         let docs = session.slot_mut::<PainterDocumentSlot>()?;
         if !fam.eq_ignore_ascii_case("Noto Sans") {
-            docs.fonts.ensure_system_fonts_loaded();
+            let _ = docs.fonts.begin_system_fonts_load_async();
         }
         docs.fonts.active_family = fam;
     }
@@ -1049,6 +1070,10 @@ pub fn handle_text_create(session: &mut Session, args: &Value) -> Result<Value> 
         align,
         line_height_mul,
         tracking,
+        bold: args.get("bold").and_then(Value::as_bool).unwrap_or(ws.type_bold),
+        italic: args.get("italic").and_then(Value::as_bool).unwrap_or(ws.type_italic),
+        underline: args.get("underline").and_then(Value::as_bool).unwrap_or(ws.type_underline),
+        strikethrough: args.get("strikethrough").and_then(Value::as_bool).unwrap_or(ws.type_strikethrough),
         cache: crate::surface::TiledSurface::empty(),
     };
     let bounds = PixelRect::from_size(doc.size);

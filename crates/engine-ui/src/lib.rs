@@ -298,6 +298,10 @@ pub enum IconId {
     BlendTool = 134,
     VectorBrush = 135,
     Unlock = 136,
+    TextBold = 137,
+    TextItalic = 138,
+    TextUnderline = 139,
+    TextStrike = 140,
 }
 
 impl IconId {
