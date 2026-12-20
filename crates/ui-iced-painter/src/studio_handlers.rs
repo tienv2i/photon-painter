@@ -327,9 +327,8 @@ impl PainterApp {
             }
             StudioEvent::RunCommand { command_id, params } => {
                 self.dismiss_menus_for_command(&command_id);
-                if command_id == "painter.layer.updateAdjustment" {
-                    self.exec_adjustment_layer_hot(params);
-                    return Task::none();
+                if let Some(task) = self.try_handle_special_studio_command(&command_id, &params) {
+                    return task;
                 }
                 if command_id == "painter.layer.startRename" {
                     if let Some(lid) = params.get("id").and_then(serde_json::Value::as_u64) {
@@ -464,7 +463,7 @@ impl PainterApp {
                 let sync_params = params.clone();
                 self.exec("menu.or.bar", CommandInvocation::new(command_id, params));
                 self.maybe_sync_active_gradient_layer(&sync_cmd, &sync_params);
-                Task::none()
+                self.after_studio_command_task(&sync_cmd, &sync_params)
             }
             StudioEvent::SelectTool(id) => self.select_tool_item(id, None),
             StudioEvent::SelectToolItem { id, sub_mode } => self.select_tool_item(id, sub_mode),
@@ -1111,6 +1110,32 @@ impl PainterApp {
         }
     }
 
+    fn try_handle_special_studio_command(
+        &mut self,
+        command_id: &str,
+        params: &serde_json::Value,
+    ) -> Option<Task<PainterMsg>> {
+        if command_id == "painter.dialog.type" {
+            return Some(self.open_full_text_editor());
+        }
+        if command_id == "painter.layer.updateAdjustment" {
+            self.exec_adjustment_layer_hot(params.clone());
+            return Some(Task::none());
+        }
+        None
+    }
+
+    fn after_studio_command_task(&mut self, cmd: &str, params: &serde_json::Value) -> Task<PainterMsg> {
+        if cmd == "painter.text.inline.update" && params.get("mode").and_then(serde_json::Value::as_str) == Some("edit")
+        {
+            return self.focus_inline_text_sink();
+        }
+        if cmd == "painter.text.setStyle" || cmd == "painter.tool.select" {
+            return self.maybe_spawn_system_fonts_task();
+        }
+        Task::none()
+    }
+
     fn select_tool_item(&mut self, id: String, sub_mode: Option<String>) -> Task<PainterMsg> {
         self.close_toolbar_popover();
         self.open_menu_id = None;
@@ -1177,7 +1202,7 @@ impl PainterApp {
             None => serde_json::json!({ "tool": id }),
         };
         self.exec("tool_rail", CommandInvocation::new("painter.tool.select", params));
-        Task::none()
+        self.maybe_spawn_system_fonts_task()
     }
 
     fn handle_pick_screen_color(&mut self) -> Task<PainterMsg> {

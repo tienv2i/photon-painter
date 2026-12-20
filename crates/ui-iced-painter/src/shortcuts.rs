@@ -36,7 +36,7 @@ impl PainterApp {
             return Task::none();
         }
         self.exec("shortcut", cmd);
-        Task::none()
+        self.maybe_spawn_system_fonts_task()
     }
 
     fn handle_f6_shortcut(&mut self, modifiers: keyboard::Modifiers) -> Task<PainterMsg> {
@@ -290,6 +290,22 @@ impl PainterApp {
                     }
                     keyboard::key::Named::Enter => {
                         let _ = self.handle_studio_event(photon_painter_ui_iced_kit::StudioEvent::LayerRenameCommit);
+                    }
+                    _ => {}
+                }
+            }
+            return Task::none();
+        }
+        if self.full_text_editor_open {
+            if let keyboard::Key::Named(named) = key {
+                match named {
+                    keyboard::key::Named::Escape => {
+                        return self
+                            .handle_full_text_editor_event(photon_painter_ui_iced_kit::FullTextEditorEvent::Cancel);
+                    }
+                    keyboard::key::Named::Enter if modifiers.command() => {
+                        return self
+                            .handle_full_text_editor_event(photon_painter_ui_iced_kit::FullTextEditorEvent::Apply);
                     }
                     _ => {}
                 }

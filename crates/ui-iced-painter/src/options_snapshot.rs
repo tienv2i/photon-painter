@@ -24,7 +24,7 @@ pub(crate) fn build_options_bar(
     ws: &PainterState,
     retouch: &RetouchState,
     doc: Option<&ActiveDocSummary>,
-    active_font: &str,
+    fonts: &photon_painter_engine::LazyFontCatalog,
     right_flyout: Option<&str>,
     tr: &dyn Fn(&str) -> String,
 ) -> OptionsBarSpec {
@@ -699,9 +699,7 @@ pub(crate) fn build_options_bar(
                 vector_color_picker_btn("direct.stroke_color", false, ws, doc.and_then(|d| d.active_vector), tr),
             ]
         }
-        PainterTool::Type => {
-            build_type_options(ws, active_font, has_doc, can_rasterize, doc.and_then(|d| d.active_text), tr)
-        }
+        PainterTool::Type => build_type_options(ws, fonts, has_doc, can_rasterize, doc.and_then(|d| d.active_text), tr),
         _ => Vec::new(),
     };
 
@@ -2463,14 +2461,40 @@ pub(crate) fn build_pen_options(
 
 pub(crate) fn build_type_options(
     ws: &PainterState,
-    active_font: &str,
+    fonts: &photon_painter_engine::LazyFontCatalog,
     has_doc: bool,
     can_rasterize: bool,
     active_text: Option<crate::snapshot::ActiveTextSummary>,
     tr: &dyn Fn(&str) -> String,
 ) -> Vec<OptionControlSpec> {
+    let mut font_options: Vec<(String, String)> = fonts.families.iter().map(|f| (f.clone(), f.clone())).collect();
+    if font_options.is_empty() {
+        font_options.push(("Noto Sans".to_string(), "Noto Sans".to_string()));
+    }
+    if !font_options.iter().any(|(id, _)| id == &fonts.active_family) {
+        font_options.insert(0, (fonts.active_family.clone(), fonts.active_family.clone()));
+    }
+    let font_tooltip = if fonts.loading {
+        format!("{} ({})", tr("painter.type.family"), tr("painter.type.fonts_loading"))
+    } else {
+        tr("painter.type.family")
+    };
+    let inline = ws.active_inline_text.as_ref();
+    let has_inline = inline.is_some();
+    let inline_mode = inline.map_or(photon_painter_engine::InlineTextMode::Edit, |s| s.mode);
+    let preview_clean = inline.is_some_and(|s| s.preview_clean);
+
     let mut controls = vec![
-        OptionControlSpec::Label { text: active_font.to_string() },
+        OptionControlSpec::Dropdown {
+            id: "type.family".to_string(),
+            selected: fonts.active_family.clone(),
+            options: font_options,
+            width: 144.0,
+            command_id: "painter.text.setStyle".to_string(),
+            param_key: "family".to_string(),
+            tooltip: font_tooltip,
+            enabled: true,
+        },
         OptionControlSpec::ColorSwatch {
             id: "type.color".to_string(),
             label: tr("painter.options.color_short"),
@@ -2537,14 +2561,43 @@ pub(crate) fn build_type_options(
         });
     }
     controls.push(OptionControlSpec::Divider);
-    controls.push(OptionControlSpec::Action {
-        id: "type.create".to_string(),
-        label: tr("painter.menu.type.create"),
+    controls.push(OptionControlSpec::IconAction {
+        id: "type.mode.edit".to_string(),
+        icon: IconId::Pencil,
+        tooltip: tr("painter.type.mode.edit_tip"),
+        command_id: "painter.text.inline.update".to_string(),
+        params: json!({ "mode": "edit" }),
+        active: has_inline && inline_mode == photon_painter_engine::InlineTextMode::Edit,
+        enabled: has_inline,
+    });
+    controls.push(OptionControlSpec::IconAction {
+        id: "type.mode.move".to_string(),
+        icon: IconId::Move,
+        tooltip: tr("painter.type.mode.move_tip"),
+        command_id: "painter.text.inline.update".to_string(),
+        params: json!({ "mode": "move" }),
+        active: has_inline && inline_mode == photon_painter_engine::InlineTextMode::Move,
+        enabled: has_inline,
+    });
+    controls.push(OptionControlSpec::IconAction {
+        id: "type.preview_clean".to_string(),
+        icon: if preview_clean { IconId::EyeOff } else { IconId::Eye },
+        tooltip: tr("painter.type.preview_clean_tip"),
+        command_id: "painter.text.inline.update".to_string(),
+        params: json!({ "preview_clean": !preview_clean }),
+        active: has_inline && preview_clean,
+        enabled: has_inline,
+    });
+    controls.push(OptionControlSpec::IconAction {
+        id: "type.full_editor".to_string(),
+        icon: IconId::Text,
+        tooltip: tr("painter.type.full_editor_tip"),
         command_id: "painter.dialog.type".to_string(),
         params: json!({}),
         active: false,
         enabled: has_doc,
     });
+    controls.push(OptionControlSpec::Divider);
     controls.push(OptionControlSpec::IconAction {
         id: "type.to_path".to_string(),
         icon: IconId::ConvertPoint,
@@ -2554,9 +2607,10 @@ pub(crate) fn build_type_options(
         active: false,
         enabled: has_doc && active_text.is_some(),
     });
-    controls.push(OptionControlSpec::Action {
+    controls.push(OptionControlSpec::IconAction {
         id: "type.rasterize".to_string(),
-        label: tr("painter.menu.layer.rasterize"),
+        icon: IconId::Layers,
+        tooltip: tr("painter.menu.layer.rasterize"),
         command_id: "painter.layer.rasterize".to_string(),
         params: json!({}),
         active: false,
@@ -2575,7 +2629,8 @@ mod wave25_options_tests {
         let mut ws = PainterState::default();
         ws.active_tool = PainterTool::Pen;
         let retouch = RetouchState::default();
-        let spec = build_options_bar(&ws, &retouch, None, "Noto Sans", None, &tr);
+        let fonts = photon_painter_engine::LazyFontCatalog::default();
+        let spec = build_options_bar(&ws, &retouch, None, &fonts, None, &tr);
         assert!(spec.show_commit_cancel, "Pen keeps session actions pinned on right without layout jump");
         assert!(!spec.commit_enabled, "Finish Open Path disabled until >= 2 knots");
         assert!(!spec.cancel_enabled, "Cancel disabled when no active pen");
@@ -2599,7 +2654,7 @@ mod wave25_options_tests {
         );
 
         ws.active_tool = PainterTool::PathSelect;
-        let path_spec = build_options_bar(&ws, &retouch, None, "Noto Sans", None, &tr);
+        let path_spec = build_options_bar(&ws, &retouch, None, &fonts, None, &tr);
         assert!(!path_spec.show_commit_cancel);
         assert!(
             path_spec.controls.iter().all(|c| !matches!(c, OptionControlSpec::Action { .. })),
@@ -2617,11 +2672,47 @@ mod wave25_options_tests {
             PainterTool::DirectSelect,
         ] {
             ws.active_tool = tool;
-            let bar = build_options_bar(&ws, &retouch, None, "Noto Sans", None, &tr);
+            let bar = build_options_bar(&ws, &retouch, None, &fonts, None, &tr);
             assert!(
                 bar.controls.iter().any(|c| matches!(c, OptionControlSpec::ColorSwatch { .. })),
                 "expected ColorSwatch on {tool:?} options toolbar"
             );
         }
+        ws.active_tool = PainterTool::Type;
+        let type_bar = build_options_bar(&ws, &retouch, None, &fonts, None, &tr);
+        assert!(
+            type_bar.controls.iter().all(|c| !matches!(c, OptionControlSpec::Action { .. })),
+            "Type toolbar must use IconAction/Dropdown/ColorSwatch (no bulky Action buttons)"
+        );
+        assert!(
+            type_bar
+                .controls
+                .iter()
+                .any(|c| matches!(c, OptionControlSpec::Dropdown { id, .. } if id == "type.family"))
+        );
+        assert!(
+            type_bar
+                .controls
+                .iter()
+                .any(|c| matches!(c, OptionControlSpec::IconAction { id, .. } if id == "type.mode.edit"))
+        );
+        assert!(
+            type_bar
+                .controls
+                .iter()
+                .any(|c| matches!(c, OptionControlSpec::IconAction { id, .. } if id == "type.mode.move"))
+        );
+        assert!(
+            type_bar
+                .controls
+                .iter()
+                .any(|c| matches!(c, OptionControlSpec::IconAction { id, .. } if id == "type.preview_clean"))
+        );
+        assert!(
+            type_bar
+                .controls
+                .iter()
+                .any(|c| matches!(c, OptionControlSpec::IconAction { id, .. } if id == "type.full_editor"))
+        );
     }
 }

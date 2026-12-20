@@ -8,10 +8,10 @@ use iced::{Alignment, Background, Element, Length, Point, Size, keyboard, mouse}
 use photon_painter_engine::{MipLevel, PainterTool, choose_lod};
 use photon_painter_system_dialog::{SystemDialogFilesResult, SystemDialogResult};
 use photon_painter_ui_iced_kit::{
-    DebugScreenshotOutcome, GRADIENT_POPOVER_WIDTH, ImageStage, InteractiveImageStage, KitEvent, LayerThumbMap,
-    NewDocDraftInputs, StageAnchorMarker, StageLayerQuad, StageOverlay, StagePointerEvent, StageTransformQuad,
-    StudioEvent, ThemeTokens, TileQuad, brush_popover_content, brush_popover_list_height,
-    color_picker::color_picker_dialog_card, curves_dialog_card, floating_tone_dialog_overlay,
+    DebugScreenshotOutcome, FullTextEditorEvent, GRADIENT_POPOVER_WIDTH, ImageStage, InteractiveImageStage, KitEvent,
+    LayerThumbMap, NewDocDraftInputs, StageAnchorMarker, StageLayerQuad, StageOverlay, StagePointerEvent,
+    StageTransformQuad, StudioEvent, ThemeTokens, TileQuad, brush_popover_content, brush_popover_list_height,
+    color_picker::color_picker_dialog_card, curves_dialog_card, floating_tone_dialog_overlay, full_text_editor_dialog,
     gradient_editor_dialog_card, gradient_popover_content, gradient_popover_list_height, inline_text_ime_sink,
     kit::dialog_model_overlay, kit::dialog_model_panel, kit::divider, kit::modal_overlay, kit::v_divider,
     levels_dialog_card, new_document_dialog_overlay, studio, tool_flyout_overlay, toolbar_popover_max_height,
@@ -39,6 +39,7 @@ pub enum PainterMsg {
     InlineTextCommit,
     InlineTextCancel,
     InlineTextBlinkTick,
+    FullTextEditor(FullTextEditorEvent),
     SystemFontsLoaded(Vec<String>),
     KeyPressed {
         key: keyboard::Key,
@@ -140,6 +141,7 @@ pub struct CanvasGpuView<'a> {
     pub new_doc_inputs: &'a NewDocDraftInputs,
     pub inline_text_content: &'a text_editor::Content,
     pub full_text_editor_open: bool,
+    pub full_text_editor_spec: Option<photon_painter_ui_kit::FullTextEditorSpec>,
     pub cursor_override: Option<mouse::Interaction>,
     pub preview_guide: Option<photon_painter_ui_iced_kit::StageGuide>,
     pub brush_resize_anchor_stage: Option<[f32; 2]>,
@@ -238,6 +240,8 @@ pub fn view<'a>(
 
     let new_doc_inputs = gpu.new_doc_inputs;
     let size_dlg_opt = gpu.size_dialog;
+    let full_text_editor_spec = gpu.full_text_editor_spec.clone();
+    let full_text_editor_content = gpu.inline_text_content;
     let center_surface: Element<'a, PainterMsg> = if snap.splash_open {
         studio::splash_workspace_screen(tokens, &snap.splash).map(PainterMsg::Studio)
     } else {
@@ -429,11 +433,21 @@ pub fn view<'a>(
         );
     }
 
-    if snap.gradient_editor.is_some() || snap.color_picker.is_some() {
+    if full_text_editor_spec.is_some() || snap.gradient_editor.is_some() || snap.color_picker.is_some() {
         let metrics = photon_painter_ui_kit::DialogMetrics::from_tokens(&tokens.raw);
         let avail = [window_size.width.max(200.0), window_size.height.max(160.0)];
         let [_, cap_h] = metrics.max_viewport_size(avail);
         let mut stacked = base;
+        if let Some(ref fte_spec) = full_text_editor_spec {
+            let dlg = full_text_editor_dialog(
+                tokens,
+                fte_spec,
+                full_text_editor_content,
+                window_size,
+                PainterMsg::FullTextEditor,
+            );
+            stacked = stack![stacked, dlg].width(Length::Fill).height(Length::Fill).into();
+        }
         if let Some(editor) = snap.gradient_editor.as_ref() {
             let (ed_pos, ed_size) =
                 if snap.color_picker.is_some() { (None, None) } else { (snap.dialog_pos, snap.dialog_size) };

@@ -9,6 +9,7 @@ mod color_picker_snapshot;
 pub mod components;
 mod dialog_handlers;
 mod file_open;
+mod full_text_editor;
 use crate::gpu_cache::{CachedGpuDocument, build_vector_overlay_uv, sync_snapshot_with_cache};
 mod geometry_input;
 mod gpu_cache;
@@ -296,6 +297,7 @@ struct PainterApp {
     inline_text_drag: Option<inline_text_controller::InlineTextDragState>,
     inline_text_caret_visible: bool,
     full_text_editor_open: bool,
+    full_text_editor: Option<full_text_editor::FullTextEditorState>,
     system_fonts_task_inflight: bool,
     last_preset_click: Option<(String, Instant)>,
     last_layer_click: Option<(u64, Instant)>,
@@ -472,6 +474,7 @@ impl PainterApp {
             inline_text_drag: None,
             inline_text_caret_visible: true,
             full_text_editor_open: false,
+            full_text_editor: None,
             system_fonts_task_inflight: false,
             last_preset_click: None,
             last_layer_click: None,
@@ -899,6 +902,7 @@ impl PainterApp {
             new_doc_inputs: &self.new_doc_inputs,
             inline_text_content: &self.inline_text_content,
             full_text_editor_open: self.full_text_editor_open,
+            full_text_editor_spec: self.build_full_text_editor_spec(),
             cursor_override,
             preview_guide: self.dragging_guide.filter(|g| !g.over_ruler).map(|g| {
                 let horizontal = g.horizontal ^ self.modifiers.alt();
@@ -1000,6 +1004,7 @@ impl PainterApp {
             PainterMsg::InlineTextCommit => self.handle_inline_text_commit(),
             PainterMsg::InlineTextCancel => self.handle_inline_text_cancel(),
             PainterMsg::InlineTextBlinkTick => self.handle_inline_text_blink_tick(),
+            PainterMsg::FullTextEditor(ev) => self.handle_full_text_editor_event(ev),
             PainterMsg::SystemFontsLoaded(families) => self.handle_system_fonts_loaded(families),
             PainterMsg::KeyPressed { key, physical_key, modifiers } => {
                 self.handle_key_pressed(key, physical_key, modifiers)

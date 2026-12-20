@@ -678,7 +678,7 @@ impl PainterApp {
                         ws,
                         retouch,
                         self.snapshot.active_doc.as_ref(),
-                        &docs.fonts.active_family,
+                        &docs.fonts,
                         docs.right_flyout.as_deref(),
                         &tr,
                     );

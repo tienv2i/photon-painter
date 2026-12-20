@@ -449,14 +449,8 @@ pub(crate) fn refresh_options_bar_from_session(
             &default_retouch
         }
     };
-    snap.options_bar = build_options_bar(
-        ws,
-        retouch,
-        snap.active_doc.as_ref(),
-        &docs.fonts.active_family,
-        docs.right_flyout.as_deref(),
-        &tr,
-    );
+    snap.options_bar =
+        build_options_bar(ws, retouch, snap.active_doc.as_ref(), &docs.fonts, docs.right_flyout.as_deref(), &tr);
 }
 
 /// Fast-path snapshot sync during interactive brush resize: updates only `brush_cursor`
