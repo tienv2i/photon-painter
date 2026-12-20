@@ -82,25 +82,53 @@ fn sync_ws_style_from_draft(session: &mut Session, draft: &TextLayerData) -> Res
     Ok(())
 }
 
+fn union_opt_rect(a: Option<PixelRect>, b: Option<PixelRect>, bounds: PixelRect) -> Option<PixelRect> {
+    let merged = match (a, b) {
+        (Some(ra), Some(rb)) => Some(ra.union(&rb)),
+        (Some(ra), None) => Some(ra),
+        (None, Some(rb)) => Some(rb),
+        (None, None) => None,
+    }?;
+    let padded = PixelRect::new(
+        merged.x0.saturating_sub(4),
+        merged.y0.saturating_sub(4),
+        merged.x1.saturating_add(4),
+        merged.y1.saturating_add(4),
+    );
+    let clipped = padded.intersect(&bounds);
+    (!clipped.is_empty()).then_some(clipped)
+}
+
 fn apply_draft_to_doc(session: &mut Session, sess: &mut ActiveInlineTextSession) -> Result<()> {
-    let docs = session.slot_mut::<PainterDocumentSlot>()?;
-    let system_loaded = docs.fonts.system_loaded;
-    let doc = docs
-        .active_doc_mut()
-        .filter(|d| d.id == sess.doc_id)
-        .ok_or_else(|| EngineError::Failed("inline text document closed".to_string()))?;
-    let bounds = PixelRect::from_size(doc.size);
-    let dpi = doc.dpi;
-    sess.draft.rebuild_cache(bounds, dpi, system_loaded);
-    let name = sess.display_layer_name();
-    let layer =
-        doc.layer_mut(sess.layer_id).ok_or_else(|| EngineError::Failed("inline text layer missing".to_string()))?;
-    layer.kind = LayerKind::Text(sess.draft.clone());
-    if !sess.draft.body.trim().is_empty() {
-        layer.name = name;
+    let (doc_id, doc_rev, dirty) = {
+        let docs = session.slot_mut::<PainterDocumentSlot>()?;
+        let system_loaded = docs.fonts.system_loaded;
+        let doc = docs
+            .active_doc_mut()
+            .filter(|d| d.id == sess.doc_id)
+            .ok_or_else(|| EngineError::Failed("inline text document closed".to_string()))?;
+        let bounds = PixelRect::from_size(doc.size);
+        let dpi = doc.dpi;
+        let old_rect = doc.layer(sess.layer_id).and_then(|l| match &l.kind {
+            LayerKind::Text(t) => t.cache.content_bounds(),
+            _ => None,
+        });
+        sess.draft.rebuild_cache(bounds, dpi, system_loaded);
+        let new_rect = sess.draft.cache.content_bounds();
+        let name = sess.display_layer_name();
+        let layer =
+            doc.layer_mut(sess.layer_id).ok_or_else(|| EngineError::Failed("inline text layer missing".to_string()))?;
+        layer.kind = LayerKind::Text(sess.draft.clone());
+        if !sess.draft.body.trim().is_empty() {
+            layer.name = name;
+        }
+        doc.active_layer_id = Some(sess.layer_id);
+        doc.touch();
+        (doc.id, doc.revision, union_opt_rect(old_rect, new_rect, bounds))
+    };
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.record_dirty(doc_id, doc_rev, dirty);
     }
-    doc.active_layer_id = Some(sess.layer_id);
-    doc.touch();
     Ok(())
 }
 
@@ -179,32 +207,45 @@ fn apply_draft_updates(sess: &mut ActiveInlineTextSession, args: &Value, cmd_id:
 }
 
 fn restore_inline_session(session: &mut Session, sess: ActiveInlineTextSession) -> bool {
-    let Ok(docs) = session.slot_mut::<PainterDocumentSlot>() else {
-        return false;
+    let restored = {
+        let Ok(docs) = session.slot_mut::<PainterDocumentSlot>() else {
+            return false;
+        };
+        let Some(doc) = docs.active_doc_mut().filter(|d| d.id == sess.doc_id) else {
+            return false;
+        };
+        let bounds = PixelRect::from_size(doc.size);
+        let old_rect = doc.layer(sess.layer_id).and_then(|l| match &l.kind {
+            LayerKind::Text(t) => t.cache.content_bounds(),
+            _ => None,
+        });
+        let mut new_rect = None;
+        if sess.is_new_layer {
+            doc.remove_layer(sess.layer_id);
+            if let Some(vid) = sess.created_vector_layer_id
+                && doc
+                    .layer(vid)
+                    .is_some_and(|l| matches!(&l.kind, LayerKind::Group { children, .. } if children.is_empty()))
+            {
+                doc.remove_layer(vid);
+            }
+            doc.active_layer_id = sess.original_active_layer_id;
+        } else if let Some(layer) = doc.layer_mut(sess.layer_id) {
+            if let Some(orig) = sess.original_data {
+                new_rect = orig.cache.content_bounds();
+                layer.kind = LayerKind::Text(orig);
+            }
+            if let Some(orig_name) = sess.original_layer_name {
+                layer.name = orig_name;
+            }
+            doc.active_layer_id = sess.original_active_layer_id;
+        }
+        doc.touch();
+        (doc.id, doc.revision, union_opt_rect(old_rect, new_rect, bounds))
     };
-    let Some(doc) = docs.active_doc_mut().filter(|d| d.id == sess.doc_id) else {
-        return false;
-    };
-    if sess.is_new_layer {
-        doc.remove_layer(sess.layer_id);
-        if let Some(vid) = sess.created_vector_layer_id
-            && doc
-                .layer(vid)
-                .is_some_and(|l| matches!(&l.kind, LayerKind::Group { children, .. } if children.is_empty()))
-        {
-            doc.remove_layer(vid);
-        }
-        doc.active_layer_id = sess.original_active_layer_id;
-    } else if let Some(layer) = doc.layer_mut(sess.layer_id) {
-        if let Some(orig) = sess.original_data {
-            layer.kind = LayerKind::Text(orig);
-        }
-        if let Some(orig_name) = sess.original_layer_name {
-            layer.name = orig_name;
-        }
-        doc.active_layer_id = sess.original_active_layer_id;
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.record_dirty(restored.0, restored.1, restored.2);
     }
-    doc.touch();
     true
 }
 

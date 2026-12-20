@@ -321,3 +321,43 @@ fn async_system_font_loader_populates_catalog_with_noto_first() {
     assert!(!catalog.loading);
     assert_eq!(catalog.families.first().map(String::as_str), Some("Noto Sans"));
 }
+
+#[test]
+fn inline_text_updates_record_bounded_dirty_rect_for_tiled_gpu_preview() {
+    let mut install = Install::new();
+    photon_painter_engine_ui::register(&mut install);
+    crate::register(&mut install);
+    let mut s = Session::from_install(install);
+    assert!(
+        s.execute(CommandInvocation::new(
+            "painter.doc.new",
+            json!({ "title": "4KText", "width": 3840, "height": 2160, "background": [255, 255, 255, 255] }),
+        ))
+        .is_ok()
+    );
+    assert!(
+        s.execute(CommandInvocation::new(
+            "painter.text.inline.begin",
+            json!({ "x": 200.0, "y": 200.0, "body": "Hi", "size_pt": 24.0 }),
+        ))
+        .is_ok()
+    );
+    assert!(s.execute(CommandInvocation::new("painter.text.inline.update", json!({ "body": "Hi!" }))).is_ok());
+
+    let (doc_id, rev) = s
+        .slot::<PainterDocumentSlot>()
+        .ok()
+        .and_then(|d| d.active_doc().map(|doc| (doc.id, doc.revision)))
+        .unwrap_or((0, 0));
+    let ws = s.slot::<PainterState>().ok();
+    assert!(ws.is_some());
+    if let Some(ws) = ws {
+        assert_eq!(ws.last_dirty_doc_id, doc_id);
+        assert_eq!(ws.last_dirty_revision, rev);
+        let dirty = ws.last_dirty_rect;
+        assert!(dirty.is_some(), "inline text update must record a bounded dirty_rect for 256x256 GPU tile patching");
+        if let Some(r) = dirty {
+            assert!(r.width() < 512 && r.height() < 512, "dirty_rect must stay local to text, got {r:?}");
+        }
+    }
+}
