@@ -41,6 +41,8 @@ impl PainterApp {
             started_inline_session: !had_session,
         });
         self.full_text_editor_open = true;
+        self.dialog_pos = None;
+        self.snapshot.dialog_pos = None;
         Task::batch([widget::operation::focus(full_text_editor_id()), self.maybe_spawn_system_fonts_task()])
     }
 
@@ -80,7 +82,7 @@ impl PainterApp {
                     tr("painter.type.live_preview"),
                     tr("painter.type.stats_lines"),
                     tr("painter.type.stats_chars"),
-                    tr("ui.dialog.reset"),
+                    tr("painter.new_doc.reset"),
                     tr("painter.options.cancel"),
                     tr("painter.type.apply"),
                     tr("ui.toggle.on"),
@@ -138,6 +140,12 @@ impl PainterApp {
         };
 
         match event {
+            FullTextEditorEvent::StartDrag => {
+                self.dialog_dragging = true;
+                self.dialog_drag_cursor = None;
+                self.full_text_editor = Some(state);
+                Task::none()
+            }
             FullTextEditorEvent::Action(act) => {
                 let is_edit = act.is_edit();
                 self.inline_text_content.perform(act);

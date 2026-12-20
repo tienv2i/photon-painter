@@ -402,6 +402,9 @@ impl PainterApp {
         let is_new_doc = self.snapshot.new_doc_dialog.is_some();
         let [default_w, default_h] = if is_new_doc {
             photon_painter_ui_iced_kit::new_document::new_document_default_size(self.window_size)
+        } else if self.full_text_editor_open {
+            let (fw, fh) = photon_painter_ui_iced_kit::full_text_editor_dialog_size(self.window_size);
+            [fw, fh]
         } else {
             [metrics.card_width.min(cap_w), 420.0_f32.min(cap_h)]
         };

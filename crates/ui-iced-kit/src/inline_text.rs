@@ -1,9 +1,12 @@
 //! Shared IME-friendly direct on-canvas text sink & Full Text Editor dialog (`L5`, `ui-iced-kit`).
 
-use iced::widget::{button, column, container, opaque, pick_list, row, scrollable, space, text, text_editor, toggler};
-use iced::{Alignment, Border, Color, Element, Length, Shadow, Size, Vector, keyboard};
+use iced::widget::{
+    button, column, container, mouse_area, opaque, pick_list, pin, row, scrollable, space, stack, text, text_editor,
+    toggler,
+};
+use iced::{Alignment, Border, Color, Element, Length, Shadow, Size, Vector, keyboard, mouse};
 use photon_painter_engine_ui::{ButtonVariant, IconId};
-use photon_painter_ui_kit::{FullTextEditorSpec, InlineTextOverlaySpec};
+use photon_painter_ui_kit::{DialogMetrics, FullTextEditorSpec, InlineTextOverlaySpec};
 
 use crate::ThemeTokens;
 use crate::pill::vector_icon_widget;
@@ -22,6 +25,7 @@ pub fn full_text_editor_id() -> iced::widget::Id {
 /// Events emitted by [`full_text_editor_dialog`].
 #[derive(Clone, Debug)]
 pub enum FullTextEditorEvent {
+    StartDrag,
     Action(text_editor::Action),
     SetFamily(String),
     SetSizePt(f32),
@@ -140,24 +144,38 @@ pub fn full_text_editor_dialog_size(viewport: Size) -> (f32, f32) {
     (w, h)
 }
 
-/// Renders the Full Text Editor dialog (Pattern C/B, live-preview friendly, small-window safe).
+/// Renders the Full Text Editor dialog (Pattern C/B, draggable titlebar, optical-center, small-window safe).
 pub fn full_text_editor_dialog<'a, M: Clone + 'a>(
     tokens: ThemeTokens,
     spec: &FullTextEditorSpec,
     content: &'a text_editor::Content,
+    pos: Option<[f32; 2]>,
     viewport: Size,
     on_event: impl Fn(FullTextEditorEvent) -> M + Clone + 'a,
 ) -> Element<'a, M> {
     let (dialog_w, dialog_h) = full_text_editor_dialog_size(viewport);
     let compact = dialog_w < 560.0 || dialog_h < 360.0;
 
-    // 1. Titlebar
+    // 1. Draggable Titlebar
+    let drag_cb = on_event.clone();
     let close_cb = on_event.clone();
-    let titlebar = container(
+    let drag_region = mouse_area(
         row![
             vector_icon_widget(IconId::Text, 14.0, tokens.accent),
             text(spec.title.clone()).size(tokens.raw.font_size_md).color(tokens.text).wrapping(text::Wrapping::None),
             space::horizontal(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .height(Length::Fixed(24.0)),
+    )
+    .on_press(drag_cb(FullTextEditorEvent::StartDrag))
+    .interaction(mouse::Interaction::Grab);
+
+    let titlebar = container(
+        row![
+            drag_region,
             button(vector_icon_widget(IconId::Close, 13.0, tokens.text_muted))
                 .width(Length::Fixed(24.0))
                 .height(Length::Fixed(24.0))
@@ -165,16 +183,16 @@ pub fn full_text_editor_dialog<'a, M: Clone + 'a>(
                 .style(move |_, status| tokens.button_style(status, ButtonVariant::Ghost, false))
                 .on_press(close_cb(FullTextEditorEvent::Cancel)),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([8, 12])
+    .padding([6, 12])
     .style(move |_| container::Style { background: Some(tokens.surface_alt.into()), ..container::Style::default() });
 
     // 2. Left pane: multi-line text_editor + line/char stats
     let edit_cb = on_event.clone();
-    let editor_h = if compact { 120.0 } else { (dialog_h - 148.0).clamp(130.0, 260.0) };
+    let editor_h = if compact { 112.0 } else { (dialog_h - 168.0).clamp(112.0, 236.0) };
     let editor = text_editor(content)
         .id(full_text_editor_id())
         .placeholder(spec.placeholder.clone())
@@ -279,16 +297,22 @@ pub fn full_text_editor_dialog<'a, M: Clone + 'a>(
         let variant = if active { ButtonVariant::Primary } else { ButtonVariant::Secondary };
         align_row = align_row.push(
             button(
-                row![
-                    vector_icon_widget(icon, 13.0, icon_col),
-                    text(lbl.to_string()).size(11.0).color(icon_col).wrapping(text::Wrapping::None),
-                ]
-                .spacing(4)
+                container(
+                    row![
+                        vector_icon_widget(icon, 13.0, icon_col),
+                        text(lbl.to_string()).size(11.0).color(icon_col).wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)
             .height(Length::Fixed(24.0))
-            .padding([0, 6])
+            .padding([0, 4])
             .style(move |_, status| tokens.button_style(status, variant, active))
             .on_press(cb(FullTextEditorEvent::SetAlign(id.to_string()))),
         );
@@ -313,7 +337,8 @@ pub fn full_text_editor_dialog<'a, M: Clone + 'a>(
             }),
         ]
         .spacing(6)
-        .align_y(Alignment::Center),
+        .align_y(Alignment::Center)
+        .height(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fixed(24.0))
@@ -385,16 +410,22 @@ pub fn full_text_editor_dialog<'a, M: Clone + 'a>(
         .text_size(tokens.raw.font_size_sm)
         .style(move |_, status| tokens.toggler_style(status));
 
-    let reset_btn = button(text(spec.reset_label.clone()).size(tokens.raw.font_size_sm).wrapping(text::Wrapping::None))
-        .height(Length::Fixed(28.0))
-        .padding([0, 12])
-        .style(move |_, status| tokens.button_style(status, ButtonVariant::Secondary, false))
-        .on_press(reset_cb(FullTextEditorEvent::Reset));
+    let reset_btn = button(
+        container(text(spec.reset_label.clone()).size(tokens.raw.font_size_sm).wrapping(text::Wrapping::None))
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(28.0))
+    .padding([0, 12])
+    .style(move |_, status| tokens.button_style(status, ButtonVariant::Secondary, false))
+    .on_press(reset_cb(FullTextEditorEvent::Reset));
 
     let cancel_btn = button(
         container(text(spec.cancel_label.clone()).size(tokens.raw.font_size_sm).wrapping(text::Wrapping::None))
             .width(Length::Fill)
-            .align_x(Alignment::Center),
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
     )
     .width(Length::Fixed(88.0))
     .height(Length::Fixed(28.0))
@@ -405,7 +436,9 @@ pub fn full_text_editor_dialog<'a, M: Clone + 'a>(
     let apply_btn = button(
         container(text(spec.apply_label.clone()).size(tokens.raw.font_size_sm).wrapping(text::Wrapping::None))
             .width(Length::Fill)
-            .align_x(Alignment::Center),
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
     )
     .width(Length::Fixed(88.0))
     .height(Length::Fixed(28.0))
@@ -439,18 +472,25 @@ pub fn full_text_editor_dialog<'a, M: Clone + 'a>(
             ..container::Style::default()
         });
 
-    let backdrop_alpha = if spec.live_preview { 0.08 } else { 0.45 };
-    let overlay = container(opaque(card))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            background: Some(Color::from_rgba(0.0, 0.0, 0.0, backdrop_alpha).into()),
-            ..container::Style::default()
-        });
+    let metrics = DialogMetrics::from_tokens(&tokens.raw);
+    let [ox, oy] = pos.unwrap_or_else(|| {
+        metrics.initial_top_left([viewport.width.max(200.0), viewport.height.max(160.0)], [dialog_w, dialog_h])
+    });
+    let clamped_x = ox.clamp(8.0, (viewport.width - dialog_w - 8.0).max(8.0));
+    let clamped_y = oy.clamp(8.0, (viewport.height - dialog_h - 8.0).max(8.0));
 
-    opaque(overlay)
+    let backdrop_alpha = if spec.live_preview { 0.08 } else { 0.45 };
+    let backdrop = opaque(
+        container(space::horizontal().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Color::from_rgba(0.0, 0.0, 0.0, backdrop_alpha).into()),
+                ..container::Style::default()
+            }),
+    );
+
+    stack![backdrop, pin(opaque(card)).x(clamped_x).y(clamped_y)].width(Length::Fill).height(Length::Fill).into()
 }
 
 #[cfg(test)]

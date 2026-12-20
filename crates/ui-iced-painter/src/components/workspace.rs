@@ -434,46 +434,14 @@ pub fn view<'a>(
     }
 
     if full_text_editor_spec.is_some() || snap.gradient_editor.is_some() || snap.color_picker.is_some() {
-        let metrics = photon_painter_ui_kit::DialogMetrics::from_tokens(&tokens.raw);
-        let avail = [window_size.width.max(200.0), window_size.height.max(160.0)];
-        let [_, cap_h] = metrics.max_viewport_size(avail);
-        let mut stacked = base;
-        if let Some(ref fte_spec) = full_text_editor_spec {
-            let dlg = full_text_editor_dialog(
-                tokens,
-                fte_spec,
-                full_text_editor_content,
-                window_size,
-                PainterMsg::FullTextEditor,
-            );
-            stacked = stack![stacked, dlg].width(Length::Fill).height(Length::Fill).into();
-        }
-        if let Some(editor) = snap.gradient_editor.as_ref() {
-            let (ed_pos, ed_size) =
-                if snap.color_picker.is_some() { (None, None) } else { (snap.dialog_pos, snap.dialog_size) };
-            let max_card_h = ed_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(160.0)));
-            stacked = modal_overlay(
-                tokens,
-                stacked,
-                gradient_editor_dialog_card(tokens, editor, Some(max_card_h)).map(PainterMsg::Studio),
-                ed_pos,
-                ed_size,
-                window_size,
-            );
-        }
-        if let Some(picker) = snap.color_picker.as_ref() {
-            let max_card_h = snap.dialog_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
-            stacked = modal_overlay(
-                tokens,
-                stacked,
-                color_picker_dialog_card(tokens, picker, snap.dialog_size.is_some(), Some(max_card_h))
-                    .map(PainterMsg::Kit),
-                snap.dialog_pos,
-                snap.dialog_size,
-                window_size,
-            );
-        }
-        return stacked;
+        return stack_editor_and_color_modals(
+            tokens,
+            base,
+            snap,
+            full_text_editor_spec.as_ref(),
+            full_text_editor_content,
+            window_size,
+        );
     }
 
     if let Some(levels) = snap.levels_dialog.as_ref() {
@@ -573,6 +541,57 @@ pub fn view<'a>(
     }
 
     base
+}
+
+fn stack_editor_and_color_modals<'a>(
+    tokens: ThemeTokens,
+    base: Element<'a, PainterMsg>,
+    snap: &'a PainterSnapshot,
+    full_text_editor_spec: Option<&photon_painter_ui_kit::FullTextEditorSpec>,
+    full_text_editor_content: &'a text_editor::Content,
+    window_size: Size,
+) -> Element<'a, PainterMsg> {
+    let metrics = photon_painter_ui_kit::DialogMetrics::from_tokens(&tokens.raw);
+    let avail = [window_size.width.max(200.0), window_size.height.max(160.0)];
+    let [_, cap_h] = metrics.max_viewport_size(avail);
+    let mut stacked = base;
+    if let Some(fte_spec) = full_text_editor_spec {
+        let fte_pos = if snap.color_picker.is_some() { None } else { snap.dialog_pos };
+        let dlg = full_text_editor_dialog(
+            tokens,
+            fte_spec,
+            full_text_editor_content,
+            fte_pos,
+            window_size,
+            PainterMsg::FullTextEditor,
+        );
+        stacked = stack![stacked, dlg].width(Length::Fill).height(Length::Fill).into();
+    }
+    if let Some(editor) = snap.gradient_editor.as_ref() {
+        let (ed_pos, ed_size) =
+            if snap.color_picker.is_some() { (None, None) } else { (snap.dialog_pos, snap.dialog_size) };
+        let max_card_h = ed_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(160.0)));
+        stacked = modal_overlay(
+            tokens,
+            stacked,
+            gradient_editor_dialog_card(tokens, editor, Some(max_card_h)).map(PainterMsg::Studio),
+            ed_pos,
+            ed_size,
+            window_size,
+        );
+    }
+    if let Some(picker) = snap.color_picker.as_ref() {
+        let max_card_h = snap.dialog_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
+        stacked = modal_overlay(
+            tokens,
+            stacked,
+            color_picker_dialog_card(tokens, picker, snap.dialog_size.is_some(), Some(max_card_h)).map(PainterMsg::Kit),
+            snap.dialog_pos,
+            snap.dialog_size,
+            window_size,
+        );
+    }
+    stacked
 }
 
 fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasGpuView<'a>) -> Element<'a, PainterMsg> {
