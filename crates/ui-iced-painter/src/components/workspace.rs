@@ -12,7 +12,7 @@ use photon_painter_ui_iced_kit::{
     NewDocDraftInputs, StageAnchorMarker, StageLayerQuad, StageOverlay, StagePointerEvent, StageTransformQuad,
     StudioEvent, ThemeTokens, TileQuad, brush_popover_content, brush_popover_list_height,
     color_picker::color_picker_dialog_card, curves_dialog_card, floating_tone_dialog_overlay,
-    gradient_editor_dialog_card, gradient_popover_content, gradient_popover_list_height, inline_text_editor_card,
+    gradient_editor_dialog_card, gradient_popover_content, gradient_popover_list_height, inline_text_ime_sink,
     kit::dialog_model_overlay, kit::dialog_model_panel, kit::divider, kit::modal_overlay, kit::v_divider,
     levels_dialog_card, new_document_dialog_overlay, studio, tool_flyout_overlay, toolbar_popover_max_height,
     toolbar_popover_overlay,
@@ -38,6 +38,8 @@ pub enum PainterMsg {
     InlineTextAction(text_editor::Action),
     InlineTextCommit,
     InlineTextCancel,
+    InlineTextBlinkTick,
+    SystemFontsLoaded(Vec<String>),
     KeyPressed {
         key: keyboard::Key,
         physical_key: keyboard::key::Physical,
@@ -137,6 +139,7 @@ pub struct CanvasGpuView<'a> {
     pub hovered_vector_lines_uv: Vec<([f32; 2], [f32; 2])>,
     pub new_doc_inputs: &'a NewDocDraftInputs,
     pub inline_text_content: &'a text_editor::Content,
+    pub full_text_editor_open: bool,
     pub cursor_override: Option<mouse::Interaction>,
     pub preview_guide: Option<photon_painter_ui_iced_kit::StageGuide>,
     pub brush_resize_anchor_stage: Option<[f32; 2]>,
@@ -638,6 +641,7 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
             let transform_quad = gpu.transform_quad;
             let inline_spec = snap.inline_text.clone();
             let inline_content = gpu.inline_text_content;
+            let full_text_editor_open = gpu.full_text_editor_open;
             let cursor_override = gpu.cursor_override;
 
             responsive(move |bounds| {
@@ -705,17 +709,14 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
                     pane_bounds,
                     PainterMsg::StagePointer,
                 );
-                let primary: Element<'_, PainterMsg> = if let Some(spec) = inline_spec.as_ref() {
-                    let [px, py] = project_doc_to_stage_clamped(&doc_owned, spec.origin_doc, pane_bounds);
-                    let card = inline_text_editor_card(
-                        tokens,
-                        spec,
-                        inline_content,
-                        PainterMsg::InlineTextAction,
-                        PainterMsg::InlineTextCommit,
-                        PainterMsg::InlineTextCancel,
-                    );
-                    stack![stage_el, pin(card).x(px).y(py)].width(Length::Fill).height(Length::Fill).into()
+                let primary: Element<'_, PainterMsg> = if let Some(spec) = inline_spec.as_ref()
+                    && !full_text_editor_open
+                    && spec.mode == photon_painter_ui_kit::InlineTextOverlayMode::Edit
+                {
+                    let caret = spec.effective_caret_doc();
+                    let [px, py] = project_doc_to_stage_clamped(&doc_owned, [caret[0], caret[1]], pane_bounds);
+                    let sink = inline_text_ime_sink(inline_content, PainterMsg::InlineTextAction);
+                    stack![stage_el, pin(sink).x(px).y(py)].width(Length::Fill).height(Length::Fill).into()
                 } else {
                     stage_el
                 };

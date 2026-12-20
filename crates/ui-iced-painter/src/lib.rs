@@ -14,6 +14,7 @@ mod geometry_input;
 mod gpu_cache;
 mod gradient_canvas_drag;
 mod gradient_editor_state;
+mod inline_text_controller;
 mod input;
 mod liquify_dialog;
 pub mod menus;
@@ -292,6 +293,10 @@ struct PainterApp {
     last_new_doc_sync: u64,
     inline_text_content: widget::text_editor::Content,
     inline_text_layer_id: Option<u64>,
+    inline_text_drag: Option<inline_text_controller::InlineTextDragState>,
+    inline_text_caret_visible: bool,
+    full_text_editor_open: bool,
+    system_fonts_task_inflight: bool,
     last_preset_click: Option<(String, Instant)>,
     last_layer_click: Option<(u64, Instant)>,
     active_screenshot_id: Option<u64>,
@@ -464,6 +469,10 @@ impl PainterApp {
             last_new_doc_sync: 0,
             inline_text_content: widget::text_editor::Content::new(),
             inline_text_layer_id: None,
+            inline_text_drag: None,
+            inline_text_caret_visible: true,
+            full_text_editor_open: false,
+            system_fonts_task_inflight: false,
             last_preset_click: None,
             last_layer_click: None,
             active_screenshot_id: None,
@@ -586,6 +595,18 @@ impl PainterApp {
             } else {
                 Subscription::none()
             },
+            if self.window_focused
+                && !self.full_text_editor_open
+                && self
+                    .snapshot
+                    .inline_text
+                    .as_ref()
+                    .is_some_and(|s| s.mode == photon_painter_ui_kit::InlineTextOverlayMode::Edit && !s.preview_clean)
+            {
+                Subscription::run(inline_text_blink_stream)
+            } else {
+                Subscription::none()
+            },
             iced::advanced::subscription::from_recipe(PointerEventsRecipe {
                 pointer_bits: Arc::clone(&self.pointer_bits),
             }),
@@ -608,6 +629,8 @@ impl PainterApp {
     fn compute_cursor_override(&self) -> Option<mouse::Interaction> {
         if self.panning {
             Some(mouse::Interaction::Grabbing)
+        } else if let Some(inline_cursor) = self.inline_text_cursor_override() {
+            Some(inline_cursor)
         } else if let Some((handle, _, _)) = self.crop_drag {
             let rot = self.snapshot.active_doc.as_ref().map_or(0.0, |d| f64::from(d.view_rotation_deg));
             Some(map_crop_cursor(photon_painter_ui_kit::cursor_for_crop_handle(handle, rot)))
@@ -875,6 +898,7 @@ impl PainterApp {
             hovered_vector_lines_uv,
             new_doc_inputs: &self.new_doc_inputs,
             inline_text_content: &self.inline_text_content,
+            full_text_editor_open: self.full_text_editor_open,
             cursor_override,
             preview_guide: self.dragging_guide.filter(|g| !g.over_ruler).map(|g| {
                 let horizontal = g.horizontal ^ self.modifiers.alt();
@@ -972,37 +996,11 @@ impl PainterApp {
             PainterMsg::Kit(ev) => self.handle_kit_event(ev),
             PainterMsg::StagePointer(ev) => self.handle_stage_pointer(ev),
             PainterMsg::SplitStagePointer(ev) => self.handle_split_stage_pointer(ev),
-            PainterMsg::InlineTextAction(action) => {
-                let is_edit = action.is_edit();
-                self.inline_text_content.perform(action);
-                if is_edit && self.snapshot.inline_text.is_some() {
-                    let body = self.inline_text_content.text();
-                    self.exec(
-                        "inline_text.update",
-                        CommandInvocation::new("painter.text.inline.update", serde_json::json!({ "body": body })),
-                    );
-                }
-                Task::none()
-            }
-            PainterMsg::InlineTextCommit => {
-                if self.snapshot.inline_text.is_some() {
-                    let body = self.inline_text_content.text();
-                    self.exec(
-                        "inline_text.commit",
-                        CommandInvocation::new("painter.text.inline.commit", serde_json::json!({ "body": body })),
-                    );
-                }
-                Task::none()
-            }
-            PainterMsg::InlineTextCancel => {
-                if self.snapshot.inline_text.is_some() {
-                    self.exec(
-                        "inline_text.cancel",
-                        CommandInvocation::new("painter.text.inline.cancel", serde_json::json!({})),
-                    );
-                }
-                Task::none()
-            }
+            PainterMsg::InlineTextAction(action) => self.handle_inline_text_action(action),
+            PainterMsg::InlineTextCommit => self.handle_inline_text_commit(),
+            PainterMsg::InlineTextCancel => self.handle_inline_text_cancel(),
+            PainterMsg::InlineTextBlinkTick => self.handle_inline_text_blink_tick(),
+            PainterMsg::SystemFontsLoaded(families) => self.handle_system_fonts_loaded(families),
             PainterMsg::KeyPressed { key, physical_key, modifiers } => {
                 self.handle_key_pressed(key, physical_key, modifiers)
             }
@@ -1526,6 +1524,21 @@ fn autosave_tick_stream() -> impl iced::futures::Stream<Item = PainterMsg> {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(60));
             if let Err(err) = sender.try_send(PainterMsg::AutosaveTick)
+                && err.is_disconnected()
+            {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+fn inline_text_blink_stream() -> impl iced::futures::Stream<Item = PainterMsg> {
+    let (mut sender, receiver) = iced::futures::channel::mpsc::channel(1);
+    let _ = std::thread::Builder::new().name("painter-text-caret-blink".to_string()).spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(550));
+            if let Err(err) = sender.try_send(PainterMsg::InlineTextBlinkTick)
                 && err.is_disconnected()
             {
                 break;

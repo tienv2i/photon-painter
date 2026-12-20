@@ -761,20 +761,7 @@ impl PainterApp {
             }
             PainterTool::Pen | PainterTool::CurvaturePen => self.on_pen_press(ev),
             PainterTool::Type => {
-                if self.snapshot.inline_text.is_some() {
-                    let body = self.inline_text_content.text();
-                    self.exec(
-                        "canvas.type.commit_prev",
-                        CommandInvocation::new("painter.text.inline.commit", serde_json::json!({ "body": body })),
-                    );
-                }
-                self.exec(
-                    "canvas.type.inline_begin",
-                    CommandInvocation::new(
-                        "painter.text.inline.begin",
-                        serde_json::json!({ "x": ev.doc_pos[0], "y": ev.doc_pos[1] }),
-                    ),
-                );
+                return self.on_inline_text_stage_press(ev.doc_pos);
             }
             PainterTool::Lasso => self.begin_lasso(ev.doc_pos),
             PainterTool::SelectionBrush => {
@@ -1122,6 +1109,9 @@ impl PainterApp {
                 self.step_rotate_view(prev, ev.stage_pos, ev.stage_size);
                 return Task::none();
             }
+        }
+        if self.on_inline_text_stage_move(ev.doc_pos) {
+            return Task::none();
         }
         if self.try_step_symmetry_or_transform_drag(ev.doc_pos) {
             return Task::none();
@@ -2058,6 +2048,12 @@ impl PainterApp {
         if btn == mouse::Button::Left && self.gradient_canvas_drag.is_some() {
             self.commit_gradient_widget_drag();
             return Task::none();
+        }
+        if btn == mouse::Button::Left
+            && let Some(doc_pos) = self.last_doc_pointer
+            && let Some(task) = self.on_inline_text_stage_release(doc_pos)
+        {
+            return task;
         }
         self.on_stage_release_inner(btn)
     }

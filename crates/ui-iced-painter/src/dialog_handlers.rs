@@ -1206,10 +1206,15 @@ impl PainterApp {
             if self.inline_text_layer_id != Some(spec.layer_id) {
                 let body = self.snapshot.inline_text_body.as_deref().unwrap_or("");
                 self.inline_text_content = iced::widget::text_editor::Content::with_text(body);
+                self.inline_text_content
+                    .perform(iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd));
                 self.inline_text_layer_id = Some(spec.layer_id);
+                self.inline_text_caret_visible = true;
             }
+            self.sync_inline_text_overlay_from_content();
         } else if self.inline_text_layer_id.is_some() {
             self.inline_text_layer_id = None;
+            self.inline_text_drag = None;
             self.inline_text_content = iced::widget::text_editor::Content::new();
         }
     }
