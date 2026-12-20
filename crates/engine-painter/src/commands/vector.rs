@@ -668,10 +668,22 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             vector_handlers::handle_path_to_selection,
             true,
         ),
-        cmd(
+        cmd_schema(
             "painter.text.setStyle",
             "Type Options",
-            "Configure active Type font family, point size, line height, alignment, or text layer color",
+            "Configure active Type font family, point size, line height, tracking, alignment, or text layer color",
+            json!({
+                "type": "object",
+                "properties": {
+                    "family": { "type": "string" },
+                    "size_pt": { "type": "number", "minimum": 4.0, "maximum": 600.0 },
+                    "line_height": { "type": "number", "minimum": 0.5, "maximum": 4.0 },
+                    "tracking": { "type": "number", "minimum": -50.0, "maximum": 200.0 },
+                    "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "color": {},
+                    "layer": { "type": "integer", "minimum": 1 }
+                }
+            }),
             always_enabled,
             vector_handlers::handle_text_set_style,
             false,
@@ -721,10 +733,12 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             json!({
                 "type": "object",
                 "properties": {
-                    "layer_id": { "type": "integer" },
+                    "layer_id": { "type": "integer", "minimum": 1 },
                     "x": { "type": "number" },
                     "y": { "type": "number" },
-                    "body": { "type": "string" }
+                    "body": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["edit", "move"] },
+                    "preview_clean": { "type": "boolean" }
                 }
             }),
             has_active_doc,
@@ -734,17 +748,23 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.text.inline.update",
             "Update Inline Text",
-            "Live-update body, font family, size, leading, tracking, alignment, or color of the active inline text session",
+            "Live-update body, font family, size, leading, tracking, alignment, color, position, edit/move mode, or clean preview of the active inline text session",
             json!({
                 "type": "object",
                 "properties": {
                     "body": { "type": "string" },
                     "family": { "type": "string" },
-                    "size_pt": { "type": "number" },
-                    "line_height_mul": { "type": "number" },
-                    "tracking": { "type": "number" },
-                    "align": { "type": "string" },
-                    "color": {}
+                    "size_pt": { "type": "number", "minimum": 4.0, "maximum": 600.0 },
+                    "line_height_mul": { "type": "number", "minimum": 0.5, "maximum": 4.0 },
+                    "tracking": { "type": "number", "minimum": -50.0, "maximum": 200.0 },
+                    "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "color": {},
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "dx": { "type": "number" },
+                    "dy": { "type": "number" },
+                    "mode": { "type": "string", "enum": ["edit", "move"] },
+                    "preview_clean": { "type": "boolean" }
                 }
             }),
             has_active_doc,

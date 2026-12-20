@@ -150,6 +150,7 @@ mod taper_tests;
 #[cfg(test)]
 mod tests;
 pub mod text;
+pub mod text_layout;
 pub mod tools;
 pub mod transform;
 pub mod transform_handlers;
@@ -224,7 +225,7 @@ pub use gradient::{
 };
 pub use gradient_layer::GradientLayerData;
 pub use gradient_presets::{GradientPresetCategory, GradientPresetDef, default_gradient_presets};
-pub use inline_text::ActiveInlineTextSession;
+pub use inline_text::{ActiveInlineTextSession, InlineTextMode};
 pub use io::{
     ExportDocumentReport, ImportDocumentReport, open_document_from_path, resolve_startup_path, save_document_to_path,
 };
@@ -260,6 +261,10 @@ pub use stroke_style::{ArrowheadKind, StrokeAlign, StrokeCap, StrokeDash, Stroke
 pub use surface::{TILE_BYTES, TILE_SIZE, TiledSurface};
 pub use symmetry::{SymmetryDab, SymmetryMode, symmetry_axis_segments_uv, transform_dab};
 pub use text::{TextAlign, TextLayerData};
+pub use text_layout::{
+    SystemFontLoadState, TextLayoutMetrics, TextLineMetrics, compute_text_layout_metrics,
+    start_system_fonts_scan_async, system_fonts_load_state, try_system_font_families, wait_system_font_families,
+};
 pub use tone::{
     AutoLevelsKind, BuiltinCurvePreset, CurvesChannel, CurvesParams, LevelsChannel, LevelsParams, ToneEyedropper,
     apply_curves_eyedropper, apply_levels_eyedropper, apply_rgb_luts_surface, auto_levels_analyze,

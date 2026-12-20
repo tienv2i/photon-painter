@@ -1695,39 +1695,85 @@ impl PainterHistoryStore {
 }
 
 /// Startup font strategy: loads **0 OS fonts** during startup (`Noto Sans` embedded only),
-/// then lazily enumerates OS system fonts when Type tool or `painter.fonts.loadSystem` runs.
+/// then lazily enumerates OS system fonts on a background thread when Type tool runs,
+/// or synchronously when `painter.fonts.loadSystem` is invoked headlessly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LazyFontCatalog {
     pub families: Vec<String>,
     pub system_loaded: bool,
+    #[serde(default)]
+    pub loading: bool,
     pub active_family: String,
 }
 
 impl Default for LazyFontCatalog {
     fn default() -> Self {
-        Self { families: vec!["Noto Sans".to_string()], system_loaded: false, active_family: "Noto Sans".to_string() }
+        Self {
+            families: vec!["Noto Sans".to_string()],
+            system_loaded: false,
+            loading: false,
+            active_family: "Noto Sans".to_string(),
+        }
     }
 }
 
 impl LazyFontCatalog {
+    /// Starts scanning OS system fonts on a background thread without blocking (`0 ms`).
+    ///
+    /// Returns `true` if the catalog is already ready (or became ready immediately).
+    pub fn begin_system_fonts_load_async(&mut self) -> bool {
+        if self.system_loaded {
+            self.loading = false;
+            return true;
+        }
+        let state = crate::text_layout::start_system_fonts_scan_async();
+        if state == crate::text_layout::SystemFontLoadState::Ready {
+            return self.sync_if_system_fonts_ready();
+        }
+        self.loading = true;
+        false
+    }
+
+    /// Non-blocking poll that populates `families` if the shared background scan has finished.
+    pub fn sync_if_system_fonts_ready(&mut self) -> bool {
+        if self.system_loaded {
+            self.loading = false;
+            return true;
+        }
+        if let Some(families) = crate::text_layout::try_system_font_families() {
+            let _ = self.apply_loaded_system_fonts(families);
+            return true;
+        }
+        false
+    }
+
+    /// Applies a scanned OS font family list into this catalog.
+    pub fn apply_loaded_system_fonts(&mut self, families: Vec<String>) -> usize {
+        let mut unique: BTreeSet<String> = self
+            .families
+            .iter()
+            .chain(families.iter())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("Noto Sans"))
+            .map(ToString::to_string)
+            .collect();
+        let mut ordered = Vec::with_capacity(unique.len() + 1);
+        ordered.push("Noto Sans".to_string());
+        ordered.extend(std::mem::take(&mut unique));
+        self.families = ordered;
+        self.system_loaded = true;
+        self.loading = false;
+        self.families.len()
+    }
+
+    /// Synchronously ensures OS system fonts are loaded (reusing any in-flight background scan).
     pub fn ensure_system_fonts_loaded(&mut self) -> usize {
         if self.system_loaded {
+            self.loading = false;
             return self.families.len();
         }
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        let mut unique: BTreeSet<String> = self.families.iter().cloned().collect();
-        for face in db.faces() {
-            for (family, _) in &face.families {
-                let trimmed = family.trim();
-                if !trimmed.is_empty() {
-                    unique.insert(trimmed.to_string());
-                }
-            }
-        }
-        self.families = unique.into_iter().collect();
-        self.system_loaded = true;
-        self.families.len()
+        let families = crate::text_layout::wait_system_font_families();
+        self.apply_loaded_system_fonts(families)
     }
 }
 

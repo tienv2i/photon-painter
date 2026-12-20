@@ -45,7 +45,14 @@ fn startup_defers_system_font_scan_until_type_tool_and_undo_works() -> Result<()
     let ws = session.slot::<PainterState>()?;
     assert_eq!(ws.active_tool, PainterTool::Type);
     let docs_after = session.slot::<PainterDocumentSlot>()?;
-    assert!(docs_after.fonts.system_loaded);
+    assert!(
+        docs_after.fonts.system_loaded || docs_after.fonts.loading,
+        "selecting Type tool must kick off background system font loading"
+    );
+    session.execute(CommandInvocation::new("painter.fonts.loadSystem", json!({})))?;
+    let docs_ready = session.slot::<PainterDocumentSlot>()?;
+    assert!(docs_ready.fonts.system_loaded);
+    assert!(!docs_ready.fonts.loading);
     Ok(())
 }
 

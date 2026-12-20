@@ -4,12 +4,42 @@
 //! or clicking empty canvas to create a new Text layer and edit it live with multi-line
 //! text, font family, size, leading (`line_height_mul`), tracking, alignment, and color.
 
+use serde::{Deserialize, Serialize};
+
 use crate::doc::{LayerKind, LayerNode, PainterDocument};
 use crate::text::TextLayerData;
 use crate::transform::compute_text_bounds;
 
 /// Hit-test expansion margin (in document pixels) around existing text layer bounds.
 const TEXT_HIT_MARGIN_PX: f64 = 10.0;
+
+/// Active interaction mode while editing a text layer directly on canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InlineTextMode {
+    /// Direct typing, caret placement, and text selection on canvas.
+    #[default]
+    Edit,
+    /// Repositioning the text layer directly via drag or arrow-key nudge without committing.
+    Move,
+}
+
+impl InlineTextMode {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Edit => "edit",
+            Self::Move => "move",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "edit" | "type" => Some(Self::Edit),
+            "move" => Some(Self::Move),
+            _ => None,
+        }
+    }
+}
 
 /// Live in-progress inline text editing session stored on [`crate::tools::PainterState`].
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +52,8 @@ pub struct ActiveInlineTextSession {
     pub original_layer_name: Option<String>,
     pub original_active_layer_id: Option<u64>,
     pub draft: TextLayerData,
+    pub mode: InlineTextMode,
+    pub preview_clean: bool,
 }
 
 impl ActiveInlineTextSession {

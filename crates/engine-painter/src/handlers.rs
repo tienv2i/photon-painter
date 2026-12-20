@@ -978,15 +978,19 @@ pub fn handle_tool_select(session: &mut Session, args: &Value) -> Result<Value> 
         cycle_tool_sub_mode(session, tool)?;
     }
 
-    let fonts_loaded = if tool == PainterTool::Type {
-        session.slot_mut::<PainterDocumentSlot>()?.fonts.ensure_system_fonts_loaded()
+    let (fonts_loaded, fonts_loading) = if tool == PainterTool::Type {
+        let fonts = &mut session.slot_mut::<PainterDocumentSlot>()?.fonts;
+        let _ = fonts.begin_system_fonts_load_async();
+        (fonts.families.len(), fonts.loading)
     } else {
-        session.slot::<PainterDocumentSlot>()?.fonts.families.len()
+        let fonts = &session.slot::<PainterDocumentSlot>()?.fonts;
+        (fonts.families.len(), fonts.loading)
     };
 
     Ok(json!({
         "tool": tool.id(),
         "lazy_loaded_fonts": fonts_loaded,
+        "fonts_loading": fonts_loading,
     }))
 }
 

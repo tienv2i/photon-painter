@@ -206,3 +206,118 @@ fn inline_text_cancel_new_layer_and_style_sync() {
     assert_eq!(layer_count(&s), initial_layers);
     assert_eq!(s.history_entries().len(), undo_before);
 }
+
+#[test]
+fn inline_text_modes_preview_clean_relative_move_and_validation() {
+    let mut s = painter_session();
+    assert!(
+        s.execute(CommandInvocation::new(
+            "painter.text.inline.begin",
+            json!({ "x": 50.0, "y": 40.0, "body": "MoveMe" })
+        ))
+        .is_ok()
+    );
+
+    // Switch to Move mode + Preview Clean without altering body or pushing Undo.
+    let undo_before = s.history_entries().len();
+    let upd = s
+        .execute(CommandInvocation::new(
+            "painter.text.inline.update",
+            json!({ "mode": "move", "preview_clean": true, "dx": 15.0, "dy": -10.0 }),
+        ))
+        .ok();
+    assert!(upd.is_some());
+    assert_eq!(s.history_entries().len(), undo_before);
+    if let Some(out) = upd {
+        assert_eq!(out.data["mode"], json!("move"));
+        assert_eq!(out.data["preview_clean"], json!(true));
+        assert_eq!(out.data["origin"], json!([65.0, 30.0]));
+    }
+    let moved = active_text_layer(&s);
+    assert_eq!(moved.map(|t| t.origin), Some([65.0, 30.0]));
+
+    // Invalid mode or non-boolean preview_clean must return InvalidParams.
+    assert!(s.execute(CommandInvocation::new("painter.text.inline.update", json!({ "mode": "bogus" }))).is_err());
+    assert!(
+        s.execute(CommandInvocation::new("painter.text.inline.update", json!({ "preview_clean": "yes" }))).is_err()
+    );
+
+    // Switch back to Edit mode & turn off preview_clean.
+    let back = s
+        .execute(CommandInvocation::new(
+            "painter.text.inline.update",
+            json!({ "mode": "edit", "preview_clean": false }),
+        ))
+        .ok();
+    assert!(back.is_some());
+    if let Some(out) = back {
+        assert_eq!(out.data["mode"], json!("edit"));
+        assert_eq!(out.data["preview_clean"], json!(false));
+    }
+}
+
+#[test]
+fn text_layout_metrics_caret_selection_and_hit_test() {
+    use crate::surface::TiledSurface;
+    use crate::text::TextLayerData;
+    use crate::text_layout::compute_text_layout_metrics;
+
+    // Empty body still yields non-degenerate bounds and valid caret segment.
+    let empty = TextLayerData {
+        body: String::new(),
+        family: "Noto Sans".to_string(),
+        size_pt: 24.0,
+        color: Rgba8::rgb(0, 0, 0),
+        origin: [40.0, 30.0],
+        align: TextAlign::Left,
+        line_height_mul: 1.2,
+        tracking: 0.0,
+        cache: TiledSurface::empty(),
+    };
+    let m_empty = compute_text_layout_metrics(&empty, 72, false);
+    assert!(m_empty.bounds[2] > m_empty.bounds[0]);
+    assert!(m_empty.bounds[3] > m_empty.bounds[1]);
+    let caret0 = m_empty.caret_segment(0, 0);
+    assert!((caret0[0] - 40.0).abs() < 1e-4);
+    assert!(caret0[3] > caret0[1]);
+
+    // Multi-line centered text: caret advances monotonically and hit_test round-trips.
+    let multi = TextLayerData { body: "Hello\nWorld!".to_string(), align: TextAlign::Center, tracking: 4.0, ..empty };
+    let m = compute_text_layout_metrics(&multi, 72, false);
+    assert_eq!(m.lines.len(), 2);
+    assert!(m.lines[0].char_offsets.len() == 6);
+    assert!(m.lines[1].char_offsets.len() == 7);
+    let c0 = m.caret_segment(0, 0);
+    let c3 = m.caret_segment(0, 3);
+    assert!(c3[0] > c0[0], "caret must advance right across glyphs");
+
+    let sel = m.selection_rects((0, 1), (1, 4));
+    assert_eq!(sel.len(), 2, "cross-line selection must emit 2 line rects");
+    assert!(sel[0][2] > sel[0][0]);
+    assert!(sel[1][2] > sel[1][0]);
+
+    let mid_y_line1 = (m.lines[1].top_y + m.lines[1].bottom_y) * 0.5;
+    let target_x = m.lines[1].char_offsets[3];
+    assert_eq!(m.hit_test(target_x, mid_y_line1), (1, 3));
+}
+
+#[test]
+fn async_system_font_loader_populates_catalog_with_noto_first() {
+    use crate::doc::LazyFontCatalog;
+    use crate::text_layout::{
+        SystemFontLoadState, start_system_fonts_scan_async, system_fonts_load_state, wait_system_font_families,
+    };
+
+    let state = start_system_fonts_scan_async();
+    assert!(matches!(state, SystemFontLoadState::Loading | SystemFontLoadState::Ready));
+    let fams = wait_system_font_families();
+    assert_eq!(system_fonts_load_state(), SystemFontLoadState::Ready);
+    assert_eq!(fams.first().map(String::as_str), Some("Noto Sans"));
+
+    let mut catalog = LazyFontCatalog::default();
+    assert!(!catalog.system_loaded);
+    assert!(catalog.sync_if_system_fonts_ready());
+    assert!(catalog.system_loaded);
+    assert!(!catalog.loading);
+    assert_eq!(catalog.families.first().map(String::as_str), Some("Noto Sans"));
+}

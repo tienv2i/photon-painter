@@ -3,9 +3,6 @@
 //! Uses embedded `Noto Sans` at startup (`0 ms` OS scan) and resolves installed system fonts
 //! lazily only after `LazyFontCatalog` has been triggered by the Type tool or `painter.fonts.loadSystem`.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
-
 use photon_painter_engine_ui::Rgba8;
 use serde::{Deserialize, Serialize};
 use ttf_parser::{Face, OutlineBuilder};
@@ -13,6 +10,7 @@ use ttf_parser::{Face, OutlineBuilder};
 use crate::geom::PixelRect;
 use crate::shapes::{VectorKnot, VectorPath, VectorSubpath};
 use crate::surface::TiledSurface;
+use crate::text_layout::resolve_font_data;
 use crate::vector::{FillRule, PathOp, Rasterizer, flatten_cubic};
 
 /// Bundled fallback & default studio UI/Type font (`NotoSans-Regular.ttf`, zero OS scan).
@@ -88,51 +86,6 @@ impl TextLayerData {
         } else {
             self.cache = self.cache.translated(dx.round() as i32, dy.round() as i32, None);
         }
-    }
-}
-
-type CachedFaceEntry = Option<(Arc<Vec<u8>>, u32)>;
-
-struct LazySystemFontCache {
-    db: fontdb::Database,
-    bytes_by_family: BTreeMap<String, CachedFaceEntry>,
-}
-
-static SYSTEM_FONT_CACHE: OnceLock<Mutex<LazySystemFontCache>> = OnceLock::new();
-
-fn resolve_font_data(family: &str, allow_system_scan: bool) -> (Option<Arc<Vec<u8>>>, u32) {
-    let trimmed = family.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("Noto Sans") || !allow_system_scan {
-        return (None, 0);
-    }
-    let lock = SYSTEM_FONT_CACHE.get_or_init(|| {
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        Mutex::new(LazySystemFontCache { db, bytes_by_family: BTreeMap::new() })
-    });
-    let Ok(mut guard) = lock.lock() else {
-        return (None, 0);
-    };
-    if let Some(cached) = guard.bytes_by_family.get(trimmed) {
-        return cached.as_ref().map_or((None, 0), |(bytes, face_idx)| (Some(Arc::clone(bytes)), *face_idx));
-    }
-    let query = fontdb::Query {
-        families: &[fontdb::Family::Name(trimmed)],
-        weight: fontdb::Weight::NORMAL,
-        stretch: fontdb::Stretch::Normal,
-        style: fontdb::Style::Normal,
-    };
-    let loaded = guard.db.query(&query).and_then(|id| load_face_bytes(&guard.db, id));
-    guard.bytes_by_family.insert(trimmed.to_string(), loaded.clone());
-    loaded.map_or((None, 0), |(bytes, face_idx)| (Some(bytes), face_idx))
-}
-
-fn load_face_bytes(db: &fontdb::Database, id: fontdb::ID) -> Option<(Arc<Vec<u8>>, u32)> {
-    let (src, idx) = db.face_source(id)?;
-    match src {
-        fontdb::Source::Binary(data) => Some((Arc::new(data.as_ref().as_ref().to_vec()), idx)),
-        fontdb::Source::File(path) => std::fs::read(path).ok().map(|v| (Arc::new(v), idx)),
-        fontdb::Source::SharedFile(path, _) => std::fs::read(path).ok().map(|v| (Arc::new(v), idx)),
     }
 }
 

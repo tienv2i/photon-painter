@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::doc::{LayerKind, LayerNode, PainterDocumentSlot};
 use crate::geom::PixelRect;
-use crate::inline_text::{ActiveInlineTextSession, hit_test_text_layer, layer_name_from_body};
+use crate::inline_text::{ActiveInlineTextSession, InlineTextMode, hit_test_text_layer, layer_name_from_body};
 use crate::surface::TiledSurface;
 use crate::text::{TextAlign, TextLayerData};
 use crate::tools::PainterState;
@@ -59,6 +59,8 @@ fn inline_summary(sess: &ActiveInlineTextSession) -> Value {
         "align": sess.draft.align.id(),
         "color": [sess.draft.color.r, sess.draft.color.g, sess.draft.color.b, sess.draft.color.a],
         "origin": sess.draft.origin,
+        "mode": sess.mode.id(),
+        "preview_clean": sess.preview_clean,
     })
 }
 
@@ -73,7 +75,7 @@ fn sync_ws_style_from_draft(session: &mut Session, draft: &TextLayerData) -> Res
     let docs = session.slot_mut::<PainterDocumentSlot>()?;
     if !draft.family.trim().is_empty() {
         if !draft.family.eq_ignore_ascii_case("Noto Sans") {
-            docs.fonts.ensure_system_fonts_loaded();
+            let _ = docs.fonts.begin_system_fonts_load_async();
         }
         docs.fonts.active_family = draft.family.clone();
     }
@@ -102,50 +104,78 @@ fn apply_draft_to_doc(session: &mut Session, sess: &mut ActiveInlineTextSession)
     Ok(())
 }
 
-fn apply_draft_updates(sess: &mut ActiveInlineTextSession, args: &Value, cmd_id: &str) -> Result<bool> {
-    let mut changed = false;
+struct DraftUpdateFlags {
+    raster_dirty: bool,
+    style_dirty: bool,
+}
+
+fn apply_draft_updates(sess: &mut ActiveInlineTextSession, args: &Value, cmd_id: &str) -> Result<DraftUpdateFlags> {
+    let mut raster_dirty = false;
+    let mut style_dirty = false;
     if let Some(body) = args.get("body").or_else(|| args.get("text")).and_then(Value::as_str) {
         sess.draft.body = body.to_string();
-        changed = true;
+        raster_dirty = true;
     }
     if let Some(family) = args.get("family").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
         sess.draft.family = family.trim().to_string();
-        changed = true;
+        raster_dirty = true;
+        style_dirty = true;
     }
     if let Some(sz) = num_arg(args, "size_pt") {
         sess.draft.size_pt = (sz as f32).clamp(4.0, 600.0);
-        changed = true;
+        raster_dirty = true;
+        style_dirty = true;
     }
     if let Some(lh) =
         num_arg(args, "line_height_mul").or_else(|| num_arg(args, "line_height")).or_else(|| num_arg(args, "leading"))
     {
         sess.draft.line_height_mul = (lh as f32).clamp(0.5, 4.0);
-        changed = true;
+        raster_dirty = true;
+        style_dirty = true;
     }
     if let Some(tr) = num_arg(args, "tracking") {
         sess.draft.tracking = (tr as f32).clamp(-50.0, 200.0);
-        changed = true;
+        raster_dirty = true;
+        style_dirty = true;
     }
     if let Some(raw_align) = args.get("align").and_then(Value::as_str) {
         let align =
             TextAlign::from_id(raw_align).ok_or_else(|| invalid(cmd_id, format!("unknown align `{raw_align}`")))?;
         sess.draft.align = align;
-        changed = true;
+        raster_dirty = true;
+        style_dirty = true;
     }
     if let Some(val) = args.get("color") {
         let color = parse_rgba(val).ok_or_else(|| invalid(cmd_id, "invalid `color` value"))?;
         sess.draft.color = color;
-        changed = true;
+        raster_dirty = true;
     }
     if let Some(x) = num_arg(args, "x") {
         sess.draft.origin[0] = x;
-        changed = true;
+        raster_dirty = true;
     }
     if let Some(y) = num_arg(args, "y") {
         sess.draft.origin[1] = y;
-        changed = true;
+        raster_dirty = true;
     }
-    Ok(changed)
+    if let Some(dx) = num_arg(args, "dx") {
+        sess.draft.origin[0] += dx;
+        raster_dirty = true;
+    }
+    if let Some(dy) = num_arg(args, "dy") {
+        sess.draft.origin[1] += dy;
+        raster_dirty = true;
+    }
+    if let Some(raw_mode) = args.get("mode").and_then(Value::as_str) {
+        let mode =
+            InlineTextMode::from_id(raw_mode).ok_or_else(|| invalid(cmd_id, format!("unknown mode `{raw_mode}`")))?;
+        sess.mode = mode;
+    }
+    if let Some(val) = args.get("preview_clean") {
+        let flag = val.as_bool().ok_or_else(|| invalid(cmd_id, "`preview_clean` must be a boolean"))?;
+        sess.preview_clean = flag;
+    }
+    Ok(DraftUpdateFlags { raster_dirty, style_dirty })
 }
 
 fn restore_inline_session(session: &mut Session, sess: ActiveInlineTextSession) -> bool {
@@ -189,7 +219,7 @@ pub fn handle_inline_text_begin(session: &mut Session, args: &Value) -> Result<V
 
     let mut sess = {
         let docs = session.slot_mut::<PainterDocumentSlot>()?;
-        docs.fonts.ensure_system_fonts_loaded();
+        let _ = docs.fonts.begin_system_fonts_load_async();
         let active_family = docs.fonts.active_family.clone();
         let system_loaded = docs.fonts.system_loaded;
         let doc = docs.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
@@ -226,6 +256,8 @@ pub fn handle_inline_text_begin(session: &mut Session, args: &Value) -> Result<V
                 original_layer_name: Some(orig_name),
                 original_active_layer_id: orig_active,
                 draft,
+                mode: InlineTextMode::Edit,
+                preview_clean: false,
             }
         } else {
             let x = click_x.unwrap_or_else(|| f64::from(doc.size.width) * 0.15);
@@ -259,11 +291,14 @@ pub fn handle_inline_text_begin(session: &mut Session, args: &Value) -> Result<V
                 original_layer_name: None,
                 original_active_layer_id: orig_active,
                 draft,
+                mode: InlineTextMode::Edit,
+                preview_clean: false,
             }
         }
     };
 
-    if apply_draft_updates(&mut sess, args, "painter.text.inline.begin")? {
+    let flags = apply_draft_updates(&mut sess, args, "painter.text.inline.begin")?;
+    if flags.raster_dirty {
         apply_draft_to_doc(session, &mut sess)?;
     }
     sync_ws_style_from_draft(session, &sess.draft)?;
@@ -280,14 +315,16 @@ pub fn handle_inline_text_update(session: &mut Session, args: &Value) -> Result<
         .take()
         .ok_or_else(|| EngineError::Failed("no active inline text session".to_string()))?;
 
-    let update_res = apply_draft_updates(&mut sess, args, "painter.text.inline.update");
-    if let Err(err) = update_res {
-        session.slot_mut::<PainterState>()?.active_inline_text = Some(sess);
-        return Err(err);
-    }
+    let flags = match apply_draft_updates(&mut sess, args, "painter.text.inline.update") {
+        Ok(f) => f,
+        Err(err) => {
+            session.slot_mut::<PainterState>()?.active_inline_text = Some(sess);
+            return Err(err);
+        }
+    };
 
-    let apply_res = apply_draft_to_doc(session, &mut sess);
-    let sync_res = sync_ws_style_from_draft(session, &sess.draft);
+    let apply_res = if flags.raster_dirty { apply_draft_to_doc(session, &mut sess) } else { Ok(()) };
+    let sync_res = if flags.style_dirty { sync_ws_style_from_draft(session, &sess.draft) } else { Ok(()) };
     let summary = inline_summary(&sess);
     session.slot_mut::<PainterState>()?.active_inline_text = Some(sess);
     apply_res?;

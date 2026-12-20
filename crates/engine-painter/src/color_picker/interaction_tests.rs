@@ -118,6 +118,8 @@ fn a_deferred_switch_waits_for_the_release_and_a_type_edit_keeps_its_tool() -> R
                 tracking: 0.0,
                 cache: crate::surface::TiledSurface::empty(),
             },
+            mode: crate::InlineTextMode::Edit,
+            preview_clean: false,
         });
     }
     open(&mut session, "fg", json!({}))?;
