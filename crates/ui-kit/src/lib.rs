@@ -45,7 +45,7 @@ pub use desktop::{
 };
 pub use dialog::{DialogButtonModel, DialogFieldModel, DialogMetrics, DialogTabModel, DialogViewModel};
 pub use icons::{ALL_ICONS, IconPrimitive, icon_primitives, rasterize_icon_rgba};
-pub use inline_text_overlay::InlineTextOverlaySpec;
+pub use inline_text_overlay::{FullTextEditorSpec, InlineTextHitRegion, InlineTextOverlayMode, InlineTextOverlaySpec};
 pub use menu::{ContextMenuEntry, ContextMenuMetrics, build_canvas_context_menu, compute_context_entries_width};
 pub use menu_bar::{
     MENU_VIEWPORT_MARGIN_PX, MENU_WIDTH_MAX_PX, MENU_WIDTH_MIN_PX, MenuBarMetrics, MenuBarModel, MenuNode, TopMenuSpec,

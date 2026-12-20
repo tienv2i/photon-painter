@@ -648,6 +648,7 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
                     selection_phase: gpu.selection_phase,
                     preview_rect_uv,
                     crop_overlay_uv,
+                    inline_text_overlay: inline_spec.clone(),
                     preview_rect_border_only,
                     preview_line_uv,
                     gradient_widget: gradient_widget.clone(),

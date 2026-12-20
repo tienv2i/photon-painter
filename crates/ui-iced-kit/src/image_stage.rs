@@ -538,6 +538,8 @@ pub struct StageOverlay {
     pub preview_rect_uv: Option<[f32; 4]>,
     /// Interactive Crop frame in normalized image UVs `[u0, v0, u1, v1]` (outside shade, thirds grid, 8 handles).
     pub crop_overlay_uv: Option<[f32; 4]>,
+    /// Live direct-on-canvas inline text frame, selection highlights, and blinking caret.
+    pub inline_text_overlay: Option<photon_painter_ui_kit::InlineTextOverlaySpec>,
     /// When `true`, `preview_rect_uv` renders only the crisp border without translucent fill.
     pub preview_rect_border_only: bool,
     /// Live rubber-band line in normalized image UVs `([u0, v0], [u1, v1])` (e.g. Gradient tool).
@@ -1297,6 +1299,16 @@ fn draw_stage_overlay<Renderer>(
             draw_rotated_image(renderer, sel_handle, stage.rad, img_bounds, clip);
         }
         draw_crop_overlay(renderer, &m, stage.draw_w, stage.draw_h, overlay.crop_overlay_uv, border_col);
+        draw_inline_text_overlay(
+            renderer,
+            &m,
+            stage.draw_w,
+            stage.draw_h,
+            overlay.doc_width,
+            overlay.doc_height,
+            overlay.inline_text_overlay.as_ref(),
+            border_col,
+        );
         if let Some([u0, v0, u1, v1]) = overlay.preview_rect_uv {
             if m.is_rotated() {
                 let (l, r, t, b) = (u0.min(u1), u0.max(u1), v0.min(v1), v0.max(v1));
@@ -2451,6 +2463,102 @@ fn draw_crop_overlay<Renderer: CoreRenderer>(
             },
             Color::WHITE,
         );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_inline_text_overlay<Renderer: CoreRenderer>(
+    renderer: &mut Renderer,
+    m: &UvMap,
+    draw_w: f32,
+    draw_h: f32,
+    doc_width: u32,
+    doc_height: u32,
+    spec_opt: Option<&photon_painter_ui_kit::InlineTextOverlaySpec>,
+    accent: Color,
+) {
+    let Some(spec) = spec_opt else {
+        return;
+    };
+    if spec.preview_clean || doc_width == 0 || doc_height == 0 {
+        return;
+    }
+    let dw = f64::from(doc_width);
+    let dh = f64::from(doc_height);
+    let to_uv = |x: f64, y: f64| -> [f32; 2] { [(x / dw) as f32, (y / dh) as f32] };
+
+    // 1. Selection highlight rects (translucent accent fill)
+    let [dx, dy] = spec.drag_offset_doc;
+    let sel_fill = Color::from_rgba(accent.r, accent.g, accent.b, 0.28);
+    for rect in &spec.selection_rects_doc {
+        let u0 = ((rect[0] + dx) / dw) as f32;
+        let v0 = ((rect[1] + dy) / dh) as f32;
+        let u1 = ((rect[2] + dx) / dw) as f32;
+        let v1 = ((rect[3] + dy) / dh) as f32;
+        if !m.is_rotated() {
+            let (px0, py0) = m.map([u0.min(u1), v0.min(v1)]);
+            let (px1, py1) = m.map([u0.max(u1), v0.max(v1)]);
+            let rw = (px1 - px0).abs().max(1.0);
+            let rh = (py1 - py0).abs().max(1.0);
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle::new(Point::new(px0.min(px1), py0.min(py1)), Size::new(rw, rh)),
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: true,
+                },
+                sel_fill,
+            );
+        } else {
+            draw_uv_segment_width(renderer, m, [u0, v1], [u1, v1], 2.5, accent);
+        }
+    }
+
+    // 2. Dual-contrast bounding frame (padded slightly so glyphs never touch the frame)
+    let [bx0, by0, bx1, by1] = spec.effective_bounds_doc();
+    let pad_x = (6.0 / f64::from((draw_w / doc_width as f32).max(0.1))).clamp(2.0, 12.0);
+    let pad_y = (4.0 / f64::from((draw_h / doc_height as f32).max(0.1))).clamp(2.0, 10.0);
+    let c_tl = to_uv(bx0 - pad_x, by0 - pad_y);
+    let c_tr = to_uv(bx1 + pad_x, by0 - pad_y);
+    let c_br = to_uv(bx1 + pad_x, by1 + pad_y);
+    let c_bl = to_uv(bx0 - pad_x, by1 + pad_y);
+
+    let is_move = spec.mode == photon_painter_ui_kit::InlineTextOverlayMode::Move;
+    let dark_backing = Color::from_rgba(0.0, 0.0, 0.0, 0.48);
+    let frame_col = if is_move {
+        Color::from_rgba(accent.r, accent.g, accent.b, 0.98)
+    } else {
+        Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+    };
+    let corners = [c_tl, c_tr, c_br, c_bl, c_tl];
+    for pair in corners.windows(2) {
+        draw_uv_segment_width(renderer, m, pair[0], pair[1], if is_move { 3.0 } else { 2.4 }, dark_backing);
+        draw_uv_segment_width(renderer, m, pair[0], pair[1], if is_move { 1.8 } else { 1.2 }, frame_col);
+    }
+
+    // Corner move grips (larger & prominent in Move mode, subtle anchors in Edit mode)
+    let hs = if is_move { 8.0f32 } else { 5.0f32 };
+    let half = hs * 0.5;
+    for uv_pt in [c_tl, c_tr, c_br, c_bl] {
+        let (hx, hy) = m.map(uv_pt);
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle::new(Point::new(hx - half, hy - half), Size::new(hs, hs)),
+                border: Border { color: frame_col, width: 1.2, radius: 1.0.into() },
+                shadow: Shadow::default(),
+                snap: true,
+            },
+            Color::WHITE,
+        );
+    }
+
+    // 3. High-contrast blinking caret in Edit mode
+    if !is_move && spec.caret_visible {
+        let [cx0, cy0, cx1, cy1] = spec.effective_caret_doc();
+        let a = to_uv(cx0, cy0);
+        let b = to_uv(cx1, cy1);
+        draw_uv_segment_width(renderer, m, a, b, 3.2, Color::from_rgba(0.0, 0.0, 0.0, 0.72));
+        draw_uv_segment_width(renderer, m, a, b, 1.5, Color::WHITE);
     }
 }
 

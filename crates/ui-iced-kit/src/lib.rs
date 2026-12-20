@@ -71,7 +71,10 @@ pub use image_stage::{
     StageGuide, StageLayerQuad, StageOverlay, StagePointerEvent, StagePointerKind, StageReferenceImage, StageSplitView,
     StageTransformQuad, StageWarpGrid, TileQuad,
 };
-pub use inline_text::inline_text_editor_card;
+pub use inline_text::{
+    FullTextEditorEvent, full_text_editor_dialog, full_text_editor_dialog_size, full_text_editor_id,
+    inline_text_editor_card, inline_text_ime_sink, inline_text_sink_id,
+};
 pub use inspect::{
     CollectInspectTargets, InspectLayer, InspectMeta, InspectTarget, compute_inspect_layout_hash, inspect_occluder,
     inspect_target,

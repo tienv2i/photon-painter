@@ -15,9 +15,9 @@ use photon_painter_ui_kit::ColorPickerSpec;
 use photon_painter_ui_kit::transform_overlay::WarpOverlaySpec;
 use photon_painter_ui_kit::{
     BrushCursorSpec, BrushPopoverSpec, BrushesPanelSpec, DialogViewModel, DocumentTabBarSpec, DocumentTabSpec,
-    InlineTextOverlaySpec, LayerContextLabels, MenuBarModel, MenuNode, NewDocumentDialogSpec, OptionControlSpec,
-    OptionsBarSpec, RightSidebarSpec, SplashSpec, TabContextLabels, ToolRailSpec, TransformOverlaySpec,
-    build_layer_row_context_menu, build_tab_context_menu,
+    InlineTextOverlayMode, InlineTextOverlaySpec, LayerContextLabels, MenuBarModel, MenuNode, NewDocumentDialogSpec,
+    OptionControlSpec, OptionsBarSpec, RightSidebarSpec, SplashSpec, TabContextLabels, ToolRailSpec,
+    TransformOverlaySpec, build_layer_row_context_menu, build_tab_context_menu,
 };
 
 use crate::menus::{MenuEnableFlags, build_painter_menu_bar};
@@ -942,28 +942,13 @@ impl PainterSnapshot {
         } else {
             Vec::new()
         };
-        let (inline_text, inline_text_body) = if doc_visible {
-            match (active_doc.as_ref(), ws.active_inline_text.as_ref()) {
-                (Some(d), Some(sess)) if sess.doc_id == d.id => (
-                    Some(InlineTextOverlaySpec {
-                        layer_id: sess.layer_id,
-                        origin_doc: sess.draft.origin,
-                        font_size_pt: sess.draft.size_pt,
-                        line_height_mul: sess.draft.line_height_mul,
-                        tracking: sess.draft.tracking,
-                        color: sess.draft.color,
-                        placeholder: tr("painter.type.inline_placeholder"),
-                        commit_label: tr("painter.options.commit"),
-                        cancel_label: tr("painter.options.cancel"),
-                        hint_label: tr("painter.type.inline_hint"),
-                    }),
-                    Some(sess.draft.body.clone()),
-                ),
-                _ => (None, None),
-            }
-        } else {
-            (None, None)
-        };
+        let (inline_text, inline_text_body) = build_inline_text_overlay(
+            doc_visible,
+            active_doc.as_ref().map(|d| (d.id, d.dpi)),
+            ws.active_inline_text.as_ref(),
+            docs.fonts.system_loaded,
+            &tr,
+        );
         let pen_knots = ws
             .active_pen
             .as_ref()
@@ -1731,6 +1716,53 @@ pub(crate) fn project_vector_overlay(
         }
     }
     (knots, wires, hovered)
+}
+
+pub(crate) fn build_inline_text_overlay(
+    doc_visible: bool,
+    active_doc_id_dpi: Option<(u64, u16)>,
+    sess: Option<&photon_painter_engine::ActiveInlineTextSession>,
+    system_fonts_loaded: bool,
+    tr: &dyn Fn(&str) -> String,
+) -> (Option<InlineTextOverlaySpec>, Option<String>) {
+    if !doc_visible {
+        return (None, None);
+    }
+    let (Some((doc_id, dpi)), Some(sess)) = (active_doc_id_dpi, sess) else {
+        return (None, None);
+    };
+    if sess.doc_id != doc_id {
+        return (None, None);
+    }
+    let metrics = photon_painter_engine::compute_text_layout_metrics(&sess.draft, dpi, system_fonts_loaded);
+    let last_line = metrics.lines.len().saturating_sub(1);
+    let last_col = metrics.lines.last().map_or(0, |l| l.char_offsets.len().saturating_sub(1));
+    let mode = match sess.mode {
+        photon_painter_engine::InlineTextMode::Edit => InlineTextOverlayMode::Edit,
+        photon_painter_engine::InlineTextMode::Move => InlineTextOverlayMode::Move,
+    };
+    (
+        Some(InlineTextOverlaySpec {
+            layer_id: sess.layer_id,
+            origin_doc: sess.draft.origin,
+            bounds_doc: metrics.bounds,
+            caret_doc: metrics.caret_segment(last_line, last_col),
+            selection_rects_doc: Vec::new(),
+            drag_offset_doc: [0.0, 0.0],
+            mode,
+            preview_clean: sess.preview_clean,
+            caret_visible: true,
+            font_size_pt: sess.draft.size_pt,
+            line_height_mul: sess.draft.line_height_mul,
+            tracking: sess.draft.tracking,
+            color: sess.draft.color,
+            placeholder: tr("painter.type.inline_placeholder"),
+            commit_label: tr("painter.options.commit"),
+            cancel_label: tr("painter.options.cancel"),
+            hint_label: tr("painter.type.inline_hint"),
+        }),
+        Some(sess.draft.body.clone()),
+    )
 }
 
 #[cfg(test)]
