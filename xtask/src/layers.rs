@@ -48,6 +48,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("ui-iced-painter", Class::Layer(6)),
     ("cli", Class::ExemptNoGui),
     ("photon-painter", Class::ExemptUi),
+    ("photon-viewer", Class::ExemptUi),
     ("xtask", Class::ExemptNoGui),
 ];
 
