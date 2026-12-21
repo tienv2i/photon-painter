@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 enum Profile {
     #[default]
     Painter,
-    Viewer,
 }
 
 #[derive(Parser)]
@@ -131,7 +130,6 @@ fn dispatch<R: BufRead, W: Write>(
 
     let runner = match profile {
         Profile::Painter => HeadlessRunner::from_shared(Arc::new(Mutex::new(Session::painter()))),
-        Profile::Viewer => HeadlessRunner::from_shared(Arc::new(Mutex::new(Session::viewer()))),
     };
     match cmd {
         SubCmd::Commands { query, names_only } => {

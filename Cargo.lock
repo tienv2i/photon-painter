@@ -2893,7 +2893,6 @@ dependencies = [
  "photon-painter-engine-core",
  "photon-painter-engine-painter",
  "photon-painter-engine-ui",
- "photon-painter-engine-viewer",
  "serde",
  "serde_json",
 ]
@@ -2932,15 +2931,6 @@ version = "1.5.6"
 dependencies = [
  "photon-painter-engine-core",
  "serde",
- "serde_json",
-]
-
-[[package]]
-name = "photon-painter-engine-viewer"
-version = "1.5.6"
-dependencies = [
- "photon-painter-engine-core",
- "photon-painter-engine-ui",
  "serde_json",
 ]
 
