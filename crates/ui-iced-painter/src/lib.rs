@@ -50,10 +50,9 @@ use photon_painter_engine::{
 use photon_painter_system_dialog::{SystemClipboard, SystemDialogKind, SystemDialogManager};
 use photon_painter_ui_iced_kit::{
     ADWAITA_SANS_REGULAR, AppIconKind, DebugScreenshotOutcome, NOTO_SANS_REGULAR, NOTO_SERIF_REGULAR,
-    NewDocDraftInputs, ThemeTokens, VirtualPointerBridge, VirtualPointerHost, WindowChromeConfig, WindowChromeEvent,
-    WindowControlButton, app_window_icon, capture_window_screenshot_task, detect_window_chrome_config,
-    effective_ui_scale_multiplier, handle_window_chrome_event, resolve_ui_scale, system_font_scale_subscription,
-    ui_font, window_control_cluster, wrap_with_window_frame,
+    NewDocDraftInputs, ThemeTokens, VirtualPointerBridge, VirtualPointerHost, WindowChromeConfig, app_window_icon,
+    capture_window_screenshot_task, detect_window_chrome_config, effective_ui_scale_multiplier,
+    handle_window_chrome_event, resolve_ui_scale, system_font_scale_subscription, ui_font, wrap_with_window_frame,
 };
 
 use crate::components::workspace::{CanvasGpuView, PainterMsg, RpcWakeEvent, view as workspace_view};
@@ -6267,7 +6266,7 @@ pub fn run_viewer_gui(start_time: Instant) -> photon_painter_engine::Result<()> 
         .window(window::Settings {
             size: Size::new(1120.0, 720.0),
             min_size: Some(Size::new(640.0, 420.0)),
-            decorations: false,
+            decorations: true,
             exit_on_close_request: true,
             icon: app_window_icon(AppIconKind::Painter),
             ..window::Settings::default()
@@ -6280,7 +6279,6 @@ pub fn run_viewer_gui(start_time: Instant) -> photon_painter_engine::Result<()> 
 enum ViewerMsg {
     ToggleMenu,
     CloseMenu,
-    Chrome(WindowChromeEvent),
 }
 
 struct ViewerApp {
@@ -6293,34 +6291,20 @@ impl ViewerApp {
     }
 
     fn update(&mut self, message: ViewerMsg) -> Task<ViewerMsg> {
-        match message {
-            ViewerMsg::ToggleMenu => self.menu_open = !self.menu_open,
-            ViewerMsg::CloseMenu => self.menu_open = false,
-            ViewerMsg::Chrome(event) => {
-                return handle_window_chrome_event(
-                    event,
-                    &detect_window_chrome_config(),
-                    &mut None,
-                    window::Id::unique(),
-                );
-            }
-        }
+        self.menu_open = match message {
+            ViewerMsg::ToggleMenu => !self.menu_open,
+            ViewerMsg::CloseMenu => false,
+        };
         Task::none()
     }
 
     fn view(&self) -> Element<'_, ViewerMsg> {
         use iced::widget::{Space, button, column, container, row, text};
         let menu = button(text("☰").size(18)).on_press(ViewerMsg::ToggleMenu).padding([6, 10]);
-        let tokens = ThemeTokens::from_mode(photon_painter_engine::UiThemeMode::Dark);
-        let controls = window_control_cluster(
-            tokens,
-            &[WindowControlButton::Minimize, WindowControlButton::Maximize, WindowControlButton::Close],
-            ViewerMsg::Chrome,
-        );
-        let bar = row![menu, text("Photon Viewer").size(16), Space::new().width(Length::Fill), text("Ready"), controls]
-            .spacing(8)
+        let bar = row![menu, text("Photon Viewer").size(16), Space::new().width(Length::Fill), text("Ready")]
+            .spacing(12)
             .align_y(iced::Alignment::Center)
-            .padding([6, 10]);
+            .padding([8, 12]);
         let body = if self.menu_open {
             column![
                 bar,
