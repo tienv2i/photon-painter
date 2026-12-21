@@ -23,6 +23,7 @@ pub use crate::pill::{action_icon_button, floating_pill_bar, vector_icon_widget}
 use crate::theme::ThemeTokens;
 use crate::{ControlLookup, KitEvent};
 
+mod about;
 mod anchor_grid;
 mod dialog_color;
 mod dialog_navigation;
@@ -992,11 +993,12 @@ fn dialog_model_card<'a>(
         KitEvent::DialogButtonPressed { window_id, dialog_id: model.id, button_id: "cancel".to_string() },
     );
 
-    let mut body = column![].spacing(if vertical { metrics.footer_spacing } else { metrics.section_spacing });
+    let (mut body, fields) = about::start_body(tokens, model.about, model.fields);
+    body = body.spacing(if vertical { metrics.footer_spacing } else { metrics.section_spacing });
     if let Some(preview) = preview {
         body = body.push(image(preview).width(Length::Fill).height(104.0));
     }
-    for field in model.fields {
+    for field in fields {
         if field.key == "tool"
             && !tools.is_empty()
             && let DialogFieldKind::LocalizedSelect { options } = &field.kind

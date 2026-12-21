@@ -157,11 +157,42 @@ pub struct DialogTabModel {
     pub active: bool,
 }
 
+/// Read-only product identity and localized facts displayed in the shared About card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AboutModel {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub details: Vec<(String, String)>,
+}
+
+impl AboutModel {
+    fn resolve(ui: &UiState, dialog: &DialogState) -> Option<Self> {
+        if dialog.kind != "painter.about" {
+            return None;
+        }
+        let value = |key: &str| dialog.fields.get(key)?.as_str().map(str::to_owned);
+        let details = dialog
+            .resolved_fields(&ui.i18n, ui.locale)
+            .into_iter()
+            .filter(|f| !matches!(f.key.as_str(), "app" | "version"))
+            .filter_map(|f| Some((f.label, value(&f.key)?)))
+            .collect();
+        Some(Self {
+            name: value("app")?,
+            version: value("version")?,
+            description: ui.tr("painter.about.description"),
+            details,
+        })
+    }
+}
+
 /// Complete domain-agnostic modal dialog model consumed identically by `ui-iced` and `ui-egui`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DialogViewModel {
     pub id: u64,
     pub title: String,
+    pub about: Option<AboutModel>,
     pub tabs: Vec<DialogTabModel>,
     pub tab_placement: photon_painter_engine_ui::DialogTabPlacement,
     pub active_tab: Option<String>,
@@ -215,6 +246,9 @@ impl DialogViewModel {
 
     /// Estimate only the opening position. Resizing uses the measured bounds of the rendered card.
     pub fn compact_form_height(&self, metrics: DialogMetrics) -> Option<f32> {
+        if self.about.is_some() {
+            return Some(332.0);
+        }
         self.compact_label_width()?;
         let chrome = metrics.max_height - metrics.body_max_height(metrics.max_height, !self.tabs.is_empty());
         let rows = self
@@ -307,6 +341,7 @@ impl DialogViewModel {
 
         Self {
             id: dialog.id,
+            about: AboutModel::resolve(ui, dialog),
             title,
             tabs,
             tab_placement: dialog.tab_placement,

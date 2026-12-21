@@ -1700,7 +1700,8 @@ pub fn handle_dialog_about(session: &mut Session, _args: &Value) -> Result<Value
         info_spec("app", "Application", "painter.about.app"),
         info_spec("version", "Version", "painter.about.version"),
         info_spec("backend", "Renderer", "painter.about.backend"),
-        info_spec("reference", "Parity", "painter.about.parity"),
+        info_spec("license", "License", "painter.about.license"),
+        info_spec("reference", "Inspired by", "painter.about.inspiration"),
     ];
     let buttons = vec![DialogButton {
         id: "confirm".to_string(),
@@ -1718,13 +1719,14 @@ pub fn handle_dialog_about(session: &mut Session, _args: &Value) -> Result<Value
         json!({
             "kind": "painter.about",
             "title": "About Photon Painter",
-            "title_key": "painter.cmd.about",
+            "title_key": "painter.about.title",
             "confirm_command": "ui.dialog.cancel",
             "fields": {
                 "app": "Photon Painter",
                 "version": env!("CARGO_PKG_VERSION"),
-                "backend": "iced + wgpu (shared L0-L5 studio core)",
-                "reference": "Based on photocraft v0.24.6"
+                "backend": "iced + wgpu",
+                "license":env!("CARGO_PKG_LICENSE"),
+                "reference": "PhotoCraft & Krita"
             },
             "field_specs": field_specs,
             "buttons": buttons,

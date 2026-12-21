@@ -1,5 +1,7 @@
 //! Maximized `iced + wgpu` Painter Studio frontend shell (`L6`) consuming `ui-iced-kit` + `engine`.
 
+#[cfg(test)]
+mod about_tests;
 mod ai_models_dialog;
 mod ai_studio_dialog;
 mod camera_raw_dialog;
