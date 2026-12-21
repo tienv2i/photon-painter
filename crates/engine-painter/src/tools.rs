@@ -244,7 +244,7 @@ impl PainterTool {
     }
 }
 
-/// PhotoCraft tool-rail divider grouping (`TOOL_SECTIONS` parity, used by Photoshop/Hybrid schemes).
+/// PhotoCraft tool-rail divider grouping (`TOOL_SECTIONS` parity, shared by all control schemes).
 pub const TOOL_SECTIONS: &[&[PainterTool]] = &[
     &[PainterTool::Move],
     &[
@@ -257,10 +257,10 @@ pub const TOOL_SECTIONS: &[&[PainterTool]] = &[
     &[
         PainterTool::SpotHealing,
         PainterTool::Brush,
-        PainterTool::Eraser,
-        PainterTool::FillBucket,
-        PainterTool::Gradient,
         PainterTool::CloneStamp,
+        PainterTool::Eraser,
+        PainterTool::Gradient,
+        PainterTool::FillBucket,
         PainterTool::Blur,
         PainterTool::Dodge,
     ],
@@ -268,23 +268,8 @@ pub const TOOL_SECTIONS: &[&[PainterTool]] = &[
     &[PainterTool::Hand, PainterTool::RotateView, PainterTool::Zoom],
 ];
 
-/// Painting-first tool-rail grouping for `CanvasControlScheme::Krita`: Brush/Eraser/Fill/Color
-/// at the top, Move/Transform/Crop next, then Selections, Vector/Type, Retouch, and View.
-pub const TOOL_SECTIONS_KRITA: &[&[PainterTool]] = &[
-    &[
-        PainterTool::Brush,
-        PainterTool::Eraser,
-        PainterTool::FillBucket,
-        PainterTool::Gradient,
-        PainterTool::Eyedropper,
-        PainterTool::Blur,
-    ],
-    &[PainterTool::Move, PainterTool::Crop],
-    &[PainterTool::MarqueeRect, PainterTool::Lasso, PainterTool::QuickSelect],
-    &[PainterTool::Pen, PainterTool::Type, PainterTool::PathSelect, PainterTool::Shape],
-    &[PainterTool::SpotHealing, PainterTool::CloneStamp, PainterTool::Dodge],
-    &[PainterTool::Hand, PainterTool::RotateView, PainterTool::Zoom],
-];
+/// Compatibility alias for clients that selected a layout by control scheme.
+pub const TOOL_SECTIONS_KRITA: &[&[PainterTool]] = TOOL_SECTIONS;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

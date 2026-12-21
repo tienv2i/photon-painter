@@ -3058,9 +3058,9 @@ mod tests {
         assert_eq!(find_slot(&app.snapshot, "brush").map(|s| s.group_items.len()), Some(2));
         assert_eq!(find_slot(&app.snapshot, "eraser").map(|s| s.group_items.len()), Some(1));
         assert_eq!(find_slot(&app.snapshot, "shape").map(|s| s.group_items.len()), Some(7));
-        // Krita (default) puts Brush first; Photoshop puts Move first.
+        // Switching canvas controls preserves the first slot.
         let first_id = |snap: &PainterSnapshot| snap.tool_rail.sections[0].slots[0].active_item.id.clone();
-        assert_eq!(first_id(&app.snapshot), "brush");
+        assert_eq!(first_id(&app.snapshot), "move");
         if let Ok(mut g) = session.lock()
             && let Ok(ui) = g.slot_mut::<photon_painter_engine::UiState>()
         {

@@ -4,7 +4,7 @@ use photon_painter_engine::painter::{BlurBrushMode, RetouchState, ToneMode};
 use photon_painter_engine::{
     AdjustmentData, BlendMode, CanvasControlScheme, ChannelMask, ChannelTarget, ColorMode, IconId, LassoMode,
     LayerEditTarget, LayerKind, LayerNode, MarqueeMode, PainterDocument, PainterDocumentSlot, PainterState,
-    PainterTool, RgbHistogram256, Rgba8, ScreenMode, TOOL_SECTIONS, TOOL_SECTIONS_KRITA, flatten_document,
+    PainterTool, RgbHistogram256, Rgba8, ScreenMode, TOOL_SECTIONS, flatten_document,
 };
 use photon_painter_ui_kit::{
     BrushDynamicsUiSpec, BrushPresetEntrySpec, BrushesPanelSpec, ChannelRowKind, ChannelRowSpec, ChannelsPanelSpec,
@@ -313,8 +313,7 @@ pub(crate) fn build_tool_rail(
     scheme: CanvasControlScheme,
     tr: &dyn Fn(&str) -> String,
 ) -> ToolRailSpec {
-    let layout = if scheme == CanvasControlScheme::Krita { TOOL_SECTIONS_KRITA } else { TOOL_SECTIONS };
-    let sections = layout
+    let sections = TOOL_SECTIONS
         .iter()
         .map(|sec| {
             let mut slots = Vec::with_capacity(sec.len() + 1);
@@ -1820,3 +1819,6 @@ fn build_channels_panel_spec(
         eye_tooltip: tr("painter.channels.eye_tip"),
     }
 }
+
+#[cfg(test)]
+mod rail_tests;
