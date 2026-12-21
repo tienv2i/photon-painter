@@ -37,19 +37,6 @@
 
 ---
 
-## 3. Shared Application Framework
-
-Every desktop application in `apps/*` is a thin product shell over the shared framework. A new app may have its own binary, profile, commands, and central workspace, while its reusable platform and visual behavior must come from the shared crates.
-
-1. **Shared foundation**: Use `engine-core`, `engine-ui`, `engine`, `ui-kit`, `ui-iced-kit`, `system-dialog`, and `automation` wherever their capability applies. Do not copy equivalent state, metrics, commands, localization, or rendering helpers into an app.
-2. **Shared chrome**: Window settings, titlebar, window controls, resize frame, menu rows, statusbar, theme, typography, icon mapping, dialogs, popovers, buttons, spacing, radii, and tooltips belong in `ui-kit` or `ui-iced-kit`. App shells compose these elements and provide app-specific content.
-3. **Shared visual contract**: All apps use `DesignTokens`, `IconId`, the embedded font catalog, locale/i18n infrastructure, and the same button and accessibility contracts. App-specific branding requires a shared token or icon API addition with tests.
-4. **Separate products, shared framework**: Separate binaries and `Session` profiles are encouraged. Their shells must remain thin and structurally consistent. Differences belong in profile data, command registration, and content views, not duplicated window or UI infrastructure.
-5. **Cross-app parity**: A shared component change must be verified in every desktop app that consumes it, in both locales and themes when applicable. Add reusable regression tests at the shared layer before app-specific integration.
-6. **No raw app widgets**: Do not instantiate replacement `iced` widgets, titlebars, window chrome, themes, icons, or dialog scaffolding directly in an app when a shared framework element exists. If the framework lacks a needed element, implement it in the lowest appropriate shared crate first.
-
----
-
 ## 3. Engine & Module Rules (`L0`–`L3`)
 
 1. **Registration**: `1 module = 1 register(install: &mut Install)` (slots, commands, controls, i18n). No ad-hoc wiring after `Session::from_install`.
