@@ -47,8 +47,8 @@ use iced::futures::sink::SinkExt;
 use iced::{Font, Subscription, stream};
 use photon_painter_engine_ui::ControlStatus;
 pub use photon_painter_ui_kit::{
-    WindowChromeConfig, WindowChromeMetrics, detect_window_chrome_config, effective_ui_scale_multiplier,
-    resolve_ui_scale,
+    WindowChromeConfig, WindowChromeMetrics, WindowControlButton, detect_window_chrome_config,
+    effective_ui_scale_multiplier, resolve_ui_scale,
 };
 use serde_json::Value;
 
