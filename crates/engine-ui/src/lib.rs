@@ -442,6 +442,14 @@ pub struct DialogProgress {
     pub label_key: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialogTabPlacement {
+    #[default]
+    Top,
+    Left,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DialogState {
     pub id: u64,
@@ -457,6 +465,8 @@ pub struct DialogState {
     pub field_specs: Vec<DialogFieldSpec>,
     #[serde(default)]
     pub tabs: Vec<DialogTabSpec>,
+    #[serde(default)]
+    pub tab_placement: DialogTabPlacement,
     #[serde(default)]
     pub active_tab: Option<String>,
     #[serde(default)]
@@ -1061,6 +1071,12 @@ fn dialog_and_window_specs() -> Vec<CommandSpec> {
                     "title": { "type": "string" },
                     "confirm_command": { "type": "string" },
                     "fields": { "type": "object" },
+                    "tabs": { "type": "array", "items": {"type":"object","required":["id","label"], "properties":{
+                        "id":{"type":"string"},"label":{"type":"string"},"label_key":{"type":"string"},
+                        "fields":{"type":"array","items":{"type":"string"}}
+                    }}},
+                    "active_tab":{"type":"string"},
+                    "tab_placement":{"type":"string","enum":["top","left"],"default":"top"},
                     "buttons": { "type": "array" }
                 }
             }),

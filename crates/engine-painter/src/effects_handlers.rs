@@ -827,6 +827,7 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
             "fields": Value::Object(initial),
             "field_specs": fields,
             "tabs": tabs,
+            "tab_placement": "left",
             "active_tab": "drop_shadow",
             "buttons": buttons,
         }),

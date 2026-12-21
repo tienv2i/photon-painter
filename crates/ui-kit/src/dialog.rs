@@ -152,6 +152,7 @@ pub struct DialogViewModel {
     pub id: u64,
     pub title: String,
     pub tabs: Vec<DialogTabModel>,
+    pub tab_placement: photon_painter_engine_ui::DialogTabPlacement,
     pub active_tab: Option<String>,
     pub fields: Vec<DialogFieldModel>,
     pub error: Option<String>,
@@ -166,6 +167,14 @@ pub struct DialogViewModel {
 }
 
 impl DialogViewModel {
+    /// Reserve space for a numeric label, track, input and scroll gutter.
+    pub fn left_tab_width(&self, card_width: f32) -> Option<f32> {
+        (self.tab_placement == photon_painter_engine_ui::DialogTabPlacement::Left
+            && !self.tabs.is_empty()
+            && card_width >= 516.0)
+            .then_some((card_width - 340.0).min(200.0))
+    }
+
     /// Align short forms of dimension inputs, selects, and optional anchor grid in two columns.
     pub fn compact_label_width(&self) -> Option<f32> {
         let compact = (2..=8).contains(&self.fields.len())
@@ -278,6 +287,7 @@ impl DialogViewModel {
             id: dialog.id,
             title,
             tabs,
+            tab_placement: dialog.tab_placement,
             active_tab,
             fields,
             error,
@@ -298,6 +308,30 @@ mod tests {
     use super::*;
     use photon_painter_engine_core::Session;
     use photon_painter_engine_core::registry::Install;
+
+    #[test]
+    fn tab_placement_survives_session_and_respects_available_width() -> Result<(), Box<dyn std::error::Error>> {
+        use photon_painter_engine_core::CommandInvocation;
+        let mut install = Install::new();
+        photon_painter_engine_ui::register(&mut install);
+        let mut session = Session::from_install(install);
+        let mut args = serde_json::json!({"kind":"test","confirm_command":"ui.locale.set",
+            "tabs":[{"id":"a","label":"A"}]});
+        for width in [None, Some(188.0)] {
+            session.execute(CommandInvocation::new("ui.dialog.open", args.clone()))?;
+            let ui = session.slot::<UiState>()?;
+            let vm = DialogViewModel::from_active(ui).ok_or("missing dialog")?;
+            assert_eq!(vm.left_tab_width(528.0), width);
+            assert_eq!(vm.left_tab_width(515.0), None);
+            assert_eq!(vm.left_tab_width(616.0), width.map(|_| 200.0));
+            let state = ui.dialogs.last().ok_or("missing state")?;
+            assert_eq!(serde_json::from_value::<DialogState>(serde_json::to_value(state)?)?, *state);
+            args["tab_placement"] = serde_json::json!("left");
+        }
+        args["tab_placement"] = serde_json::json!("invalid");
+        assert!(session.execute(CommandInvocation::new("ui.dialog.open", args)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn dialog_view_model_resolves_localized_fields_footer_slots_and_live_preview()
