@@ -31,6 +31,7 @@ photon-painter-codecs = { path = "crates/codecs" }
 photon-painter-engine-core = { path = "crates/engine-core" }
 photon-painter-engine-ui = { path = "crates/engine-ui" }
 photon-painter-engine-painter = { path = "crates/engine-painter" }
+photon-painter-engine-viewer = { path = "crates/engine-viewer" }
 photon-painter-engine = { path = "crates/engine" }
 photon-painter-automation = { path = "crates/automation" }
 photon-painter-mcp = { path = "crates/mcp" }

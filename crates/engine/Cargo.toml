@@ -15,6 +15,7 @@ photon-painter-engine-core = { workspace = true }
 photon-painter-codecs = { workspace = true }
 photon-painter-engine-ui = { workspace = true }
 photon-painter-engine-painter = { workspace = true }
+photon-painter-engine-viewer = { workspace = true }
 
 [dev-dependencies]
 image = { workspace = true }

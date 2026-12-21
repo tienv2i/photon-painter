@@ -1,0 +1,12 @@
+[package]
+name = "photon-painter-engine-viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+[lints]
+workspace = true
+[dependencies]
+serde_json = { workspace = true }
+photon-painter-engine-core = { workspace = true }
+photon-painter-engine-ui = { workspace = true }

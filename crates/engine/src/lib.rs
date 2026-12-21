@@ -51,6 +51,7 @@ pub use photon_painter_engine_ui::{
     UiAppearance, UiFontFamily, UiFontSize, UiIconSize, UiScalePreference, UiState, UiThemeMode, ViewerBackend,
     VirtualPointerSlot, attach_storage, resolve_shortcut_override, set_settings_scope,
 };
+pub use photon_painter_engine_viewer as viewer;
 
 use photon_painter_engine_core::registry::{always_enabled, parse_params};
 use serde::{Deserialize, Serialize};
@@ -77,6 +78,14 @@ pub fn painter_install() -> Install {
 /// Assembles all built-in modules (`engine-ui`, `engine-painter`, `app-config`) into an [`Install`].
 pub fn default_install() -> Install {
     painter_install()
+}
+
+/// Assembles the lightweight Photon Viewer profile without Painter commands or slots.
+pub fn viewer_install() -> Install {
+    let mut install = Install::new();
+    photon_painter_engine_ui::register(&mut install);
+    photon_painter_engine_viewer::register(&mut install);
+    install
 }
 
 fn config_table() -> Table {
@@ -149,6 +158,13 @@ impl Session {
         let mut session = Self::painter();
         let _ = attach_storage(&mut session, AppSettings::default_path(), None);
         let _ = attach_painter_history_storage(&mut session, PainterHistoryStore::default_path());
+        session
+    }
+
+    /// Builds an isolated Viewer session.
+    pub fn viewer() -> Self {
+        let mut session = Self(CoreSession::from_install(viewer_install()));
+        let _ = set_settings_scope(&mut session, SettingsScope::Viewer);
         session
     }
 
