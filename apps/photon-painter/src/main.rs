@@ -8,6 +8,9 @@ use clap::Parser;
 #[derive(Parser)]
 #[command(name = "photon-painter", version, about = "Photon Painter (iced+wgpu)")]
 struct Args {
+    /// Launch the empty Photon Viewer window
+    #[arg(long)]
+    viewer: bool,
     /// Optional image or project paths to open on startup
     files: Vec<PathBuf>,
     /// Launch a separate independent window instead of adding tabs to a running instance
@@ -21,6 +24,10 @@ struct Args {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let args = Args::parse();
+    if args.viewer {
+        photon_painter_ui_iced_painter::run_viewer_gui(start)?;
+        return Ok(());
+    }
     photon_painter_ui_iced_painter::run_gui_with_options(args.control_port, args.files, args.new_window, start)?;
     Ok(())
 }
