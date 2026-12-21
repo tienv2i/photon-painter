@@ -1,6 +1,20 @@
 # Layer Style với tab dọc bên trái
 
-Đề xuất đang mở cho v1.5.5 (d756c0e). Độc lập với rich-text-style-spans.md.
+Đang triển khai trên nền v1.5.5 (d756c0e). Độc lập với rich-text-style-spans.md.
+
+## Tiến độ
+
+- Phase 1 đã tích hợp cấu hình tab trong Session và view model ở 98b638b.
+- Phase 2 đã tích hợp điều hướng trái và hàng số ở b4cfdff. Cột tab rộng
+  176–200 px, chuyển sang bộ chọn khi thẻ hẹp hơn 516 px. Chiều rộng nhãn
+  ước lượng theo chữ đã dịch. Kiểm tra lại khi đổi font hoặc tỉ lệ giao diện.
+- Phase 3 phát hiện khi thu cửa sổ từ lớn xuống 640×420, dialog giữ tọa độ
+  cũ, chỉ còn chỗ cho bốn tab. Giới hạn lại góc trên trái theo chiều cao
+  cần dùng và giảm hàng tab từ 32 xuống 28 px khi thiếu chỗ.
+- Đã chụp 72 ảnh (9 tab × En/Vi × Light/Dark × 1280×900/640×420), kiểm tra kích thước và xem mẫu. Thử lỗi khóa lớp lúc Apply ở En/Dark 640×420. Còn kiểm tra màu sai, kéo resize bằng chuột và biên từng thanh số.
+- B1–B4 còn mở. Bắt đầu B1 bằng kiểm thử 1% và preview tắt rồi bật lại.
+  Hiện ui.dialog.setLivePreview gọi cancel khi tắt và handle_effects_cancel
+  lấy mất bản gốc. Tách phục hồi tạm thời khỏi việc kết thúc phiên chỉnh sửa.
 
 ## Hiện trạng và cách tái hiện
 

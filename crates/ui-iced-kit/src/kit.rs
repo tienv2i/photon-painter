@@ -921,8 +921,13 @@ pub fn dialog_model_overlay<'a, Message: 'a>(
     let metrics = DialogMetrics::from_tokens(&tokens.raw);
     let avail = [window_size.width.max(200.0), window_size.height.max(160.0)];
     let [_, cap_h] = metrics.max_viewport_size(avail);
-    let max_card_h = dialog_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
     let width = dialog_size.map_or(metrics.card_width, |s| s[0]).min(avail[0] - 24.0);
+    let dialog_pos = if dialog_size.is_none() && model.left_tab_width(width).is_some() {
+        dialog_pos.map(|pos| metrics.side_tab_anchor(avail, pos, model.tabs.len()))
+    } else {
+        dialog_pos
+    };
+    let max_card_h = dialog_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
     let card =
         dialog_model_card(tokens, model, window_id, dialog_size.is_some(), true, Some(max_card_h), None, &[], width)
             .map(map_event);
@@ -985,7 +990,7 @@ fn dialog_model_card<'a>(
         KitEvent::DialogButtonPressed { window_id, dialog_id: model.id, button_id: "cancel".to_string() },
     );
 
-    let mut body = column![].spacing(metrics.section_spacing);
+    let mut body = column![].spacing(if vertical { metrics.footer_spacing } else { metrics.section_spacing });
     if let Some(preview) = preview {
         body = body.push(image(preview).width(Length::Fill).height(104.0));
     }
@@ -1101,13 +1106,13 @@ fn dialog_model_card<'a>(
 
     let mut card_col = column![header, divider(tokens)];
     if let Some(width) = side_width {
-        let tabs = dialog_navigation::side(tokens, window_id, model.id, &model.tabs, width);
+        let available = metrics.body_max_height(max_card_height.unwrap_or(metrics.max_height), false);
+        let tabs = dialog_navigation::side(tokens, window_id, model.id, &model.tabs, width, available);
         let rule = container(space::vertical()).width(1).height(Length::Fill).style(move |_| tokens.divider_style());
         let middle_height = if resizable_height {
             Length::Fill
         } else {
-            let cap = metrics.body_max_height(max_card_height.unwrap_or(metrics.max_height), false);
-            Length::Fixed((model.tabs.len() as f32 * 32.0 + 16.0).max(340.0).min(cap))
+            Length::Fixed(metrics.side_tab_body_height(max_card_height.unwrap_or(metrics.max_height), model.tabs.len()))
         };
         let page = model.tabs.iter().position(|tab| tab.active).unwrap_or_default();
         let fields = iced::widget::keyed::Column::new()

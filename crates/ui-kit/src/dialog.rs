@@ -92,6 +92,17 @@ impl DialogMetrics {
         (card_max_h - chrome_h).max(48.0)
     }
 
+    /// Keep the full height available to a side-tab card after the host window shrinks.
+    pub fn side_tab_anchor(self, avail: [f32; 2], pos: [f32; 2], tab_count: usize) -> [f32; 2] {
+        let [width, height] = self.max_viewport_size(avail);
+        let desired = self.side_tab_body_height(height, tab_count) + 102.0;
+        self.clamp_top_left(avail, [self.card_width.min(width), desired.min(height)], pos)
+    }
+
+    pub fn side_tab_body_height(self, card_height: f32, tab_count: usize) -> f32 {
+        (tab_count as f32 * 32.0 + 16.0).max(340.0).min(self.body_max_height(card_height, false))
+    }
+
     /// Clamps a dragged dialog center offset `(dx, dy)` inside available viewport bounds.
     pub fn clamp_offset(self, avail: [f32; 2], card_size: [f32; 2], offset: [f32; 2]) -> [f32; 2] {
         let max_dx = ((avail[0] - card_size[0] - 32.0) * 0.5).max(0.0);
@@ -539,6 +550,18 @@ mod tests {
         model.fields[0].label = "A long label that needs its own row".into();
         assert_eq!(model.compact_label_width(), None);
         Ok(())
+    }
+
+    #[test]
+    fn shrinking_window_keeps_side_tabs_and_footer_visible() {
+        let metrics = DialogMetrics::from_tokens(&DesignTokens::from_mode(photon_painter_engine_ui::UiThemeMode::Dark));
+        let origin = [456.0, 161.0];
+        assert_eq!(metrics.side_tab_anchor([1440.0, 900.0], origin, 9), origin);
+        let [x, y] = metrics.side_tab_anchor([640.0, 420.0], origin, 9);
+        assert_eq!([x, y], [100.0, 12.0]);
+        let body = metrics.side_tab_body_height(396.0, 9);
+        assert!(body >= 9.0 * 28.0 + 16.0);
+        assert!(y + body + 102.0 <= 408.0);
     }
 
     #[test]

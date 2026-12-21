@@ -15,7 +15,9 @@ pub(super) fn side<'a>(
     dialog_id: u64,
     tabs: &[DialogTabModel],
     width: f32,
+    available: f32,
 ) -> Element<'a, KitEvent> {
+    let row_height = if available < tabs.len() as f32 * 32.0 + 16.0 { 28.0 } else { 32.0 };
     let mut list = column![].padding(8).spacing(0);
     for tab in tabs {
         let active = tab.active;
@@ -23,7 +25,7 @@ pub(super) fn side<'a>(
         list = list.push(
             button(container(label).height(Length::Fill).align_y(Alignment::Center))
                 .width(Length::Fill)
-                .height(32)
+                .height(row_height)
                 .padding([0, 8])
                 .style(move |_, status| tokens.button_style(status, ButtonVariant::Ghost, active))
                 .on_press(change(window_id, dialog_id, tab.id.clone())),
