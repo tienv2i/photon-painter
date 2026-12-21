@@ -24,6 +24,7 @@ use crate::theme::ThemeTokens;
 use crate::{ControlLookup, KitEvent};
 
 mod anchor_grid;
+mod dialog_navigation;
 pub use anchor_grid::anchor_grid;
 
 /// Renders a themed toolbar/action button strictly bound to a registered `control_id`.
@@ -236,6 +237,18 @@ pub fn dialog_field_row<'a>(
     metrics: DialogMetrics,
     toggle_labels: [&str; 2],
 ) -> Element<'a, KitEvent> {
+    typed_field(tokens, window_id, dialog_id, field, metrics, toggle_labels, false)
+}
+
+fn typed_field<'a>(
+    tokens: ThemeTokens,
+    window_id: u64,
+    dialog_id: u64,
+    field: DialogFieldModel,
+    metrics: DialogMetrics,
+    toggle_labels: [&str; 2],
+    force_slider: bool,
+) -> Element<'a, KitEvent> {
     let fld = field.key;
     match field.kind {
         DialogFieldKind::Info => container(text(field.text_value).size(tokens.raw.font_size_sm))
@@ -293,9 +306,10 @@ pub fn dialog_field_row<'a>(
             control.into()
         }
         DialogFieldKind::Number { min, max, step } => {
+            let use_slider = (force_slider || max - min <= 400.0) && max > min;
             let placeholder = fld.clone();
             let mut ti = text_input(&placeholder, &field.text_value)
-                .width(if (max - min) <= 400.0 { Length::Fixed(64.0) } else { Length::Fill })
+                .width(if use_slider { Length::Fixed(64.0) } else { Length::Fill })
                 .size(tokens.raw.font_size_md)
                 .padding([metrics.input_padding[1] as u16, metrics.input_padding[0] as u16])
                 .style(move |_, st| tokens.input_style(st));
@@ -306,7 +320,7 @@ pub fn dialog_field_row<'a>(
                     KitEvent::DialogFieldChanged { window_id, dialog_id, field: fld_txt.clone(), value: parsed }
                 });
             }
-            if (max - min) <= 400.0 && max > min {
+            if use_slider {
                 let val = field.number_value.clamp(min, max);
                 let sl = slider(min..=max, val, move |next| {
                     let rounded = ((next - min) / step).round() * step + min;
@@ -878,7 +892,18 @@ pub fn dialog_model_card_view<'a, Message: 'a>(
     max_card_height: Option<f32>,
     map_event: fn(KitEvent) -> Message,
 ) -> Element<'a, Message> {
-    dialog_model_card(tokens, model, window_id, resizable_height, true, max_card_height, None, &[]).map(map_event)
+    dialog_model_card(
+        tokens,
+        model,
+        window_id,
+        resizable_height,
+        true,
+        max_card_height,
+        None,
+        &[],
+        DialogMetrics::from_tokens(&tokens.raw).card_width,
+    )
+    .map(map_event)
 }
 
 /// Renders an engine-driven [`DialogViewModel`] (e.g., Settings/Preferences) over a locking modal backdrop.
@@ -897,7 +922,10 @@ pub fn dialog_model_overlay<'a, Message: 'a>(
     let avail = [window_size.width.max(200.0), window_size.height.max(160.0)];
     let [_, cap_h] = metrics.max_viewport_size(avail);
     let max_card_h = dialog_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
-    let card = dialog_model_card_view(tokens, model, window_id, dialog_size.is_some(), Some(max_card_h), map_event);
+    let width = dialog_size.map_or(metrics.card_width, |s| s[0]).min(avail[0] - 24.0);
+    let card =
+        dialog_model_card(tokens, model, window_id, dialog_size.is_some(), true, Some(max_card_h), None, &[], width)
+            .map(map_event);
     modal_overlay(tokens, base, card, dialog_pos, dialog_size, window_size)
 }
 
@@ -915,8 +943,8 @@ pub fn dialog_model_panel<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     let panel_w = 352.0_f32.min((window_size.width - 32.0).max(220.0));
     let max_card_h = (window_size.height - 32.0).max(160.0);
-    let card =
-        dialog_model_card(tokens, model, window_id, false, false, Some(max_card_h), preview, tools).map(map_event);
+    let card = dialog_model_card(tokens, model, window_id, false, false, Some(max_card_h), preview, tools, panel_w)
+        .map(map_event);
     stack![
         base,
         container(opaque(container(card).width(Length::Fixed(panel_w))))
@@ -939,9 +967,17 @@ fn dialog_model_card<'a>(
     max_card_height: Option<f32>,
     preview: Option<Handle>,
     tools: &[(&str, IconId)],
+    card_width: f32,
 ) -> Element<'a, KitEvent> {
     let metrics = DialogMetrics::from_tokens(&tokens.raw);
+    let side_width = model.left_tab_width(card_width);
+    let vertical = model.tab_placement == photon_painter_engine_ui::DialogTabPlacement::Left && !model.tabs.is_empty();
     let compact_label_width = model.compact_label_width();
+    let label_width = if vertical {
+        model.slider_label_width(metrics)
+    } else {
+        compact_label_width.unwrap_or(metrics.inline_label_width)
+    };
     let header = dialog_header_strip(
         tokens,
         metrics,
@@ -961,15 +997,18 @@ fn dialog_model_card<'a>(
             body = body.push(dialog_tools(tokens, options, tools, &field.text_value, [window_id, model.id]));
             continue;
         }
-        let label = field.label.clone();
-        let inline = field.is_inline_row() || compact_label_width.is_some();
+        let numeric = vertical && matches!(field.kind, DialogFieldKind::Number { .. });
+        let label = if numeric { format!("{}:", field.label) } else { field.label.clone() };
+        let inline = numeric || field.is_inline_row() || compact_label_width.is_some();
         let is_toggle = matches!(field.kind, DialogFieldKind::Toggle);
         let toggle_labels = [model.toggle_on_label.as_str(), model.toggle_off_label.as_str()];
-        let control = dialog_field_row(tokens, window_id, model.id, field, metrics, toggle_labels);
+        let control = typed_field(tokens, window_id, model.id, field, metrics, toggle_labels, numeric);
         if inline {
             let mut r = row![
-                container(text(label).size(metrics.label_font_size).color(tokens.text_muted))
-                    .width(Length::Fixed(compact_label_width.unwrap_or(metrics.inline_label_width))),
+                container(
+                    text(label).size(metrics.label_font_size).color(tokens.text_muted).wrapping(text::Wrapping::None)
+                )
+                .width(Length::Fixed(label_width)),
             ]
             .spacing(10)
             .width(Length::Fill)
@@ -1032,7 +1071,8 @@ fn dialog_model_card<'a>(
             .height(body_height);
     if !resizable_height {
         let cap_h = max_card_height.unwrap_or(metrics.max_height);
-        body_scroll = body_scroll.max_height(metrics.body_max_height(cap_h, !model.tabs.is_empty()));
+        body_scroll =
+            body_scroll.max_height(metrics.body_max_height(cap_h, !model.tabs.is_empty() && side_width.is_none()));
     }
 
     let mut footer_row = row![].spacing(metrics.footer_spacing).align_y(Alignment::Center);
@@ -1060,12 +1100,33 @@ fn dialog_model_card<'a>(
     };
 
     let mut card_col = column![header, divider(tokens)];
-    if !model.tabs.is_empty() {
-        card_col =
-            card_col.push(dialog_tab_strip(tokens, metrics, window_id, model.id, &model.tabs)).push(divider(tokens));
+    if let Some(width) = side_width {
+        let tabs = dialog_navigation::side(tokens, window_id, model.id, &model.tabs, width);
+        let rule = container(space::vertical()).width(1).height(Length::Fill).style(move |_| tokens.divider_style());
+        let middle_height = if resizable_height {
+            Length::Fill
+        } else {
+            let cap = metrics.body_max_height(max_card_height.unwrap_or(metrics.max_height), false);
+            Length::Fixed((model.tabs.len() as f32 * 32.0 + 16.0).max(340.0).min(cap))
+        };
+        let page = model.tabs.iter().position(|tab| tab.active).unwrap_or_default();
+        let fields = iced::widget::keyed::Column::new()
+            .push(page, body_scroll.height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill);
+        card_col = card_col.push(row![tabs, rule, fields].height(middle_height));
+    } else {
+        if !model.tabs.is_empty() {
+            let tabs = if vertical {
+                dialog_navigation::compact(tokens, window_id, model.id, &model.tabs)
+            } else {
+                dialog_tab_strip(tokens, metrics, window_id, model.id, &model.tabs)
+            };
+            card_col = card_col.push(tabs).push(divider(tokens));
+        }
+        card_col = card_col.push(body_scroll);
     }
-    let card_col =
-        card_col.push(body_scroll).push(divider(tokens)).push(footer).width(Length::Fill).height(body_height);
+    let card_col = card_col.push(divider(tokens)).push(footer).width(Length::Fill).height(body_height);
 
     container(card_col)
         .width(Length::Fill)

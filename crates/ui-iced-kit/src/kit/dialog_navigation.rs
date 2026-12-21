@@ -1,0 +1,58 @@
+//! Shared side navigation for long lists of dialog tabs.
+use crate::{KitEvent, theme::ThemeTokens};
+use iced::widget::{button, column, container, pick_list, scrollable, text};
+use iced::{Alignment, Element, Length};
+use photon_painter_engine_ui::{ButtonVariant, DIALOG_TAB_FIELD_KEY, DialogChoice};
+use photon_painter_ui_kit::DialogTabModel;
+
+fn change(window_id: u64, dialog_id: u64, id: String) -> KitEvent {
+    KitEvent::DialogFieldChanged { window_id, dialog_id, field: DIALOG_TAB_FIELD_KEY.to_owned(), value: id.into() }
+}
+
+pub(super) fn side<'a>(
+    tokens: ThemeTokens,
+    window_id: u64,
+    dialog_id: u64,
+    tabs: &[DialogTabModel],
+    width: f32,
+) -> Element<'a, KitEvent> {
+    let mut list = column![].padding(8).spacing(0);
+    for tab in tabs {
+        let active = tab.active;
+        let label = text(tab.label.clone()).size(tokens.raw.font_size_sm).wrapping(text::Wrapping::None);
+        list = list.push(
+            button(container(label).height(Length::Fill).align_y(Alignment::Center))
+                .width(Length::Fill)
+                .height(32)
+                .padding([0, 8])
+                .style(move |_, status| tokens.button_style(status, ButtonVariant::Ghost, active))
+                .on_press(change(window_id, dialog_id, tab.id.clone())),
+        );
+    }
+    container(scrollable(list).height(Length::Fill))
+        .width(width)
+        .height(Length::Fill)
+        .style(move |_| tokens.toolbar_style())
+        .into()
+}
+
+pub(super) fn compact<'a>(
+    tokens: ThemeTokens,
+    window_id: u64,
+    dialog_id: u64,
+    tabs: &[DialogTabModel],
+) -> Element<'a, KitEvent> {
+    let options: Vec<_> = tabs.iter().map(|t| DialogChoice { label: t.label.clone(), value: t.id.clone() }).collect();
+    let selected = tabs.iter().position(|t| t.active).map(|i| options[i].clone());
+    container(
+        pick_list(options, selected, move |c: DialogChoice| change(window_id, dialog_id, c.value))
+            .width(Length::Fill)
+            .text_size(tokens.raw.font_size_sm)
+            .padding(4)
+            .style(move |_, s| tokens.pick_list_style(s))
+            .menu_style(move |_| tokens.pick_menu_style()),
+    )
+    .padding([4, 8])
+    .width(Length::Fill)
+    .into()
+}

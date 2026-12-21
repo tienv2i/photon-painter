@@ -267,7 +267,9 @@ impl PainterApp {
                 || dlg.preview_command.as_deref() == Some("painter.path.blend.preview")
                 || dlg.kind == "painter.layer.removeBackground";
             let gpu_tone = crate::tone_dialog_handlers::is_gpu_tone_modal_kind(&dlg.kind) && dlg.live_preview;
-            (syncs, same, gpu_tone)
+            // Navigating a dialog only changes which existing controls are visible.
+            let changing_tab = field == photon_painter_engine::DIALOG_TAB_FIELD_KEY;
+            (syncs && !changing_tab, same, gpu_tone)
         };
         if unchanged {
             return Some((false, true));

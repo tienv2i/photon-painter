@@ -175,6 +175,17 @@ impl DialogViewModel {
             .then_some((card_width - 340.0).min(200.0))
     }
 
+    /// Align numeric labels to a common grid while leaving a usable track at minimum width.
+    pub fn slider_label_width(&self, metrics: DialogMetrics) -> f32 {
+        let widest = self
+            .fields
+            .iter()
+            .filter(|field| matches!(field.kind, DialogFieldKind::Number { .. }))
+            .map(|field| crate::estimate_menu_text_width(&field.label, metrics.label_font_size))
+            .fold(0.0_f32, f32::max);
+        (((widest + 12.0) / 4.0).ceil() * 4.0).clamp(96.0, 144.0)
+    }
+
     /// Align short forms of dimension inputs, selects, and optional anchor grid in two columns.
     pub fn compact_label_width(&self) -> Option<f32> {
         let compact = (2..=8).contains(&self.fields.len())
@@ -330,6 +341,54 @@ mod tests {
         }
         args["tab_placement"] = serde_json::json!("invalid");
         assert!(session.execute(CommandInvocation::new("ui.dialog.open", args)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn vertical_dialog_labels_leave_room_for_a_track() -> Result<(), Box<dyn std::error::Error>> {
+        use photon_painter_engine_core::CommandInvocation;
+        let mut install = Install::new();
+        photon_painter_engine_ui::register(&mut install);
+        let mut session = Session::from_install(install);
+        session.execute(CommandInvocation::new(
+            "ui.dialog.open",
+            serde_json::json!({
+                "kind":"test","confirm_command":"ui.locale.set","tab_placement":"left",
+                "tabs":[{"id":"a","label":"A"},{"id":"b","label":"B"}],
+                "fields":{"amount":34}
+            }),
+        ))?;
+        session.execute(CommandInvocation::new(
+            "ui.dialog.setField",
+            serde_json::json!({
+                "field":photon_painter_engine_ui::DIALOG_TAB_FIELD_KEY,"value":"b"
+            }),
+        ))?;
+        let ui = session.slot::<UiState>()?;
+        let mut model = DialogViewModel::from_active(ui).ok_or("missing dialog")?;
+        assert_eq!(model.active_tab.as_deref(), Some("b"));
+        assert_eq!(ui.dialogs[0].fields["amount"], 34);
+        let metrics = DialogMetrics::from_tokens(&DesignTokens::from_mode(photon_painter_engine_ui::UiThemeMode::Dark));
+        for label in ["Fill Opacity (%)", "Độ mờ nội dung (%)"] {
+            model.fields = vec![DialogFieldModel {
+                key: "amount".into(),
+                label: label.into(),
+                kind: DialogFieldKind::Number { min: 0.0, max: 100.0, step: 1.0 },
+                disabled: false,
+                text_value: "34".into(),
+                bool_value: false,
+                number_value: 34.0,
+            }];
+            let label_width = model.slider_label_width(metrics);
+            let remaining = metrics.card_width
+                - model.left_tab_width(metrics.card_width).ok_or("no rail")?
+                - 2.0 * metrics.body_padding
+                - label_width
+                - 64.0
+                - 18.0
+                - 3.0;
+            assert!(remaining >= 80.0);
+        }
         Ok(())
     }
 
