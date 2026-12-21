@@ -58,3 +58,9 @@ pub(super) fn compact<'a>(
     .width(Length::Fill)
     .into()
 }
+
+/// Keep the first and last control clear of the header and footer on compact cards.
+pub(super) fn body_padding(metrics: photon_painter_ui_kit::DialogMetrics, vertical: bool) -> [u16; 2] {
+    let y = if vertical { metrics.footer_spacing } else { metrics.body_padding };
+    [y as u16, metrics.body_padding as u16]
+}

@@ -313,11 +313,13 @@ fn render_toolbar_field<'a, Message: Clone + 'a>(
             .menu_style(move |_| tokens.pick_menu_style())
             .into()
         }
-        DialogFieldKind::Text | DialogFieldKind::Info => text(format!("{}: {}", field.label, field.text_value))
-            .size(tokens.raw.font_size_sm)
-            .color(tokens.text_muted)
-            .wrapping(text::Wrapping::None)
-            .into(),
+        DialogFieldKind::Color { .. } | DialogFieldKind::Text | DialogFieldKind::Info => {
+            text(format!("{}: {}", field.label, field.text_value))
+                .size(tokens.raw.font_size_sm)
+                .color(tokens.text_muted)
+                .wrapping(text::Wrapping::None)
+                .into()
+        }
     }
 }
 
@@ -502,7 +504,7 @@ fn render_sidebar_field<'a, Message: Clone + 'a>(
             .menu_style(move |_| tokens.pick_menu_style());
             column![lbl, pl].spacing(2).width(Length::Fill).into()
         }
-        DialogFieldKind::Text => {
+        DialogFieldKind::Color { .. } | DialogFieldKind::Text => {
             let lbl = text(field.label.clone()).size(tokens.raw.font_size_sm).color(tokens.text_muted);
             let mut inp = text_input("", &field.text_value)
                 .size(tokens.raw.font_size_sm)

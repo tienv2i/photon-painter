@@ -24,6 +24,7 @@ use crate::theme::ThemeTokens;
 use crate::{ControlLookup, KitEvent};
 
 mod anchor_grid;
+mod dialog_color;
 mod dialog_navigation;
 pub use anchor_grid::anchor_grid;
 
@@ -249,8 +250,9 @@ fn typed_field<'a>(
     toggle_labels: [&str; 2],
     force_slider: bool,
 ) -> Element<'a, KitEvent> {
-    let fld = field.key;
+    let fld = field.key.clone();
     match field.kind {
+        DialogFieldKind::Color { .. } => dialog_color::row_view(tokens, window_id, dialog_id, field, metrics),
         DialogFieldKind::Info => container(text(field.text_value).size(tokens.raw.font_size_sm))
             .padding([metrics.input_padding[1] as u16, metrics.input_padding[0] as u16])
             .width(Length::Fill)
@@ -1070,10 +1072,11 @@ fn dialog_model_card<'a>(
     }
 
     let body_height = if resizable_height { Length::Fill } else { Length::Shrink };
-    let mut body_scroll =
-        container(scrollable(container(body).padding(metrics.body_padding as u16).width(Length::Fill)))
-            .width(Length::Fill)
-            .height(body_height);
+    let mut body_scroll = container(scrollable(
+        container(body).padding(dialog_navigation::body_padding(metrics, vertical)).width(Length::Fill),
+    ))
+    .width(Length::Fill)
+    .height(body_height);
     if !resizable_height {
         let cap_h = max_card_height.unwrap_or(metrics.max_height);
         body_scroll =

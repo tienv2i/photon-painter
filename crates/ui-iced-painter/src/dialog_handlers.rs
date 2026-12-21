@@ -330,8 +330,27 @@ impl PainterApp {
         true
     }
 
+    fn restore_picker_parent(&mut self, id: Option<u64>) {
+        if let Some(parent) = self.picker_parent.as_ref()
+            && Some(parent.id) == id
+        {
+            self.dialog_pos = parent.pos;
+            self.dialog_size = parent.size;
+            self.picker_parent = None;
+        } else if id.is_none() {
+            self.picker_parent = None;
+        }
+    }
+
     pub(crate) fn handle_kit_event(&mut self, ev: KitEvent) -> Task<PainterMsg> {
         match ev {
+            KitEvent::DialogColorRequested { dialog_id, field, command } => {
+                self.picker_parent = Some(PickerParent { id: dialog_id, pos: self.dialog_pos, size: self.dialog_size });
+                self.exec(
+                    "ui_dialog.color",
+                    CommandInvocation::new(command, serde_json::json!({"dialog_id":dialog_id,"field":field})),
+                );
+            }
             KitEvent::DialogFieldChanged { dialog_id, field, value, .. } => {
                 // Debounce continuous numeric slider drags (~135 ms) so heavy previews never stutter mid-drag.
                 let debounce = value.is_number();
@@ -1133,6 +1152,7 @@ impl PainterApp {
                 metrics.initial_top_left(avail, card_size)
             });
         }
+        self.restore_picker_parent(next_dialog_id);
         self.snapshot.dialog_pos = self.dialog_pos;
         self.snapshot.dialog_size = self.dialog_size;
         if self.snapshot.refine_controls.is_none() {
@@ -1451,4 +1471,10 @@ fn schedule_dialog_preview_debounce(dialog_id: u64, seq: u64) -> Task<PainterMsg
         },
         move |_| PainterMsg::DialogPreviewDebounceTick { dialog_id, seq },
     )
+}
+
+pub(crate) struct PickerParent {
+    id: u64,
+    pos: Option<[f32; 2]>,
+    size: Option<[f32; 2]>,
 }

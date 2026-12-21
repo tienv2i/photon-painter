@@ -1,5 +1,6 @@
 //! Command handlers for non-destructive `LayerKind::Adjustment` and `LayerEffects` (`L2`, zero GUI).
 
+pub(crate) mod picker;
 use photon_painter_engine_core::{CommandInvocation, EngineError, Result, Session};
 use photon_painter_engine_ui::{
     ButtonVariant, DialogButton, DialogButtonSlot, DialogChoice, DialogFieldKind, DialogFieldSpec, DialogTabSpec, Rgba8,
@@ -326,8 +327,14 @@ fn patch_bevel_emboss(fx: &mut LayerEffects, args: &Value) {
     if let Some(v) = arg_f32(args, "bv_angle", -180.0, 180.0) {
         fx.bevel_emboss.angle_deg = v;
     }
+    if let Some(c) = args.get("bv_hi_color").and_then(parse_rgba) {
+        fx.bevel_emboss.highlight_color = c;
+    }
     if let Some(v) = arg_opacity(args, "bv_hi_opacity") {
         fx.bevel_emboss.highlight_opacity = v;
+    }
+    if let Some(c) = args.get("bv_sh_color").and_then(parse_rgba) {
+        fx.bevel_emboss.shadow_color = c;
     }
     if let Some(v) = arg_opacity(args, "bv_sh_opacity") {
         fx.bevel_emboss.shadow_opacity = v;
@@ -532,12 +539,12 @@ fn num_spec(key: &str, label: &str, label_key: &str, min: f64, max: f64, step: f
     }
 }
 
-fn text_spec(key: &str, label: &str, label_key: &str) -> DialogFieldSpec {
+fn color_spec(key: &str, label: &str, label_key: &str) -> DialogFieldSpec {
     DialogFieldSpec {
         key: key.to_string(),
         label: label.to_string(),
         label_key: Some(label_key.to_string()),
-        kind: DialogFieldKind::Text,
+        kind: DialogFieldKind::Color { picker_command: picker::ID.to_owned() },
         disabled: false,
     }
 }
@@ -610,7 +617,9 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
     initial.insert("bv_depth".to_string(), json!(fx.bevel_emboss.depth.round()));
     initial.insert("bv_size".to_string(), json!(fx.bevel_emboss.size.round()));
     initial.insert("bv_angle".to_string(), json!(fx.bevel_emboss.angle_deg.round()));
+    initial.insert("bv_hi_color".into(), json!(hex_of(fx.bevel_emboss.highlight_color)));
     initial.insert("bv_hi_opacity".to_string(), json!((fx.bevel_emboss.highlight_opacity * 100.0).round()));
+    initial.insert("bv_sh_color".into(), json!(hex_of(fx.bevel_emboss.shadow_color)));
     initial.insert("bv_sh_opacity".to_string(), json!((fx.bevel_emboss.shadow_opacity * 100.0).round()));
 
     let tabs = vec![
@@ -718,7 +727,9 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 "bv_depth".into(),
                 "bv_size".into(),
                 "bv_angle".into(),
+                "bv_hi_color".into(),
                 "bv_hi_opacity".into(),
+                "bv_sh_color".into(),
                 "bv_sh_opacity".into(),
             ],
         },
@@ -734,19 +745,19 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
         toggle_spec("bif_ch_g", "Channel G", "painter.fx.channel_g"),
         toggle_spec("bif_ch_b", "Channel B", "painter.fx.channel_b"),
         toggle_spec("ds_enabled", "Enable Drop Shadow", "painter.fx.enable"),
-        text_spec("ds_color", "Color (#RRGGBB)", "painter.fx.color"),
+        color_spec("ds_color", "Color (#RRGGBB)", "painter.fx.color"),
         num_spec("ds_opacity", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
         num_spec("ds_angle", "Angle (°)", "painter.fx.angle", -180.0, 180.0, 5.0),
         num_spec("ds_distance", "Distance (px)", "painter.fx.distance", 0.0, 100.0, 1.0),
         num_spec("ds_blur", "Blur (px)", "painter.fx.blur", 0.0, 64.0, 1.0),
         toggle_spec("is_enabled", "Enable Inner Shadow", "painter.fx.enable"),
-        text_spec("is_color", "Color (#RRGGBB)", "painter.fx.color"),
+        color_spec("is_color", "Color (#RRGGBB)", "painter.fx.color"),
         num_spec("is_opacity", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
         num_spec("is_angle", "Angle (°)", "painter.fx.angle", -180.0, 180.0, 5.0),
         num_spec("is_distance", "Distance (px)", "painter.fx.distance", 0.0, 100.0, 1.0),
         num_spec("is_blur", "Blur (px)", "painter.fx.blur", 0.0, 64.0, 1.0),
         toggle_spec("st_enabled", "Enable Stroke", "painter.fx.enable"),
-        text_spec("st_color", "Color (#RRGGBB)", "painter.fx.color"),
+        color_spec("st_color", "Color (#RRGGBB)", "painter.fx.color"),
         num_spec("st_opacity", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
         num_spec("st_size", "Size (px)", "painter.options.size", 1.0, 64.0, 1.0),
         DialogFieldSpec {
@@ -763,20 +774,20 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
             disabled: false,
         },
         toggle_spec("co_enabled", "Enable Color Overlay", "painter.fx.enable"),
-        text_spec("co_color", "Color (#RRGGBB)", "painter.fx.color"),
+        color_spec("co_color", "Color (#RRGGBB)", "painter.fx.color"),
         num_spec("co_opacity", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
         toggle_spec("go_enabled", "Enable Gradient Overlay", "painter.fx.enable"),
-        text_spec("go_start_color", "Start Color", "painter.fx.start_color"),
-        text_spec("go_end_color", "End Color", "painter.fx.end_color"),
+        color_spec("go_start_color", "Start Color", "painter.fx.start_color"),
+        color_spec("go_end_color", "End Color", "painter.fx.end_color"),
         num_spec("go_opacity", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
         num_spec("go_angle", "Angle (°)", "painter.fx.angle", -180.0, 180.0, 5.0),
         toggle_spec("og_enabled", "Enable Outer Glow", "painter.fx.enable"),
-        text_spec("og_color", "Color (#RRGGBB)", "painter.fx.color"),
+        color_spec("og_color", "Color (#RRGGBB)", "painter.fx.color"),
         num_spec("og_opacity", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
         num_spec("og_blur", "Blur (px)", "painter.fx.blur", 0.0, 64.0, 1.0),
         num_spec("og_spread", "Spread (px)", "painter.fx.spread", 0.0, 32.0, 1.0),
         toggle_spec("ig_enabled", "Enable Inner Glow", "painter.fx.enable"),
-        text_spec("ig_color", "Color (#RRGGBB)", "painter.fx.color"),
+        color_spec("ig_color", "Color (#RRGGBB)", "painter.fx.color"),
         num_spec("ig_opacity", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
         num_spec("ig_blur", "Blur (px)", "painter.fx.blur", 0.0, 64.0, 1.0),
         num_spec("ig_choke", "Choke (px)", "painter.fx.choke", 0.0, 32.0, 1.0),
@@ -784,7 +795,9 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
         num_spec("bv_depth", "Depth (%)", "painter.fx.depth", 1.0, 500.0, 5.0),
         num_spec("bv_size", "Size (px)", "painter.options.size", 1.0, 32.0, 1.0),
         num_spec("bv_angle", "Angle (°)", "painter.fx.angle", -180.0, 180.0, 5.0),
+        color_spec("bv_hi_color", "Highlight Color", "painter.fx.highlight_color"),
         num_spec("bv_hi_opacity", "Highlight (%)", "painter.fx.highlight_opacity", 0.0, 100.0, 1.0),
+        color_spec("bv_sh_color", "Shadow Color", "painter.fx.shadow_color"),
         num_spec("bv_sh_opacity", "Shadow (%)", "painter.fx.shadow_opacity", 0.0, 100.0, 1.0),
     ];
 

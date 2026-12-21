@@ -16,6 +16,20 @@
   Hiện ui.dialog.setLivePreview gọi cancel khi tắt và handle_effects_cancel
   lấy mất bản gốc. Tách phục hồi tạm thời khỏi việc kết thúc phiên chỉnh sửa.
 
+## Color Picker cho hiệu ứng
+
+Mỗi trường màu có nút mẫu màu và ô nhập RGB hex trên cùng hàng. Dùng
+`painter.effects.pickColor` với `dialog_id` của Layer Style và `field`.
+Hỗ trợ ds_color, is_color, st_color, co_color, go_start_color, go_end_color,
+og_color, ig_color, bv_hi_color và bv_sh_color. Độ đục vẫn chỉnh riêng.
+
+Trong phiên CLI/MCP, mở tài liệu và Layer Style, chọn trường bằng lệnh
+trên, dùng `painter.colorPicker.set` với `hex`, rồi `ui.dialog.confirm` để
+cập nhật bản nháp. Có thể gửi trực tiếp `color` dạng mảng RGB với lệnh
+pickColor để bỏ qua hộp chọn. Cancel của picker giữ giá trị cũ. Live Preview
+của lớp cập nhật sau OK của picker. Apply/Cancel của Layer Style quyết định
+kết quả trên tài liệu. Không thay màu FG/BG.
+
 ## Hiện trạng và cách tái hiện
 
 Mở tài liệu 800×600, gọi `painter.effectsDialog.open`, chụp bằng CLI

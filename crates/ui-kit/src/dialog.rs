@@ -128,7 +128,7 @@ impl DialogFieldModel {
     /// toggles and segmented groups with `<= 2` options or `3` concise (`<= 14` chars) options.
     pub fn is_inline_row(&self) -> bool {
         match &self.kind {
-            DialogFieldKind::Toggle => true,
+            DialogFieldKind::Toggle | DialogFieldKind::Color { .. } => true,
             DialogFieldKind::Select { options } => {
                 options.len() <= 2 || (options.len() == 3 && options.iter().all(|o| o.chars().count() <= 14))
             }
@@ -191,7 +191,7 @@ impl DialogViewModel {
         let widest = self
             .fields
             .iter()
-            .filter(|field| matches!(field.kind, DialogFieldKind::Number { .. }))
+            .filter(|field| matches!(field.kind, DialogFieldKind::Number { .. } | DialogFieldKind::Color { .. }))
             .map(|field| crate::estimate_menu_text_width(&field.label, metrics.label_font_size))
             .fold(0.0_f32, f32::max);
         (((widest + 12.0) / 4.0).ceil() * 4.0).clamp(96.0, 144.0)

@@ -166,6 +166,7 @@ pub enum KitEvent {
     TriggerControl { window_id: u64, control_id: String },
     RunCommand { window_id: u64, control_id: String, command_id: String },
     DialogButtonPressed { window_id: u64, dialog_id: u64, button_id: String },
+    DialogColorRequested { dialog_id: u64, field: String, command: String },
     DialogFieldChanged { window_id: u64, dialog_id: u64, field: String, value: Value },
     DialogLivePreviewToggled { window_id: u64, dialog_id: u64, enabled: bool },
     DialogDragStart,

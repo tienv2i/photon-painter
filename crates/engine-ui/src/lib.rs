@@ -315,6 +315,9 @@ impl IconId {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DialogFieldKind {
+    Color {
+        picker_command: String,
+    },
     #[default]
     Text,
     Toggle,

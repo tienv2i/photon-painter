@@ -1,4 +1,4 @@
-//! UI coverage for the Type tool's live-preview Color Picker target (`L6`).
+//! UI coverage for Type and Layer Style Color Picker targets (`L6`).
 
 use std::sync::{Arc, Mutex};
 
@@ -122,5 +122,36 @@ fn committing_the_type_picker_recolors_only_the_text_layer() -> Result<()> {
     }
     let guard = app.session.lock().map_err(|_| lock_error())?;
     assert_eq!(guard.slot::<PainterState>()?.fg_color, fg_before);
+    Ok(())
+}
+
+#[test]
+fn style_swatch_opens_picker_and_returns_to_same_tab_and_bounds() -> Result<()> {
+    use photon_painter_engine::DialogFieldKind;
+    use photon_painter_ui_iced_kit::KitEvent;
+    let mut app = boot_app();
+    app.exec("test", CommandInvocation::new("painter.doc.new", json!({"width":64,"height":64})));
+    app.exec("test", CommandInvocation::new("painter.effectsDialog.open", json!({})));
+    let dialog = app.snapshot.ui_dialog.as_ref().ok_or_else(lock_error)?;
+    let field = dialog.fields.iter().find(|field| field.key == "ds_color").ok_or_else(lock_error)?;
+    let DialogFieldKind::Color { picker_command } = &field.kind else {
+        return Err(EngineError::Failed("missing color swatch".into()));
+    };
+    let request = KitEvent::DialogColorRequested {
+        dialog_id: dialog.id,
+        field: field.key.clone(),
+        command: picker_command.clone(),
+    };
+    app.dialog_pos = Some([42.0, 48.0]);
+    app.dialog_size = Some([560.0, 460.0]);
+    let _ = app.handle_kit_event(request);
+    assert!(app.snapshot.color_picker.is_some());
+    app.exec("test", CommandInvocation::new("painter.colorPicker.set", json!({"hex":"#1267DC"})));
+    app.exec("test", CommandInvocation::new("ui.dialog.confirm", json!({})));
+    let dialog = app.snapshot.ui_dialog.as_ref().ok_or_else(lock_error)?;
+    assert_eq!(dialog.active_tab.as_deref(), Some("drop_shadow"));
+    assert!(dialog.fields.iter().any(|f| f.key == "ds_color" && f.text_value == "#1267DC"));
+    assert_eq!(app.dialog_pos, Some([42.0, 48.0]));
+    assert_eq!(app.dialog_size, Some([560.0, 460.0]));
     Ok(())
 }

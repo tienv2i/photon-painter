@@ -527,6 +527,14 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             effects_handlers::handle_layer_clear_effects,
             true,
         ),
+        super::cmd_quiet_schema(
+            effects_handlers::picker::ID,
+            "Pick Layer Style Color",
+            "Open the Color Picker for a Layer Style draft field or write its RGB color without changing foreground or background",
+            effects_handlers::picker::schema(),
+            effects_handlers::picker::enabled,
+            effects_handlers::picker::run,
+        ),
         cmd_schema(
             "painter.effectsDialog.open",
             "Layer Style Dialog",
