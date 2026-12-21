@@ -27,15 +27,6 @@ const TARGETS: &[InstallTarget] = &[
         categories: "Graphics;2DGraphics;RasterGraphics;Photography;",
     },
     InstallTarget {
-        key: "viewer",
-        path: "apps/photon-viewer",
-        bin: "photon-viewer",
-        label: "Photon Viewer",
-        desktop: true,
-        icon_svg: Some("assets/icons/photon-viewer.svg"),
-        categories: "Graphics;Viewer;Photography;",
-    },
-    InstallTarget {
         key: "cli",
         path: "apps/photon-painter-cli",
         bin: "photon-painter-cli",
@@ -212,10 +203,7 @@ fn parse_targets<'a>(args: &'a [String], flags: &[&str]) -> Result<Vec<&'a str>,
 }
 
 fn find_target(key: &str) -> Result<&'static InstallTarget, String> {
-    TARGETS
-        .iter()
-        .find(|t| t.key == key)
-        .ok_or_else(|| format!("unknown target `{key}` (expected: painter, viewer, cli, all)"))
+    TARGETS.iter().find(|t| t.key == key).ok_or_else(|| format!("unknown target `{key}` (expected: painter, cli, all)"))
 }
 
 fn cargo_bin_dir() -> Result<PathBuf, String> {

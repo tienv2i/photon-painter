@@ -39,7 +39,6 @@ photon-painter-system-dialog = { path = "crates/system-dialog" }
 photon-painter-ui-kit = { path = "crates/ui-kit" }
 photon-painter-ui-iced-kit = { path = "crates/ui-iced-kit" }
 photon-painter-ui-iced-painter = { path = "crates/ui-iced-painter" }
-photon-viewer = { path = "apps/photon-viewer" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

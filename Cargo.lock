@@ -3000,13 +3000,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "photon-viewer"
-version = "1.5.6"
-dependencies = [
- "photon-painter-ui-iced-painter",
-]
-
-[[package]]
 name = "pin-project"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
