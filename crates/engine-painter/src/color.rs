@@ -485,9 +485,129 @@ pub fn composite_pixel(
     out
 }
 
+/// Photoshop's "special eight": blend modes where Fill Opacity modifies the blend curve
+/// rather than simply scaling coverage over an opaque backdrop.
+#[inline]
+pub fn fill_is_special(mode: BlendMode) -> bool {
+    matches!(
+        mode,
+        BlendMode::ColorBurn
+            | BlendMode::LinearBurn
+            | BlendMode::ColorDodge
+            | BlendMode::LinearDodge
+            | BlendMode::VividLight
+            | BlendMode::LinearLight
+            | BlendMode::HardMix
+            | BlendMode::Difference
+    )
+}
+
+/// [`blend_rgb`] with separate Fill Opacity (`0.0..=1.0`) for the 8 special blend modes.
+#[inline]
+pub fn blend_rgb_fill(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], fill: f32) -> [f32; 3] {
+    let f = fill.clamp(0.0, 1.0);
+    if f >= 1.0 || !fill_is_special(mode) {
+        return blend_rgb(mode, cb, cs);
+    }
+    let toward = |neutral: f32| -> [f32; 3] { std::array::from_fn(|i| neutral + (cs[i] - neutral) * f) };
+    match mode {
+        BlendMode::HardMix => std::array::from_fn(|i| ((cb[i] - f * (1.0 - cs[i])) / (1.0 - f)).clamp(0.0, 1.0)),
+        BlendMode::ColorBurn | BlendMode::LinearBurn => blend_rgb(mode, cb, toward(1.0)),
+        BlendMode::VividLight | BlendMode::LinearLight => blend_rgb(mode, cb, toward(0.5)),
+        _ => blend_rgb(mode, cb, toward(0.0)),
+    }
+}
+
+/// Straight-alpha compositing with separate `opacity` and `fill` (`0.0..=1.0`).
+///
+/// For normal modes (or `fill >= 1.0`), uses the fast path `opacity * fill`.
+/// For the 8 special modes below 100% Fill, blends over existing backdrop using [`blend_rgb_fill`]
+/// at coverage `opacity` while scaling coverage over transparent regions by `opacity * fill`.
+#[inline]
+pub fn composite_pixel_fill(
+    mode: BlendMode,
+    backdrop: [f32; 4],
+    source: [f32; 4],
+    opacity: f32,
+    fill: f32,
+    x: u32,
+    y: u32,
+) -> [f32; 4] {
+    let f = fill.clamp(0.0, 1.0);
+    if f >= 1.0 || !fill_is_special(mode) {
+        return composite_pixel(mode, backdrop, source, opacity * f, x, y);
+    }
+    let ab = backdrop[3].clamp(0.0, 1.0);
+    let over = (source[3] * opacity).clamp(0.0, 1.0);
+    let alone = over * f;
+    if over <= 0.0 {
+        return backdrop;
+    }
+    let ao = ab + (1.0 - ab) * alone;
+    if ao <= 0.0 {
+        return [0.0; 4];
+    }
+    let cb = [backdrop[0], backdrop[1], backdrop[2]];
+    let cs = [source[0], source[1], source[2]];
+    let b = blend_rgb_fill(mode, cb, cs, f);
+    let wb = ab * (1.0 - over) / ao;
+    let wbs = ab * over / ao;
+    let ws = (1.0 - ab) * alone / ao;
+    let mut out = [0.0f32; 4];
+    for i in 0..3 {
+        out[i] = (wb * cb[i] + wbs * b[i] + ws * cs[i]).clamp(0.0, 1.0);
+    }
+    out[3] = ao.clamp(0.0, 1.0);
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BlendMode, blend_rgb, composite_pixel};
+    use super::{BlendMode, blend_rgb, composite_pixel, composite_pixel_fill, fill_is_special};
+
+    #[test]
+    fn special_eight_fill_opacity_matches_photocraft_reference() {
+        // Difference example from plan: cb = 0.6, cs = 0.8
+        // Fill 50%, Opacity 100% -> |0.6 - 0.4| = 0.2
+        // Fill 100%, Opacity 50% -> 0.5*0.6 + 0.5*|0.6 - 0.8| = 0.4
+        let bg = [0.6, 0.6, 0.6, 1.0];
+        let src = [0.8, 0.8, 0.8, 1.0];
+        let f50 = composite_pixel_fill(BlendMode::Difference, bg, src, 1.0, 0.5, 0, 0);
+        let o50 = composite_pixel_fill(BlendMode::Difference, bg, src, 0.5, 1.0, 0, 0);
+        assert!((f50[0] - 0.2).abs() < 1e-4, "Difference Fill 50% expected 0.2, got {}", f50[0]);
+        assert!((o50[0] - 0.4).abs() < 1e-4, "Difference Opacity 50% expected 0.4, got {}", o50[0]);
+
+        // Over transparent backdrop, Fill still scales coverage alpha.
+        let over_empty = composite_pixel_fill(BlendMode::Difference, [0.0; 4], src, 1.0, 0.5, 0, 0);
+        assert!((over_empty[3] - 0.5).abs() < 1e-4);
+
+        // All 8 special modes return backdrop at Fill 0% over opaque backdrop and match regular blend at Fill 100%.
+        let specials = [
+            BlendMode::ColorBurn,
+            BlendMode::LinearBurn,
+            BlendMode::ColorDodge,
+            BlendMode::LinearDodge,
+            BlendMode::VividLight,
+            BlendMode::LinearLight,
+            BlendMode::HardMix,
+            BlendMode::Difference,
+        ];
+        for mode in specials {
+            assert!(fill_is_special(mode));
+            let f0 = composite_pixel_fill(mode, bg, src, 1.0, 0.0, 0, 0);
+            assert!((f0[0] - bg[0]).abs() < 1e-4, "{mode:?} at fill=0 must preserve backdrop, got {}", f0[0]);
+            let f100 = composite_pixel_fill(mode, bg, src, 1.0, 1.0, 0, 0);
+            let reg = composite_pixel(mode, bg, src, 1.0, 0, 0);
+            assert!((f100[0] - reg[0]).abs() < 1e-4, "{mode:?} at fill=1 must match composite_pixel");
+        }
+        // Normal & Multiply are NOT special: Fill 50% + Opacity 100% == Fill 100% + Opacity 50%.
+        for mode in [BlendMode::Normal, BlendMode::Multiply] {
+            assert!(!fill_is_special(mode));
+            let a = composite_pixel_fill(mode, bg, src, 1.0, 0.5, 0, 0);
+            let b = composite_pixel_fill(mode, bg, src, 0.5, 1.0, 0, 0);
+            assert!((a[0] - b[0]).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn multiply_screen_difference_match_w3c() {

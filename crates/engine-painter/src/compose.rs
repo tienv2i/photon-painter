@@ -9,7 +9,7 @@ use photon_painter_codecs::{DecodeBudget, MipLevel, build_mip_pyramid};
 use photon_painter_engine_ui::Rgba8;
 
 use crate::adjustment_layer::AdjustmentData;
-use crate::color::{BlendMode, composite_pixel, f32_to_rgba8, rgba8_to_f32};
+use crate::color::{BlendMode, composite_pixel, composite_pixel_fill, f32_to_rgba8, rgba8_to_f32};
 use crate::doc::{LayerKind, LayerNode, PainterDocument};
 use crate::effects::{BlendIfRamp, GradientOverlayEffect, LayerEffects, StrokePosition, blur_alpha_u8, morph_alpha_u8};
 use crate::geom::PixelRect;
@@ -295,8 +295,23 @@ fn sample_layer_pixel(
                 LayerKind::Group { .. } | LayerKind::Adjustment(_) | LayerKind::Clone { .. } => [0, 0, 0, 0],
             };
             let src = apply_alpha_scales(raw, mask_a, clip_a);
-            if src[3] > 0 {
-                *dst = composite_u8(layer.blend, *dst, src, opacity, x as u32, y as u32);
+            let fill_op = layer.fill_opacity.clamp(0.0, 1.0);
+            if src[3] > 0 && fill_op > 0.0 {
+                let bif = &layer.effects.blend_if;
+                let eff_op = if bif.is_active() { opacity * bif.eval_factor(src, *dst) } else { opacity };
+                if eff_op > 1e-4 {
+                    let mut blended = composite_u8_fill(layer.blend, *dst, src, eff_op, fill_op, x as u32, y as u32);
+                    if !bif.channel_mask[0] {
+                        blended[0] = dst[0];
+                    }
+                    if !bif.channel_mask[1] {
+                        blended[1] = dst[1];
+                    }
+                    if !bif.channel_mask[2] {
+                        blended[2] = dst[2];
+                    }
+                    *dst = blended;
+                }
             }
             ((f32::from(src[3]) * opacity).round().clamp(0.0, 255.0)) as u8
         }
@@ -957,7 +972,7 @@ fn composite_layer_with_effects(layer: &LayerNode, ctx: RegionCtx<'_>, backdrop:
         composite_local_rgba_blend_if(
             &layer_rgba,
             padded,
-            (layer.blend, layer_op * fill_op),
+            (layer.blend, layer_op, fill_op),
             &fx.blend_if,
             ctx,
             backdrop,
@@ -1230,12 +1245,12 @@ fn composite_inner_effects(
 fn composite_local_rgba_blend_if(
     local: &[u8],
     padded: PixelRect,
-    mode_op: (BlendMode, f32),
+    mode_op_fill: (BlendMode, f32, f32),
     blend_if: &BlendIfRamp,
     ctx: RegionCtx<'_>,
     backdrop: &mut [u8],
 ) {
-    let (mode, opacity) = mode_op;
+    let (mode, opacity, fill_op) = mode_op_fill;
     let pw = padded.width() as usize;
     let bif_active = blend_if.is_active();
     let ch_mask = blend_if.channel_mask;
@@ -1260,7 +1275,7 @@ fn composite_local_rgba_blend_if(
             if eff_op <= 1e-4 {
                 continue;
             }
-            let mut blended = composite_u8(mode, dst, src, eff_op, wx as u32, wy as u32);
+            let mut blended = composite_u8_fill(mode, dst, src, eff_op, fill_op, wx as u32, wy as u32);
             if !ch_mask[0] {
                 blended[0] = dst[0];
             }
@@ -1455,6 +1470,22 @@ pub(crate) fn composite_u8(mode: BlendMode, dst: [u8; 4], src: [u8; 4], opacity:
         return src;
     }
     f32_to_rgba8(composite_pixel(mode, rgba8_to_f32(dst), rgba8_to_f32(src), opacity, x, y))
+}
+
+#[inline]
+pub(crate) fn composite_u8_fill(
+    mode: BlendMode,
+    dst: [u8; 4],
+    src: [u8; 4],
+    opacity: f32,
+    fill: f32,
+    x: u32,
+    y: u32,
+) -> [u8; 4] {
+    if fill >= 1.0 - 1e-6 {
+        return composite_u8(mode, dst, src, opacity, x, y);
+    }
+    f32_to_rgba8(composite_pixel_fill(mode, rgba8_to_f32(dst), rgba8_to_f32(src), opacity, fill, x, y))
 }
 
 #[cfg(test)]
