@@ -397,6 +397,7 @@ pub fn handle_inline_text_begin(session: &mut Session, args: &Value) -> Result<V
                 draft,
                 mode: InlineTextMode::Edit,
                 preview_clean: false,
+                selection_range: None,
             }
         } else {
             let x = click_x.unwrap_or_else(|| f64::from(doc.size.width) * 0.15);
@@ -437,6 +438,7 @@ pub fn handle_inline_text_begin(session: &mut Session, args: &Value) -> Result<V
                 draft,
                 mode: InlineTextMode::Edit,
                 preview_clean: false,
+                selection_range: None,
             }
         }
     };

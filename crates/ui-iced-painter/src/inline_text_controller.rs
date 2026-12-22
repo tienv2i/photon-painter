@@ -26,7 +26,80 @@ pub(crate) struct InlineTextDragState {
     pub moved: bool,
 }
 
+/// Converts a `(line, col)` editor cursor position (where `col` is the character column on `line`)
+/// into a 0-based Unicode scalar (`char`) index in `body`.
+pub(crate) fn line_col_to_char_index(body: &str, line: usize, col: usize) -> usize {
+    let mut offset = 0usize;
+    for (idx, line_str) in body.split('\n').enumerate() {
+        let line_chars = line_str.chars().filter(|&c| c != '\r').count();
+        if idx == line {
+            return offset + col.min(line_chars);
+        }
+        offset += line_str.chars().count() + 1;
+    }
+    body.chars().count()
+}
+
+/// Converts a 0-based Unicode scalar (`char`) index in `body` back to `(line, col)`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn char_index_to_line_col(body: &str, char_idx: usize) -> (usize, usize) {
+    let mut line = 0usize;
+    let mut col = 0usize;
+    for (idx, ch) in body.chars().enumerate() {
+        if idx == char_idx {
+            return (line, col);
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 0;
+        } else if ch != '\r' {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
 impl PainterApp {
+    /// Returns the ordered `(start_char, end_char)` range for the current inline text caret/selection.
+    pub(crate) fn inline_text_caret_char_range(&self) -> (usize, usize) {
+        let body = self.inline_text_content.text();
+        let cursor = self.inline_text_content.cursor();
+        let pos_idx = line_col_to_char_index(&body, cursor.position.line, cursor.position.column);
+        if let Some(sel) = cursor.selection {
+            let sel_idx = line_col_to_char_index(&body, sel.line, sel.column);
+            (pos_idx.min(sel_idx), pos_idx.max(sel_idx))
+        } else {
+            (pos_idx, pos_idx)
+        }
+    }
+
+    /// Returns `Some((start_char, end_char))` when a non-empty text range is currently selected.
+    pub(crate) fn inline_text_selection_char_range(&self) -> Option<(usize, usize)> {
+        let (a, b) = self.inline_text_caret_char_range();
+        (a < b).then_some((a, b))
+    }
+
+    /// Refreshes only the Options Toolbar snapshot (hot-path, avoids rebuilding menus/layers/histogram).
+    pub(crate) fn refresh_options_bar_only(&mut self) {
+        if let Ok(guard) = self.session.lock()
+            && let (Ok(ws), Ok(retouch), Ok(docs), Ok(ui)) = (
+                guard.slot::<PainterState>(),
+                guard.slot::<photon_painter_engine::painter::RetouchState>(),
+                guard.slot::<PainterDocumentSlot>(),
+                guard.slot::<photon_painter_engine::UiState>(),
+            )
+        {
+            let tr = |key: &str| ui.i18n.tr(ui.locale, key);
+            self.snapshot.options_bar = crate::options_snapshot::build_options_bar(
+                ws,
+                retouch,
+                self.snapshot.active_doc.as_ref(),
+                &docs.fonts,
+                docs.right_flyout.as_deref(),
+                &tr,
+            );
+        }
+    }
     /// Returns a focus task for the transparent on-canvas IME input sink when in `Edit` mode.
     pub(crate) fn focus_inline_text_sink(&self) -> Task<PainterMsg> {
         if self.full_text_editor_open {
@@ -64,51 +137,66 @@ impl PainterApp {
     /// Recomputes `bounds_doc`, `caret_doc`, `selection_rects_doc`, `mode`, and `preview_clean`
     /// on `self.snapshot.inline_text` using `self.inline_text_content.cursor()`.
     pub(crate) fn sync_inline_text_overlay_from_content(&mut self) {
-        let Ok(guard) = self.session.lock() else {
-            return;
-        };
-        let (Ok(ws), Ok(docs)) = (guard.slot::<PainterState>(), guard.slot::<PainterDocumentSlot>()) else {
-            return;
-        };
-        let Some(doc) = docs.active_doc() else {
-            self.snapshot.inline_text = None;
-            self.snapshot.inline_text_body = None;
-            return;
-        };
-        let Some(sess) = ws.active_inline_text.as_ref().filter(|s| s.doc_id == doc.id) else {
-            self.snapshot.inline_text = None;
-            self.snapshot.inline_text_body = None;
-            return;
-        };
+        let caret_range = self.inline_text_caret_char_range();
+        let mut selection_changed_with_spans = false;
+        {
+            let Ok(mut guard) = self.session.lock() else {
+                return;
+            };
+            let active_doc_info = guard
+                .slot::<PainterDocumentSlot>()
+                .ok()
+                .and_then(|docs| docs.active_doc().map(|doc| (doc.id, doc.dpi, docs.fonts.system_loaded)));
+            let Some((doc_id, doc_dpi, system_loaded)) = active_doc_info else {
+                self.snapshot.inline_text = None;
+                self.snapshot.inline_text_body = None;
+                return;
+            };
+            let Ok(ws) = guard.slot_mut::<PainterState>() else {
+                return;
+            };
+            let Some(sess) = ws.active_inline_text.as_mut().filter(|s| s.doc_id == doc_id) else {
+                self.snapshot.inline_text = None;
+                self.snapshot.inline_text_body = None;
+                return;
+            };
+            if sess.selection_range != Some(caret_range) {
+                sess.selection_range = Some(caret_range);
+                selection_changed_with_spans = !sess.draft.spans.is_empty();
+            }
 
-        let metrics = compute_text_layout_metrics(&sess.draft, doc.dpi, docs.fonts.system_loaded);
-        let cursor = self.inline_text_content.cursor();
-        let pos = (cursor.position.line, cursor.position.column);
-        let caret_doc = metrics.caret_segment(pos.0, pos.1);
-        let selection_rects_doc =
-            cursor.selection.map(|sel| metrics.selection_rects((sel.line, sel.column), pos)).unwrap_or_default();
-        let mode = match sess.mode {
-            InlineTextMode::Edit => InlineTextOverlayMode::Edit,
-            InlineTextMode::Move => InlineTextOverlayMode::Move,
-        };
-        let drag_offset_doc = self.snapshot.inline_text.as_ref().map_or([0.0, 0.0], |s| s.drag_offset_doc);
+            let metrics = compute_text_layout_metrics(&sess.draft, doc_dpi, system_loaded);
+            let cursor = self.inline_text_content.cursor();
+            let pos = (cursor.position.line, cursor.position.column);
+            let caret_doc = metrics.caret_segment(pos.0, pos.1);
+            let selection_rects_doc =
+                cursor.selection.map(|sel| metrics.selection_rects((sel.line, sel.column), pos)).unwrap_or_default();
+            let mode = match sess.mode {
+                InlineTextMode::Edit => InlineTextOverlayMode::Edit,
+                InlineTextMode::Move => InlineTextOverlayMode::Move,
+            };
+            let drag_offset_doc = self.snapshot.inline_text.as_ref().map_or([0.0, 0.0], |s| s.drag_offset_doc);
 
-        if let Some(spec) = self.snapshot.inline_text.as_mut() {
-            spec.layer_id = sess.layer_id;
-            spec.origin_doc = sess.draft.origin;
-            spec.bounds_doc = metrics.bounds;
-            spec.caret_doc = caret_doc;
-            spec.selection_rects_doc = selection_rects_doc;
-            spec.drag_offset_doc = drag_offset_doc;
-            spec.mode = mode;
-            spec.preview_clean = sess.preview_clean;
-            spec.caret_visible = self.inline_text_caret_visible;
-            spec.font_size_pt = sess.draft.size_pt;
-            spec.line_height_mul = sess.draft.line_height_mul;
-            spec.tracking = sess.draft.tracking;
-            spec.color = sess.draft.color;
+            if let Some(spec) = self.snapshot.inline_text.as_mut() {
+                spec.layer_id = sess.layer_id;
+                spec.origin_doc = sess.draft.origin;
+                spec.bounds_doc = metrics.bounds;
+                spec.caret_doc = caret_doc;
+                spec.selection_rects_doc = selection_rects_doc;
+                spec.drag_offset_doc = drag_offset_doc;
+                spec.mode = mode;
+                spec.preview_clean = sess.preview_clean;
+                spec.caret_visible = self.inline_text_caret_visible;
+                spec.font_size_pt = sess.draft.size_pt;
+                spec.line_height_mul = sess.draft.line_height_mul;
+                spec.tracking = sess.draft.tracking;
+                spec.color = sess.draft.color;
+            }
+            self.snapshot.inline_text_body = Some(sess.draft.body.clone());
         }
-        self.snapshot.inline_text_body = Some(sess.draft.body.clone());
+        if selection_changed_with_spans {
+            self.refresh_options_bar_only();
+        }
     }
 
     /// Moves `self.inline_text_content`'s cursor to `(target_line, target_col)`.
@@ -404,5 +492,48 @@ impl PainterApp {
         self.refresh_snapshot();
         self.sync_inline_text_overlay_from_content();
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::widget::text_editor::{Action, Content, Motion};
+
+    use super::{char_index_to_line_col, line_col_to_char_index};
+
+    #[test]
+    fn line_col_char_index_roundtrip_vietnamese_multiline() {
+        let body = "Xin chào\nViệt Nam\nĐẹp quá";
+        let chars: Vec<char> = body.chars().collect();
+        for idx in 0..=chars.len() {
+            let (line, col) = char_index_to_line_col(body, idx);
+            let back = line_col_to_char_index(body, line, col);
+            assert_eq!(back, idx, "roundtrip failed at char {idx} -> ({line}, {col})");
+        }
+        // "chào" is chars [4..8) on line 0; "Việt" is chars [9..13) on line 1.
+        assert_eq!(line_col_to_char_index(body, 0, 4), 4);
+        assert_eq!(line_col_to_char_index(body, 0, 8), 8);
+        assert_eq!(line_col_to_char_index(body, 1, 0), 9);
+        assert_eq!(line_col_to_char_index(body, 1, 4), 13);
+    }
+
+    #[test]
+    fn iced_text_editor_cursor_selection_maps_to_vietnamese_char_range() {
+        let mut content: Content<iced::Renderer> = Content::with_text("Xin chào\nViệt Nam");
+        content.perform(Action::Move(Motion::DocumentStart));
+        // Move to start of "chào" (4 chars right)
+        for _ in 0..4 {
+            content.perform(Action::Move(Motion::Right));
+        }
+        // Select "chào" (4 chars right)
+        for _ in 0..4 {
+            content.perform(Action::Select(Motion::Right));
+        }
+        let body = content.text();
+        let cursor = content.cursor();
+        let pos = line_col_to_char_index(&body, cursor.position.line, cursor.position.column);
+        let sel = cursor.selection.map(|s| line_col_to_char_index(&body, s.line, s.column));
+        assert_eq!(sel, Some(4));
+        assert_eq!(pos, 8);
     }
 }

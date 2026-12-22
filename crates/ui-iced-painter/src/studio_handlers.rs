@@ -1122,6 +1122,26 @@ impl PainterApp {
             self.exec_adjustment_layer_hot(params.clone());
             return Some(Task::none());
         }
+        if command_id == "painter.text.setStyle"
+            && self.snapshot.inline_text.is_some()
+            && let Some((r0, r1)) = self.inline_text_selection_char_range()
+            && params.as_object().is_some_and(|obj| {
+                ["family", "size_pt", "tracking", "bold", "italic", "underline", "strikethrough", "color"]
+                    .iter()
+                    .any(|k| obj.contains_key(*k))
+            })
+        {
+            let mut merged = params.clone();
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("range".to_string(), serde_json::json!([r0, r1]));
+            }
+            self.exec_inline_text_hot(
+                "options.text.span_style",
+                CommandInvocation::new("painter.text.inline.update", merged),
+            );
+            self.refresh_options_bar_only();
+            return Some(Task::batch([self.maybe_spawn_system_fonts_task(), self.focus_inline_text_sink()]));
+        }
         None
     }
 

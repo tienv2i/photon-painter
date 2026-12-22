@@ -2507,11 +2507,25 @@ pub(crate) fn build_type_options(
     let has_inline = inline.is_some();
     let inline_mode = inline.map_or(photon_painter_engine::InlineTextMode::Edit, |s| s.mode);
     let preview_clean = inline.is_some_and(|s| s.preview_clean);
+    let resolved_style = inline.map(|sess| match sess.selection_range {
+        Some((r0, r1)) => photon_painter_engine::resolve_style_for_selection(&sess.draft, r0, r1),
+        None => photon_painter_engine::ResolvedCharStyle::from_layer(&sess.draft),
+    });
+    let disp_family = resolved_style.as_ref().map_or_else(|| fonts.active_family.clone(), |s| s.family.clone());
+    let disp_color =
+        resolved_style.as_ref().map(|s| s.color).or_else(|| active_text.map(|t| t.color)).unwrap_or(ws.fg_color);
+    let disp_size_pt = resolved_style.as_ref().map_or(ws.type_size_pt, |s| s.size_pt);
+    let disp_tracking = resolved_style.as_ref().map_or(ws.type_tracking, |s| s.tracking);
+    let disp_bold = resolved_style.as_ref().map_or(ws.type_bold, |s| s.bold);
+    let disp_italic = resolved_style.as_ref().map_or(ws.type_italic, |s| s.italic);
+    let disp_underline = resolved_style.as_ref().map_or(ws.type_underline, |s| s.underline);
+    let disp_strike = resolved_style.as_ref().map_or(ws.type_strikethrough, |s| s.strikethrough);
+    let active_sel = inline.and_then(|s| s.selection_range).filter(|(a, b)| a < b);
 
     let mut controls = vec![
         OptionControlSpec::Dropdown {
             id: "type.family".to_string(),
-            selected: fonts.active_family.clone(),
+            selected: disp_family,
             options: font_options,
             width: 144.0,
             command_id: "painter.text.setStyle".to_string(),
@@ -2522,28 +2536,36 @@ pub(crate) fn build_type_options(
         OptionControlSpec::ColorSwatch {
             id: "type.color".to_string(),
             label: tr("painter.options.color_short"),
-            color: Some(active_text.map_or(ws.fg_color, |t| t.color)),
+            color: Some(disp_color),
             is_stroke_ring: false,
             tooltip: tr("painter.colorPicker.open_text"),
             command_id: "painter.colorPicker.open".to_string(),
-            params: match active_text {
-                Some(text) => json!({
+            params: match (active_sel, active_text) {
+                (Some((r0, r1)), _) => json!({
                     "target": "fg",
-                    "color": [text.color.r, text.color.g, text.color.b, text.color.a],
+                    "color": [disp_color.r, disp_color.g, disp_color.b, disp_color.a],
+                    "title": tr("painter.colorPicker.title_text"),
+                    "title_key": "painter.colorPicker.title_text",
+                    "preview_command": "painter.text.inline.update",
+                    "preview_params": { "range": [r0, r1] },
+                }),
+                (None, Some(text)) => json!({
+                    "target": "fg",
+                    "color": [disp_color.r, disp_color.g, disp_color.b, disp_color.a],
                     "title": tr("painter.colorPicker.title_text"),
                     "title_key": "painter.colorPicker.title_text",
                     "preview_command": "painter.text.recolor",
                     "preview_params": { "layer": text.layer_id },
                 }),
-                None => json!({ "target": "fg" }),
+                (None, None) => json!({ "target": "fg" }),
             },
             enabled: true,
         },
         sized_scrubber(
             "type.size",
             tr("painter.options.size"),
-            format!("{:.0} pt", ws.type_size_pt),
-            (ws.type_size_pt, 6.0, 200.0, 1.0),
+            format!("{:.0} pt", disp_size_pt),
+            (disp_size_pt, 6.0, 200.0, 1.0),
             92.0,
             ("painter.text.setStyle", "size_pt"),
             true,
@@ -2560,8 +2582,8 @@ pub(crate) fn build_type_options(
         sized_scrubber(
             "type.tracking",
             tr("painter.type.tracking"),
-            format!("{:.0} px", ws.type_tracking),
-            (ws.type_tracking, -20.0, 100.0, 1.0),
+            format!("{:.0} px", disp_tracking),
+            (disp_tracking, -20.0, 100.0, 1.0),
             104.0,
             ("painter.text.setStyle", "tracking"),
             true,
@@ -2569,10 +2591,10 @@ pub(crate) fn build_type_options(
         OptionControlSpec::Divider,
     ];
     let style_items = [
-        ("bold", IconId::TextBold, "painter.type.style.bold", "bold", ws.type_bold),
-        ("italic", IconId::TextItalic, "painter.type.style.italic", "italic", ws.type_italic),
-        ("underline", IconId::TextUnderline, "painter.type.style.underline", "underline", ws.type_underline),
-        ("strike", IconId::TextStrike, "painter.type.style.strike", "strikethrough", ws.type_strikethrough),
+        ("bold", IconId::TextBold, "painter.type.style.bold", "bold", disp_bold),
+        ("italic", IconId::TextItalic, "painter.type.style.italic", "italic", disp_italic),
+        ("underline", IconId::TextUnderline, "painter.type.style.underline", "underline", disp_underline),
+        ("strike", IconId::TextStrike, "painter.type.style.strike", "strikethrough", disp_strike),
     ];
     for (id, icon, key, param_key, active) in style_items {
         controls.push(OptionControlSpec::IconAction {

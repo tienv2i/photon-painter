@@ -1,7 +1,10 @@
 //! Full Text Editor dialog controller (`L6`, synced 2-way with `ActiveInlineTextSession`).
 
 use iced::{Task, widget};
-use photon_painter_engine::{CommandInvocation, PainterDocumentSlot, PainterState, TextAlign, TextLayerData};
+use photon_painter_engine::{
+    CommandInvocation, PainterDocumentSlot, PainterState, ResolvedCharStyle, TextAlign, TextLayerData, TextSpanStyle,
+    adjust_spans_for_text_edit, apply_style_to_range, clear_style_overrides, resolve_style_for_selection,
+};
 use photon_painter_ui_iced_kit::{FullTextEditorEvent, full_text_editor_id};
 use photon_painter_ui_kit::FullTextEditorSpec;
 use serde_json::json;
@@ -97,22 +100,25 @@ impl PainterApp {
         let body = self.inline_text_content.text();
         let line_count = body.split('\n').count().max(1);
         let char_count = body.chars().filter(|&c| c != '\r').count();
+        let live_draft = self.read_active_inline_draft().unwrap_or_else(|| state.draft.clone());
+        let (r0, r1) = self.inline_text_caret_char_range();
+        let cur_style = resolve_style_for_selection(&live_draft, r0, r1);
         Some(FullTextEditorSpec {
             title: tr.0,
             placeholder: tr.1,
-            family: state.draft.family.clone(),
+            family: cur_style.family,
             families,
             fonts_loading,
             fonts_loading_label: tr.2,
-            size_pt: state.draft.size_pt,
+            size_pt: cur_style.size_pt,
             line_height_mul: state.draft.line_height_mul,
-            tracking: state.draft.tracking,
+            tracking: cur_style.tracking,
             align_id: state.draft.align.id().to_string(),
-            bold: state.draft.bold,
-            italic: state.draft.italic,
-            underline: state.draft.underline,
-            strikethrough: state.draft.strikethrough,
-            color: self.read_active_inline_draft().map_or(state.draft.color, |d| d.color),
+            bold: cur_style.bold,
+            italic: cur_style.italic,
+            underline: cur_style.underline,
+            strikethrough: cur_style.strikethrough,
+            color: cur_style.color,
             origin_x: state.draft.origin[0],
             origin_y: state.draft.origin[1],
             live_preview: state.live_preview,
@@ -162,43 +168,50 @@ impl PainterApp {
                 let is_edit = act.is_edit();
                 self.inline_text_content.perform(act);
                 if is_edit {
-                    state.draft.body = self.inline_text_content.text();
+                    let next_body = self.inline_text_content.text();
+                    adjust_spans_for_text_edit(&mut state.draft.spans, &state.draft.body, &next_body);
+                    state.draft.body = next_body.clone();
                     if state.live_preview {
-                        self.push_full_text_draft_hot(&state.draft);
+                        self.exec_inline_text_hot(
+                            "full_text.body",
+                            CommandInvocation::new("painter.text.inline.update", json!({ "body": next_body })),
+                        );
                     }
+                } else {
+                    self.sync_inline_text_overlay_from_content();
                 }
                 self.full_text_editor = Some(state);
                 Task::none()
             }
             FullTextEditorEvent::SetFamily(fam) => {
-                state.draft.family = fam;
-                if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
-                }
+                let patch = TextSpanStyle { family: Some(fam.clone()), ..Default::default() };
+                self.apply_full_text_style_patch(&mut state, &patch, json!({ "family": fam }));
                 self.full_text_editor = Some(state);
                 self.maybe_spawn_system_fonts_task()
             }
             FullTextEditorEvent::SetSizePt(sz) => {
-                state.draft.size_pt = sz.clamp(4.0, 600.0);
-                if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
-                }
+                let clamped = sz.clamp(4.0, 600.0);
+                let patch = TextSpanStyle { size_pt: Some(clamped), ..Default::default() };
+                self.apply_full_text_style_patch(&mut state, &patch, json!({ "size_pt": clamped }));
                 self.full_text_editor = Some(state);
                 Task::none()
             }
             FullTextEditorEvent::SetLineHeight(lh) => {
-                state.draft.line_height_mul = lh.clamp(0.5, 4.0);
+                let clamped = lh.clamp(0.5, 4.0);
+                state.draft.line_height_mul = clamped;
                 if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
+                    self.exec_inline_text_hot(
+                        "full_text.leading",
+                        CommandInvocation::new("painter.text.inline.update", json!({ "line_height_mul": clamped })),
+                    );
                 }
                 self.full_text_editor = Some(state);
                 Task::none()
             }
             FullTextEditorEvent::SetTracking(tr) => {
-                state.draft.tracking = tr.clamp(-50.0, 200.0);
-                if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
-                }
+                let clamped = tr.clamp(-50.0, 200.0);
+                let patch = TextSpanStyle { tracking: Some(clamped), ..Default::default() };
+                self.apply_full_text_style_patch(&mut state, &patch, json!({ "tracking": clamped }));
                 self.full_text_editor = Some(state);
                 Task::none()
             }
@@ -206,57 +219,57 @@ impl PainterApp {
                 if let Some(al) = TextAlign::from_id(&raw) {
                     state.draft.align = al;
                     if state.live_preview {
-                        self.push_full_text_draft_hot(&state.draft);
+                        self.exec_inline_text_hot(
+                            "full_text.align",
+                            CommandInvocation::new("painter.text.inline.update", json!({ "align": al.id() })),
+                        );
                     }
                 }
                 self.full_text_editor = Some(state);
                 Task::none()
             }
             FullTextEditorEvent::ToggleBold(v) => {
-                state.draft.bold = v;
-                if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
-                }
+                let patch = TextSpanStyle { bold: Some(v), ..Default::default() };
+                self.apply_full_text_style_patch(&mut state, &patch, json!({ "bold": v }));
                 self.full_text_editor = Some(state);
                 Task::none()
             }
             FullTextEditorEvent::ToggleItalic(v) => {
-                state.draft.italic = v;
-                if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
-                }
+                let patch = TextSpanStyle { italic: Some(v), ..Default::default() };
+                self.apply_full_text_style_patch(&mut state, &patch, json!({ "italic": v }));
                 self.full_text_editor = Some(state);
                 Task::none()
             }
             FullTextEditorEvent::ToggleUnderline(v) => {
-                state.draft.underline = v;
-                if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
-                }
+                let patch = TextSpanStyle { underline: Some(v), ..Default::default() };
+                self.apply_full_text_style_patch(&mut state, &patch, json!({ "underline": v }));
                 self.full_text_editor = Some(state);
                 Task::none()
             }
             FullTextEditorEvent::ToggleStrikethrough(v) => {
-                state.draft.strikethrough = v;
-                if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
-                }
+                let patch = TextSpanStyle { strikethrough: Some(v), ..Default::default() };
+                self.apply_full_text_style_patch(&mut state, &patch, json!({ "strikethrough": v }));
                 self.full_text_editor = Some(state);
                 Task::none()
             }
             FullTextEditorEvent::OpenColorPicker => {
-                let col = self.read_active_inline_draft().map_or(state.draft.color, |d| d.color);
+                let live = self.read_active_inline_draft().unwrap_or_else(|| state.draft.clone());
+                let (r0, r1) = self.inline_text_caret_char_range();
+                let col = resolve_style_for_selection(&live, r0, r1).color;
                 let layer_id = self.snapshot.inline_text.as_ref().map(|s| s.layer_id);
                 let mut params = json!({
                     "target": "fg",
                     "color": [col.r, col.g, col.b, col.a],
                     "title_key": "painter.colorPicker.title_text",
                 });
-                if let Some(lid) = layer_id
-                    && let Some(obj) = params.as_object_mut()
-                {
-                    obj.insert("preview_command".to_string(), json!("painter.text.recolor"));
-                    obj.insert("preview_params".to_string(), json!({ "layer": lid }));
+                if let Some(obj) = params.as_object_mut() {
+                    if r0 < r1 {
+                        obj.insert("preview_command".to_string(), json!("painter.text.inline.update"));
+                        obj.insert("preview_params".to_string(), json!({ "range": [r0, r1] }));
+                    } else if let Some(lid) = layer_id {
+                        obj.insert("preview_command".to_string(), json!("painter.text.recolor"));
+                        obj.insert("preview_params".to_string(), json!({ "layer": lid }));
+                    }
                 }
                 self.full_text_editor = Some(state);
                 self.exec("full_text.color_picker", CommandInvocation::new("painter.colorPicker.open", params));
@@ -265,7 +278,10 @@ impl PainterApp {
             FullTextEditorEvent::SetOriginX(x) => {
                 state.draft.origin[0] = f64::from(x);
                 if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
+                    self.exec_inline_text_hot(
+                        "full_text.origin_x",
+                        CommandInvocation::new("painter.text.inline.update", json!({ "x": f64::from(x) })),
+                    );
                 }
                 self.full_text_editor = Some(state);
                 Task::none()
@@ -273,7 +289,10 @@ impl PainterApp {
             FullTextEditorEvent::SetOriginY(y) => {
                 state.draft.origin[1] = f64::from(y);
                 if state.live_preview {
-                    self.push_full_text_draft_hot(&state.draft);
+                    self.exec_inline_text_hot(
+                        "full_text.origin_y",
+                        CommandInvocation::new("painter.text.inline.update", json!({ "y": f64::from(y) })),
+                    );
                 }
                 self.full_text_editor = Some(state);
                 Task::none()
@@ -316,10 +335,15 @@ impl PainterApp {
                 state.draft.body = self.inline_text_content.text();
                 if let Some(live) = self.read_active_inline_draft() {
                     state.draft.color = live.color;
+                    if state.live_preview {
+                        state.draft.spans = live.spans;
+                    }
                 }
                 self.full_text_editor = None;
                 self.full_text_editor_open = false;
-                self.push_full_text_draft_hot(&state.draft);
+                if !state.live_preview {
+                    self.restore_full_text_draft_hot(&state.draft);
+                }
                 self.exec(
                     "full_text.apply",
                     CommandInvocation::new("painter.text.inline.commit", json!({ "body": state.draft.body })),
@@ -329,6 +353,61 @@ impl PainterApp {
         }
     }
 
+    fn apply_full_text_style_patch(
+        &mut self,
+        state: &mut FullTextEditorState,
+        patch: &TextSpanStyle,
+        mut cmd_params: serde_json::Value,
+    ) {
+        if let Some((r0, r1)) = self.inline_text_selection_char_range() {
+            let char_len = state.draft.body.chars().count();
+            let base = ResolvedCharStyle::from_layer(&state.draft);
+            apply_style_to_range(&mut state.draft.spans, char_len, (r0, r1), patch, Some(&base));
+            if let Some(obj) = cmd_params.as_object_mut() {
+                obj.insert("range".to_string(), json!([r0, r1]));
+            }
+        } else {
+            if let Some(ref fam) = patch.family {
+                state.draft.family = fam.clone();
+            }
+            if let Some(sz) = patch.size_pt {
+                state.draft.size_pt = sz;
+            }
+            if let Some(tr) = patch.tracking {
+                state.draft.tracking = tr;
+            }
+            if let Some(b) = patch.bold {
+                state.draft.bold = b;
+            }
+            if let Some(i) = patch.italic {
+                state.draft.italic = i;
+            }
+            if let Some(u) = patch.underline {
+                state.draft.underline = u;
+            }
+            if let Some(s) = patch.strikethrough {
+                state.draft.strikethrough = s;
+            }
+            clear_style_overrides(&mut state.draft.spans, patch);
+        }
+        if state.live_preview {
+            self.exec_inline_text_hot(
+                "full_text.style_patch",
+                CommandInvocation::new("painter.text.inline.update", cmd_params),
+            );
+        }
+    }
+
+    fn restore_full_text_draft_hot(&mut self, draft: &TextLayerData) {
+        if let Ok(mut guard) = self.session.lock()
+            && let Ok(ws) = guard.slot_mut::<PainterState>()
+            && let Some(sess) = ws.active_inline_text.as_mut()
+        {
+            sess.draft.spans = draft.spans.clone();
+        }
+        self.push_full_text_draft_hot(draft);
+    }
+
     fn read_active_inline_draft(&self) -> Option<TextLayerData> {
         let guard = self.session.lock().ok()?;
         let ws = guard.slot::<PainterState>().ok()?;
@@ -336,25 +415,15 @@ impl PainterApp {
     }
 
     fn push_full_text_draft_hot(&mut self, draft: &TextLayerData) {
+        if let Ok(mut guard) = self.session.lock()
+            && let Ok(ws) = guard.slot_mut::<PainterState>()
+            && let Some(sess) = ws.active_inline_text.as_mut()
+        {
+            sess.draft = draft.clone();
+        }
         self.exec_inline_text_hot(
             "full_text.live_update",
-            CommandInvocation::new(
-                "painter.text.inline.update",
-                json!({
-                    "body": draft.body,
-                    "family": draft.family,
-                    "size_pt": draft.size_pt,
-                    "line_height_mul": draft.line_height_mul,
-                    "tracking": draft.tracking,
-                    "align": draft.align.id(),
-                    "bold": draft.bold,
-                    "italic": draft.italic,
-                    "underline": draft.underline,
-                    "strikethrough": draft.strikethrough,
-                    "x": draft.origin[0],
-                    "y": draft.origin[1],
-                }),
-            ),
+            CommandInvocation::new("painter.text.inline.update", json!({ "x": draft.origin[0] })),
         );
     }
 }

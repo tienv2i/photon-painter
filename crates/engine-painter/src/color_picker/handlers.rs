@@ -197,7 +197,19 @@ pub fn handle_commit(session: &mut Session, args: &Value) -> Result<Value> {
         (ws.picker_hue_deg, ws.recent_colors.len())
     };
     if !to_bg {
-        crate::inline_text_handlers::sync_active_inline_text_from_ws(session)?;
+        let sel_range = session
+            .slot::<PainterState>()
+            .ok()
+            .and_then(|ws| ws.active_inline_text.as_ref().and_then(|s| s.selection_range))
+            .filter(|(a, b)| a < b);
+        if let Some((r0, r1)) = sel_range {
+            let _ = crate::inline_text_handlers::handle_inline_text_update(
+                session,
+                &json!({ "range": [r0, r1], "color": [color.r, color.g, color.b, color.a] }),
+            )?;
+        } else {
+            crate::inline_text_handlers::sync_active_inline_text_from_ws(session)?;
+        }
     }
     let restored = crate::color_picker::tool::on_commit(session, to_bg)?;
     crate::color_picker::preview::forget(session)?;

@@ -125,6 +125,7 @@ fn a_deferred_switch_waits_for_the_release_and_a_type_edit_keeps_its_tool() -> R
             },
             mode: crate::InlineTextMode::Edit,
             preview_clean: false,
+            selection_range: None,
         });
     }
     open(&mut session, "fg", json!({}))?;

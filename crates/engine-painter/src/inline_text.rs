@@ -54,6 +54,8 @@ pub struct ActiveInlineTextSession {
     pub draft: TextLayerData,
     pub mode: InlineTextMode,
     pub preview_clean: bool,
+    /// Ephemeral caret/selection character range `(start, end)` synced from the UI editor.
+    pub selection_range: Option<(usize, usize)>,
 }
 
 impl ActiveInlineTextSession {
