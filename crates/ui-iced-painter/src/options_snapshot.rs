@@ -447,10 +447,23 @@ pub(crate) fn build_options_bar(
                     (live_cmd, "stroke_width"),
                     true,
                 ),
+            ];
+            if has_doc && doc.is_some_and(|d| d.has_live_shape) {
+                controls.push(sized_scrubber(
+                    "path.corner_radius",
+                    tr("painter.shape.radius"),
+                    format!("{:.0} px", ws.shape_corner_radius),
+                    (ws.shape_corner_radius, 0.0, 512.0, 2.0),
+                    96.0,
+                    ("painter.shape.updateLive", "corner_radius"),
+                    true,
+                ));
+            }
+            controls.extend([
                 OptionControlSpec::Divider,
                 path_op_dropdown("path.op", ws.shape_path_op, tr),
                 OptionControlSpec::Divider,
-            ];
+            ]);
             let bool_ops = [
                 ("combine", IconId::SelectAdd, "painter.menu.path.union"),
                 ("subtract", IconId::SelectSubtract, "painter.menu.path.subtract"),
@@ -2267,7 +2280,7 @@ pub(crate) fn build_shape_options(
                 "shape.radius",
                 tr("painter.shape.radius"),
                 format!("{:.0} px", ws.shape_corner_radius),
-                (ws.shape_corner_radius, 0.0, 200.0, 2.0),
+                (ws.shape_corner_radius, 0.0, 512.0, 2.0),
                 96.0,
                 (live_cmd, "corner_radius"),
                 true,
@@ -2284,23 +2297,25 @@ pub(crate) fn build_shape_options(
                     id,
                     tr(label_key),
                     format!("{val:.0}"),
-                    (val, 0.0, 200.0, 2.0),
+                    (val, 0.0, 512.0, 2.0),
                     82.0,
                     (live_cmd, param_key),
                     true,
                 ));
             }
         }
-    } else if matches!(ws.shape_kind, ShapeKind::Polygon | ShapeKind::Star) {
-        controls.push(sized_scrubber(
-            "shape.sides",
-            tr("painter.shape.sides"),
-            ws.shape_sides.to_string(),
-            (ws.shape_sides as f32, 3.0, 16.0, 1.0),
-            88.0,
-            (live_cmd, "sides"),
-            true,
-        ));
+    } else if matches!(ws.shape_kind, ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle) {
+        if matches!(ws.shape_kind, ShapeKind::Polygon | ShapeKind::Star) {
+            controls.push(sized_scrubber(
+                "shape.sides",
+                tr("painter.shape.sides"),
+                ws.shape_sides.to_string(),
+                (ws.shape_sides as f32, 3.0, 16.0, 1.0),
+                88.0,
+                (live_cmd, "sides"),
+                true,
+            ));
+        }
         if ws.shape_kind == ShapeKind::Star {
             controls.push(sized_scrubber(
                 "shape.star_ratio",
@@ -2312,6 +2327,15 @@ pub(crate) fn build_shape_options(
                 true,
             ));
         }
+        controls.push(sized_scrubber(
+            "shape.radius",
+            tr("painter.shape.radius"),
+            format!("{:.0} px", ws.shape_corner_radius),
+            (ws.shape_corner_radius, 0.0, 512.0, 2.0),
+            96.0,
+            (live_cmd, "corner_radius"),
+            true,
+        ));
     } else if ws.shape_kind == ShapeKind::Line {
         let arrow_opts: Vec<(String, String)> = ArrowheadKind::ALL
             .iter()
