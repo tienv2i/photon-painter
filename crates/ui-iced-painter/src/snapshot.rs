@@ -710,6 +710,7 @@ impl PainterSnapshot {
                 move_group_target: ws.move_auto_target.id() == "group",
                 move_show_transform: ws.move_show_transform,
                 transform_live_preview: ws.transform_live_preview,
+                has_transform_history: ws.last_transform_op.is_some(),
                 has_floating_selection: ws.active_float.as_ref().is_some_and(|f| Some(f.doc_id) == docs.active_id),
                 can_distribute: active_doc.as_ref().is_some_and(|doc| doc.move_layer_count >= 2),
                 has_doc: doc_visible,

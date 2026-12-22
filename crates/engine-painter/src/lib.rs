@@ -153,6 +153,7 @@ pub mod text;
 pub mod text_layout;
 pub mod tools;
 pub mod transform;
+pub mod transform_batch_handlers;
 #[cfg(test)]
 mod transform_batch_tests;
 pub mod transform_handlers;

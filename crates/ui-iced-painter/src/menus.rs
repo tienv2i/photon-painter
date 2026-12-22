@@ -16,6 +16,7 @@ pub struct MenuEnableFlags {
     pub move_group_target: bool,
     pub move_show_transform: bool,
     pub transform_live_preview: bool,
+    pub has_transform_history: bool,
     pub has_floating_selection: bool,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -252,6 +253,23 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                         label: tr("painter.menu.edit.transform"),
                         enabled: has_doc,
                         children: vec![
+                            act(
+                                "edit.transform.repeat",
+                                "painter.menu.edit.transform_repeat",
+                                "Ctrl+Shift+T",
+                                "painter.transform.repeat",
+                                json!({ "duplicate": false }),
+                                has_doc && flags.has_transform_history,
+                            ),
+                            act(
+                                "edit.transform.repeat_copy",
+                                "painter.menu.edit.transform_repeat_copy",
+                                "Ctrl+Alt+Shift+T",
+                                "painter.transform.repeat",
+                                json!({ "duplicate": true }),
+                                has_doc && flags.has_transform_history,
+                            ),
+                            MenuNode::Separator,
                             act(
                                 "edit.transform.skew",
                                 "painter.transform.mode.skew",

@@ -161,3 +161,70 @@ fn transform_operation_step_n_validates_and_scales_progressively() -> Result<(),
     assert!(bad.validate().is_err());
     Ok(())
 }
+
+fn count_all_layers(nodes: &[crate::doc::LayerNode]) -> usize {
+    nodes
+        .iter()
+        .map(|n| {
+            1 + match &n.kind {
+                LayerKind::Group { children, .. } => count_all_layers(children),
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+#[test]
+fn repeat_transform_in_place_and_duplicate_undo_and_locked_guard() -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = test_session()?;
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rectangle", "x0": 10.0, "y0": 10.0, "x1": 30.0, "y1": 30.0 }),
+    ))?;
+    let base_id = s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id).ok_or("no shape")?;
+
+    // Move by (20, 0) -> records history.
+    s.execute(CommandInvocation::new("painter.layer.move", json!({ "dx": 20.0, "dy": 0.0 })))?;
+    let b1 = s
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| compute_layer_bounds(d.layer(base_id)?))
+        .ok_or("b1")?;
+    assert!((b1[0] - 30.0).abs() < 1.0);
+
+    // Repeat in-place (duplicate: false) -> moves to x=50 without adding a layer.
+    let count_before = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers));
+    s.execute(CommandInvocation::new("painter.transform.repeat", json!({ "duplicate": false })))?;
+    let count_after_inplace = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers));
+    assert_eq!(count_before, count_after_inplace);
+    let b2 = s
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| compute_layer_bounds(d.layer(base_id)?))
+        .ok_or("b2")?;
+    assert!((b2[0] - 50.0).abs() < 1.0);
+
+    // Duplicate & Repeat (duplicate: true) -> creates a new layer at x=70, selects it, and 1 Undo removes it.
+    let out = s.execute(CommandInvocation::new("painter.transform.repeat", json!({ "duplicate": true })))?;
+    assert_eq!(out.data["duplicate"], json!(true));
+    let count_after_dup = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers));
+    assert_eq!(count_after_dup, count_before + 1);
+    let dup_id = s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id).ok_or("no dup")?;
+    assert_ne!(dup_id, base_id);
+    let b3 = s
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| compute_layer_bounds(d.layer(dup_id)?))
+        .ok_or("b3")?;
+    assert!((b3[0] - 70.0).abs() < 1.0);
+
+    // Undo removes the duplicate cleanly in 1 step.
+    s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+    assert_eq!(s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)), count_before);
+
+    // Locked layer guard: must fail and leave zero partial duplicates.
+    s.execute(CommandInvocation::new("painter.layer.toggleLock", json!({ "id": base_id, "locked": true })))?;
+    assert!(s.execute(CommandInvocation::new("painter.transform.repeat", json!({ "duplicate": true }))).is_err());
+    assert_eq!(s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)), count_before);
+    Ok(())
+}

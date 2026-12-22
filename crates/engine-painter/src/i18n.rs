@@ -1207,6 +1207,8 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     // Step 3.1: Free Transform (Ctrl+T)
     ("painter.menu.edit.free_transform", "Free Transform", "Biến đổi tự do"),
     ("painter.menu.edit.transform", "Transform", "Biến đổi"),
+    ("painter.menu.edit.transform_repeat", "Repeat Last Transform", "Lặp lại biến đổi cuối"),
+    ("painter.menu.edit.transform_repeat_copy", "Duplicate & Repeat Transform", "Nhân đôi & lặp biến đổi"),
     ("painter.menu.edit.transform_selection", "Transform Selection", "Biến đổi vùng chọn"),
     ("painter.transform.label", "Transform", "Biến đổi"),
     ("painter.transform.mode.free_transform", "Free Transform", "Biến đổi tự do"),

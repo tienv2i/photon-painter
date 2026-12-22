@@ -3,7 +3,8 @@ use serde_json::json;
 
 use super::{cmd, cmd_schema, has_active_doc};
 use crate::{
-    gradient_handlers, gradient_layer, gradient_presets, handlers, outline_fill, paint_handlers, transform_handlers,
+    gradient_handlers, gradient_layer, gradient_presets, handlers, outline_fill, paint_handlers,
+    transform_batch_handlers, transform_handlers,
 };
 
 pub(super) fn commands() -> Vec<CommandSpec> {
@@ -744,6 +745,27 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             always_enabled,
             transform_handlers::handle_transform_set_live,
             false,
+        ),
+        cmd_schema(
+            "painter.transform.repeat",
+            "Repeat Last Transform",
+            "Repeat the most recent transform operation in-place or on duplicated copies",
+            json!({
+                "type": "object",
+                "properties": {
+                    "duplicate": { "type": "boolean" }
+                }
+            }),
+            |session| {
+                has_active_doc(session)?;
+                if session.slot::<crate::tools::PainterState>().ok().and_then(|ws| ws.last_transform_op).is_some() {
+                    Ok(())
+                } else {
+                    Err("no previous transform operation to repeat".to_string())
+                }
+            },
+            transform_batch_handlers::handle_transform_repeat,
+            true,
         ),
     ]
 }
