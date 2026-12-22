@@ -1,5 +1,6 @@
 //! Command handlers for non-destructive `LayerKind::Adjustment` and `LayerEffects` (`L2`, zero GUI).
 
+pub(crate) mod blending;
 pub(crate) mod picker;
 use photon_painter_engine_core::{CommandInvocation, EngineError, Result, Session};
 use photon_painter_engine_ui::{
@@ -9,10 +10,10 @@ use serde_json::{Map, Value, json};
 
 use crate::adjustment_layer::AdjustmentData;
 use crate::color::BlendMode;
-use crate::doc::{LayerKind, PainterDocumentSlot};
+use crate::doc::{LayerKind, LayerNode, PainterDocumentSlot};
 use crate::effects::{LayerEffects, StrokePosition};
 use crate::paint_handlers::parse_rgba;
-use crate::tools::PainterState;
+use crate::tools::{EffectsPreviewSnapshot, PainterState};
 
 fn invalid(command: &str, msg: impl Into<String>) -> EngineError {
     EngineError::InvalidParams { command: command.to_string(), message: msg.into() }
@@ -77,28 +78,43 @@ pub fn handle_layer_update_adjustment(session: &mut Session, args: &Value) -> Re
     Ok(json!({ "layer_id": lid, "kind": kind_key }))
 }
 
+fn restore_layer_from_snapshot(layer: &mut LayerNode, snap: &EffectsPreviewSnapshot) {
+    layer.blend = snap.blend;
+    if let (Some(pt), LayerKind::Group { pass_through, .. }) = (snap.pass_through, &mut layer.kind) {
+        *pass_through = pt;
+    }
+    layer.opacity = snap.opacity;
+    layer.fill_opacity = snap.fill_opacity;
+    layer.effects = snap.effects;
+}
+
 pub fn handle_layer_set_effects(session: &mut Session, args: &Value) -> Result<Value> {
-    let preview_snap = session.slot_mut::<PainterState>()?.active_effects_preview.take();
-    let slot = session.slot_mut::<PainterDocumentSlot>()?;
-    let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
-    let doc_id = doc.id;
-    let lid = target_layer_id(doc, args)?;
-    let has_any = {
-        let layer = doc.layer_mut(lid).ok_or_else(|| EngineError::Failed(format!("layer {lid} not found")))?;
+    // Validate target layer, lock status, and blending arguments BEFORE mutating or dropping preview snapshot.
+    let (doc_id, lid, is_group) = {
+        let slot = session.slot::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc().ok_or_else(no_doc)?;
+        let lid = target_layer_id(doc, args)?;
+        let layer = doc.layer(lid).ok_or_else(|| EngineError::Failed(format!("layer {lid} not found")))?;
         if layer.locked {
             return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
         }
-        if let Some((snap_doc, snap_lid, orig_fill, orig_fx)) = preview_snap
-            && snap_doc == doc_id
-            && snap_lid == lid
+        (doc.id, lid, matches!(layer.kind, LayerKind::Group { .. }))
+    };
+    let blending_patch = blending::parse_blending_patch(args, is_group, "painter.layer.setEffects")?;
+
+    let preview_snap = session.slot_mut::<PainterState>()?.active_effects_preview.take();
+    let slot = session.slot_mut::<PainterDocumentSlot>()?;
+    let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
+    let has_any = {
+        let layer = doc.layer_mut(lid).ok_or_else(|| EngineError::Failed(format!("layer {lid} not found")))?;
+        if let Some(ref snap) = preview_snap
+            && snap.doc_id == doc_id
+            && snap.layer_id == lid
         {
-            layer.fill_opacity = orig_fill;
-            layer.effects = orig_fx;
-        }
-        if let Some(fo) = arg_opacity(args, "fill_opacity") {
-            layer.fill_opacity = fo;
+            restore_layer_from_snapshot(layer, snap);
         }
         patch_effects(&mut layer.effects, args);
+        blending_patch.apply_to_layer(layer);
         layer.effects.has_any_enabled()
     };
     doc.touch();
@@ -107,38 +123,46 @@ pub fn handle_layer_set_effects(session: &mut Session, args: &Value) -> Result<V
 
 /// Non-undoable live preview of `Layer Style` and `Blending Options` from the saved pre-dialog snapshot.
 pub fn handle_effects_preview(session: &mut Session, args: &Value) -> Result<Value> {
-    let Some((doc_id, lid, orig_fill, orig_fx)) = session.slot::<PainterState>()?.active_effects_preview else {
+    let Some(snap) = session.slot::<PainterState>()?.active_effects_preview.clone() else {
         return Ok(json!({ "previewed": false }));
     };
+    let is_group = snap.pass_through.is_some();
+    let blending_patch = blending::parse_blending_patch(args, is_group, "painter.effects.preview")?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
-    let Some(doc) = slot.active_doc_mut().filter(|d| d.id == doc_id) else {
+    let Some(doc) = slot.active_doc_mut().filter(|d| d.id == snap.doc_id) else {
         return Ok(json!({ "previewed": false }));
     };
-    let Some(layer) = doc.layer_mut(lid) else {
+    let Some(layer) = doc.layer_mut(snap.layer_id) else {
         return Ok(json!({ "previewed": false }));
     };
-    let mut next_fx = orig_fx;
-    patch_effects(&mut next_fx, args);
-    layer.effects = next_fx;
-    layer.fill_opacity = arg_opacity(args, "fill_opacity").unwrap_or(orig_fill);
+    if layer.locked {
+        return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+    }
+    restore_layer_from_snapshot(layer, &snap);
+    patch_effects(&mut layer.effects, args);
+    blending_patch.apply_to_layer(layer);
     doc.touch();
-    Ok(json!({ "previewed": true, "layer_id": lid }))
+    Ok(json!({ "previewed": true, "layer_id": snap.layer_id }))
 }
 
-/// Restores pre-dialog `Layer Style` and `Fill Opacity` when canceling the modal dialog.
-pub fn handle_effects_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some((doc_id, lid, orig_fill, orig_fx)) = session.slot_mut::<PainterState>()?.active_effects_preview.take()
-    else {
+/// Restores pre-dialog `Layer Style` and `Blending Options` on cancel or temporary Live Preview toggle-off.
+pub fn handle_effects_cancel(session: &mut Session, args: &Value) -> Result<Value> {
+    let keep_snapshot = args.get("keep_snapshot").and_then(Value::as_bool).unwrap_or(false);
+    let snap = if keep_snapshot {
+        session.slot::<PainterState>()?.active_effects_preview.clone()
+    } else {
+        session.slot_mut::<PainterState>()?.active_effects_preview.take()
+    };
+    let Some(snap) = snap else {
         return Ok(json!({ "restored": false }));
     };
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
-    if let Some(doc) = slot.active_doc_mut().filter(|d| d.id == doc_id)
-        && let Some(layer) = doc.layer_mut(lid)
+    if let Some(doc) = slot.active_doc_mut().filter(|d| d.id == snap.doc_id)
+        && let Some(layer) = doc.layer_mut(snap.layer_id)
     {
-        layer.fill_opacity = orig_fill;
-        layer.effects = orig_fx;
+        restore_layer_from_snapshot(layer, &snap);
         doc.touch();
-        return Ok(json!({ "restored": true, "layer_id": lid }));
+        return Ok(json!({ "restored": true, "layer_id": snap.layer_id }));
     }
     Ok(json!({ "restored": false }))
 }
@@ -551,18 +575,39 @@ fn color_spec(key: &str, label: &str, label_key: &str) -> DialogFieldSpec {
 
 /// Opens the tabbed `Layer Style...` modal dialog with Live Preview for the active layer.
 pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result<Value> {
-    let _ = handle_effects_cancel(session, &json!({}));
-    let (doc_id, lid, fill_opacity, fx) = {
+    let active_tab = blending::parse_layer_style_tab(args, "painter.effectsDialog.open")?;
+    let snap = {
         let slot = session.slot::<PainterDocumentSlot>()?;
         let doc = slot.active_doc().ok_or_else(no_doc)?;
         let lid = target_layer_id(doc, args)?;
         let layer = doc.layer(lid).ok_or_else(|| EngineError::Failed(format!("layer {lid} not found")))?;
-        (doc.id, lid, layer.fill_opacity, layer.effects)
+        let pass_through = match &layer.kind {
+            LayerKind::Group { pass_through, .. } => Some(*pass_through),
+            _ => None,
+        };
+        EffectsPreviewSnapshot {
+            doc_id: doc.id,
+            layer_id: lid,
+            blend: layer.blend,
+            pass_through,
+            opacity: layer.opacity,
+            fill_opacity: layer.fill_opacity,
+            effects: layer.effects,
+        }
     };
-    session.slot_mut::<PainterState>()?.active_effects_preview = Some((doc_id, lid, fill_opacity, fx));
+    let _ = handle_effects_cancel(session, &json!({}));
+    let lid = snap.layer_id;
+    let is_group = snap.pass_through.is_some();
+    let blend_key = if snap.pass_through == Some(true) { "pass_through" } else { snap.blend.key() };
+    let fx = snap.effects;
+    let opacity_pct = (f64::from(snap.opacity) * 100.0).clamp(0.0, 100.0);
+    let fill_pct = (f64::from(snap.fill_opacity) * 100.0).clamp(0.0, 100.0);
+    session.slot_mut::<PainterState>()?.active_effects_preview = Some(snap);
 
     let mut initial = Map::new();
-    initial.insert("fill_opacity".to_string(), json!((fill_opacity * 100.0).round()));
+    initial.insert("blend_mode".to_string(), json!(blend_key));
+    initial.insert("opacity_percent".to_string(), json!(opacity_pct));
+    initial.insert("fill_opacity_percent".to_string(), json!(fill_pct));
     initial.insert("bif_this_black".to_string(), json!(fx.blend_if.this_black[0]));
     initial.insert("bif_this_white".to_string(), json!(fx.blend_if.this_white[0]));
     initial.insert("bif_under_black".to_string(), json!(fx.blend_if.under_black[0]));
@@ -628,14 +673,16 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
             label: "Blending".to_string(),
             label_key: Some("painter.fx.blending".to_string()),
             fields: vec![
-                "fill_opacity".into(),
+                "blend_mode".into(),
+                "opacity_percent".into(),
+                "fill_opacity_percent".into(),
+                "bif_ch_r".into(),
+                "bif_ch_g".into(),
+                "bif_ch_b".into(),
                 "bif_this_black".into(),
                 "bif_this_white".into(),
                 "bif_under_black".into(),
                 "bif_under_white".into(),
-                "bif_ch_r".into(),
-                "bif_ch_g".into(),
-                "bif_ch_b".into(),
             ],
         },
         DialogTabSpec {
@@ -736,7 +783,15 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
     ];
 
     let fields = vec![
-        num_spec("fill_opacity", "Fill Opacity (%)", "painter.fx.fill_opacity", 0.0, 100.0, 1.0),
+        DialogFieldSpec {
+            key: "blend_mode".to_string(),
+            label: "Blend Mode".to_string(),
+            label_key: Some("painter.brush.blend_mode".to_string()),
+            kind: DialogFieldKind::LocalizedSelect { options: blending::blend_mode_choices(is_group) },
+            disabled: false,
+        },
+        num_spec("opacity_percent", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
+        num_spec("fill_opacity_percent", "Fill Opacity (%)", "painter.fx.fill_opacity", 0.0, 100.0, 1.0),
         num_spec("bif_this_black", "This Layer Black", "painter.fx.this_black", 0.0, 255.0, 1.0),
         num_spec("bif_this_white", "This Layer White", "painter.fx.this_white", 0.0, 255.0, 1.0),
         num_spec("bif_under_black", "Underlying Black", "painter.fx.under_black", 0.0, 255.0, 1.0),
@@ -841,10 +896,10 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
             "field_specs": fields,
             "tabs": tabs,
             "tab_placement": "left",
-            "active_tab": "drop_shadow",
+            "active_tab": active_tab,
             "buttons": buttons,
         }),
     ))?;
 
-    Ok(json!({ "dialog": "painter.layer_style", "layer_id": lid }))
+    Ok(json!({ "dialog": "painter.layer_style", "layer_id": lid, "tab": active_tab }))
 }

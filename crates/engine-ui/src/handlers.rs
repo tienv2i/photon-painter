@@ -466,7 +466,7 @@ pub(crate) fn cmd_dialog_set_live_preview(s: &mut Session, params: &Value) -> Re
                 (cmd, Value::Object(map))
             })
         } else {
-            dialog.cancel_command.clone().map(|cmd| (cmd, json!({})))
+            dialog.cancel_command.clone().map(|cmd| (cmd, json!({ "keep_snapshot": true })))
         };
         let updated = dialog.clone();
         ui.bump_revision();

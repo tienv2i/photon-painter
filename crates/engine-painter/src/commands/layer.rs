@@ -512,8 +512,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.layer.setEffects",
             "Set Layer Effects",
-            "Configure non-destructive layer effects (Drop Shadow, Stroke, Color Overlay, Outer Glow)",
-            json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+            "Configure non-destructive layer effects and General/Advanced Blending (Blend Mode, Opacity, Fill Opacity, Channels, Blend If, Drop/Inner Shadow, Stroke, Overlays, Glows, Bevel)",
+            effects_handlers::blending::effects_command_schema(true),
             has_active_doc,
             effects_handlers::handle_layer_set_effects,
             true,
@@ -538,8 +538,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.effectsDialog.open",
             "Layer Style Dialog",
-            "Open the Layer Style modal dialog for the active layer",
-            json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+            "Open the Layer Style modal dialog for the active layer, optionally targeting a specific tab (e.g. blending, drop_shadow)",
+            effects_handlers::blending::effects_dialog_open_schema(),
             has_active_doc,
             effects_handlers::handle_effects_dialog_open,
             false,
@@ -548,7 +548,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             "painter.effects.preview",
             "Preview Layer Style",
             "Live-preview Layer Style and Blending Options without recording an Undo step",
-            json!({ "type": "object" }),
+            effects_handlers::blending::effects_command_schema(false),
             has_active_doc,
             effects_handlers::handle_effects_preview,
             false,
@@ -556,8 +556,13 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.effects.cancel",
             "Cancel Layer Style Preview",
-            "Restore pre-dialog Layer Style and Fill Opacity on cancel",
-            json!({ "type": "object" }),
+            "Restore pre-dialog Layer Style and Blending Options on cancel (or temporarily when keep_snapshot=true)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "keep_snapshot": { "type": "boolean" }
+                }
+            }),
             has_active_doc,
             effects_handlers::handle_effects_cancel,
             false,

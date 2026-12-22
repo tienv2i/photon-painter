@@ -1648,9 +1648,9 @@ pub struct PainterState {
     /// Most recently applied repeatable filter + JSON params for `Filter > Last Filter` (`Ctrl+F`).
     #[serde(skip)]
     pub last_filter: Option<(ActiveFilterOp, serde_json::Value)>,
-    /// Pre-dialog `(doc_id, layer_id, fill_opacity, effects)` snapshot for `Layer Style` Live Preview / Cancel.
+    /// Pre-dialog snapshot of the layer being edited in `Layer Style` / `Blending Options`.
     #[serde(skip)]
-    pub active_effects_preview: Option<(u64, u64, f32, crate::effects::LayerEffects)>,
+    pub active_effects_preview: Option<EffectsPreviewSnapshot>,
     /// Pre-dialog `(doc_id, layer_id, name, spec)` snapshot for live `Blend Options` preview & cancel rollback.
     #[serde(skip)]
     pub active_blend_preview: Option<(u64, u64, String, crate::blend_spec::BlendSpec)>,
@@ -1811,6 +1811,19 @@ fn default_color_selector_mode() -> String {
 
 fn default_gamut_mask() -> String {
     "none".to_string()
+}
+
+/// Pre-dialog snapshot of a layer's blending and effects state for `Layer Style` Live Preview,
+/// temporary preview toggle-off, Cancel rollback, and single-Undo Apply.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectsPreviewSnapshot {
+    pub doc_id: u64,
+    pub layer_id: u64,
+    pub blend: crate::color::BlendMode,
+    pub pass_through: Option<bool>,
+    pub opacity: f32,
+    pub fill_opacity: f32,
+    pub effects: crate::effects::LayerEffects,
 }
 
 impl Default for PainterState {
