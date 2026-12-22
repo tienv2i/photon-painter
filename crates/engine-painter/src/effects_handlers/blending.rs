@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::color::BlendMode;
 use crate::doc::{LayerKind, LayerNode};
+use crate::effects::KnockoutMode;
 
 /// Canonical Layer Style tab IDs in display order.
 pub const LAYER_STYLE_TAB_IDS: &[&str] = &[
@@ -79,10 +80,12 @@ pub struct ParsedBlendingPatch {
     pub clear_blend_if: bool,
     /// Per-channel Blend If patches (`Gray` / `Red` / `Green` / `Blue`).
     pub blend_if_channels: Vec<BlendIfChannelPatch>,
-    /// B3 Advanced Blending flags.
+    /// B3/B4 Advanced Blending flags.
     pub layer_mask_hides_effects: Option<bool>,
     pub blend_interior_effects: Option<bool>,
     pub transparency_shapes_layer: Option<bool>,
+    pub blend_clipped_layers: Option<bool>,
+    pub knockout: Option<KnockoutMode>,
 }
 
 impl ParsedBlendingPatch {
@@ -126,6 +129,12 @@ impl ParsedBlendingPatch {
         }
         if let Some(v) = self.transparency_shapes_layer {
             layer.effects.advanced.transparency_shapes_layer = v;
+        }
+        if let Some(v) = self.blend_clipped_layers {
+            layer.effects.advanced.blend_clipped_layers = v;
+        }
+        if let Some(ko) = self.knockout {
+            layer.effects.advanced.knockout = ko;
         }
     }
 }
@@ -281,6 +290,23 @@ pub fn parse_blending_patch(args: &Value, is_group: bool, cmd_id: &str) -> Resul
         "transparency_shapes_layer",
         cmd_id,
     )?;
+    patch.blend_clipped_layers = parse_opt_bool_pair(
+        args.get("adv_blend_clipped"),
+        blending_obj.and_then(|o| o.get("blend_clipped_layers")),
+        "blend_clipped_layers",
+        cmd_id,
+    )?;
+    let flat_ko = args.get("adv_knockout");
+    let nested_ko = blending_obj.and_then(|o| o.get("knockout"));
+    if flat_ko.is_some() && nested_ko.is_some() {
+        return Err(invalid(cmd_id, "conflicting `knockout` parameters"));
+    }
+    if let Some(val) = flat_ko.or(nested_ko) {
+        let s = val.as_str().ok_or_else(|| invalid(cmd_id, "`knockout` must be a string (none, shallow, deep)"))?;
+        let ko = KnockoutMode::parse(s)
+            .ok_or_else(|| invalid(cmd_id, format!("unknown knockout mode `{s}` (expected none, shallow, deep)")))?;
+        patch.knockout = Some(ko);
+    }
 
     Ok(patch)
 }
@@ -407,7 +433,9 @@ pub fn effects_command_schema(include_id: bool) -> Value {
                 },
                 "layer_mask_hides_effects": { "type": "boolean" },
                 "blend_interior_effects": { "type": "boolean" },
-                "transparency_shapes_layer": { "type": "boolean" }
+                "transparency_shapes_layer": { "type": "boolean" },
+                "blend_clipped_layers": { "type": "boolean" },
+                "knockout": { "type": "string", "enum": ["none", "shallow", "deep"] }
             }
         }),
     );
@@ -799,6 +827,92 @@ mod tests {
         // At (5, 5) outside painted rect: transparency_shapes_layer=false makes Color Overlay cover it,
         // and R channel disabled keeps R=255 (magenta [255, 0, 255, 255])!
         assert_eq!(px_in(&flat5, 5, 5), [255, 0, 255, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn b4_knockout_shallow_deep_and_blend_clipped_layers_as_group() -> Result<()> {
+        use photon_painter_engine_ui::Rgba8;
+
+        use crate::compose::flatten_document;
+        use crate::doc::{LayerKind, LayerNode, PainterDocument};
+        use crate::effects::{KnockoutMode, LayerEffects};
+        use crate::geom::{PixelRect, PixelSize};
+        use crate::surface::TiledSurface;
+
+        // Invalid knockout mode rejected cleanly.
+        let mut s = test_session()?;
+        assert!(
+            s.execute(CommandInvocation::new(
+                "painter.layer.setEffects",
+                json!({ "blending": { "knockout": "invalid" } }),
+            ))
+            .is_err()
+        );
+
+        let size = PixelSize { width: 32, height: 32 };
+        let full = PixelRect::from_size(size);
+        let px_at = |flat: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [flat[i], flat[i + 1], flat[i + 2], flat[i + 3]]
+        };
+
+        // 1. Knockout Shallow vs Deep inside a Pass Through group over a Green bottom layer & White Background.
+        let mut doc = PainterDocument::new(1, "KO", size, 72, Rgba8::rgb(255, 255, 255));
+        doc.background_rgba = [255, 255, 255, 255];
+        doc.layers.clear();
+        let bottom_green = LayerNode::new(1, "Green", LayerKind::SolidFill { color: Rgba8::rgb(0, 200, 0) });
+        let group_red = LayerNode::new(2, "Red", LayerKind::SolidFill { color: Rgba8::rgb(200, 0, 0) });
+        let mut ko_layer = LayerNode::new(
+            3,
+            "Knockout",
+            LayerKind::Raster(TiledSurface::solid_rect(PixelRect::new(8, 8, 24, 24), Rgba8::rgb(0, 0, 200))),
+        );
+        ko_layer.fill_opacity = 0.0;
+        ko_layer.effects = LayerEffects::default();
+        ko_layer.effects.advanced.knockout = KnockoutMode::Shallow;
+
+        let group = LayerNode::new(
+            4,
+            "PT Group",
+            LayerKind::Group { children: vec![group_red, ko_layer.clone()], pass_through: true, vector_layer: false },
+        );
+        doc.layers.push(bottom_green);
+        doc.layers.push(group);
+
+        // Shallow punches through Red to Green (start of PT group).
+        let flat_shallow = flatten_document(&doc);
+        assert_eq!(px_at(&flat_shallow, 16, 16), [0, 200, 0, 255], "Shallow KO must reveal Green beneath group");
+        assert_eq!(px_at(&flat_shallow, 2, 2), [200, 0, 0, 255], "Outside KO shape stays Red");
+
+        // Deep inside PT group punches all the way through Green to White Background!
+        if let LayerKind::Group { children, .. } = &mut doc.layers[1].kind {
+            children[1].effects.advanced.knockout = KnockoutMode::Deep;
+        }
+        let flat_deep = flatten_document(&doc);
+        assert_eq!(px_at(&flat_deep, 16, 16), [255, 255, 255, 255], "Deep KO in PT group must reveal White background");
+
+        // 2. Blend Clipped Layers as Group ON vs OFF with Multiply base layer.
+        let mut clip_doc = PainterDocument::new(2, "Clip", size, 72, Rgba8::rgb(128, 128, 128));
+        clip_doc.background_rgba = [128, 128, 128, 255];
+        clip_doc.layers.clear();
+        let mut base =
+            LayerNode::new(10, "Base", LayerKind::Raster(TiledSurface::solid_rect(full, Rgba8::rgb(200, 200, 200))));
+        base.blend = BlendMode::Multiply;
+        base.effects.advanced.blend_clipped_layers = true;
+        let mut clipped = LayerNode::new(11, "Clipped", LayerKind::SolidFill { color: Rgba8::rgb(255, 255, 255) });
+        clipped.clip_to_below = true;
+        clip_doc.layers.push(base);
+        clip_doc.layers.push(clipped);
+
+        // With blend_clipped=true: base + white clipped = white, then Multiply over 128 gray = 128 gray!
+        let flat_as_group = flatten_document(&clip_doc);
+        assert_eq!(px_at(&flat_as_group, 10, 10), [128, 128, 128, 255]);
+
+        // With blend_clipped=false: clipped Normal white overwrites directly -> 255 white!
+        clip_doc.layers[0].effects.advanced.blend_clipped_layers = false;
+        let flat_separate = flatten_document(&clip_doc);
+        assert_eq!(px_at(&flat_separate, 10, 10), [255, 255, 255, 255]);
         Ok(())
     }
 }

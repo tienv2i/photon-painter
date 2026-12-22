@@ -11,7 +11,9 @@ use photon_painter_engine_ui::Rgba8;
 use crate::adjustment_layer::AdjustmentData;
 use crate::color::{BlendMode, composite_pixel, composite_pixel_fill, f32_to_rgba8, rgba8_to_f32};
 use crate::doc::{LayerKind, LayerNode, PainterDocument};
-use crate::effects::{BlendIfRamp, GradientOverlayEffect, LayerEffects, StrokePosition, blur_alpha_u8, morph_alpha_u8};
+use crate::effects::{
+    BlendIfRamp, GradientOverlayEffect, KnockoutMode, LayerEffects, StrokePosition, blur_alpha_u8, morph_alpha_u8,
+};
 use crate::geom::PixelRect;
 use crate::mask::LayerMask;
 use crate::surface::{TILE_SIZE, TiledSurface};
@@ -40,6 +42,10 @@ struct RegionCtx<'a> {
     /// Row stride of `backdrop` in pixels.
     dst_stride: usize,
     clip_alpha: Option<&'a [u8]>,
+    /// Tile-sized (`region.width * region.height * 4`) backdrop at the start of the enclosing group/clipping chain.
+    shallow_backdrop: Option<&'a [u8]>,
+    /// Tile-sized (`region.width * region.height * 4`) deep backdrop (document Background or isolated group base).
+    deep_backdrop: Option<&'a [u8]>,
     root_layers: &'a [LayerNode],
     clone_depth: u8,
     in_nd_mask: bool,
@@ -58,6 +64,8 @@ impl<'a> RegionCtx<'a> {
             dst_y0: 0,
             dst_stride: doc_width as usize,
             clip_alpha: None,
+            shallow_backdrop: None,
+            deep_backdrop: None,
             root_layers,
             clone_depth: 0,
             in_nd_mask: false,
@@ -80,6 +88,8 @@ impl<'a> RegionCtx<'a> {
             dst_y0: region.y0,
             dst_stride: region.width() as usize,
             clip_alpha: None,
+            shallow_backdrop: None,
+            deep_backdrop: None,
             root_layers,
             clone_depth,
             in_nd_mask: false,
@@ -351,7 +361,39 @@ pub fn build_document_composite(doc: &PainterDocument) -> CompositeOutput {
     }
 }
 
+fn stack_has_knockout(layers: &[LayerNode]) -> bool {
+    layers.iter().any(|l| {
+        l.visible
+            && (l.effects.advanced.knockout != KnockoutMode::None
+                || matches!(&l.kind, LayerKind::Group { children, .. } if stack_has_knockout(children)))
+    })
+}
+
+fn snapshot_region_backdrop(ctx: RegionCtx<'_>, backdrop: &[u8]) -> Vec<u8> {
+    let rw = ctx.region.width() as usize;
+    let rh = ctx.region.height() as usize;
+    let mut snap = vec![0u8; rw * rh * 4];
+    for wy in ctx.region.y0..ctx.region.y1 {
+        let ly = (wy - ctx.region.y0) as usize;
+        let src_start = (ctx.backdrop_row_base(wy) + (ctx.region.x0 - ctx.dst_x0) as usize) * 4;
+        let dst_start = ly * rw * 4;
+        snap[dst_start..dst_start + rw * 4].copy_from_slice(&backdrop[src_start..src_start + rw * 4]);
+    }
+    snap
+}
+
 fn composite_stack_region(layers: &[LayerNode], ctx: RegionCtx<'_>, backdrop: &mut [u8]) {
+    let start_snap = stack_has_knockout(layers).then(|| snapshot_region_backdrop(ctx, backdrop));
+    let stack_ctx = if let Some(ref snap) = start_snap {
+        RegionCtx {
+            shallow_backdrop: Some(snap.as_slice()),
+            deep_backdrop: ctx.deep_backdrop.or(Some(snap.as_slice())),
+            ..ctx
+        }
+    } else {
+        ctx
+    };
+
     let mut i = 0;
     while i < layers.len() {
         let base = &layers[i];
@@ -363,24 +405,59 @@ fn composite_stack_region(layers: &[LayerNode], ctx: RegionCtx<'_>, backdrop: &m
             i = end;
             continue;
         }
-        let inherited = if base.inherit_alpha { Some(extract_backdrop_alpha(ctx, backdrop)) } else { None };
+        let inherited = if base.inherit_alpha { Some(extract_backdrop_alpha(stack_ctx, backdrop)) } else { None };
         let base_ctx = match inherited.as_deref() {
-            Some(buf) => RegionCtx { clip_alpha: Some(buf), ..ctx },
-            None => ctx,
+            Some(buf) => RegionCtx { clip_alpha: Some(buf), ..stack_ctx },
+            None => stack_ctx,
         };
         if end == i + 1 {
             composite_single_layer(base, base_ctx, backdrop);
+        } else if base.effects.advanced.blend_clipped_layers
+            && (base.blend != BlendMode::Normal || (base.opacity - 1.0).abs() > 1e-4)
+        {
+            let rw = stack_ctx.region.width() as usize;
+            let rh = stack_ctx.region.height() as usize;
+            let mut group_buf = vec![0u8; rw * rh * 4];
+            let mut iso_ctx = RegionCtx::isolated_region(
+                stack_ctx.doc_width,
+                stack_ctx.doc_height,
+                stack_ctx.region,
+                stack_ctx.root_layers,
+                stack_ctx.clone_depth,
+            );
+            iso_ctx.deep_backdrop = stack_ctx.deep_backdrop;
+            let mut base_normal = base.clone();
+            base_normal.blend = BlendMode::Normal;
+            base_normal.opacity = 1.0;
+            let base_alpha = compute_layer_region_alpha(&base_normal, iso_ctx);
+            composite_single_layer(&base_normal, iso_ctx, &mut group_buf);
+            let base_snap = stack_has_knockout(&layers[i + 1..end]).then(|| group_buf.clone());
+            let clipped_ctx =
+                RegionCtx { clip_alpha: Some(&base_alpha), shallow_backdrop: base_snap.as_deref(), ..iso_ctx };
+            for child in &layers[i + 1..end] {
+                if !child.visible || child.opacity <= 0.0 {
+                    continue;
+                }
+                composite_single_layer(child, clipped_ctx, &mut group_buf);
+            }
+            composite_buffer_region(&group_buf, base.blend, base.opacity.clamp(0.0, 1.0), None, base_ctx, backdrop);
         } else {
             let base_alpha = compute_layer_region_alpha(base, base_ctx);
             composite_single_layer(base, base_ctx, backdrop);
-            let clipped_ctx = RegionCtx { clip_alpha: Some(&base_alpha), ..ctx };
+            let base_snap =
+                stack_has_knockout(&layers[i + 1..end]).then(|| snapshot_region_backdrop(stack_ctx, backdrop));
+            let clipped_ctx = RegionCtx {
+                clip_alpha: Some(&base_alpha),
+                shallow_backdrop: base_snap.as_deref().or(stack_ctx.shallow_backdrop),
+                ..stack_ctx
+            };
             for child in &layers[i + 1..end] {
                 if !child.visible || child.opacity <= 0.0 {
                     continue;
                 }
                 if child.inherit_alpha {
                     let child_inherited = extract_backdrop_alpha(clipped_ctx, backdrop);
-                    let child_ctx = RegionCtx { clip_alpha: Some(&child_inherited), ..ctx };
+                    let child_ctx = RegionCtx { clip_alpha: Some(&child_inherited), ..clipped_ctx };
                     composite_single_layer(child, child_ctx, backdrop);
                 } else {
                     composite_single_layer(child, clipped_ctx, backdrop);
@@ -969,6 +1046,16 @@ fn composite_layer_with_effects(layer: &LayerNode, ctx: RegionCtx<'_>, backdrop:
         );
     }
 
+    // 2b. Knockout (Shallow / Deep): punch through intervening layers to group start or document Background.
+    if adv.knockout != KnockoutMode::None {
+        let ko_buf = match adv.knockout {
+            KnockoutMode::Shallow => ctx.shallow_backdrop,
+            KnockoutMode::Deep => ctx.deep_backdrop,
+            KnockoutMode::None => None,
+        };
+        apply_knockout_region(&shape_alpha, padded, layer_op, fx_mask, ko_buf, ctx, backdrop);
+    }
+
     // 3. Layer Content (+ Color/Gradient Overlay when blend_interior_effects is ON) with Fill Opacity & Blend If.
     let fill_op = layer.fill_opacity.clamp(0.0, 1.0);
     if fill_op > 0.0 {
@@ -1055,6 +1142,61 @@ fn composite_layer_with_effects(layer: &LayerNode, ctx: RegionCtx<'_>, backdrop:
             ctx,
             backdrop,
         );
+    }
+}
+
+fn apply_knockout_region(
+    shape_alpha: &[u8],
+    padded: PixelRect,
+    layer_op: f32,
+    fx_mask: Option<&LayerMask>,
+    ko_backdrop: Option<&[u8]>,
+    ctx: RegionCtx<'_>,
+    backdrop: &mut [u8],
+) {
+    let pw = padded.width() as usize;
+    let rw = ctx.region.width() as usize;
+    for wy in ctx.region.y0..ctx.region.y1 {
+        let py = (wy - padded.y0) as usize;
+        let ly = (wy - ctx.region.y0) as usize;
+        let dst_row = ctx.backdrop_row_base(wy);
+        for wx in ctx.region.x0..ctx.region.x1 {
+            let px = (wx - padded.x0) as usize;
+            let mut a = shape_alpha[py * pw + px];
+            if a == 0 {
+                continue;
+            }
+            if let Some(m) = fx_mask {
+                a = scale_u8_u8(a, m.effective_alpha(wx, wy));
+            }
+            a = scale_u8_u8(a, ctx.clip_at(wx, wy));
+            let k = (f32::from(a) / 255.0) * layer_op;
+            if k <= 1e-4 {
+                continue;
+            }
+            let di = (dst_row + (wx - ctx.dst_x0) as usize) * 4;
+            let dst = rgba8_to_f32([backdrop[di], backdrop[di + 1], backdrop[di + 2], backdrop[di + 3]]);
+            let lx = (wx - ctx.region.x0) as usize;
+            let ko = if let Some(buf) = ko_backdrop {
+                let ki = (ly * rw + lx) * 4;
+                rgba8_to_f32([buf[ki], buf[ki + 1], buf[ki + 2], buf[ki + 3]])
+            } else {
+                [0.0; 4]
+            };
+            let inv_k = 1.0 - k;
+            let out_a = dst[3] * inv_k + ko[3] * k;
+            let out = if out_a <= 1e-5 {
+                [0.0; 4]
+            } else {
+                [
+                    (dst[0] * dst[3] * inv_k + ko[0] * ko[3] * k) / out_a,
+                    (dst[1] * dst[3] * inv_k + ko[1] * ko[3] * k) / out_a,
+                    (dst[2] * dst[3] * inv_k + ko[2] * ko[3] * k) / out_a,
+                    out_a,
+                ]
+            };
+            backdrop[di..di + 4].copy_from_slice(&f32_to_rgba8(out));
+        }
     }
 }
 

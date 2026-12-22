@@ -643,6 +643,8 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
     initial.insert("adv_mask_hides_fx".to_string(), json!(fx.advanced.layer_mask_hides_effects));
     initial.insert("adv_blend_interior".to_string(), json!(fx.advanced.blend_interior_effects));
     initial.insert("adv_transparency_shapes".to_string(), json!(fx.advanced.transparency_shapes_layer));
+    initial.insert("adv_blend_clipped".to_string(), json!(fx.advanced.blend_clipped_layers));
+    initial.insert("adv_knockout".to_string(), json!(fx.advanced.knockout.key()));
 
     initial.insert("ds_enabled".to_string(), json!(fx.drop_shadow.enabled));
     initial.insert("ds_color".to_string(), json!(hex_of(fx.drop_shadow.color)));
@@ -707,8 +709,10 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 "bif_ch_r".into(),
                 "bif_ch_g".into(),
                 "bif_ch_b".into(),
+                "adv_knockout".into(),
                 "adv_mask_hides_fx".into(),
                 "adv_blend_interior".into(),
+                "adv_blend_clipped".into(),
                 "adv_transparency_shapes".into(),
                 "bif_this_black".into(),
                 "bif_this_white".into(),
@@ -830,8 +834,22 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
         toggle_spec("bif_ch_r", "Channel R", "painter.fx.channel_r"),
         toggle_spec("bif_ch_g", "Channel G", "painter.fx.channel_g"),
         toggle_spec("bif_ch_b", "Channel B", "painter.fx.channel_b"),
+        DialogFieldSpec {
+            key: "adv_knockout".to_string(),
+            label: "Knockout".to_string(),
+            label_key: Some("painter.fx.knockout".to_string()),
+            kind: DialogFieldKind::LocalizedSelect {
+                options: vec![
+                    DialogChoice { value: "none".into(), label: "painter.fx.knockout.none".into() },
+                    DialogChoice { value: "shallow".into(), label: "painter.fx.knockout.shallow".into() },
+                    DialogChoice { value: "deep".into(), label: "painter.fx.knockout.deep".into() },
+                ],
+            },
+            disabled: false,
+        },
         toggle_spec("adv_mask_hides_fx", "Layer Mask Hides Effects", "painter.fx.mask_hides_effects"),
         toggle_spec("adv_blend_interior", "Blend Interior Effects as Group", "painter.fx.blend_interior"),
+        toggle_spec("adv_blend_clipped", "Blend Clipped Layers as Group", "painter.fx.blend_clipped"),
         toggle_spec("adv_transparency_shapes", "Transparency Shapes Layer", "painter.fx.transparency_shapes"),
         toggle_spec("ds_enabled", "Enable Drop Shadow", "painter.fx.enable"),
         color_spec("ds_color", "Color (#RRGGBB)", "painter.fx.color"),
