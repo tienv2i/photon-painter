@@ -288,3 +288,88 @@ fn transform_each_uses_individual_pivots_dialog_and_single_undo() -> Result<(), 
     assert!((b1_after[0] - 20.0).abs() < 1.0);
     Ok(())
 }
+
+#[test]
+fn step_and_repeat_row_circle_spiral_validation_and_single_undo() -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = test_session()?;
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rectangle", "x0": 90.0, "y0": 20.0, "x1": 110.0, "y1": 40.0 }),
+    ))?;
+    let base_id = s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id).ok_or("base")?;
+    let count_start = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers));
+
+    // 1. Circle around custom pivot (100, 100): 3 copies at 90°, 180°, 270°.
+    // Source center is (100, 30) -> radius 70 from (100, 100).
+    // 90° CW -> (170, 100), 180° -> (100, 170), 270° -> (30, 100).
+    let ring = s.execute(CommandInvocation::new(
+        "painter.transform.stepRepeat",
+        json!({
+            "copies": 3,
+            "rotation_deg": 90.0,
+            "pivot_mode": "custom",
+            "pivot_x": 100.0,
+            "pivot_y": 100.0,
+            "group_result": true,
+        }),
+    ))?;
+    assert!(ring.data["group_id"].is_u64());
+    let created = ring.data["created_ids"].as_array().ok_or("created_ids")?;
+    assert_eq!(created.len(), 3);
+    {
+        let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or("doc")?;
+        let id_90 = created[0].as_u64().ok_or("id0")?;
+        let id_180 = created[1].as_u64().ok_or("id1")?;
+        let id_270 = created[2].as_u64().ok_or("id2")?;
+        let center = |id| -> Result<[f64; 2], Box<dyn std::error::Error>> {
+            let b = compute_layer_bounds(doc.layer(id).ok_or("layer")?).ok_or("bounds")?;
+            Ok([(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5])
+        };
+        let c90 = center(id_90)?;
+        let c180 = center(id_180)?;
+        let c270 = center(id_270)?;
+        assert!((c90[0] - 170.0).abs() < 1.5 && (c90[1] - 100.0).abs() < 1.5);
+        assert!((c180[0] - 100.0).abs() < 1.5 && (c180[1] - 170.0).abs() < 1.5);
+        assert!((c270[0] - 30.0).abs() < 1.5 && (c270[1] - 100.0).abs() < 1.5);
+    }
+
+    // Single Undo removes all 3 copies and their group cleanly.
+    s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+    assert_eq!(s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)), count_start);
+
+    // 2. Spiral: custom pivot + rotation + progressive scale.
+    s.execute(CommandInvocation::new("painter.layer.select", json!({ "id": base_id })))?;
+    let spiral = s.execute(CommandInvocation::new(
+        "painter.transform.stepRepeat",
+        json!({
+            "copies": 6,
+            "rotation_deg": 30.0,
+            "scale_x": 90.0,
+            "scale_y": 90.0,
+            "pivot_mode": "custom",
+            "pivot_x": 100.0,
+            "pivot_y": 100.0,
+            "group_result": true,
+        }),
+    ))?;
+    assert_eq!(spiral.data["created_ids"].as_array().map(Vec::len), Some(6));
+    s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+
+    // 3. Invalid params rejected without mutating document.
+    s.execute(CommandInvocation::new("painter.layer.select", json!({ "id": base_id })))?;
+    assert!(s.execute(CommandInvocation::new("painter.transform.stepRepeat", json!({ "copies": 0 }))).is_err());
+    assert!(s.execute(CommandInvocation::new("painter.transform.stepRepeat", json!({ "copies": 250 }))).is_err());
+    assert!(s.execute(CommandInvocation::new("painter.transform.stepRepeat", json!({ "pivot_mode": "bad" }))).is_err());
+    assert_eq!(s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)), count_start);
+
+    // 4. Dialog open & confirm creates a row.
+    let dlg = s.execute(CommandInvocation::new("painter.dialog.transform.stepRepeat", json!({})))?;
+    assert_eq!(dlg.data["kind"], json!("painter.transform.stepRepeat"));
+    s.execute(CommandInvocation::new("ui.dialog.setField", json!({ "field": "copies", "value": 4.0 })))?;
+    s.execute(CommandInvocation::new("ui.dialog.setField", json!({ "field": "tx", "value": 25.0 })))?;
+    s.execute(CommandInvocation::new("ui.dialog.confirm", json!({})))?;
+    assert!(
+        s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)) >= count_start + 4
+    );
+    Ok(())
+}

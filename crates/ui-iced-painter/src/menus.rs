@@ -278,6 +278,14 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                                 json!({}),
                                 has_doc,
                             ),
+                            act(
+                                "edit.transform.step_repeat",
+                                "painter.menu.edit.transform_step_repeat",
+                                "",
+                                "painter.dialog.transform.stepRepeat",
+                                json!({}),
+                                has_doc,
+                            ),
                             MenuNode::Separator,
                             act(
                                 "edit.transform.skew",

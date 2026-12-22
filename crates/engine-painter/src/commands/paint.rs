@@ -804,5 +804,44 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             transform_batch_handlers::handle_dialog_transform_each,
             false,
         ),
+        cmd_schema(
+            "painter.transform.stepRepeat",
+            "Step and Repeat",
+            "Create a progressive series of transformed copies (row, column, circle, spiral) resampled directly from the source",
+            json!({
+                "type": "object",
+                "properties": {
+                    "copies": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "tx": { "type": "number", "minimum": -65536.0, "maximum": 65536.0 },
+                    "ty": { "type": "number", "minimum": -65536.0, "maximum": 65536.0 },
+                    "scale_x": { "type": "number", "minimum": 1.0, "maximum": 10000.0 },
+                    "scale_y": { "type": "number", "minimum": 1.0, "maximum": 10000.0 },
+                    "rotation_deg": { "type": "number", "minimum": -3600.0, "maximum": 3600.0 },
+                    "skew_x_deg": { "type": "number", "minimum": -85.0, "maximum": 85.0 },
+                    "skew_y_deg": { "type": "number", "minimum": -85.0, "maximum": 85.0 },
+                    "pivot_mode": { "type": "string", "enum": ["object_anchor", "selection_center", "custom"] },
+                    "pivot_x": { "type": "number" },
+                    "pivot_y": { "type": "number" },
+                    "anchor": {
+                        "type": "string",
+                        "enum": ["top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"]
+                    },
+                    "resample": { "type": "string", "enum": ["nearest", "bilinear", "bicubic"] },
+                    "group_result": { "type": "boolean" }
+                }
+            }),
+            has_active_doc,
+            transform_batch_handlers::handle_transform_step_repeat,
+            true,
+        ),
+        cmd_schema(
+            "painter.dialog.transform.stepRepeat",
+            "Step and Repeat Dialog",
+            "Open the Step and Repeat dialog to generate rows, columns, rings, or spirals of copies",
+            json!({ "type": "object", "properties": {} }),
+            has_active_doc,
+            transform_batch_handlers::handle_dialog_step_repeat,
+            false,
+        ),
     ]
 }
