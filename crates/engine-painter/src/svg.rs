@@ -21,6 +21,7 @@ use crate::shapes::{
 };
 use crate::surface::TiledSurface;
 use crate::text::{TextAlign, TextLayerData};
+use crate::text_spans::{ResolvedCharStyle, TextSpanStyle, TextStyleSpan, normalize_spans, resolve_runs_for_line};
 use crate::vector::{FillRule, PathOp};
 use crate::vector_gradient::VectorGradient;
 
@@ -145,35 +146,7 @@ fn write_svg_layer(layer: &LayerNode, canvas: PixelSize, dpi: u16, out: &mut Str
             ));
         }
         LayerKind::Text(text_data) => {
-            let px_size = text_data.size_pt * (f32::from(dpi.max(1)) / 72.0);
-            let anchor = match text_data.align {
-                TextAlign::Left => "start",
-                TextAlign::Center => "middle",
-                TextAlign::Right => "end",
-            };
-            let baseline_y = text_data.origin[1] + f64::from(px_size) * 0.85;
-            let fill = hex_rgb(text_data.color);
-            let fill_op = f32::from(text_data.color.a) / 255.0;
-            let fam_esc = xml_escape(&text_data.family);
-            out.push_str(&format!(
-                "{pad}<text id=\"layer-{}\" data-name=\"{name_esc}\" x=\"{:.2}\" y=\"{:.2}\" font-family=\"{fam_esc}\" font-size=\"{px_size:.2}px\" fill=\"{fill}\" fill-opacity=\"{fill_op:.4}\" text-anchor=\"{anchor}\" data-pt=\"{:.2}\" data-line-height=\"{:.3}\" data-origin-y=\"{:.2}\"{op_attr}{lock_attr}{style}>",
-                layer.id, text_data.origin[0], baseline_y, text_data.size_pt, text_data.line_height_mul, text_data.origin[1]
-            ));
-            let lines: Vec<&str> = text_data.body.split('\n').collect();
-            if lines.len() <= 1 {
-                out.push_str(&xml_escape(&text_data.body));
-            } else {
-                let step = f64::from(px_size) * 1.15 * f64::from(text_data.line_height_mul.clamp(0.5, 4.0));
-                for (i, line) in lines.iter().enumerate() {
-                    let dy = if i == 0 { 0.0 } else { step };
-                    out.push_str(&format!(
-                        "<tspan x=\"{:.2}\" dy=\"{dy:.2}\">{}</tspan>",
-                        text_data.origin[0],
-                        xml_escape(line)
-                    ));
-                }
-            }
-            out.push_str("</text>\n");
+            write_svg_text_layer(out, layer.id, &name_esc, text_data, dpi, &op_attr, lock_attr, &style, &pad);
         }
         LayerKind::SolidFill { color } => {
             out.push_str(&format!(
@@ -685,15 +658,26 @@ impl SvgImportCtx {
             _ => TextAlign::Left,
         };
         let line_height_mul = node.attribute("data-line-height").and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.2);
+        let tracking = attr_or_style(node, "letter-spacing").and_then(parse_svg_length).unwrap_or(0.0) as f32;
+        let bold = parse_svg_bold(node).unwrap_or(false);
+        let italic = parse_svg_italic(node).unwrap_or(false);
+        let (underline, strikethrough) = parse_svg_decoration(node).unwrap_or((false, false));
         let mut color = style.fill.unwrap_or(Rgba8::rgb(0, 0, 0));
         color.a = (f32::from(color.a) * style.fill_opacity).round().clamp(0.0, 255.0) as u8;
 
-        let tspans: Vec<String> = node
-            .children()
-            .filter(|c| c.is_element() && c.tag_name().name() == "tspan")
-            .map(|ts| ts.text().unwrap_or("").to_string())
-            .collect();
-        let body = if tspans.is_empty() { node.text().unwrap_or("").to_string() } else { tspans.join("\n") };
+        let base = ResolvedCharStyle {
+            family: family.clone(),
+            size_pt,
+            color,
+            tracking,
+            bold,
+            italic,
+            underline,
+            strikethrough,
+        };
+        let (body, mut spans) = parse_svg_text_body_and_spans(node, &base, xf_scale, self.dpi);
+        let char_len = body.chars().count();
+        normalize_spans(&mut spans, char_len, Some(&base));
 
         let mut text_data = TextLayerData {
             body,
@@ -703,12 +687,12 @@ impl SvgImportCtx {
             origin: [pt.x, pt.y],
             align,
             line_height_mul,
-            tracking: 0.0,
-            bold: false,
-            italic: false,
-            underline: false,
-            strikethrough: false,
-            spans: Vec::new(),
+            tracking,
+            bold,
+            italic,
+            underline,
+            strikethrough,
+            spans,
             cache: TiledSurface::empty(),
         };
         text_data.rebuild_cache(self.bounds, self.dpi, false);
@@ -1299,10 +1283,306 @@ fn parse_svg_gradient_defs(root: Node<'_, '_>) -> BTreeMap<String, VectorGradien
     map
 }
 
+#[allow(clippy::too_many_arguments)]
+fn write_svg_text_layer(
+    out: &mut String,
+    layer_id: u64,
+    name_esc: &str,
+    text_data: &TextLayerData,
+    dpi: u16,
+    op_attr: &str,
+    lock_attr: &str,
+    style: &str,
+    pad: &str,
+) {
+    let dpi_scale = f32::from(dpi.max(1)) / 72.0;
+    let px_size = text_data.size_pt * dpi_scale;
+    let anchor = match text_data.align {
+        TextAlign::Left => "start",
+        TextAlign::Center => "middle",
+        TextAlign::Right => "end",
+    };
+    let baseline_y = text_data.origin[1] + f64::from(px_size) * 0.85;
+    let fill = hex_rgb(text_data.color);
+    let fill_op = f32::from(text_data.color.a) / 255.0;
+    let fam_esc = xml_escape(&text_data.family);
+    let mut extra = String::new();
+    if text_data.bold {
+        extra.push_str(" font-weight=\"bold\"");
+    }
+    if text_data.italic {
+        extra.push_str(" font-style=\"italic\"");
+    }
+    if let Some(dec) = format_svg_decoration(text_data.underline, text_data.strikethrough) {
+        extra.push_str(&format!(" text-decoration=\"{dec}\""));
+    }
+    if text_data.tracking.abs() > 1e-3 {
+        extra.push_str(&format!(" letter-spacing=\"{:.2}px\"", text_data.tracking));
+    }
+    out.push_str(&format!(
+        "{pad}<text id=\"layer-{layer_id}\" data-name=\"{name_esc}\" x=\"{:.2}\" y=\"{:.2}\" font-family=\"{fam_esc}\" font-size=\"{px_size:.2}px\" fill=\"{fill}\" fill-opacity=\"{fill_op:.4}\" text-anchor=\"{anchor}\" data-pt=\"{:.2}\" data-line-height=\"{:.3}\" data-origin-y=\"{:.2}\"{extra}{op_attr}{lock_attr}{style}>",
+        text_data.origin[0], baseline_y, text_data.size_pt, text_data.line_height_mul, text_data.origin[1]
+    ));
+    let lines: Vec<&str> = text_data.body.split('\n').collect();
+    if lines.len() <= 1 && text_data.spans.is_empty() {
+        out.push_str(&xml_escape(&text_data.body));
+    } else {
+        let base = ResolvedCharStyle::from_layer(text_data);
+        let step = f64::from(px_size) * 1.15 * f64::from(text_data.line_height_mul.clamp(0.5, 4.0));
+        let mut line_char_offset = 0usize;
+        for (line_idx, line) in lines.iter().enumerate() {
+            let runs = resolve_runs_for_line(text_data, line, line_char_offset);
+            let dy_attr = if line_idx == 0 {
+                if lines.len() > 1 { format!(" x=\"{:.2}\" dy=\"0.00\"", text_data.origin[0]) } else { String::new() }
+            } else {
+                format!(" x=\"{:.2}\" dy=\"{step:.2}\"", text_data.origin[0])
+            };
+            if runs.is_empty() {
+                out.push_str(&format!("<tspan{dy_attr}></tspan>"));
+            } else {
+                for (run_idx, run) in runs.iter().enumerate() {
+                    let pos_attr = if run_idx == 0 { dy_attr.as_str() } else { "" };
+                    let attrs = format_tspan_style_attrs(&run.style, &base, dpi_scale);
+                    out.push_str(&format!("<tspan{pos_attr}{attrs}>{}</tspan>", xml_escape(&run.text)));
+                }
+            }
+            line_char_offset += line.chars().count() + 1;
+        }
+    }
+    out.push_str("</text>\n");
+}
+
+fn format_svg_decoration(underline: bool, strikethrough: bool) -> Option<&'static str> {
+    match (underline, strikethrough) {
+        (true, true) => Some("underline line-through"),
+        (true, false) => Some("underline"),
+        (false, true) => Some("line-through"),
+        (false, false) => None,
+    }
+}
+
+fn format_tspan_style_attrs(style: &ResolvedCharStyle, base: &ResolvedCharStyle, dpi_scale: f32) -> String {
+    let mut attrs = String::new();
+    if style.family != base.family {
+        attrs.push_str(&format!(" font-family=\"{}\"", xml_escape(&style.family)));
+    }
+    if (style.size_pt - base.size_pt).abs() > 1e-3 {
+        let px = style.size_pt * dpi_scale;
+        attrs.push_str(&format!(" font-size=\"{px:.2}px\" data-pt=\"{:.2}\"", style.size_pt));
+    }
+    if style.color != base.color {
+        attrs.push_str(&format!(" fill=\"{}\"", hex_rgb(style.color)));
+        if style.color.a != base.color.a {
+            attrs.push_str(&format!(" fill-opacity=\"{:.4}\"", f32::from(style.color.a) / 255.0));
+        }
+    }
+    if (style.tracking - base.tracking).abs() > 1e-3 {
+        attrs.push_str(&format!(" letter-spacing=\"{:.2}px\"", style.tracking));
+    }
+    if style.bold != base.bold {
+        attrs.push_str(if style.bold { " font-weight=\"bold\"" } else { " font-weight=\"normal\"" });
+    }
+    if style.italic != base.italic {
+        attrs.push_str(if style.italic { " font-style=\"italic\"" } else { " font-style=\"normal\"" });
+    }
+    if style.underline != base.underline || style.strikethrough != base.strikethrough {
+        let dec = format_svg_decoration(style.underline, style.strikethrough).unwrap_or("none");
+        attrs.push_str(&format!(" text-decoration=\"{dec}\""));
+    }
+    attrs
+}
+
+fn parse_svg_bold(node: Node<'_, '_>) -> Option<bool> {
+    let raw = attr_or_style(node, "font-weight")?.trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "bold" | "bolder" => Some(true),
+        "normal" | "lighter" => Some(false),
+        other => other.parse::<u16>().ok().map(|w| w >= 600),
+    }
+}
+
+fn parse_svg_italic(node: Node<'_, '_>) -> Option<bool> {
+    let raw = attr_or_style(node, "font-style")?.trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "italic" | "oblique" => Some(true),
+        "normal" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_svg_decoration(node: Node<'_, '_>) -> Option<(bool, bool)> {
+    let raw = attr_or_style(node, "text-decoration")?.trim().to_ascii_lowercase();
+    if raw == "none" {
+        return Some((false, false));
+    }
+    let underline = raw.contains("underline");
+    let strike = raw.contains("line-through");
+    Some((underline, strike))
+}
+
+fn parse_tspan_style(node: Node<'_, '_>, base: &ResolvedCharStyle, xf_scale: f32, dpi: u16) -> TextSpanStyle {
+    let mut st = TextSpanStyle::default();
+    if let Some(fam) = attr_or_style(node, "font-family").map(|s| s.trim_matches(['"', '\'', ' ']).to_string())
+        && !fam.is_empty()
+    {
+        st.family = Some(fam);
+    }
+    if let Some(pt) = node.attribute("data-pt").and_then(|s| s.parse::<f32>().ok()) {
+        st.size_pt = Some(pt.clamp(4.0, 600.0));
+    } else if let Some(px) = attr_or_style(node, "font-size").and_then(parse_svg_length) {
+        let pt = (px as f32) * xf_scale * 72.0 / f32::from(dpi.max(1));
+        st.size_pt = Some(pt.clamp(4.0, 600.0));
+    }
+    let fill_color = attr_or_style(node, "fill").and_then(parse_svg_color);
+    let fill_op = attr_or_style(node, "fill-opacity").and_then(parse_svg_unit_float);
+    if fill_color.is_some() || fill_op.is_some() {
+        let mut c = fill_color.unwrap_or(base.color);
+        if let Some(op) = fill_op {
+            c.a = (255.0 * op).round().clamp(0.0, 255.0) as u8;
+        }
+        st.color = Some(c);
+    }
+    if let Some(tr) = attr_or_style(node, "letter-spacing").and_then(parse_svg_length) {
+        st.tracking = Some((tr as f32).clamp(-50.0, 200.0));
+    }
+    st.bold = parse_svg_bold(node);
+    st.italic = parse_svg_italic(node);
+    if let Some((u, s)) = parse_svg_decoration(node) {
+        st.underline = Some(u);
+        st.strikethrough = Some(s);
+    }
+    st.prune_matching_base(base);
+    st
+}
+
+fn parse_svg_text_body_and_spans(
+    node: Node<'_, '_>,
+    base: &ResolvedCharStyle,
+    xf_scale: f32,
+    dpi: u16,
+) -> (String, Vec<TextStyleSpan>) {
+    let has_tspans = node.children().any(|c| c.is_element() && c.tag_name().name() == "tspan");
+    if !has_tspans {
+        return (node.text().unwrap_or("").to_string(), Vec::new());
+    }
+
+    let mut body = String::new();
+    let mut spans = Vec::new();
+    let mut seen_any_tspan = false;
+
+    for child in node.children() {
+        if child.is_text() {
+            if let Some(txt) = child.text()
+                && !txt.trim().is_empty()
+            {
+                body.push_str(txt);
+            }
+            continue;
+        }
+        if !child.is_element() || child.tag_name().name() != "tspan" {
+            continue;
+        }
+        let dy_nonzero = child.attribute("dy").and_then(parse_svg_length).is_some_and(|v| v.abs() > 1e-4);
+        let starts_new_line = seen_any_tspan && (dy_nonzero || child.attribute("y").is_some());
+        if starts_new_line {
+            body.push('\n');
+        }
+        seen_any_tspan = true;
+
+        let start_char = body.chars().count();
+        let text = child.text().unwrap_or("");
+        body.push_str(text);
+        let end_char = body.chars().count();
+
+        if start_char < end_char {
+            let st = parse_tspan_style(child, base, xf_scale, dpi);
+            if !st.is_empty() {
+                spans.push(TextStyleSpan { start: start_char, end: end_char, style: st });
+            }
+        }
+    }
+    (body, spans)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compose::flatten_document;
+
+    #[test]
+    fn svg_rich_text_tspan_roundtrip_preserves_vietnamese_spans() -> Result<()> {
+        let size = PixelSize { width: 400, height: 160 };
+        let mut doc = PainterDocument::new(1, "Rich Text SVG", size, 72, Rgba8::rgb(255, 255, 255));
+        let mut td = TextLayerData {
+            body: "Xin chào Việt Nam\nDòng hai".to_string(),
+            family: "Noto Sans".to_string(),
+            size_pt: 24.0,
+            color: Rgba8::rgb(20, 20, 20),
+            origin: [16.0, 24.0],
+            align: TextAlign::Left,
+            line_height_mul: 1.25,
+            tracking: 0.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            spans: vec![
+                TextStyleSpan {
+                    start: 4,
+                    end: 8,
+                    style: TextSpanStyle {
+                        color: Some(Rgba8::rgb(220, 30, 30)),
+                        bold: Some(true),
+                        underline: Some(true),
+                        ..Default::default()
+                    },
+                },
+                TextStyleSpan {
+                    start: 9,
+                    end: 13,
+                    style: TextSpanStyle {
+                        size_pt: Some(36.0),
+                        italic: Some(true),
+                        strikethrough: Some(true),
+                        ..Default::default()
+                    },
+                },
+            ],
+            cache: TiledSurface::empty(),
+        };
+        td.rebuild_cache(PixelRect::from_size(size), 72, false);
+        doc.layers.push(LayerNode::new(2, "Rich", LayerKind::Text(td.clone())));
+
+        let tmp_path = std::env::temp_dir().join(format!("photon_rich_text_svg_{}.svg", std::process::id()));
+        write_svg_file(&doc, &tmp_path)?;
+        let svg = std::fs::read_to_string(&tmp_path).unwrap_or_default();
+        assert!(svg.contains("<tspan"), "SVG must emit <tspan> runs: {svg}");
+        assert!(svg.contains("font-weight=\"bold\""), "SVG must emit bold <tspan>");
+        assert!(svg.contains("text-decoration=\"underline\""), "SVG must emit underline <tspan>");
+        assert!(svg.contains("font-style=\"italic\""), "SVG must emit italic <tspan>");
+        assert!(svg.contains("text-decoration=\"line-through\""), "SVG must emit line-through <tspan>");
+
+        let reimported = open_svg_file(&tmp_path, 2)?;
+        let _ = std::fs::remove_file(&tmp_path);
+        let text_layer = reimported.document.layers.iter().find_map(|l| match &l.kind {
+            LayerKind::Text(t) => Some(t),
+            _ => None,
+        });
+        assert!(text_layer.is_some());
+        if let Some(rt) = text_layer {
+            assert_eq!(rt.body, td.body);
+            assert_eq!(rt.spans.len(), 2);
+            assert_eq!((rt.spans[0].start, rt.spans[0].end), (4, 8));
+            assert_eq!(rt.spans[0].style.color, Some(Rgba8::rgb(220, 30, 30)));
+            assert_eq!(rt.spans[0].style.bold, Some(true));
+            assert_eq!(rt.spans[0].style.underline, Some(true));
+            assert_eq!((rt.spans[1].start, rt.spans[1].end), (9, 13));
+            assert_eq!(rt.spans[1].style.size_pt, Some(36.0));
+            assert_eq!(rt.spans[1].style.italic, Some(true));
+            assert_eq!(rt.spans[1].style.strikethrough, Some(true));
+        }
+        Ok(())
+    }
 
     #[test]
     fn svg_preserves_vector_text_raster_and_group_layers() -> Result<()> {
