@@ -237,7 +237,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
     let open_args = json!({
         "kind": "painter.transform.each",
         "title": "Transform Each",
-        "title_key": "painter.menu.edit.transform_each",
+        "title_key": "painter.dialog.transform.each_title",
         "confirm_command": "painter.transform.each",
         "fields": {
             "tx": 0.0,
@@ -351,7 +351,7 @@ pub fn handle_transform_step_repeat(session: &mut Session, args: &Value) -> Resu
             doc.move_layer_selection.clear();
             Some(gid)
         } else {
-            doc.active_layer_id = created_ids.last().copied();
+            doc.active_layer_id = created_ids.first().copied();
             doc.move_layer_selection = if created_ids.len() > 1 { created_ids.clone() } else { Vec::new() };
             None
         };
@@ -429,7 +429,7 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
     let open_args = json!({
         "kind": "painter.transform.stepRepeat",
         "title": "Step and Repeat",
-        "title_key": "painter.menu.edit.transform_step_repeat",
+        "title_key": "painter.dialog.transform.step_repeat_title",
         "confirm_command": "painter.transform.stepRepeat",
         "fields": {
             "copies": 5.0,

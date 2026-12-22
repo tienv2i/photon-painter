@@ -1211,6 +1211,8 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     ("painter.menu.edit.transform_repeat_copy", "Duplicate & Repeat Transform", "Nhân đôi & lặp biến đổi"),
     ("painter.menu.edit.transform_each", "Transform Each...", "Biến đổi từng đối tượng..."),
     ("painter.menu.edit.transform_step_repeat", "Step and Repeat...", "Nhân bản theo bước..."),
+    ("painter.dialog.transform.each_title", "Transform Each", "Biến đổi từng đối tượng"),
+    ("painter.dialog.transform.step_repeat_title", "Step and Repeat", "Nhân bản theo bước"),
     ("painter.dialog.transform.copies", "Copies", "Số bản sao"),
     ("painter.dialog.transform.pivot_mode", "Pivot Mode", "Chế độ tâm xoay"),
     ("painter.dialog.transform.pivot_object", "Object Anchor", "Điểm neo đối tượng"),
