@@ -276,6 +276,7 @@ fn text_layout_metrics_caret_selection_and_hit_test() {
         italic: false,
         underline: false,
         strikethrough: false,
+        spans: Vec::new(),
         cache: TiledSurface::empty(),
     };
     let m_empty = compute_text_layout_metrics(&empty, 72, false);
@@ -403,4 +404,177 @@ fn text_styles_bold_italic_underline_and_strikethrough_rasterize_and_convert_to_
     // Invalid non-boolean style flag must fail with InvalidParams.
     assert!(s.execute(CommandInvocation::new("painter.text.setStyle", json!({ "bold": "yes" }))).is_err());
     assert!(s.execute(CommandInvocation::new("painter.text.inline.update", json!({ "underline": 123 }))).is_err());
+}
+
+#[test]
+fn text_spans_utf8_vietnamese_edit_split_merge() {
+    use photon_painter_engine_ui::Rgba8;
+
+    use crate::text_spans::{TextSpanStyle, TextStyleSpan, adjust_spans_for_text_edit, apply_style_to_range};
+
+    let body = "Xin chào Việt Nam";
+    let char_len = body.chars().count();
+    let mut spans: Vec<TextStyleSpan> = Vec::new();
+
+    let red_bold = TextSpanStyle { color: Some(Rgba8::rgb(220, 30, 30)), bold: Some(true), ..Default::default() };
+    apply_style_to_range(&mut spans, char_len, (4, 8), &red_bold, None);
+    assert_eq!(spans.len(), 1);
+    assert_eq!((spans[0].start, spans[0].end), (4, 8));
+
+    // Overlapping italic on [6..13) splits [4..8) into [4..6) red+bold, [6..8) red+bold+italic, [8..13) italic.
+    let italic = TextSpanStyle { italic: Some(true), ..Default::default() };
+    apply_style_to_range(&mut spans, char_len, (6, 13), &italic, None);
+    assert_eq!(spans.len(), 3);
+    assert_eq!((spans[0].start, spans[0].end), (4, 6));
+    assert_eq!((spans[1].start, spans[1].end), (6, 8));
+    assert_eq!(spans[1].style.bold, Some(true));
+    assert_eq!(spans[1].style.italic, Some(true));
+    assert_eq!((spans[2].start, spans[2].end), (8, 13));
+
+    // Insert Vietnamese prefix "rất " before "chào" (at char 4) -> shifts all spans right by 4.
+    let edited = "Xin rất chào Việt Nam";
+    adjust_spans_for_text_edit(&mut spans, body, edited);
+    assert_eq!((spans[0].start, spans[0].end), (8, 10));
+    assert_eq!((spans[1].start, spans[1].end), (10, 12));
+    assert_eq!((spans[2].start, spans[2].end), (12, 17));
+
+    // Insert inside "chào" -> expands span seamlessly.
+    let edited2 = "Xin rất chàoo Việt Nam";
+    adjust_spans_for_text_edit(&mut spans, edited, edited2);
+    assert_eq!((spans[1].start, spans[1].end), (10, 13));
+    assert_eq!((spans[2].start, spans[2].end), (13, 18));
+
+    // Re-applying red_bold to [13..18) and italic to [8..10) coalesces back into 1 span [8..18).
+    let len2 = edited2.chars().count();
+    apply_style_to_range(&mut spans, len2, (13, 18), &red_bold, None);
+    apply_style_to_range(&mut spans, len2, (8, 10), &italic, None);
+    assert_eq!(spans.len(), 1);
+    assert_eq!((spans[0].start, spans[0].end), (8, 18));
+}
+
+#[test]
+fn text_spans_mixed_colors_sizes_and_layout() {
+    use crate::text::text_to_vector_path;
+    use crate::text_layout::compute_text_layout_metrics;
+
+    let mut s = painter_session();
+    assert!(
+        s.execute(CommandInvocation::new(
+            "painter.text.inline.begin",
+            json!({
+                "x": 20.0,
+                "y": 20.0,
+                "body": "Alpha Beta",
+                "size_pt": 20.0,
+                "color": [15, 20, 25, 255]
+            }),
+        ))
+        .is_ok()
+    );
+
+    // Invalid range must fail with InvalidParams.
+    assert!(s.execute(CommandInvocation::new("painter.text.inline.update", json!({ "range": [1] }))).is_err());
+    assert!(s.execute(CommandInvocation::new("painter.text.inline.update", json!({ "range": "0..5" }))).is_err());
+
+    // Format "Beta" [6..10) with red color, larger 44pt size, bold, italic, underline, strikethrough.
+    let res = s.execute(CommandInvocation::new(
+        "painter.text.inline.update",
+        json!({
+            "range": [6, 10],
+            "color": [230, 30, 30, 255],
+            "size_pt": 44.0,
+            "bold": true,
+            "italic": true,
+            "underline": true,
+            "strikethrough": true
+        }),
+    ));
+    assert!(res.is_ok(), "range update failed: {res:?}");
+    assert!(s.execute(CommandInvocation::new("painter.text.inline.commit", json!({}))).is_ok());
+
+    let td = active_text_layer(&s);
+    assert!(td.is_some());
+    let Some(t) = td else {
+        return;
+    };
+    assert_eq!(t.spans.len(), 1);
+    assert_eq!((t.spans[0].start, t.spans[0].end), (6, 10));
+    assert_eq!(t.spans[0].style.size_pt, Some(44.0));
+    assert_eq!(t.spans[0].style.bold, Some(true));
+
+    // Verify both dark ("Alpha") and red ("Beta") pixels were rasterized onto the surface.
+    let mut has_dark = false;
+    let mut has_red = false;
+    for tile in t.cache.tiles().values() {
+        for px in tile.as_chunks::<4>().0 {
+            if px[3] > 180 {
+                if px[0] < 40 && px[1] < 40 && px[2] < 50 {
+                    has_dark = true;
+                }
+                if px[0] > 200 && px[1] < 60 && px[2] < 60 {
+                    has_red = true;
+                }
+            }
+        }
+    }
+    assert!(has_dark, "base-styled 'Alpha' must render dark pixels");
+    assert!(has_red, "span-styled 'Beta' must render red pixels");
+
+    // Layout metrics must reflect the taller 44pt run and monotonic char_offsets.
+    let m = compute_text_layout_metrics(&t, 72, false);
+    assert_eq!(m.lines.len(), 1);
+    assert_eq!(m.lines[0].char_offsets.len(), 11);
+    for w in m.lines[0].char_offsets.windows(2) {
+        assert!(w[1] > w[0], "char offsets must strictly increase across mixed runs: {w:?}");
+    }
+    let line_h = m.lines[0].bottom_y - m.lines[0].top_y;
+    assert!(line_h > 40.0, "line height must accommodate 44pt span, got {line_h}");
+    let c7 = m.caret_segment(0, 7);
+    assert_eq!(m.hit_test(c7[0], (c7[1] + c7[3]) * 0.5), (0, 7));
+
+    let vpath = text_to_vector_path(&t, 72, false);
+    assert!(vpath.subpaths.len() >= 10);
+}
+
+#[test]
+fn text_spans_pcz_roundtrip() {
+    let mut s = painter_session();
+    assert!(
+        s.execute(CommandInvocation::new(
+            "painter.text.inline.begin",
+            json!({ "x": 20.0, "y": 20.0, "body": "Xin chào", "size_pt": 24.0 }),
+        ))
+        .is_ok()
+    );
+    assert!(
+        s.execute(CommandInvocation::new(
+            "painter.text.inline.update",
+            json!({ "range": [4, 8], "color": [220, 40, 40, 255], "bold": true }),
+        ))
+        .is_ok()
+    );
+    assert!(s.execute(CommandInvocation::new("painter.text.inline.commit", json!({}))).is_ok());
+
+    let doc_opt = s.slot::<PainterDocumentSlot>().ok().and_then(|d| d.active_doc().cloned());
+    assert!(doc_opt.is_some());
+    if let Some(doc) = doc_opt {
+        let tmp_path = std::env::temp_dir().join(format!("photon_rich_text_spans_{}.pcz", std::process::id()));
+        let write_res = crate::pcz::write_pcz_file(&doc, &tmp_path);
+        assert!(write_res.is_ok(), "write_pcz_file failed: {write_res:?}");
+        let open_res = crate::pcz::open_pcz_file(&tmp_path, 99);
+        let _ = std::fs::remove_file(&tmp_path);
+        assert!(open_res.is_ok(), "open_pcz_file failed: {open_res:?}");
+        if let Ok(report) = open_res {
+            let mut found_spans = false;
+            for l in &report.document.layers {
+                if let LayerKind::Text(t) = &l.kind {
+                    found_spans |= !t.spans.is_empty();
+                } else if let LayerKind::Group { children, .. } = &l.kind {
+                    found_spans |=
+                        children.iter().any(|c| matches!(&c.kind, LayerKind::Text(t) if !t.spans.is_empty()));
+                }
+            }
+            assert!(found_spans, "PCZ round-trip must preserve TextLayerData::spans");
+        }
+    }
 }

@@ -10,7 +10,8 @@ use ttf_parser::{Face, OutlineBuilder};
 use crate::geom::PixelRect;
 use crate::shapes::{VectorKnot, VectorPath, VectorSubpath};
 use crate::surface::TiledSurface;
-use crate::text_layout::resolve_font_data_styled;
+use crate::text_layout::measure_text_layout;
+use crate::text_spans::TextStyleSpan;
 use crate::vector::{FillRule, PathOp, Rasterizer, flatten_cubic};
 
 /// Bundled fallback & default studio UI/Type font (`NotoSans-Regular.ttf`, zero OS scan).
@@ -77,6 +78,9 @@ pub struct TextLayerData {
     pub underline: bool,
     #[serde(default)]
     pub strikethrough: bool,
+    /// Per-range local style overrides (`[start, end)` in Unicode scalar `char` indices).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<TextStyleSpan>,
     #[serde(default)]
     pub cache: TiledSurface,
 }
@@ -97,6 +101,8 @@ impl TextLayerData {
     }
 }
 
+type ColorPolyGroups = Vec<(Rgba8, Vec<Vec<(f64, f64)>>)>;
+
 /// Rasterizes [`TextLayerData`] directly into a sparse `TiledSurface` via scanline coverage.
 pub fn rasterize_text_surface(
     data: &TextLayerData,
@@ -104,100 +110,117 @@ pub fn rasterize_text_surface(
     dpi: u16,
     system_fonts_loaded: bool,
 ) -> TiledSurface {
-    if data.body.is_empty() || data.color.a == 0 || doc_bounds.is_empty() {
+    if data.body.is_empty() || doc_bounds.is_empty() || (data.color.a == 0 && data.spans.is_empty()) {
         return TiledSurface::empty();
     }
-    let resolved = resolve_font_data_styled(&data.family, data.bold, data.italic, system_fonts_loaded);
-    let font_slice: &[u8] = resolved.bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
-    let Ok(face) = Face::parse(font_slice, resolved.face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)) else {
-        return TiledSurface::empty();
-    };
+    let measured = measure_text_layout(data, dpi, system_fonts_loaded);
+    let mut color_groups: ColorPolyGroups = Vec::new();
 
-    let px_per_em = f64::from(data.size_pt.clamp(4.0, 600.0)) * (f64::from(dpi.max(1)) / 72.0);
-    let upem = f64::from(face.units_per_em().max(1));
-    let scale = px_per_em / upem;
-    let ascent = f64::from(face.ascender()) * scale;
-    let descent = f64::from(-face.descender()) * scale;
-    let gap = f64::from(face.line_gap().max(0)) * scale;
-    let line_height = (ascent + descent + gap).max(px_per_em * 1.15) * f64::from(data.line_height_mul.clamp(0.5, 4.0));
-    let italic_shear = if resolved.synthetic_italic { 0.24 } else { 0.0 };
-    let bold_dx = if resolved.synthetic_bold { (px_per_em * 0.045).clamp(0.6, 3.0) } else { 0.0 };
+    for line in &measured.lines {
+        for run in &line.runs {
+            if run.style.color.a == 0 || run.text.is_empty() {
+                continue;
+            }
+            let font_slice: &[u8] = run.font_bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
+            let Ok(face) = Face::parse(font_slice, run.face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)) else {
+                continue;
+            };
+            let italic_shear = if run.synthetic_italic { 0.24 } else { 0.0 };
+            let bold_dx = if run.synthetic_bold { (run.px_per_em * 0.045).clamp(0.6, 3.0) } else { 0.0 };
 
-    let tracking = f64::from(data.tracking.clamp(-50.0, 200.0));
-    let lines: Vec<&str> = data.body.split('\n').collect();
-    let widths: Vec<f64> = lines.iter().map(|line| measure_line_width(&face, line, scale, tracking)).collect();
-
-    let mut polys = Vec::new();
-    for (line_idx, (line, &line_w)) in lines.iter().zip(widths.iter()).enumerate() {
-        let line_start_x = match data.align {
-            TextAlign::Left => data.origin[0],
-            TextAlign::Center => data.origin[0] - line_w * 0.5,
-            TextAlign::Right => data.origin[0] - line_w,
-        };
-        let mut pen_x = line_start_x;
-        let baseline_y = data.origin[1] + ascent + (line_idx as f64) * line_height;
-        let visible_chars: Vec<char> = line.chars().filter(|&ch| ch != '\r').collect();
-        let last_idx = visible_chars.len().saturating_sub(1);
-        for (char_idx, ch) in visible_chars.into_iter().enumerate() {
-            let gid = face.glyph_index(ch).or_else(|| face.glyph_index('?'));
-            if let Some(id) = gid {
-                let mut collector = GlyphOutlineCollector::new(pen_x, baseline_y, scale, italic_shear);
-                let _ = face.outline_glyph(id, &mut collector);
-                polys.extend(collector.finish());
-                if bold_dx > 0.0 {
-                    let mut bold_col = GlyphOutlineCollector::new(pen_x + bold_dx, baseline_y, scale, italic_shear);
-                    let _ = face.outline_glyph(id, &mut bold_col);
-                    polys.extend(bold_col.finish());
+            let polys = match color_groups.iter().position(|(c, _)| *c == run.style.color) {
+                Some(idx) => &mut color_groups[idx].1,
+                None => {
+                    color_groups.push((run.style.color, Vec::new()));
+                    let last_idx = color_groups.len() - 1;
+                    &mut color_groups[last_idx].1
                 }
-                let adv = face.glyph_hor_advance(id).unwrap_or(face.units_per_em() / 2);
-                pen_x += f64::from(adv) * scale;
-            } else {
-                pen_x += px_per_em * 0.5;
+            };
+
+            let run_start_x = line.start_x + run.start_dx;
+            let mut pen_x = run_start_x;
+            for (ch, &step) in run.text.chars().zip(run.char_advances.iter()) {
+                let gid = face.glyph_index(ch).or_else(|| face.glyph_index('?'));
+                if let Some(id) = gid {
+                    let mut collector = GlyphOutlineCollector::new(pen_x, line.baseline_y, run.scale, italic_shear);
+                    let _ = face.outline_glyph(id, &mut collector);
+                    polys.extend(collector.finish());
+                    if bold_dx > 0.0 {
+                        let mut bold_col =
+                            GlyphOutlineCollector::new(pen_x + bold_dx, line.baseline_y, run.scale, italic_shear);
+                        let _ = face.outline_glyph(id, &mut bold_col);
+                        polys.extend(bold_col.finish());
+                    }
+                }
+                pen_x += step;
             }
-            if char_idx < last_idx {
-                pen_x += tracking;
+
+            if run.width > 0.5 && (run.style.underline || run.style.strikethrough) {
+                append_line_decorations_polys(
+                    polys,
+                    &face,
+                    run_start_x,
+                    run.width + bold_dx,
+                    line.baseline_y,
+                    run.ascent,
+                    run.descent,
+                    run.scale,
+                    run.px_per_em,
+                    run.style.underline,
+                    run.style.strikethrough,
+                );
             }
-        }
-        if line_w > 0.5 {
-            append_line_decorations_polys(
-                &mut polys,
-                &face,
-                line_start_x,
-                line_w + bold_dx,
-                baseline_y,
-                ascent,
-                descent,
-                scale,
-                px_per_em,
-                data.underline,
-                data.strikethrough,
-            );
         }
     }
-    if polys.is_empty() {
+
+    color_groups.retain(|(_, polys)| !polys.is_empty());
+    if color_groups.is_empty() {
         return TiledSurface::empty();
     }
-    let mut rast = Rasterizer::new(false);
-    rast.add_component(&polys, PathOp::Combine, FillRule::NonZero);
-    rast.render_to_surface(doc_bounds, data.color)
+    if color_groups.len() == 1 {
+        let (color, polys) = &color_groups[0];
+        let mut rast = Rasterizer::new(false);
+        rast.add_component(polys, PathOp::Combine, FillRule::NonZero);
+        return rast.render_to_surface(doc_bounds, *color);
+    }
+
+    let mut out = TiledSurface::empty();
+    for (color, polys) in &color_groups {
+        let mut rast = Rasterizer::new(false);
+        rast.add_component(polys, PathOp::Combine, FillRule::NonZero);
+        let layer_surf = rast.render_to_surface(doc_bounds, *color);
+        composite_surface_over(&mut out, &layer_surf);
+    }
+    out
 }
 
-fn measure_line_width(face: &Face<'_>, line: &str, scale: f64, tracking: f64) -> f64 {
-    let mut width = 0.0f64;
-    let mut count = 0usize;
-    let fallback_adv = f64::from(face.units_per_em() / 2);
-    for ch in line.chars() {
-        if ch == '\r' {
-            continue;
+fn composite_surface_over(dst: &mut TiledSurface, src: &TiledSurface) {
+    for (&(tx, ty), src_tile) in src.tiles() {
+        let dst_tile = dst.tile_mut(tx, ty);
+        for (d_px, s_px) in dst_tile.as_chunks_mut::<4>().0.iter_mut().zip(src_tile.as_chunks::<4>().0.iter()) {
+            let sa = u32::from(s_px[3]);
+            if sa == 0 {
+                continue;
+            }
+            if sa == 255 || d_px[3] == 0 {
+                d_px.copy_from_slice(s_px);
+                continue;
+            }
+            let da = u32::from(d_px[3]);
+            let inv_sa = 255 - sa;
+            let out_a = sa + (da * inv_sa + 127) / 255;
+            if out_a == 0 {
+                d_px.copy_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let da_scaled = (da * inv_sa + 127) / 255;
+            for c in 0..3 {
+                let num = u32::from(s_px[c]) * sa + u32::from(d_px[c]) * da_scaled;
+                d_px[c] = ((num + out_a / 2) / out_a).min(255) as u8;
+            }
+            d_px[3] = out_a.min(255) as u8;
         }
-        let adv = face.glyph_index(ch).and_then(|id| face.glyph_hor_advance(id)).map_or(fallback_adv, f64::from);
-        width += adv * scale;
-        count += 1;
     }
-    if count > 1 {
-        width += tracking * (count - 1) as f64;
-    }
-    width.max(0.0)
 }
 
 struct GlyphOutlineCollector {
@@ -286,65 +309,46 @@ pub fn text_to_vector_path(data: &TextLayerData, dpi: u16, system_fonts_loaded: 
     if data.body.is_empty() {
         return VectorPath::default();
     }
-    let resolved = resolve_font_data_styled(&data.family, data.bold, data.italic, system_fonts_loaded);
-    let font_slice: &[u8] = resolved.bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
-    let Ok(face) = Face::parse(font_slice, resolved.face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)) else {
-        return VectorPath::default();
-    };
-
-    let px_per_em = f64::from(data.size_pt.clamp(4.0, 600.0)) * (f64::from(dpi.max(1)) / 72.0);
-    let upem = f64::from(face.units_per_em().max(1));
-    let scale = px_per_em / upem;
-    let ascent = f64::from(face.ascender()) * scale;
-    let descent = f64::from(-face.descender()) * scale;
-    let gap = f64::from(face.line_gap().max(0)) * scale;
-    let line_height = (ascent + descent + gap).max(px_per_em * 1.15) * f64::from(data.line_height_mul.clamp(0.5, 4.0));
-    let italic_shear = if resolved.synthetic_italic { 0.24 } else { 0.0 };
-
-    let tracking = f64::from(data.tracking.clamp(-50.0, 200.0));
-    let lines: Vec<&str> = data.body.split('\n').collect();
-    let widths: Vec<f64> = lines.iter().map(|line| measure_line_width(&face, line, scale, tracking)).collect();
-
+    let measured = measure_text_layout(data, dpi, system_fonts_loaded);
     let mut subpaths = Vec::new();
-    for (line_idx, (line, &line_w)) in lines.iter().zip(widths.iter()).enumerate() {
-        let line_start_x = match data.align {
-            TextAlign::Left => data.origin[0],
-            TextAlign::Center => data.origin[0] - line_w * 0.5,
-            TextAlign::Right => data.origin[0] - line_w,
-        };
-        let mut pen_x = line_start_x;
-        let baseline_y = data.origin[1] + ascent + (line_idx as f64) * line_height;
-        let visible_chars: Vec<char> = line.chars().filter(|&ch| ch != '\r').collect();
-        let last_idx = visible_chars.len().saturating_sub(1);
-        for (char_idx, ch) in visible_chars.into_iter().enumerate() {
-            let gid = face.glyph_index(ch).or_else(|| face.glyph_index('?'));
-            if let Some(id) = gid {
-                let mut builder = GlyphVectorPathBuilder::new(pen_x, baseline_y, scale, italic_shear);
-                let _ = face.outline_glyph(id, &mut builder);
-                subpaths.extend(builder.finish());
-                let adv = face.glyph_hor_advance(id).unwrap_or(face.units_per_em() / 2);
-                pen_x += f64::from(adv) * scale;
-            } else {
-                pen_x += px_per_em * 0.5;
+
+    for line in &measured.lines {
+        for run in &line.runs {
+            if run.text.is_empty() {
+                continue;
             }
-            if char_idx < last_idx {
-                pen_x += tracking;
+            let font_slice: &[u8] = run.font_bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
+            let Ok(face) = Face::parse(font_slice, run.face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)) else {
+                continue;
+            };
+            let italic_shear = if run.synthetic_italic { 0.24 } else { 0.0 };
+            let run_start_x = line.start_x + run.start_dx;
+            let mut pen_x = run_start_x;
+
+            for (ch, &step) in run.text.chars().zip(run.char_advances.iter()) {
+                let gid = face.glyph_index(ch).or_else(|| face.glyph_index('?'));
+                if let Some(id) = gid {
+                    let mut builder = GlyphVectorPathBuilder::new(pen_x, line.baseline_y, run.scale, italic_shear);
+                    let _ = face.outline_glyph(id, &mut builder);
+                    subpaths.extend(builder.finish());
+                }
+                pen_x += step;
             }
-        }
-        if line_w > 0.5 {
-            append_line_decorations_subpaths(
-                &mut subpaths,
-                &face,
-                line_start_x,
-                line_w,
-                baseline_y,
-                ascent,
-                descent,
-                scale,
-                px_per_em,
-                data.underline,
-                data.strikethrough,
-            );
+            if run.width > 0.5 && (run.style.underline || run.style.strikethrough) {
+                append_line_decorations_subpaths(
+                    &mut subpaths,
+                    &face,
+                    run_start_x,
+                    run.width,
+                    line.baseline_y,
+                    run.ascent,
+                    run.descent,
+                    run.scale,
+                    run.px_per_em,
+                    run.style.underline,
+                    run.style.strikethrough,
+                );
+            }
         }
     }
     VectorPath { subpaths, fill_rule: FillRule::NonZero, inverted: false }

@@ -708,6 +708,7 @@ impl SvgImportCtx {
             italic: false,
             underline: false,
             strikethrough: false,
+            spans: Vec::new(),
             cache: TiledSurface::empty(),
         };
         text_data.rebuild_cache(self.bounds, self.dpi, false);
@@ -1350,6 +1351,7 @@ mod tests {
             italic: false,
             underline: false,
             strikethrough: false,
+            spans: Vec::new(),
             cache: TiledSurface::empty(),
         };
         text_data.rebuild_cache(PixelRect::from_size(size), 72, false);

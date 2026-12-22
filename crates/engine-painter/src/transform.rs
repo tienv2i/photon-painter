@@ -389,7 +389,13 @@ pub fn transform_text_data(
     let matrix = params.effective_matrix(src_bounds).unwrap_or_else(|| TransformMatrix::Affine(params.to_affine()));
     let mut next = base.clone();
     next.origin = warp_src_point(src_bounds, matrix, params.warp_mesh.as_ref(), base.origin).unwrap_or(base.origin);
-    next.size_pt = (f64::from(base.size_pt) * params.scale_y.abs().max(0.05)).clamp(4.0, 600.0) as f32;
+    let scale_factor = params.scale_y.abs().max(0.05);
+    next.size_pt = (f64::from(base.size_pt) * scale_factor).clamp(4.0, 600.0) as f32;
+    for sp in &mut next.spans {
+        if let Some(ref mut sz) = sp.style.size_pt {
+            *sz = (f64::from(*sz) * scale_factor).clamp(4.0, 600.0) as f32;
+        }
+    }
 
     let axis_aligned_uniform = !params.has_corner_offsets()
         && !params.has_warp()
@@ -409,6 +415,11 @@ pub fn transform_text_data(
             // Type Free Transform stays crisp instead of magnifying a blurry 1x bitmap (#5901).
             let mut hi_text = base.clone();
             hi_text.size_pt = (f64::from(base.size_pt) * hi_scale).clamp(4.0, 600.0) as f32;
+            for sp in &mut hi_text.spans {
+                if let Some(ref mut sz) = sp.style.size_pt {
+                    *sz = (f64::from(*sz) * hi_scale).clamp(4.0, 600.0) as f32;
+                }
+            }
             hi_text.origin = [base.origin[0] * hi_scale, base.origin[1] * hi_scale];
             let hi_bounds = PixelRect {
                 x0: (f64::from(doc_bounds.x0) * hi_scale).floor() as i32,

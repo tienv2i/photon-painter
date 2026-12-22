@@ -977,12 +977,80 @@ pub fn handle_text_set_style(session: &mut Session, args: &Value) -> Result<Valu
     let underline = parse_opt_bool("underline")?;
     let strikethrough = parse_opt_bool("strikethrough")?;
     let color = args.get("color").and_then(parse_rgba);
+    let range = crate::inline_text_handlers::parse_char_range(args, "painter.text.setStyle")?;
     let layer_ids: Vec<u64> = args
         .get("layer")
         .and_then(Value::as_u64)
         .into_iter()
         .chain(args.get("layers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64))
         .collect();
+
+    if let Some((r0, r1)) = range
+        && r0 < r1
+    {
+        if session.slot::<PainterState>()?.active_inline_text.is_some() {
+            return crate::inline_text_handlers::handle_inline_text_update(session, args);
+        }
+        let patch = crate::text_spans::TextSpanStyle {
+            family: family.clone().filter(|s| !s.is_empty()),
+            size_pt,
+            color,
+            tracking,
+            bold,
+            italic,
+            underline,
+            strikethrough,
+        };
+        if !patch.is_empty() {
+            let (doc_id, doc_rev, dirty) = {
+                let docs = session.slot_mut::<PainterDocumentSlot>()?;
+                if let Some(ref fam) = patch.family
+                    && !fam.eq_ignore_ascii_case("Noto Sans")
+                {
+                    let _ = docs.fonts.begin_system_fonts_load_async();
+                }
+                let system_loaded = docs.fonts.system_loaded;
+                let doc = docs.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+                let target_id = layer_ids.first().copied().or(doc.active_layer_id);
+                let bounds = PixelRect::from_size(doc.size);
+                let dpi = doc.dpi;
+                let mut dirty: Option<PixelRect> = None;
+                if let Some(lid) = target_id
+                    && let Some(layer) = doc.layer_mut(lid)
+                    && !layer.locked
+                    && let LayerKind::Text(ref mut td) = layer.kind
+                {
+                    let old_rect = td.cache.content_bounds();
+                    let char_len = td.body.chars().count();
+                    let base = crate::text_spans::ResolvedCharStyle::from_layer(td);
+                    crate::text_spans::apply_style_to_range(&mut td.spans, char_len, (r0, r1), &patch, Some(&base));
+                    td.rebuild_cache(bounds, dpi, system_loaded);
+                    let new_rect = td.cache.content_bounds();
+                    dirty = match (old_rect, new_rect) {
+                        (Some(a), Some(b)) => Some(a.union(&b).intersect(&bounds)),
+                        (Some(a), None) => Some(a.intersect(&bounds)),
+                        (None, Some(b)) => Some(b.intersect(&bounds)),
+                        (None, None) => None,
+                    };
+                }
+                doc.touch();
+                (doc.id, doc.revision, dirty)
+            };
+            if let Ok(ws) = session.slot_mut::<PainterState>() {
+                ws.record_dirty(doc_id, doc_rev, dirty);
+            }
+        }
+        let ws = session.slot::<PainterState>()?;
+        let active_family = session.slot::<PainterDocumentSlot>()?.fonts.active_family.clone();
+        return Ok(json!({
+            "family": active_family,
+            "size_pt": ws.type_size_pt,
+            "line_height": ws.type_line_height,
+            "tracking": ws.type_tracking,
+            "align": ws.type_align.id(),
+            "range": [r0, r1],
+        }));
+    }
 
     if let Some(sz) = size_pt {
         session.slot_mut::<PainterState>()?.type_size_pt = sz;
@@ -1081,6 +1149,7 @@ pub fn handle_text_create(session: &mut Session, args: &Value) -> Result<Value> 
         italic: args.get("italic").and_then(Value::as_bool).unwrap_or(ws.type_italic),
         underline: args.get("underline").and_then(Value::as_bool).unwrap_or(ws.type_underline),
         strikethrough: args.get("strikethrough").and_then(Value::as_bool).unwrap_or(ws.type_strikethrough),
+        spans: Vec::new(),
         cache: crate::surface::TiledSurface::empty(),
     };
     let bounds = PixelRect::from_size(doc.size);

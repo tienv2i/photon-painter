@@ -120,6 +120,7 @@ fn a_deferred_switch_waits_for_the_release_and_a_type_edit_keeps_its_tool() -> R
                 italic: false,
                 underline: false,
                 strikethrough: false,
+                spans: Vec::new(),
                 cache: crate::surface::TiledSurface::empty(),
             },
             mode: crate::InlineTextMode::Edit,

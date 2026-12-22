@@ -15,6 +15,9 @@ use crate::geom::PixelRect;
 use crate::inline_text::{ActiveInlineTextSession, InlineTextMode, hit_test_text_layer, layer_name_from_body};
 use crate::surface::TiledSurface;
 use crate::text::{TextAlign, TextLayerData};
+use crate::text_spans::{
+    ResolvedCharStyle, TextSpanStyle, adjust_spans_for_text_edit, apply_style_to_range, clear_style_overrides,
+};
 use crate::tools::PainterState;
 
 fn invalid(command: &str, msg: impl Into<String>) -> EngineError {
@@ -46,6 +49,23 @@ fn parse_rgba(val: &Value) -> Option<Rgba8> {
     None
 }
 
+pub(crate) fn parse_char_range(args: &Value, cmd_id: &str) -> Result<Option<(usize, usize)>> {
+    let Some(raw) = args.get("range") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let arr =
+        raw.as_array().ok_or_else(|| invalid(cmd_id, "`range` must be a 2-element integer array [start, end]"))?;
+    if arr.len() != 2 {
+        return Err(invalid(cmd_id, "`range` must have exactly 2 elements [start, end]"));
+    }
+    let a = arr[0].as_u64().ok_or_else(|| invalid(cmd_id, "`range[0]` must be a non-negative integer"))? as usize;
+    let b = arr[1].as_u64().ok_or_else(|| invalid(cmd_id, "`range[1]` must be a non-negative integer"))? as usize;
+    Ok(Some((a.min(b), a.max(b))))
+}
+
 fn inline_summary(sess: &ActiveInlineTextSession) -> Value {
     json!({
         "doc_id": sess.doc_id,
@@ -62,6 +82,7 @@ fn inline_summary(sess: &ActiveInlineTextSession) -> Value {
         "underline": sess.draft.underline,
         "strikethrough": sess.draft.strikethrough,
         "color": [sess.draft.color.r, sess.draft.color.g, sess.draft.color.b, sess.draft.color.a],
+        "spans": sess.draft.spans,
         "origin": sess.draft.origin,
         "mode": sess.mode.id(),
         "preview_clean": sess.preview_clean,
@@ -143,34 +164,108 @@ fn apply_draft_to_doc(session: &mut Session, sess: &mut ActiveInlineTextSession)
 struct DraftUpdateFlags {
     raster_dirty: bool,
     style_dirty: bool,
+    span_family: Option<String>,
+}
+
+fn parse_style_patch(args: &Value, cmd_id: &str) -> Result<TextSpanStyle> {
+    let mut patch = TextSpanStyle::default();
+    if let Some(family) = args.get("family").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        patch.family = Some(family.trim().to_string());
+    }
+    if let Some(sz) = num_arg(args, "size_pt") {
+        patch.size_pt = Some((sz as f32).clamp(4.0, 600.0));
+    }
+    if let Some(tr) = num_arg(args, "tracking") {
+        patch.tracking = Some((tr as f32).clamp(-50.0, 200.0));
+    }
+    for (key, slot) in [
+        ("bold", &mut patch.bold),
+        ("italic", &mut patch.italic),
+        ("underline", &mut patch.underline),
+        ("strikethrough", &mut patch.strikethrough),
+    ] {
+        if let Some(val) = args.get(key) {
+            let flag = val.as_bool().ok_or_else(|| invalid(cmd_id, format!("`{key}` must be a boolean")))?;
+            *slot = Some(flag);
+        }
+    }
+    if let Some(val) = args.get("color") {
+        let color = parse_rgba(val).ok_or_else(|| invalid(cmd_id, "invalid `color` value"))?;
+        patch.color = Some(color);
+    }
+    Ok(patch)
+}
+
+fn apply_whole_layer_patch(draft: &mut TextLayerData, patch: &TextSpanStyle) -> bool {
+    let mut style_dirty = false;
+    if let Some(ref fam) = patch.family {
+        draft.family = fam.clone();
+        style_dirty = true;
+    }
+    if let Some(sz) = patch.size_pt {
+        draft.size_pt = sz;
+        style_dirty = true;
+    }
+    if let Some(tr) = patch.tracking {
+        draft.tracking = tr;
+        style_dirty = true;
+    }
+    if let Some(b) = patch.bold {
+        draft.bold = b;
+        style_dirty = true;
+    }
+    if let Some(i) = patch.italic {
+        draft.italic = i;
+        style_dirty = true;
+    }
+    if let Some(u) = patch.underline {
+        draft.underline = u;
+        style_dirty = true;
+    }
+    if let Some(s) = patch.strikethrough {
+        draft.strikethrough = s;
+        style_dirty = true;
+    }
+    if let Some(c) = patch.color {
+        draft.color = c;
+    }
+    clear_style_overrides(&mut draft.spans, patch);
+    style_dirty
 }
 
 fn apply_draft_updates(sess: &mut ActiveInlineTextSession, args: &Value, cmd_id: &str) -> Result<DraftUpdateFlags> {
     let mut raster_dirty = false;
     let mut style_dirty = false;
-    if let Some(body) = args.get("body").or_else(|| args.get("text")).and_then(Value::as_str) {
+    let mut span_family: Option<String> = None;
+
+    if let Some(body) = args.get("body").or_else(|| args.get("text")).and_then(Value::as_str)
+        && body != sess.draft.body
+    {
+        adjust_spans_for_text_edit(&mut sess.draft.spans, &sess.draft.body, body);
         sess.draft.body = body.to_string();
         raster_dirty = true;
     }
-    if let Some(family) = args.get("family").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-        sess.draft.family = family.trim().to_string();
+
+    let range = parse_char_range(args, cmd_id)?;
+    let patch = parse_style_patch(args, cmd_id)?;
+    if !patch.is_empty() {
+        if let Some((r0, r1)) = range
+            && r0 < r1
+        {
+            let char_len = sess.draft.body.chars().count();
+            let base = ResolvedCharStyle::from_layer(&sess.draft);
+            apply_style_to_range(&mut sess.draft.spans, char_len, (r0, r1), &patch, Some(&base));
+            span_family = patch.family.clone();
+        } else {
+            style_dirty |= apply_whole_layer_patch(&mut sess.draft, &patch);
+        }
         raster_dirty = true;
-        style_dirty = true;
     }
-    if let Some(sz) = num_arg(args, "size_pt") {
-        sess.draft.size_pt = (sz as f32).clamp(4.0, 600.0);
-        raster_dirty = true;
-        style_dirty = true;
-    }
+
     if let Some(lh) =
         num_arg(args, "line_height_mul").or_else(|| num_arg(args, "line_height")).or_else(|| num_arg(args, "leading"))
     {
         sess.draft.line_height_mul = (lh as f32).clamp(0.5, 4.0);
-        raster_dirty = true;
-        style_dirty = true;
-    }
-    if let Some(tr) = num_arg(args, "tracking") {
-        sess.draft.tracking = (tr as f32).clamp(-50.0, 200.0);
         raster_dirty = true;
         style_dirty = true;
     }
@@ -180,24 +275,6 @@ fn apply_draft_updates(sess: &mut ActiveInlineTextSession, args: &Value, cmd_id:
         sess.draft.align = align;
         raster_dirty = true;
         style_dirty = true;
-    }
-    for (key, slot) in [
-        ("bold", &mut sess.draft.bold),
-        ("italic", &mut sess.draft.italic),
-        ("underline", &mut sess.draft.underline),
-        ("strikethrough", &mut sess.draft.strikethrough),
-    ] {
-        if let Some(val) = args.get(key) {
-            let flag = val.as_bool().ok_or_else(|| invalid(cmd_id, format!("`{key}` must be a boolean")))?;
-            *slot = flag;
-            raster_dirty = true;
-            style_dirty = true;
-        }
-    }
-    if let Some(val) = args.get("color") {
-        let color = parse_rgba(val).ok_or_else(|| invalid(cmd_id, "invalid `color` value"))?;
-        sess.draft.color = color;
-        raster_dirty = true;
     }
     if let Some(x) = num_arg(args, "x") {
         sess.draft.origin[0] = x;
@@ -224,7 +301,7 @@ fn apply_draft_updates(sess: &mut ActiveInlineTextSession, args: &Value, cmd_id:
         let flag = val.as_bool().ok_or_else(|| invalid(cmd_id, "`preview_clean` must be a boolean"))?;
         sess.preview_clean = flag;
     }
-    Ok(DraftUpdateFlags { raster_dirty, style_dirty })
+    Ok(DraftUpdateFlags { raster_dirty, style_dirty, span_family })
 }
 
 fn restore_inline_session(session: &mut Session, sess: ActiveInlineTextSession) -> bool {
@@ -338,6 +415,7 @@ pub fn handle_inline_text_begin(session: &mut Session, args: &Value) -> Result<V
                 italic: ws_snapshot.type_italic,
                 underline: ws_snapshot.type_underline,
                 strikethrough: ws_snapshot.type_strikethrough,
+                spans: Vec::new(),
                 cache: TiledSurface::empty(),
             };
             let bounds = PixelRect::from_size(doc.size);
@@ -389,6 +467,12 @@ pub fn handle_inline_text_update(session: &mut Session, args: &Value) -> Result<
         }
     };
 
+    if let Some(ref fam) = flags.span_family
+        && !fam.eq_ignore_ascii_case("Noto Sans")
+        && let Ok(docs) = session.slot_mut::<PainterDocumentSlot>()
+    {
+        let _ = docs.fonts.begin_system_fonts_load_async();
+    }
     let apply_res = if flags.raster_dirty { apply_draft_to_doc(session, &mut sess) } else { Ok(()) };
     let sync_res = if flags.style_dirty { sync_ws_style_from_draft(session, &sess.draft) } else { Ok(()) };
     let summary = inline_summary(&sess);
@@ -451,16 +535,42 @@ pub fn sync_active_inline_text_from_ws(session: &mut Session) -> Result<()> {
         )
     };
     let family = session.slot::<PainterDocumentSlot>()?.fonts.active_family.clone();
-    sess.draft.family = family;
-    sess.draft.size_pt = size_pt;
+    let mut cleared = TextSpanStyle::default();
+    if sess.draft.family != family {
+        sess.draft.family = family;
+        cleared.family = Some(String::new());
+    }
+    if (sess.draft.size_pt - size_pt).abs() > 1e-4 {
+        sess.draft.size_pt = size_pt;
+        cleared.size_pt = Some(size_pt);
+    }
     sess.draft.line_height_mul = line_height;
-    sess.draft.tracking = tracking;
+    if (sess.draft.tracking - tracking).abs() > 1e-4 {
+        sess.draft.tracking = tracking;
+        cleared.tracking = Some(tracking);
+    }
     sess.draft.align = align;
-    sess.draft.bold = bold;
-    sess.draft.italic = italic;
-    sess.draft.underline = underline;
-    sess.draft.strikethrough = strikethrough;
-    sess.draft.color = color;
+    if sess.draft.bold != bold {
+        sess.draft.bold = bold;
+        cleared.bold = Some(bold);
+    }
+    if sess.draft.italic != italic {
+        sess.draft.italic = italic;
+        cleared.italic = Some(italic);
+    }
+    if sess.draft.underline != underline {
+        sess.draft.underline = underline;
+        cleared.underline = Some(underline);
+    }
+    if sess.draft.strikethrough != strikethrough {
+        sess.draft.strikethrough = strikethrough;
+        cleared.strikethrough = Some(strikethrough);
+    }
+    if sess.draft.color != color {
+        sess.draft.color = color;
+        cleared.color = Some(color);
+    }
+    clear_style_overrides(&mut sess.draft.spans, &cleared);
     let apply_res = apply_draft_to_doc(session, &mut sess);
     session.slot_mut::<PainterState>()?.active_inline_text = Some(sess);
     apply_res

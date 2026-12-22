@@ -153,6 +153,7 @@ mod taper_tests;
 mod tests;
 pub mod text;
 pub mod text_layout;
+pub mod text_spans;
 pub mod tools;
 pub mod transform;
 pub mod transform_batch_handlers;
@@ -273,6 +274,10 @@ pub use text::{TextAlign, TextLayerData};
 pub use text_layout::{
     SystemFontLoadState, TextLayoutMetrics, TextLineMetrics, compute_text_layout_metrics,
     start_system_fonts_scan_async, system_fonts_load_state, try_system_font_families, wait_system_font_families,
+};
+pub use text_spans::{
+    ResolvedCharStyle, StyledRun, TextSpanStyle, TextStyleSpan, adjust_spans_for_text_edit, apply_style_to_range,
+    clear_style_overrides, normalize_spans, resolve_runs_for_line, resolve_style_at_char, resolve_style_for_selection,
 };
 pub use tone::{
     AutoLevelsKind, BuiltinCurvePreset, CurvesChannel, CurvesParams, LevelsChannel, LevelsParams, ToneEyedropper,

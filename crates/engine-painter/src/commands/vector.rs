@@ -772,7 +772,13 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "underline": { "type": "boolean" },
                     "strikethrough": { "type": "boolean" },
                     "color": {},
-                    "layer": { "type": "integer", "minimum": 1 }
+                    "layer": { "type": "integer", "minimum": 1 },
+                    "range": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 0 },
+                        "minItems": 2,
+                        "maxItems": 2
+                    }
                 }
             }),
             always_enabled,
@@ -858,6 +864,12 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "underline": { "type": "boolean" },
                     "strikethrough": { "type": "boolean" },
                     "color": {},
+                    "range": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 0 },
+                        "minItems": 2,
+                        "maxItems": 2
+                    },
                     "x": { "type": "number" },
                     "y": { "type": "number" },
                     "dx": { "type": "number" },

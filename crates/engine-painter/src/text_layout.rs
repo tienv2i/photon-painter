@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use ttf_parser::Face;
 
 use crate::text::{BUNDLED_NOTO_SANS, TextAlign, TextLayerData};
+use crate::text_spans::{ResolvedCharStyle, resolve_runs_for_line};
 
 /// Lifecycle state of the lazy OS system font scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,72 +252,159 @@ pub struct TextLayoutMetrics {
     pub bounds: [f64; 4],
 }
 
-/// Computes exact doc-space line & character boundary metrics for `data`.
-pub fn compute_text_layout_metrics(data: &TextLayerData, dpi: u16, system_fonts_loaded: bool) -> TextLayoutMetrics {
-    let resolved = resolve_font_data_styled(&data.family, data.bold, data.italic, system_fonts_loaded);
-    let font_slice: &[u8] = resolved.bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
-    let face_opt = Face::parse(font_slice, resolved.face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)).ok();
+/// Measured single-style run within a line, shared by layout metrics, rasterizer, and vector path export.
+pub(crate) struct MeasuredRun {
+    pub style: ResolvedCharStyle,
+    pub text: String,
+    pub font_bytes: Option<Arc<Vec<u8>>>,
+    pub face_idx: u32,
+    pub synthetic_bold: bool,
+    pub synthetic_italic: bool,
+    pub px_per_em: f64,
+    pub scale: f64,
+    pub ascent: f64,
+    pub descent: f64,
+    pub start_dx: f64,
+    pub width: f64,
+    pub char_advances: Vec<f64>,
+}
 
-    let px_per_em = f64::from(data.size_pt.clamp(4.0, 600.0)) * (f64::from(dpi.max(1)) / 72.0);
-    let (scale, ascent, descent, line_height, fallback_adv) = if let Some(ref face) = face_opt {
+/// Measured line geometry combining one or more [`MeasuredRun`]s on a shared baseline.
+pub(crate) struct MeasuredLine {
+    pub line_index: usize,
+    pub start_x: f64,
+    pub width: f64,
+    pub top_y: f64,
+    pub baseline_y: f64,
+    pub bottom_y: f64,
+    pub char_offsets: Vec<f64>,
+    pub runs: Vec<MeasuredRun>,
+}
+
+/// Complete measured lines and base metrics for a [`TextLayerData`].
+pub(crate) struct MeasuredTextLayout {
+    pub lines: Vec<MeasuredLine>,
+    pub base_ascent: f64,
+    pub base_descent: f64,
+    pub base_line_height: f64,
+    pub base_px_per_em: f64,
+}
+
+fn measure_style_verticals(
+    face_opt: Option<&Face<'_>>,
+    size_pt: f32,
+    dpi: u16,
+    line_height_mul: f32,
+) -> (f64, f64, f64, f64, f64, f64) {
+    let px_per_em = f64::from(size_pt.clamp(4.0, 600.0)) * (f64::from(dpi.max(1)) / 72.0);
+    let lh_mul = f64::from(line_height_mul.clamp(0.5, 4.0));
+    if let Some(face) = face_opt {
         let upem = f64::from(face.units_per_em().max(1));
         let sc = px_per_em / upem;
         let asc = f64::from(face.ascender()) * sc;
         let desc = f64::from(-face.descender()) * sc;
         let gap = f64::from(face.line_gap().max(0)) * sc;
-        let lh = (asc + desc + gap).max(px_per_em * 1.15) * f64::from(data.line_height_mul.clamp(0.5, 4.0));
-        (sc, asc, desc, lh, f64::from(face.units_per_em() / 2))
+        let lh = (asc + desc + gap).max(px_per_em * 1.15) * lh_mul;
+        (px_per_em, sc, asc, desc, lh, f64::from(face.units_per_em() / 2))
     } else {
         let asc = px_per_em * 0.8;
         let desc = px_per_em * 0.2;
-        let lh = px_per_em * 1.15 * f64::from(data.line_height_mul.clamp(0.5, 4.0));
-        (1.0, asc, desc, lh, px_per_em * 0.5)
-    };
+        let lh = px_per_em * 1.15 * lh_mul;
+        (px_per_em, 1.0, asc, desc, lh, px_per_em * 0.5)
+    }
+}
 
-    let tracking = f64::from(data.tracking.clamp(-50.0, 200.0));
+/// Measures all lines and runs for `data` so layout metrics, rasterizer, and vector export match identically.
+pub(crate) fn measure_text_layout(data: &TextLayerData, dpi: u16, system_fonts_loaded: bool) -> MeasuredTextLayout {
+    let base_resolved = resolve_font_data_styled(&data.family, data.bold, data.italic, system_fonts_loaded);
+    let base_slice: &[u8] = base_resolved.bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
+    let base_face_opt =
+        Face::parse(base_slice, base_resolved.face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)).ok();
+    let (base_px_per_em, _, base_ascent, base_descent, base_line_height, _) =
+        measure_style_verticals(base_face_opt.as_ref(), data.size_pt, dpi, data.line_height_mul);
+
     let raw_lines: Vec<&str> = data.body.split('\n').collect();
     let mut lines = Vec::with_capacity(raw_lines.len().max(1));
-
-    let mut min_x = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
+    let mut cursor_y = data.origin[1];
+    let mut line_char_offset = 0usize;
 
     for (line_idx, raw_line) in raw_lines.iter().enumerate() {
-        let visible_chars: Vec<char> = raw_line.chars().filter(|&ch| ch != '\r').collect();
-        let mut rel_offsets = Vec::with_capacity(visible_chars.len() + 1);
+        let styled_runs = resolve_runs_for_line(data, raw_line, line_char_offset);
+        let total_vis_chars: usize = styled_runs.iter().map(|r| r.text.chars().count()).sum();
+
+        let mut measured_runs = Vec::with_capacity(styled_runs.len());
+        let mut rel_offsets = Vec::with_capacity(total_vis_chars + 1);
         rel_offsets.push(0.0);
-        let mut width = 0.0f64;
-        let last_idx = visible_chars.len().saturating_sub(1);
-        for (char_idx, ch) in visible_chars.iter().copied().enumerate() {
-            let adv = if let Some(ref face) = face_opt {
-                face.glyph_index(ch).and_then(|id| face.glyph_hor_advance(id)).map_or(fallback_adv, f64::from) * scale
-            } else {
-                px_per_em * 0.5
-            };
-            width += adv;
-            if char_idx < last_idx {
-                width += tracking;
+
+        let mut pen_dx = 0.0f64;
+        let mut vis_idx = 0usize;
+        let mut line_ascent = if styled_runs.is_empty() { base_ascent } else { 0.0f64 };
+        let mut line_descent = if styled_runs.is_empty() { base_descent } else { 0.0f64 };
+        let mut line_height = if styled_runs.is_empty() { base_line_height } else { 0.0f64 };
+        let mut line_max_em = if styled_runs.is_empty() { base_px_per_em } else { 0.0f64 };
+
+        for run in styled_runs {
+            let resolved =
+                resolve_font_data_styled(&run.style.family, run.style.bold, run.style.italic, system_fonts_loaded);
+            let font_slice: &[u8] = resolved.bytes.as_deref().map_or(BUNDLED_NOTO_SANS, Vec::as_slice);
+            let face_opt =
+                Face::parse(font_slice, resolved.face_idx).or_else(|_| Face::parse(BUNDLED_NOTO_SANS, 0)).ok();
+            let (px_per_em, scale, asc, desc, run_lh, fallback_adv) =
+                measure_style_verticals(face_opt.as_ref(), run.style.size_pt, dpi, data.line_height_mul);
+            let tracking = f64::from(run.style.tracking.clamp(-50.0, 200.0));
+
+            line_ascent = line_ascent.max(asc);
+            line_descent = line_descent.max(desc);
+            line_height = line_height.max(run_lh);
+            line_max_em = line_max_em.max(px_per_em);
+
+            let run_start_dx = pen_dx;
+            let mut char_advances = Vec::with_capacity(run.text.chars().count());
+            for ch in run.text.chars() {
+                let glyph_adv = if let Some(ref face) = face_opt {
+                    face.glyph_index(ch).and_then(|id| face.glyph_hor_advance(id)).map_or(fallback_adv, f64::from)
+                        * scale
+                } else {
+                    px_per_em * 0.5
+                };
+                let step = if vis_idx + 1 < total_vis_chars { glyph_adv + tracking } else { glyph_adv };
+                char_advances.push(step);
+                pen_dx += step;
+                rel_offsets.push(pen_dx.max(0.0));
+                vis_idx += 1;
             }
-            rel_offsets.push(width.max(0.0));
+            let run_width = (pen_dx - run_start_dx).max(0.0);
+
+            measured_runs.push(MeasuredRun {
+                style: run.style,
+                text: run.text,
+                font_bytes: resolved.bytes,
+                face_idx: resolved.face_idx,
+                synthetic_bold: resolved.synthetic_bold,
+                synthetic_italic: resolved.synthetic_italic,
+                px_per_em,
+                scale,
+                ascent: asc,
+                descent: desc,
+                start_dx: run_start_dx,
+                width: run_width,
+                char_advances,
+            });
         }
-        let line_w = width.max(0.0);
+
+        let line_w = pen_dx.max(0.0);
         let start_x = match data.align {
             TextAlign::Left => data.origin[0],
             TextAlign::Center => data.origin[0] - line_w * 0.5,
             TextAlign::Right => data.origin[0] - line_w,
         };
         let char_offsets: Vec<f64> = rel_offsets.into_iter().map(|dx| start_x + dx).collect();
-        let top_y = data.origin[1] + (line_idx as f64) * line_height;
-        let baseline_y = top_y + ascent;
-        let bottom_y = (baseline_y + descent).max(top_y + px_per_em);
+        let top_y = cursor_y;
+        let baseline_y = top_y + line_ascent;
+        let bottom_y = (baseline_y + line_descent).max(top_y + line_max_em);
+        cursor_y += line_height;
 
-        min_x = min_x.min(start_x);
-        max_x = max_x.max(start_x + line_w);
-        min_y = min_y.min(top_y);
-        max_y = max_y.max(bottom_y);
-
-        lines.push(TextLineMetrics {
+        lines.push(MeasuredLine {
             line_index: line_idx,
             start_x,
             width: line_w,
@@ -324,10 +412,40 @@ pub fn compute_text_layout_metrics(data: &TextLayerData, dpi: u16, system_fonts_
             baseline_y,
             bottom_y,
             char_offsets,
+            runs: measured_runs,
+        });
+        line_char_offset += raw_line.chars().count() + 1;
+    }
+
+    MeasuredTextLayout { lines, base_ascent, base_descent, base_line_height, base_px_per_em }
+}
+
+/// Computes exact doc-space line & character boundary metrics for `data`.
+pub fn compute_text_layout_metrics(data: &TextLayerData, dpi: u16, system_fonts_loaded: bool) -> TextLayoutMetrics {
+    let measured = measure_text_layout(data, dpi, system_fonts_loaded);
+    let mut lines = Vec::with_capacity(measured.lines.len());
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    for ml in measured.lines {
+        min_x = min_x.min(ml.start_x);
+        max_x = max_x.max(ml.start_x + ml.width);
+        min_y = min_y.min(ml.top_y);
+        max_y = max_y.max(ml.bottom_y);
+        lines.push(TextLineMetrics {
+            line_index: ml.line_index,
+            start_x: ml.start_x,
+            width: ml.width,
+            top_y: ml.top_y,
+            baseline_y: ml.baseline_y,
+            bottom_y: ml.bottom_y,
+            char_offsets: ml.char_offsets,
         });
     }
 
-    let min_box_w = (px_per_em * 0.6).max(16.0);
+    let min_box_w = (measured.base_px_per_em * 0.6).max(16.0);
     if !min_x.is_finite() || !max_x.is_finite() {
         min_x = data.origin[0];
         max_x = data.origin[0] + min_box_w;
@@ -344,10 +462,16 @@ pub fn compute_text_layout_metrics(data: &TextLayerData, dpi: u16, system_fonts_
     }
     if !min_y.is_finite() || !max_y.is_finite() {
         min_y = data.origin[1];
-        max_y = data.origin[1] + line_height.max(16.0);
+        max_y = data.origin[1] + measured.base_line_height.max(16.0);
     }
 
-    TextLayoutMetrics { lines, ascent, descent, line_height, bounds: [min_x, min_y, max_x, max_y] }
+    TextLayoutMetrics {
+        lines,
+        ascent: measured.base_ascent,
+        descent: measured.base_descent,
+        line_height: measured.base_line_height,
+        bounds: [min_x, min_y, max_x, max_y],
+    }
 }
 
 impl TextLayoutMetrics {
