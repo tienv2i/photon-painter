@@ -2020,6 +2020,19 @@ impl PainterDocumentSlot {
             self.next_user_preset_id = self.next_user_preset_id.max(loaded.next_user_preset_id);
         }
         self.history_storage_path = path;
+        self.prune_missing_recent();
+    }
+
+    /// Removes recent-file entries whose backing path no longer exists.
+    /// This keeps the Home screen useful after files are moved or deleted.
+    pub fn prune_missing_recent(&mut self) -> usize {
+        let before = self.recent_files.len();
+        self.recent_files.retain(|entry| Path::new(&entry.path).is_file());
+        let removed = before.saturating_sub(self.recent_files.len());
+        if removed > 0 {
+            self.persist_history();
+        }
+        removed
     }
 
     /// Writes current open history & presets to the attached storage path (no-op when headless/unattached).

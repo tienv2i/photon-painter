@@ -1017,6 +1017,28 @@ fn painter_open_history_persists_across_sessions_and_deduplicates_paths() -> Res
 }
 
 #[test]
+fn painter_open_history_prunes_missing_files_on_attach() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("photon_painter_missing_history_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| EngineError::Failed(e.to_string()))?;
+    let history_path = dir.join("painter_history.json");
+    let existing = dir.join("exists.png");
+    photon_painter_codecs::save_rgba8_png(&existing, 2, 2, &[255; 16])?;
+    let mut session = boot_painter_session();
+    attach_painter_history_storage(&mut session, Some(history_path.clone()))?;
+    session.execute(CommandInvocation::new("painter.doc.open", json!({ "path": existing })))?;
+    let missing = dir.join("missing.png");
+    session.slot_mut::<PainterDocumentSlot>()?.record_recent(&missing);
+    let mut restored = boot_painter_session();
+    attach_painter_history_storage(&mut restored, Some(history_path))?;
+    let recent = &restored.slot::<PainterDocumentSlot>()?.recent_files;
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].file_name, "exists.png");
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn move_phase1_translates_group_mask_snaps_bbox_and_rolls_back_cleanly() -> Result<()> {
     let mut s = boot_painter_session();
     s.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 120, "height": 120, "transparent": true })))?;

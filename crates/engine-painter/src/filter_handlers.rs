@@ -908,6 +908,17 @@ pub fn handle_adjust_hue_saturation(session: &mut Session, args: &Value) -> Resu
 }
 
 pub fn handle_adjust_vibrance(session: &mut Session, args: &Value) -> Result<Value> {
+    let mode = session
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .ok_or_else(|| EngineError::Failed("no active document".to_string()))?
+        .color_mode;
+    if !matches!(mode, crate::doc::ColorMode::Rgb8 | crate::doc::ColorMode::Rgb16) {
+        return Err(EngineError::InvalidParams {
+            command: "painter.adjust.vibrance".to_string(),
+            message: "Vibrance requires an RGB 8-bit or RGB 16-bit document".to_string(),
+        });
+    }
     let (doc_id, lid) = apply_direct_raster(session, |surf, size, mask| {
         eval_filter_surface(ActiveFilterOp::Vibrance, surf, size, mask, args)
     })?;
