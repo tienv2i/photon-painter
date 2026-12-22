@@ -220,7 +220,38 @@ impl Default for BevelEmbossEffect {
     }
 }
 
-/// Photoshop-style `Blend If` luminosity ramps (`This Layer` + `Underlying Layer`) and R/G/B channel exclusions.
+/// Independent per-channel Blend If range (`This Layer` + `Underlying Layer`), with split handles `[lo, hi]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlendIfChannel {
+    pub this_black: [u8; 2],
+    pub this_white: [u8; 2],
+    pub under_black: [u8; 2],
+    pub under_white: [u8; 2],
+}
+
+impl BlendIfChannel {
+    pub const FULL: Self =
+        Self { this_black: [0, 0], this_white: [255, 255], under_black: [0, 0], under_white: [255, 255] };
+
+    pub const fn is_full(&self) -> bool {
+        self.this_black[0] == 0
+            && self.this_black[1] == 0
+            && self.this_white[0] == 255
+            && self.this_white[1] == 255
+            && self.under_black[0] == 0
+            && self.under_black[1] == 0
+            && self.under_white[0] == 255
+            && self.under_white[1] == 255
+    }
+}
+
+impl Default for BlendIfChannel {
+    fn default() -> Self {
+        Self::FULL
+    }
+}
+
+/// Photoshop-style `Blend If` per-channel ramps (`Gray`, `Red`, `Green`, `Blue`) and R/G/B output channel exclusions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlendIfRamp {
     pub this_black: [u8; 2],
@@ -228,6 +259,9 @@ pub struct BlendIfRamp {
     pub under_black: [u8; 2],
     pub under_white: [u8; 2],
     pub channel_mask: [bool; 3],
+    /// Independent per-channel Blend If ramps for `[Red, Green, Blue]`.
+    #[serde(default)]
+    pub rgb_channels: [BlendIfChannel; 3],
 }
 
 impl Default for BlendIfRamp {
@@ -238,11 +272,53 @@ impl Default for BlendIfRamp {
             under_black: [0, 0],
             under_white: [255, 255],
             channel_mask: [true, true, true],
+            rgb_channels: [BlendIfChannel::FULL; 3],
         }
     }
 }
 
 impl BlendIfRamp {
+    /// Returns channel `idx` (`0 = Gray`, `1 = Red`, `2 = Green`, `3 = Blue`).
+    pub const fn channel(&self, idx: usize) -> BlendIfChannel {
+        match idx {
+            0 => BlendIfChannel {
+                this_black: self.this_black,
+                this_white: self.this_white,
+                under_black: self.under_black,
+                under_white: self.under_white,
+            },
+            1 => self.rgb_channels[0],
+            2 => self.rgb_channels[1],
+            3 => self.rgb_channels[2],
+            _ => BlendIfChannel::FULL,
+        }
+    }
+
+    /// Updates channel `idx` (`0 = Gray`, `1 = Red`, `2 = Green`, `3 = Blue`).
+    pub fn set_channel(&mut self, idx: usize, ch: BlendIfChannel) {
+        match idx {
+            0 => {
+                self.this_black = ch.this_black;
+                self.this_white = ch.this_white;
+                self.under_black = ch.under_black;
+                self.under_white = ch.under_white;
+            }
+            1 => self.rgb_channels[0] = ch,
+            2 => self.rgb_channels[1] = ch,
+            3 => self.rgb_channels[2] = ch,
+            _ => {}
+        }
+    }
+
+    /// Resets all Gray/R/G/B Blend If thresholds to full range while keeping `channel_mask` intact.
+    pub fn reset_ranges(&mut self) {
+        self.this_black = [0, 0];
+        self.this_white = [255, 255];
+        self.under_black = [0, 0];
+        self.under_white = [255, 255];
+        self.rgb_channels = [BlendIfChannel::FULL; 3];
+    }
+
     pub const fn is_active(&self) -> bool {
         self.this_black[0] > 0
             || self.this_black[1] > 0
@@ -252,42 +328,74 @@ impl BlendIfRamp {
             || self.under_black[1] > 0
             || self.under_white[0] < 255
             || self.under_white[1] < 255
+            || !self.rgb_channels[0].is_full()
+            || !self.rgb_channels[1].is_full()
+            || !self.rgb_channels[2].is_full()
             || !self.channel_mask[0]
             || !self.channel_mask[1]
             || !self.channel_mask[2]
     }
 
+    /// Photoshop 8-bit level weight for value `v` (`0..=255`) against `[black_lo, black_hi]` and `[white_lo, white_hi]`.
+    ///
+    /// Unsplit points are hard thresholds (`v >= black` and `v <= white`). Split points ramp linearly
+    /// across both endpoints: `(v - lo + 1) / (hi - lo + 1)` on the black side and
+    /// `(hi - v + 1) / (hi - lo + 1)` on the white side.
     #[inline]
-    fn ramp_eval(v: f32, black: [u8; 2], white: [u8; 2]) -> f32 {
-        let b0 = f32::from(black[0].min(black[1]));
-        let b1 = f32::from(black[0].max(black[1]));
-        let low = if v <= b0 {
-            if b0 == 0.0 { 1.0 } else { 0.0 }
-        } else if v >= b1 || (b1 - b0) < 0.5 {
-            1.0
-        } else {
-            (v - b0) / (b1 - b0)
+    pub fn weight_8bit(v: f32, black: [u8; 2], white: [u8; 2]) -> f32 {
+        let ramp = |lo: u8, hi: u8, x: f32| -> f32 {
+            let (lo, hi) = (f32::from(lo.min(hi)), f32::from(hi.max(lo)));
+            if hi <= lo {
+                if x >= lo { 1.0 } else { 0.0 }
+            } else {
+                let lo_end = lo - 1.0;
+                ((x - lo_end) / (hi - lo_end)).clamp(0.0, 1.0)
+            }
         };
-        let w0 = f32::from(white[0].min(white[1]));
-        let w1 = f32::from(white[0].max(white[1]));
-        let high = if v >= w1 {
-            if w1 == 255.0 { 1.0 } else { 0.0 }
-        } else if v <= w0 || (w1 - w0) < 0.5 {
-            1.0
-        } else {
-            (w1 - v) / (w1 - w0)
-        };
-        (low * high).clamp(0.0, 1.0)
+        let lo = ramp(black[0], black[1], v);
+        let hi = ramp(255 - white[1], 255 - white[0], 255.0 - v);
+        (lo * hi).clamp(0.0, 1.0)
     }
 
-    /// Returns the `0.0..=1.0` opacity multiplier for `(src, dst)` under `This Layer` & `Underlying Layer` ramps.
+    #[inline]
+    fn gray_8bit(px: [u8; 4]) -> f32 {
+        ((u32::from(px[0]) * 30 + u32::from(px[1]) * 59 + u32::from(px[2]) * 11 + 50) / 100) as f32
+    }
+
+    /// Returns the `0.0..=1.0` opacity multiplier for `(src, dst)` across Gray + R + G + B channels.
+    ///
+    /// Skips the `Underlying Layer` side when `dst[3] == 0` (transparent backdrop) and skips
+    /// `This Layer` when `src[3] == 0`, matching Photoshop/PhotoCraft semantics.
     #[inline]
     pub fn eval_factor(&self, src: [u8; 4], dst: [u8; 4]) -> f32 {
-        let src_luma = 0.299 * f32::from(src[0]) + 0.587 * f32::from(src[1]) + 0.114 * f32::from(src[2]);
-        let dst_luma = 0.299 * f32::from(dst[0]) + 0.587 * f32::from(dst[1]) + 0.114 * f32::from(dst[2]);
-        let f_this = Self::ramp_eval(src_luma, self.this_black, self.this_white);
-        let f_under = Self::ramp_eval(dst_luma, self.under_black, self.under_white);
-        (f_this * f_under).clamp(0.0, 1.0)
+        let src_has_px = src[3] > 0;
+        let dst_has_px = dst[3] > 0;
+        let mut factor = 1.0f32;
+
+        // Channel 0: Gray (30/59/11 rounded)
+        if src_has_px {
+            factor *= Self::weight_8bit(Self::gray_8bit(src), self.this_black, self.this_white);
+        }
+        if dst_has_px && factor > 0.0 {
+            factor *= Self::weight_8bit(Self::gray_8bit(dst), self.under_black, self.under_white);
+        }
+
+        // Channels 1..=3: Red, Green, Blue
+        for (c, ch) in self.rgb_channels.iter().enumerate() {
+            if factor <= 0.0 {
+                return 0.0;
+            }
+            if ch.is_full() {
+                continue;
+            }
+            if src_has_px {
+                factor *= Self::weight_8bit(f32::from(src[c]), ch.this_black, ch.this_white);
+            }
+            if dst_has_px && factor > 0.0 {
+                factor *= Self::weight_8bit(f32::from(dst[c]), ch.under_black, ch.under_white);
+            }
+        }
+        factor.clamp(0.0, 1.0)
     }
 }
 

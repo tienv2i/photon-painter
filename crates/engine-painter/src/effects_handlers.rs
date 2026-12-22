@@ -168,6 +168,7 @@ pub fn handle_effects_cancel(session: &mut Session, args: &Value) -> Result<Valu
 }
 
 pub fn handle_layer_clear_effects(session: &mut Session, args: &Value) -> Result<Value> {
+    let include_blending = args.get("include_blending").and_then(Value::as_bool).unwrap_or(false);
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
     let lid = target_layer_id(doc, args)?;
@@ -176,7 +177,11 @@ pub fn handle_layer_clear_effects(session: &mut Session, args: &Value) -> Result
         if layer.locked {
             return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
         }
+        let preserved_bif = layer.effects.blend_if;
         layer.effects = LayerEffects::default();
+        if !include_blending {
+            layer.effects.blend_if = preserved_bif;
+        }
     }
     doc.touch();
     Ok(json!({ "layer_id": lid, "cleared": true }))
@@ -368,19 +373,39 @@ fn patch_bevel_emboss(fx: &mut LayerEffects, args: &Value) {
 fn patch_blend_if(fx: &mut LayerEffects, args: &Value) {
     if let Some(v) = arg_f32(args, "bif_this_black", 0.0, 255.0) {
         let u = v.round() as u8;
-        fx.blend_if.this_black = [u, u];
+        if let Some(hi) = arg_f32(args, "bif_this_black_hi", 0.0, 255.0) {
+            let h = hi.round() as u8;
+            fx.blend_if.this_black = [u.min(h), u.max(h)];
+        } else if fx.blend_if.this_black[0] != u {
+            fx.blend_if.this_black = [u, u];
+        }
     }
     if let Some(v) = arg_f32(args, "bif_this_white", 0.0, 255.0) {
         let u = v.round() as u8;
-        fx.blend_if.this_white = [u, u];
+        if let Some(lo) = arg_f32(args, "bif_this_white_lo", 0.0, 255.0) {
+            let l = lo.round() as u8;
+            fx.blend_if.this_white = [l.min(u), l.max(u)];
+        } else if fx.blend_if.this_white[0] != u && fx.blend_if.this_white[1] != u {
+            fx.blend_if.this_white = [u, u];
+        }
     }
     if let Some(v) = arg_f32(args, "bif_under_black", 0.0, 255.0) {
         let u = v.round() as u8;
-        fx.blend_if.under_black = [u, u];
+        if let Some(hi) = arg_f32(args, "bif_under_black_hi", 0.0, 255.0) {
+            let h = hi.round() as u8;
+            fx.blend_if.under_black = [u.min(h), u.max(h)];
+        } else if fx.blend_if.under_black[0] != u {
+            fx.blend_if.under_black = [u, u];
+        }
     }
     if let Some(v) = arg_f32(args, "bif_under_white", 0.0, 255.0) {
         let u = v.round() as u8;
-        fx.blend_if.under_white = [u, u];
+        if let Some(lo) = arg_f32(args, "bif_under_white_lo", 0.0, 255.0) {
+            let l = lo.round() as u8;
+            fx.blend_if.under_white = [l.min(u), l.max(u)];
+        } else if fx.blend_if.under_white[0] != u && fx.blend_if.under_white[1] != u {
+            fx.blend_if.under_white = [u, u];
+        }
     }
     if let Some(v) = args.get("bif_ch_r").and_then(Value::as_bool) {
         fx.blend_if.channel_mask[0] = v;

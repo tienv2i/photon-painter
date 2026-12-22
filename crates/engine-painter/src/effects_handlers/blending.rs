@@ -56,6 +56,14 @@ pub fn blend_mode_choices(is_group: bool) -> Vec<DialogChoice> {
     out
 }
 
+/// Partial Blend If update for one channel (`0 = Gray`, `1 = Red`, `2 = Green`, `3 = Blue`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlendIfChannelPatch {
+    pub channel_idx: usize,
+    pub this_layer: Option<([u8; 2], [u8; 2])>,
+    pub underlying: Option<([u8; 2], [u8; 2])>,
+}
+
 /// Validated General/Advanced Blending changes parsed from command arguments.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParsedBlendingPatch {
@@ -67,6 +75,10 @@ pub struct ParsedBlendingPatch {
     pub fill_opacity: Option<f32>,
     /// RGB output channel write mask `[R, G, B]`.
     pub channels: Option<[bool; 3]>,
+    /// `true` when `blending.blend_if: null` explicitly resets all Blend If ranges.
+    pub clear_blend_if: bool,
+    /// Per-channel Blend If patches (`Gray` / `Red` / `Green` / `Blue`).
+    pub blend_if_channels: Vec<BlendIfChannelPatch>,
 }
 
 impl ParsedBlendingPatch {
@@ -86,6 +98,21 @@ impl ParsedBlendingPatch {
         }
         if let Some(ch) = self.channels {
             layer.effects.blend_if.channel_mask = ch;
+        }
+        if self.clear_blend_if {
+            layer.effects.blend_if.reset_ranges();
+        }
+        for cp in &self.blend_if_channels {
+            let mut cur = layer.effects.blend_if.channel(cp.channel_idx);
+            if let Some((b, w)) = cp.this_layer {
+                cur.this_black = b;
+                cur.this_white = w;
+            }
+            if let Some((b, w)) = cp.underlying {
+                cur.under_black = b;
+                cur.under_white = w;
+            }
+            layer.effects.blend_if.set_channel(cp.channel_idx, cur);
         }
     }
 }
@@ -206,7 +233,88 @@ pub fn parse_blending_patch(args: &Value, is_group: bool, cmd_id: &str) -> Resul
         patch.channels = Some(parse_channels_array(ch_val, cmd_id)?);
     }
 
+    // Blend If: `blending.blend_if` vs flat `bif_this_*` / `bif_under_*`.
+    let has_flat_bif = args.get("bif_this_black").is_some()
+        || args.get("bif_this_white").is_some()
+        || args.get("bif_under_black").is_some()
+        || args.get("bif_under_white").is_some();
+    if let Some(bif_val) = blending_obj.and_then(|o| o.get("blend_if")) {
+        if has_flat_bif {
+            return Err(invalid(cmd_id, "cannot specify both `blending.blend_if` and `bif_*`"));
+        }
+        if bif_val.is_null() {
+            patch.clear_blend_if = true;
+        } else {
+            patch.blend_if_channels = parse_blend_if_array(bif_val, cmd_id)?;
+        }
+    }
+
     Ok(patch)
+}
+
+fn parse_blend_if_channel_idx(raw: &str, cmd_id: &str) -> Result<usize> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "gray" | "grey" => Ok(0),
+        "red" | "r" => Ok(1),
+        "green" | "g" => Ok(2),
+        "blue" | "b" => Ok(3),
+        other => Err(invalid(cmd_id, format!("unknown Blend If channel `{other}` (expected gray, red, green, blue)"))),
+    }
+}
+
+fn parse_blend_if_side(val: &Value, key: &str, cmd_id: &str) -> Result<([u8; 2], [u8; 2])> {
+    let arr =
+        val.as_array().ok_or_else(|| invalid(cmd_id, format!("`{key}` must be a 2- or 4-element integer array")))?;
+    let parse_u8 = |v: &Value| -> Result<u8> {
+        let n = v.as_u64().ok_or_else(|| invalid(cmd_id, format!("`{key}` values must be integers in 0..=255")))?;
+        if n > 255 {
+            return Err(invalid(cmd_id, format!("`{key}` value {n} out of range 0..=255")));
+        }
+        Ok(n as u8)
+    };
+    match arr.len() {
+        2 => {
+            let b = parse_u8(&arr[0])?;
+            let w = parse_u8(&arr[1])?;
+            Ok(([b, b], [w, w]))
+        }
+        4 => {
+            let b0 = parse_u8(&arr[0])?;
+            let b1 = parse_u8(&arr[1])?;
+            let w0 = parse_u8(&arr[2])?;
+            let w1 = parse_u8(&arr[3])?;
+            if b0 > b1 {
+                return Err(invalid(cmd_id, format!("`{key}` inverted black split pair [{b0}, {b1}]")));
+            }
+            if w0 > w1 {
+                return Err(invalid(cmd_id, format!("`{key}` inverted white split pair [{w0}, {w1}]")));
+            }
+            Ok(([b0, b1], [w0, w1]))
+        }
+        len => Err(invalid(cmd_id, format!("`{key}` expected 2 or 4 integers, got {len}"))),
+    }
+}
+
+fn parse_blend_if_array(val: &Value, cmd_id: &str) -> Result<Vec<BlendIfChannelPatch>> {
+    let arr = val.as_array().ok_or_else(|| invalid(cmd_id, "`blending.blend_if` must be an array or null"))?;
+    let mut seen = [false; 4];
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let obj = entry.as_object().ok_or_else(|| invalid(cmd_id, "`blending.blend_if` entries must be objects"))?;
+        let ch_raw = obj
+            .get("channel")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(cmd_id, "`blending.blend_if` entry missing `channel` string"))?;
+        let ch_idx = parse_blend_if_channel_idx(ch_raw, cmd_id)?;
+        if seen[ch_idx] {
+            return Err(invalid(cmd_id, format!("duplicate Blend If channel `{ch_raw}`")));
+        }
+        seen[ch_idx] = true;
+        let this_layer = obj.get("this_layer").map(|v| parse_blend_if_side(v, "this_layer", cmd_id)).transpose()?;
+        let underlying = obj.get("underlying").map(|v| parse_blend_if_side(v, "underlying", cmd_id)).transpose()?;
+        out.push(BlendIfChannelPatch { channel_idx: ch_idx, this_layer, underlying });
+    }
+    Ok(out)
 }
 
 fn blend_mode_enum_values() -> Vec<Value> {
@@ -241,6 +349,18 @@ pub fn effects_command_schema(include_id: bool) -> Value {
                     "items": { "type": "boolean" },
                     "minItems": 3,
                     "maxItems": 3
+                },
+                "blend_if": {
+                    "type": ["array", "null"],
+                    "items": {
+                        "type": "object",
+                        "required": ["channel"],
+                        "properties": {
+                            "channel": { "type": "string", "enum": ["gray", "red", "green", "blue"] },
+                            "this_layer": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 } },
+                            "underlying": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 } }
+                        }
+                    }
                 }
             }
         }),
@@ -426,6 +546,81 @@ mod tests {
             ))
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn b2_per_channel_blend_if_split_handles_oracle_and_validation() -> Result<()> {
+        use crate::effects::BlendIfRamp;
+
+        // PhotoCraft 8-bit split black oracle: [68, 136] -> 67=0, 68=1/69, 136=1.
+        assert_eq!(BlendIfRamp::weight_8bit(67.0, [68, 136], [255, 255]), 0.0);
+        assert!((BlendIfRamp::weight_8bit(68.0, [68, 136], [255, 255]) - (1.0 / 69.0)).abs() < 1e-6);
+        assert_eq!(BlendIfRamp::weight_8bit(136.0, [68, 136], [255, 255]), 1.0);
+
+        let mut s = test_session()?;
+
+        // Reject duplicate channels, inverted pairs, out-of-range values.
+        assert!(
+            s.execute(CommandInvocation::new(
+                "painter.layer.setEffects",
+                json!({ "blending": { "blend_if": [{ "channel": "red", "this_layer": [200, 100, 255, 255] }] } }),
+            ))
+            .is_err()
+        );
+        assert!(
+            s.execute(CommandInvocation::new(
+                "painter.layer.setEffects",
+                json!({
+                    "blending": {
+                        "blend_if": [
+                            { "channel": "gray", "this_layer": [10, 250] },
+                            { "channel": "gray", "underlying": [20, 240] }
+                        ]
+                    }
+                }),
+            ))
+            .is_err()
+        );
+
+        // Apply per-channel Red split threshold + Gray threshold + channels.
+        s.execute(CommandInvocation::new(
+            "painter.layer.setEffects",
+            json!({
+                "blending": {
+                    "channels": [true, false, true],
+                    "blend_if": [
+                        { "channel": "gray", "this_layer": [68, 136, 255, 255] },
+                        { "channel": "red", "this_layer": [0, 120] }
+                    ]
+                }
+            }),
+        ))?;
+        {
+            let layer = s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer());
+            assert!(layer.is_some());
+            if let Some(l) = layer {
+                let bif = l.effects.blend_if;
+                assert_eq!(bif.this_black, [68, 136]);
+                assert_eq!(bif.channel(1).this_white, [120, 120]);
+                // Transparent backdrop skips Underlying Layer check.
+                assert!((bif.eval_factor([100, 200, 100, 255], [0, 0, 0, 0]) - 1.0).abs() < 1e-4);
+                // High-Red pixel (R=220) hidden by Red channel even when Gray is high.
+                assert_eq!(bif.eval_factor([220, 150, 150, 255], [128, 128, 128, 255]), 0.0);
+            }
+        }
+
+        // `blend_if: null` resets all Blend If ranges while preserving `channel_mask`.
+        s.execute(CommandInvocation::new("painter.layer.setEffects", json!({ "blending": { "blend_if": null } })))?;
+        {
+            let layer = s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer());
+            assert!(layer.is_some());
+            if let Some(l) = layer {
+                assert_eq!(l.effects.blend_if.this_black, [0, 0]);
+                assert!(l.effects.blend_if.channel(1).is_full());
+                assert_eq!(l.effects.blend_if.channel_mask, [true, false, true]);
+            }
+        }
         Ok(())
     }
 }
