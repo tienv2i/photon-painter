@@ -44,7 +44,7 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
         }
     }
     if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
-        let clamped = (r as f32).clamp(0.0, 200.0);
+        let clamped = (r as f32).clamp(0.0, 16_384.0);
         ws.shape_corner_radius = clamped;
         ws.shape_corner_radii = [clamped; 4];
     }
@@ -53,7 +53,7 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
     {
         for (i, v) in arr.iter().enumerate() {
             if let Some(x) = v.as_f64() {
-                ws.shape_corner_radii[i] = (x as f32).clamp(0.0, 200.0);
+                ws.shape_corner_radii[i] = (x as f32).clamp(0.0, 16_384.0);
             }
         }
         ws.shape_corner_radius = ws.shape_corner_radii[0];
@@ -61,7 +61,7 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
     }
     for (i, key) in ["corner_tl", "corner_tr", "corner_br", "corner_bl"].into_iter().enumerate() {
         if let Some(v) = args.get(key).and_then(Value::as_f64) {
-            ws.shape_corner_radii[i] = (v as f32).clamp(0.0, 200.0);
+            ws.shape_corner_radii[i] = (v as f32).clamp(0.0, 16_384.0);
             ws.shape_corners_linked = false;
         }
     }
@@ -169,19 +169,24 @@ pub fn handle_shape_update_live(session: &mut Session, args: &Value) -> Result<V
         };
         let old_dirty = vector_data_dirty_rect(data, doc_size);
         if let Some(ref mut live) = data.live_shape {
+            let max_r = crate::live_corners::max_corner_radius(live).max(200.0);
             if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
-                let c = r.clamp(0.0, 200.0);
+                let c = r.clamp(0.0, max_r);
                 live.corner_radius = c;
-                live.corner_radii = Some([c; 4]);
+                if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
+                    live.corner_radii = Some([c; 4]);
+                }
             }
-            if args.get("corner_radii").is_some()
-                || args.get("corner_tl").is_some()
-                || args.get("corner_tr").is_some()
-                || args.get("corner_br").is_some()
-                || args.get("corner_bl").is_some()
-                || args.get("corners_linked").is_some()
+            if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect)
+                && (args.get("corner_radii").is_some()
+                    || args.get("corner_tl").is_some()
+                    || args.get("corner_tr").is_some()
+                    || args.get("corner_br").is_some()
+                    || args.get("corner_bl").is_some()
+                    || args.get("corners_linked").is_some())
             {
-                live.corner_radii = if ws_linked { Some([live.corner_radius; 4]) } else { Some(ws_radii) };
+                live.corner_radii =
+                    if ws_linked { Some([live.corner_radius; 4]) } else { Some(ws_radii.map(|v| v.clamp(0.0, max_r))) };
             }
             if let Some(s) = args.get("sides").and_then(Value::as_u64) {
                 live.sides = (s as u32).clamp(3, 64);
@@ -363,20 +368,22 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
             (x1, y1) = snap_point_to_guides(x1, y1, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
         }
         let kind = args.get("kind").and_then(Value::as_str).and_then(ShapeKind::from_id).unwrap_or(ws.shape_kind);
-        let corner_radius =
-            args.get("corner_radius").and_then(Value::as_f64).unwrap_or(f64::from(ws.shape_corner_radius));
+        let corner_radius = args
+            .get("corner_radius")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| if kind == ShapeKind::RoundedRect { f64::from(ws.shape_corner_radius) } else { 0.0 });
         let corner_radii = if let Some(arr) = args.get("corner_radii").and_then(Value::as_array)
             && arr.len() == 4
         {
             Some([
-                arr[0].as_f64().unwrap_or(corner_radius).clamp(0.0, 200.0),
-                arr[1].as_f64().unwrap_or(corner_radius).clamp(0.0, 200.0),
-                arr[2].as_f64().unwrap_or(corner_radius).clamp(0.0, 200.0),
-                arr[3].as_f64().unwrap_or(corner_radius).clamp(0.0, 200.0),
+                arr[0].as_f64().unwrap_or(corner_radius).clamp(0.0, 16_384.0),
+                arr[1].as_f64().unwrap_or(corner_radius).clamp(0.0, 16_384.0),
+                arr[2].as_f64().unwrap_or(corner_radius).clamp(0.0, 16_384.0),
+                arr[3].as_f64().unwrap_or(corner_radius).clamp(0.0, 16_384.0),
             ])
         } else if !ws.shape_corners_linked && matches!(kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
             Some(ws.shape_corner_radii.map(f64::from))
-        } else if kind == ShapeKind::RoundedRect {
+        } else if kind == ShapeKind::RoundedRect || (kind == ShapeKind::Rectangle && corner_radius > 0.0) {
             Some([corner_radius; 4])
         } else {
             None

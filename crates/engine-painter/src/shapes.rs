@@ -797,12 +797,17 @@ pub fn build_shape_subpath(spec: ShapeBuildSpec) -> VectorSubpath {
             build_rounded_rect_corners(min_x, min_y, w, h, radii, spec.op)
         }
         ShapeKind::Ellipse => build_ellipse(min_x, min_y, w, h, spec.op),
-        ShapeKind::Polygon => build_polygon(min_x, min_y, w, h, spec.sides.clamp(3, 64), 1.0, spec.op),
+        ShapeKind::Polygon => {
+            let pts = polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), 1.0);
+            crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op)
+        }
         ShapeKind::Star => {
-            build_polygon(min_x, min_y, w, h, spec.sides.clamp(3, 64), spec.star_ratio.clamp(0.15, 0.9), spec.op)
+            let pts = polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), spec.star_ratio.clamp(0.15, 0.9));
+            crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op)
         }
         ShapeKind::Triangle => {
-            VectorSubpath::polygon(&[(min_x + w * 0.5, min_y), (min_x + w, min_y + h), (min_x, min_y + h)], spec.op)
+            let pts = [(min_x + w * 0.5, min_y), (min_x + w, min_y + h), (min_x, min_y + h)];
+            crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op)
         }
         ShapeKind::Line => VectorSubpath {
             knots: vec![VectorKnot::corner(spec.x0, spec.y0), VectorKnot::corner(spec.x1, spec.y1)],
@@ -892,19 +897,18 @@ fn build_ellipse(x: f64, y: f64, w: f64, h: f64, op: PathOp) -> VectorSubpath {
     }
 }
 
-fn build_polygon(x: f64, y: f64, w: f64, h: f64, sides: u32, star_ratio: f64, op: PathOp) -> VectorSubpath {
+pub(crate) fn polygon_vertices(x: f64, y: f64, w: f64, h: f64, sides: u32, star_ratio: f64) -> Vec<(f64, f64)> {
     let (rx, ry) = (w * 0.5, h * 0.5);
     let (cx, cy) = (x + rx, y + ry);
     let star = star_ratio < 0.999;
     let count = if star { (sides as usize) * 2 } else { sides as usize };
-    let pts: Vec<(f64, f64)> = (0..count)
+    (0..count)
         .map(|i| {
             let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * (i as f64) / (count as f64);
             let k = if star && i % 2 == 1 { star_ratio } else { 1.0 };
             (cx + rx * k * a.cos(), cy + ry * k * a.sin())
         })
-        .collect();
-    VectorSubpath::polygon(&pts, op)
+        .collect()
 }
 
 #[cfg(test)]

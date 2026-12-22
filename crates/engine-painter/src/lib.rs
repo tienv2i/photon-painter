@@ -71,6 +71,7 @@ mod lineart;
 pub mod liquify;
 pub mod liquify_handlers;
 pub mod liquify_session;
+pub mod live_corners;
 pub mod mask;
 pub mod mask_handlers;
 mod move_lifecycle;
@@ -233,6 +234,10 @@ pub use io::{
     ExportDocumentReport, ImportDocumentReport, open_document_from_path, resolve_startup_path, save_document_to_path,
 };
 pub use layer_ops::{MovePosition, ReorderAction, can_merge_down, can_move_into_group, is_layer_in_group};
+pub use live_corners::{
+    LiveCornerHandle, apply_corner_radius_to_spec, corner_radius_from_drag, live_shape_corner_handles,
+    max_corner_radius, supports_live_corners,
+};
 pub use mask::{ActiveLayerMaskStroke, LayerEditTarget, LayerMask};
 pub use new_doc::{
     DocBgMode, DocBgPreset, DocUnit, DocumentPreset, NewDocumentDraft, NewDocumentModalState, PresetCategory,

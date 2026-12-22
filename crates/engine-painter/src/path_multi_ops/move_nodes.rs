@@ -70,12 +70,24 @@ pub fn handle_path_move_nodes_step(session: &mut Session, args: &Value) -> Resul
 }
 
 fn apply_multi_delta(data: &mut VectorLayerData, nodes: &[SelectedPathNode], dx: f64, dy: f64) {
+    let whole_live_subpath = data.live_shape.is_some()
+        && data.path.subpaths.len() == 1
+        && !data.path.subpaths[0].knots.is_empty()
+        && (0..data.path.subpaths[0].knots.len())
+            .all(|ki| nodes.iter().any(|n| n.subpath_idx == 0 && n.knot_idx == ki));
     for node in nodes {
         if let Some(sub) = data.path.subpaths.get_mut(node.subpath_idx)
             && let Some(knot) = sub.knots.get_mut(node.knot_idx)
         {
             knot.translate(dx, dy);
         }
+    }
+    if whole_live_subpath {
+        if let Some(live) = data.live_shape.as_mut() {
+            live.translate(dx, dy);
+        }
+    } else {
+        data.live_shape = None;
     }
 }
 
