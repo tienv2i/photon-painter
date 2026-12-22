@@ -2,6 +2,7 @@
 
 pub(crate) mod blending;
 pub(crate) mod picker;
+pub(crate) mod style_ops;
 use photon_painter_engine_core::{CommandInvocation, EngineError, Result, Session};
 use photon_painter_engine_ui::{
     ButtonVariant, DialogButton, DialogButtonSlot, DialogChoice, DialogFieldKind, DialogFieldSpec, DialogTabSpec, Rgba8,
@@ -251,6 +252,15 @@ fn patch_inner_shadow(fx: &mut LayerEffects, args: &Value) {
     if let Some(v) = arg_f32(args, "is_blur", 0.0, 64.0) {
         fx.inner_shadow.blur_radius = v;
     }
+    if let Some(b) = args
+        .get("inner_shadow")
+        .and_then(|is| is.get("blend"))
+        .or_else(|| args.get("is_blend"))
+        .and_then(Value::as_str)
+        .and_then(BlendMode::parse)
+    {
+        fx.inner_shadow.blend = b;
+    }
 }
 
 fn patch_inner_glow(fx: &mut LayerEffects, args: &Value) {
@@ -270,6 +280,9 @@ fn patch_inner_glow(fx: &mut LayerEffects, args: &Value) {
         if let Some(v) = arg_f32(ig, "choke", 0.0, 32.0) {
             fx.inner_glow.choke = v;
         }
+        if let Some(b) = ig.get("blend").and_then(Value::as_str).and_then(BlendMode::parse) {
+            fx.inner_glow.blend = b;
+        }
     }
     if let Some(v) = args.get("ig_enabled").and_then(Value::as_bool) {
         fx.inner_glow.enabled = v;
@@ -285,6 +298,9 @@ fn patch_inner_glow(fx: &mut LayerEffects, args: &Value) {
     }
     if let Some(v) = arg_f32(args, "ig_choke", 0.0, 32.0) {
         fx.inner_glow.choke = v;
+    }
+    if let Some(b) = args.get("ig_blend").and_then(Value::as_str).and_then(BlendMode::parse) {
+        fx.inner_glow.blend = b;
     }
 }
 
@@ -305,6 +321,9 @@ fn patch_gradient_overlay(fx: &mut LayerEffects, args: &Value) {
         if let Some(v) = arg_f32(go, "angle_deg", -180.0, 180.0) {
             fx.gradient_overlay.angle_deg = v;
         }
+        if let Some(b) = go.get("blend").and_then(Value::as_str).and_then(BlendMode::parse) {
+            fx.gradient_overlay.blend = b;
+        }
     }
     if let Some(v) = args.get("go_enabled").and_then(Value::as_bool) {
         fx.gradient_overlay.enabled = v;
@@ -317,6 +336,9 @@ fn patch_gradient_overlay(fx: &mut LayerEffects, args: &Value) {
     }
     if let Some(v) = arg_opacity(args, "go_opacity") {
         fx.gradient_overlay.opacity = v;
+    }
+    if let Some(b) = args.get("go_blend").and_then(Value::as_str).and_then(BlendMode::parse) {
+        fx.gradient_overlay.blend = b;
     }
     if let Some(v) = arg_f32(args, "go_angle", -180.0, 180.0) {
         fx.gradient_overlay.angle_deg = v;

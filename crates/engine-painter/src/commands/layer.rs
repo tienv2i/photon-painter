@@ -521,10 +521,81 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.layer.clearEffects",
             "Clear Layer Effects",
-            "Remove all layer effects from the active layer",
-            json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+            "Remove all layer effects from the active layer (optionally including Blending Options)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1 },
+                    "include_blending": { "type": "boolean" }
+                }
+            }),
             has_active_doc,
             effects_handlers::handle_layer_clear_effects,
+            true,
+        ),
+        cmd_schema(
+            "painter.layer.copyStyle",
+            "Copy Layer Style",
+            "Copy the active or specified layer's complete Layer Style and Blending Options to clipboard",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+            has_active_doc,
+            effects_handlers::style_ops::handle_layer_copy_style,
+            false,
+        ),
+        cmd_schema(
+            "painter.layer.pasteStyle",
+            "Paste Layer Style",
+            "Paste the copied Layer Style and Blending Options onto one or more unlocked layers in one Undo step",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1 },
+                    "ids": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+                }
+            }),
+            has_active_doc,
+            effects_handlers::style_ops::handle_layer_paste_style,
+            true,
+        ),
+        cmd_schema(
+            "painter.layer.scaleEffects",
+            "Scale Layer Effects",
+            "Scale spatial Layer Effect distances, sizes, blurs, spread, and choke by a percentage (1..=1000)",
+            json!({
+                "type": "object",
+                "required": ["scale_percent"],
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1 },
+                    "ids": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                    "scale_percent": { "type": "number", "minimum": 1.0, "maximum": 1000.0 }
+                }
+            }),
+            has_active_doc,
+            effects_handlers::style_ops::handle_layer_scale_effects,
+            true,
+        ),
+        cmd_schema(
+            "painter.layer.setGlobalLight",
+            "Set Global Light",
+            "Synchronize Global Light angle and optional bevel altitude across target layers or the entire document",
+            json!({
+                "type": "object",
+                "required": ["angle_deg"],
+                "properties": {
+                    "angle_deg": { "type": "number", "minimum": -180.0, "maximum": 180.0 },
+                    "altitude_deg": { "type": "number", "minimum": 5.0, "maximum": 85.0 },
+                    "scope": { "type": "string", "enum": ["document", "layer"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "ids": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+                }
+            }),
+            has_active_doc,
+            effects_handlers::style_ops::handle_layer_set_global_light,
             true,
         ),
         super::cmd_quiet_schema(

@@ -1651,6 +1651,9 @@ pub struct PainterState {
     /// Pre-dialog snapshot of the layer being edited in `Layer Style` / `Blending Options`.
     #[serde(skip)]
     pub active_effects_preview: Option<EffectsPreviewSnapshot>,
+    /// Clipboard storage for `Copy Layer Style` / `Paste Layer Style`.
+    #[serde(skip)]
+    pub copied_layer_style: Option<crate::effects_handlers::style_ops::CopiedLayerStyle>,
     /// Pre-dialog `(doc_id, layer_id, name, spec)` snapshot for live `Blend Options` preview & cancel rollback.
     #[serde(skip)]
     pub active_blend_preview: Option<(u64, u64, String, crate::blend_spec::BlendSpec)>,
@@ -2045,6 +2048,7 @@ impl Default for PainterState {
             active_ai_studio: None,
             last_filter: None,
             active_effects_preview: None,
+            copied_layer_style: None,
             active_blend_preview: None,
             blend_first_pick: None,
             active_remove_bg: None,
