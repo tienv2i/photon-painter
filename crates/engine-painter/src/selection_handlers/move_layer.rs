@@ -204,6 +204,12 @@ pub fn handle_layer_move(session: &mut Session, args: &Value) -> Result<Value> {
         }
     }
     doc.touch();
+    let op = crate::transform::TransformOperation::from_translation(dx, dy, false);
+    if !op.is_identity()
+        && let Ok(ws) = session.slot_mut::<PainterState>()
+    {
+        ws.last_transform_op = Some(op);
+    }
     Ok(json!({ "layer_id": layer_id, "dx": dx.round() as i32, "dy": dy.round() as i32 }))
 }
 
@@ -439,6 +445,13 @@ pub fn handle_layer_move_end(session: &mut Session, _args: &Value) -> Result<Val
         ws.last_dirty_doc_id = doc_id;
         ws.last_dirty_revision = rev;
         ws.last_dirty_rect = dirty;
+    }
+    let with_copy = mv.layers.iter().any(|b| b.duplicated_from.is_some());
+    let op = crate::transform::TransformOperation::from_translation(mv.last_eff_dx, mv.last_eff_dy, with_copy);
+    if !op.is_identity()
+        && let Ok(ws) = session.slot_mut::<PainterState>()
+    {
+        ws.last_transform_op = Some(op);
     }
     Ok(json!({ "layer_id": mv.layer_id, "dx": mv.last_ix, "dy": mv.last_iy }))
 }

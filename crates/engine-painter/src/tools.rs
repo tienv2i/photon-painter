@@ -1650,6 +1650,9 @@ pub struct PainterState {
     pub active_pen: Option<ActivePenSession>,
     #[serde(skip)]
     pub active_transform: Option<ActiveTransformSession>,
+    /// Most recent committed affine transform operation for `Repeat Last Transform`.
+    #[serde(default)]
+    pub last_transform_op: Option<crate::transform::TransformOperation>,
     #[serde(skip)]
     pub active_inline_text: Option<ActiveInlineTextSession>,
     #[serde(skip)]
@@ -2020,6 +2023,7 @@ impl Default for PainterState {
             active_remove_bg: None,
             active_pen: None,
             active_transform: None,
+            last_transform_op: None,
             active_inline_text: None,
             clipboard: None,
             last_dirty_doc_id: 0,

@@ -4,10 +4,15 @@
 //! 9-point reference anchors, planar projective homography, and Nearest/Bilinear/Bicubic resampling
 //! across Raster, Vector, Text, and Selection targets.
 
+mod batch;
 mod math;
 mod resample;
 mod warp;
 
+pub use batch::{
+    StepRepeatPivotMode, TransformOperation, any_layer_locked, apply_affine_to_layer_node,
+    collect_top_selected_layer_ids, compute_layer_bounds, transform_layer_mask,
+};
 pub use math::{
     Homography, TransformAnchor, TransformMatrix, TransformMode, TransformParams, TransformResample, apply_affine,
     is_valid_convex_quad, midpoint, quad_winding,

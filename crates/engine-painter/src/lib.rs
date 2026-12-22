@@ -153,6 +153,8 @@ pub mod text;
 pub mod text_layout;
 pub mod tools;
 pub mod transform;
+#[cfg(test)]
+mod transform_batch_tests;
 pub mod transform_handlers;
 #[cfg(test)]
 mod transform_tests;
@@ -278,8 +280,9 @@ pub use tools::{
 };
 pub use tools::{MarqueeStyle, OutlineFillMode, WandToolMode};
 pub use transform::{
-    ActiveTransformSession, Homography, TransformAnchor, TransformMatrix, TransformMode, TransformParams,
-    TransformResample, TransformTarget, TransformTargetKind, is_valid_convex_quad, quad_winding,
+    ActiveTransformSession, Homography, StepRepeatPivotMode, TransformAnchor, TransformMatrix, TransformMode,
+    TransformOperation, TransformParams, TransformResample, TransformTarget, TransformTargetKind, is_valid_convex_quad,
+    quad_winding,
 };
 pub use vector::{FillRule, PathOp, Rasterizer};
 

@@ -757,6 +757,12 @@ pub fn handle_transform_commit(session: &mut Session, args: &Value) -> Result<Va
         apply_transform_to_doc(session, &mut sess, false)?;
         sess.deferred = false;
     }
+    let op = crate::transform::TransformOperation::from_transform_params(&sess.params, false);
+    if !op.is_identity()
+        && let Ok(ws) = session.slot_mut::<PainterState>()
+    {
+        ws.last_transform_op = Some(op);
+    }
     let mut summary = transform_summary(&sess);
     if let Some(obj) = summary.as_object_mut() {
         obj.insert("committed".to_string(), json!(true));
