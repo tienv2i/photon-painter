@@ -9,13 +9,13 @@ use photon_painter_engine::{MipLevel, PainterTool, choose_lod};
 use photon_painter_system_dialog::{SystemDialogFilesResult, SystemDialogResult};
 use photon_painter_ui_iced_kit::{
     DebugScreenshotOutcome, FullTextEditorEvent, GRADIENT_POPOVER_WIDTH, ImageStage, InteractiveImageStage, KitEvent,
-    LayerThumbMap, NewDocDraftInputs, StageAnchorMarker, StageLayerQuad, StageOverlay, StagePointerEvent,
-    StageTransformQuad, StudioEvent, ThemeTokens, TileQuad, brush_popover_content, brush_popover_list_height,
-    color_picker::color_picker_dialog_card, curves_dialog_card, floating_tone_dialog_overlay, full_text_editor_dialog,
-    gradient_editor_dialog_card, gradient_popover_content, gradient_popover_list_height, inline_text_ime_sink,
-    kit::dialog_model_overlay, kit::dialog_model_panel, kit::divider, kit::modal_overlay, kit::v_divider,
-    levels_dialog_card, new_document_dialog_overlay, studio, tool_flyout_overlay, toolbar_popover_max_height,
-    toolbar_popover_overlay,
+    LayerThumbMap, NewDocDraftInputs, StageAnchorMarker, StageCornerHandle, StageLayerQuad, StageOverlay,
+    StagePointerEvent, StageTransformQuad, StudioEvent, ThemeTokens, TileQuad, brush_popover_content,
+    brush_popover_list_height, color_picker::color_picker_dialog_card, curves_dialog_card,
+    floating_tone_dialog_overlay, full_text_editor_dialog, gradient_editor_dialog_card, gradient_popover_content,
+    gradient_popover_list_height, inline_text_ime_sink, kit::dialog_model_overlay, kit::dialog_model_panel,
+    kit::divider, kit::modal_overlay, kit::v_divider, levels_dialog_card, new_document_dialog_overlay, studio,
+    tool_flyout_overlay, toolbar_popover_max_height, toolbar_popover_overlay,
 };
 
 use crate::snapshot::{ActiveDocSummary, PainterSnapshot};
@@ -137,6 +137,8 @@ pub struct CanvasGpuView<'a> {
     pub vector_lines_uv: Vec<([f32; 2], [f32; 2])>,
     pub vector_handle_arms_uv: Vec<([f32; 2], [f32; 2])>,
     pub vector_markers_uv: Vec<StageAnchorMarker>,
+    pub live_corner_handles_uv: Vec<StageCornerHandle>,
+    pub live_corner_label: Option<([f32; 2], String)>,
     pub hovered_vector_lines_uv: Vec<([f32; 2], [f32; 2])>,
     pub new_doc_inputs: &'a NewDocDraftInputs,
     pub inline_text_content: &'a text_editor::Content,
@@ -666,6 +668,8 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
             let vector_lines_uv = gpu.vector_lines_uv;
             let vector_handle_arms_uv = gpu.vector_handle_arms_uv;
             let vector_markers_uv = gpu.vector_markers_uv;
+            let live_corner_handles_uv = gpu.live_corner_handles_uv;
+            let live_corner_label = gpu.live_corner_label;
             let hovered_vector_lines_uv = gpu.hovered_vector_lines_uv;
             let mips = gpu.mip_levels;
             let tiles_map = gpu.tile_handles;
@@ -694,6 +698,8 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
                     vector_lines_uv: vector_lines_uv.clone(),
                     vector_handle_arms_uv: vector_handle_arms_uv.clone(),
                     vector_markers_uv: vector_markers_uv.clone(),
+                    live_corner_handles_uv: live_corner_handles_uv.clone(),
+                    live_corner_label: live_corner_label.clone(),
                     hovered_vector_lines_uv: hovered_vector_lines_uv.clone(),
                     accent: Some(tokens.accent),
                     quick_mask_overlay: quick_mask_overlay.clone(),

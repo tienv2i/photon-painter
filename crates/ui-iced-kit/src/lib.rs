@@ -67,9 +67,9 @@ pub use gradient_editor::gradient_editor_dialog_card;
 pub use gradient_popover::{GRADIENT_POPOVER_WIDTH, gradient_popover_content, gradient_popover_list_height};
 pub use gradient_swatch::gradient_swatch_widget;
 pub use image_stage::{
-    ImageStage, InteractiveImageStage, RULER_THICKNESS_PX, StageAnchorMarker, StageCoordSpace, StageGradientWidget,
-    StageGuide, StageLayerQuad, StageOverlay, StagePointerEvent, StagePointerKind, StageReferenceImage, StageSplitView,
-    StageTransformQuad, StageWarpGrid, TileQuad,
+    ImageStage, InteractiveImageStage, RULER_THICKNESS_PX, StageAnchorMarker, StageCoordSpace, StageCornerHandle,
+    StageGradientWidget, StageGuide, StageLayerQuad, StageOverlay, StagePointerEvent, StagePointerKind,
+    StageReferenceImage, StageSplitView, StageTransformQuad, StageWarpGrid, TileQuad,
 };
 pub use inline_text::{
     FullTextEditorEvent, full_text_editor_dialog, full_text_editor_dialog_size, full_text_editor_id,

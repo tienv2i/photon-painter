@@ -183,6 +183,10 @@ pub struct PainterSnapshot {
     pub vector_knots: Vec<VectorOverlayKnot>,
     pub vector_wire_segments: Vec<([f64; 2], [f64; 2])>,
     pub hovered_vector_segments: Vec<([f64; 2], [f64; 2])>,
+    /// Interactive live corner-rounding handles (`PathSelect` tool only).
+    pub live_corner_handles: Vec<photon_painter_engine::painter::LiveCornerHandle>,
+    pub active_live_corner_idx: Option<u8>,
+    pub active_live_corner_label: Option<([f64; 2], String)>,
     pub menu_bar: MenuBarModel,
     pub doc_tabs: DocumentTabBarSpec,
     pub fit_label: String,
@@ -317,6 +321,9 @@ impl Default for PainterSnapshot {
             vector_knots: Vec::new(),
             vector_wire_segments: Vec::new(),
             hovered_vector_segments: Vec::new(),
+            live_corner_handles: Vec::new(),
+            active_live_corner_idx: None,
+            active_live_corner_label: None,
             menu_bar: build_painter_menu_bar(&ui.i18n, ui.locale, MenuEnableFlags::default()),
             doc_tabs: DocumentTabBarSpec {
                 home_active: true,
@@ -994,6 +1001,13 @@ impl PainterSnapshot {
             } else {
                 (Vec::new(), Vec::new(), Vec::new())
             };
+        let (live_corner_handles, active_live_corner_idx, active_live_corner_label) =
+            if doc_visible && let Some(d) = docs.active_doc() {
+                let z = f64::from(d.zoom_override.unwrap_or(1.0)).max(0.05);
+                project_live_corner_handles(d, ws, z)
+            } else {
+                (Vec::new(), None, None)
+            };
         let move_selection_box_uv =
             if doc_visible && ws.active_tool == PainterTool::Move && ws.active_transform.is_none() {
                 docs.active_doc().and_then(|d| {
@@ -1107,6 +1121,9 @@ impl PainterSnapshot {
             vector_knots,
             vector_wire_segments,
             hovered_vector_segments,
+            live_corner_handles,
+            active_live_corner_idx,
+            active_live_corner_label,
             menu_bar,
             doc_tabs,
             fit_label: tr("painter.options.fit"),
@@ -1558,6 +1575,40 @@ pub(crate) fn build_warp_overlay_spec(
 
 /// A single polyline segment (`start`, `end`) in document coordinates for vector wireframe overlays.
 pub(crate) type VectorWireSegment = ([f64; 2], [f64; 2]);
+
+pub(crate) type LiveCornerLabel = ([f64; 2], String);
+pub(crate) type LiveCornerProjection =
+    (Vec<photon_painter_engine::painter::LiveCornerHandle>, Option<u8>, Option<LiveCornerLabel>);
+
+/// Projects live corner-rounding handles strictly when `PainterTool::PathSelect` is active
+/// on an unlocked roundable live-shape vector layer.
+pub(crate) fn project_live_corner_handles(doc: &PainterDocument, ws: &PainterState, zoom: f64) -> LiveCornerProjection {
+    if ws.active_tool != PainterTool::PathSelect {
+        return (Vec::new(), None, None);
+    }
+    let Some(lid) = doc.active_layer_id else {
+        return (Vec::new(), None, None);
+    };
+    let Some(layer) = doc.layer(lid).filter(|l| !l.locked) else {
+        return (Vec::new(), None, None);
+    };
+    let LayerKind::Vector(ref vec_data) = layer.kind else {
+        return (Vec::new(), None, None);
+    };
+    let Some(live) = vec_data.live_shape.filter(|l| photon_painter_engine::painter::supports_live_corners(l.kind))
+    else {
+        return (Vec::new(), None, None);
+    };
+    let handles = photon_painter_engine::painter::live_shape_corner_handles(&live, zoom);
+    let active_sess = ws.active_live_corner.as_ref().filter(|s| s.doc_id == doc.id && s.layer_id == lid);
+    let active_idx = active_sess.map(|s| s.handle.corner_idx);
+    let label = active_sess.map(|s| {
+        let pos =
+            handles.iter().find(|h| h.corner_idx == s.handle.corner_idx).map_or(s.handle.handle_pos, |h| h.handle_pos);
+        (pos, format!("{:.0} px", s.last_radius))
+    });
+    (handles, active_idx, label)
+}
 
 /// Projects active vector layer knots/wireframes (when `PathSelect` is active), active Pen
 /// cubic Bézier knots/wireframes, and visible saved path wireframes for the canvas overlay.

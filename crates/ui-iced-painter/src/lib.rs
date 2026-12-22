@@ -253,6 +253,8 @@ struct PainterApp {
     temp_move_cmd: bool,
     move_start_doc_pos: Option<[f64; 2]>,
     editing_path_node: bool,
+    dragging_live_corner: bool,
+    hovered_live_corner: Option<u8>,
     path_edit_force_break: bool,
     bending_path_segment: bool,
     moving_path_nodes: bool,
@@ -431,6 +433,8 @@ impl PainterApp {
             temp_move_cmd: false,
             move_start_doc_pos: None,
             editing_path_node: false,
+            dragging_live_corner: false,
+            hovered_live_corner: None,
             path_edit_force_break: false,
             bending_path_segment: false,
             moving_path_nodes: false,
@@ -778,6 +782,22 @@ impl PainterApp {
         }
         let (mut vector_lines_uv, vector_handle_arms_uv, vector_markers_uv) =
             build_vector_overlay_uv(&self.snapshot.vector_knots, &self.snapshot.vector_wire_segments, doc_w, doc_h);
+        let live_corner_handles_uv = self
+            .snapshot
+            .live_corner_handles
+            .iter()
+            .map(|h| photon_painter_ui_iced_kit::StageCornerHandle {
+                pos_uv: [(h.handle_pos[0] as f32) / doc_w, (h.handle_pos[1] as f32) / doc_h],
+                corner_idx: h.corner_idx,
+                active: self.snapshot.active_live_corner_idx == Some(h.corner_idx),
+                hovered: self.hovered_live_corner == Some(h.corner_idx),
+            })
+            .collect::<Vec<_>>();
+        let live_corner_label = self
+            .snapshot
+            .active_live_corner_label
+            .as_ref()
+            .map(|(p, text)| ([(p[0] as f32) / doc_w, (p[1] as f32) / doc_h], text.clone()));
         if let Some((PainterTool::Shape, a, b)) = drag_box {
             push_shape_preview_lines(&self.snapshot, a, b, doc_w, doc_h, &mut vector_lines_uv);
         }
@@ -902,6 +922,8 @@ impl PainterApp {
             vector_lines_uv,
             vector_handle_arms_uv,
             vector_markers_uv,
+            live_corner_handles_uv,
+            live_corner_label,
             hovered_vector_lines_uv,
             new_doc_inputs: &self.new_doc_inputs,
             inline_text_content: &self.inline_text_content,
@@ -2470,6 +2492,15 @@ mod tests {
         app.exec("t.pathsel", CommandInvocation::new("painter.tool.select", json!({ "tool": "path_select" })));
         assert_eq!(app.snapshot.vector_knots.len(), 4);
         assert!(!app.snapshot.vector_wire_segments.is_empty());
+        assert_eq!(app.snapshot.live_corner_handles.len(), 4);
+        // Live corner handles MUST hide outside PathSelect (DirectSelect, Shape, Move, Pen).
+        for other_tool in ["direct_select", "shape", "move", "pen"] {
+            app.exec("t.other", CommandInvocation::new("painter.tool.select", json!({ "tool": other_tool })));
+            assert!(
+                app.snapshot.live_corner_handles.is_empty(),
+                "live corner handles must be hidden in tool `{other_tool}`"
+            );
+        }
     }
 
     #[test]

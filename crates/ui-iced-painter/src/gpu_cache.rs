@@ -251,9 +251,11 @@ pub(crate) fn sync_snapshot_with_cache(
     {
         c.transform_sel_runs = None;
     }
-    if ws_state.is_none_or(|ws| ws.active_path_edit.as_ref().is_none_or(|s| s.doc_id != doc.id))
-        && let Some(c) = gpu_cache.as_mut()
-    {
+    let no_vector_edit = ws_state.is_none_or(|ws| {
+        ws.active_path_edit.as_ref().is_none_or(|s| s.doc_id != doc.id)
+            && ws.active_live_corner.as_ref().is_none_or(|s| s.doc_id != doc.id)
+    });
+    if no_vector_edit && let Some(c) = gpu_cache.as_mut() {
         c.vector_edit_preview = None;
     }
     let cache_hit = gpu_cache.as_ref().is_some_and(|c| {
@@ -1539,13 +1541,19 @@ pub(crate) fn sync_path_edit_preview(
     let Ok(ws) = guard.slot::<PainterState>() else {
         return;
     };
-    let Some(sess) = ws.active_path_edit.as_ref().filter(|s| s.doc_id == doc.id) else {
+    let edit_layer_id = ws
+        .active_path_edit
+        .as_ref()
+        .filter(|s| s.doc_id == doc.id)
+        .map(|s| s.layer_id)
+        .or_else(|| ws.active_live_corner.as_ref().filter(|s| s.doc_id == doc.id).map(|s| s.layer_id));
+    let Some(edit_layer_id) = edit_layer_id else {
         if let Some(c) = gpu_cache.as_mut() {
             c.vector_edit_preview = None;
         }
         return;
     };
-    let Some(layer) = doc.layer(sess.layer_id) else {
+    let Some(layer) = doc.layer(edit_layer_id) else {
         return;
     };
     let LayerKind::Vector(ref vec_data) = layer.kind else {
@@ -1553,16 +1561,16 @@ pub(crate) fn sync_path_edit_preview(
     };
     let c = gpu_cache.get_or_insert_with(|| build_cached_gpu_doc(doc, ws.quick_mask));
     let needs_build =
-        c.vector_edit_preview.as_ref().is_none_or(|vp| vp.doc_id != doc.id || vp.layer_id != sess.layer_id);
+        c.vector_edit_preview.as_ref().is_none_or(|vp| vp.doc_id != doc.id || vp.layer_id != edit_layer_id);
     if needs_build {
         let Some((below_overview, below_tiles, above_quads, _)) =
-            build_below_above_preview_for_ids(doc, &[sess.layer_id], None)
+            build_below_above_preview_for_ids(doc, &[edit_layer_id], None)
         else {
             return;
         };
         c.vector_edit_preview = Some(VectorEditGpuPreview {
             doc_id: doc.id,
-            layer_id: sess.layer_id,
+            layer_id: edit_layer_id,
             below_overview,
             below_tiles,
             above_quads,

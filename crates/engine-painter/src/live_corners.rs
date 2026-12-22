@@ -10,7 +10,7 @@ use crate::vector::PathOp;
 /// Minimum screen-space shape extent (`min(w, h) * zoom`) required to display corner handles.
 pub const MIN_SHAPE_SCREEN_EXTENT_PX: f64 = 28.0;
 /// Minimum visual inset from a corner vertex along its inward bisector in screen pixels.
-pub const MIN_HANDLE_INSET_PX: f64 = 14.0;
+pub const MIN_HANDLE_INSET_PX: f64 = 16.0;
 /// Snap increment when holding `Shift` while dragging a corner handle.
 pub const CORNER_SNAP_STEP_PX: f64 = 5.0;
 

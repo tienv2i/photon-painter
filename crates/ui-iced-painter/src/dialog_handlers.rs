@@ -753,6 +753,7 @@ impl PainterApp {
     /// overlay knots and wire segments, skipping a full `PainterSnapshot` rebuild.
     pub(crate) fn exec_path_hot_step(&mut self, control_id: &str, cmd: CommandInvocation) {
         let mut overlay = None;
+        let mut corners = None;
         if let Ok(mut guard) = self.session.lock() {
             let src = CommandSource::Gui { window_id: "win:1".to_string(), control_id: control_id.to_string() };
             match guard.execute_from(src, cmd) {
@@ -764,6 +765,8 @@ impl PainterApp {
                 && let Some(doc) = docs.active_doc()
             {
                 overlay = Some(crate::snapshot::project_vector_overlay(doc, ws));
+                let z = f64::from(doc.zoom_override.unwrap_or(self.snapshot.fit_zoom_hint)).max(0.05);
+                corners = Some(crate::snapshot::project_live_corner_handles(doc, ws, z));
             }
         }
         crate::gpu_cache::sync_path_edit_preview(&self.session, &mut self.gpu_cache, &mut self.snapshot);
@@ -771,6 +774,11 @@ impl PainterApp {
             self.snapshot.vector_knots = knots;
             self.snapshot.vector_wire_segments = wires;
             self.snapshot.hovered_vector_segments = hovered;
+        }
+        if let Some((handles, active_idx, label)) = corners {
+            self.snapshot.live_corner_handles = handles;
+            self.snapshot.active_live_corner_idx = active_idx;
+            self.snapshot.active_live_corner_label = label;
         }
     }
 

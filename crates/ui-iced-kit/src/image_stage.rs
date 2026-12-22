@@ -511,6 +511,15 @@ pub struct StageAnchorMarker {
     pub smooth: bool,
 }
 
+/// Interactive on-canvas live corner-rounding handle (`PathSelect` only, `L5`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageCornerHandle {
+    pub pos_uv: [f32; 2],
+    pub corner_idx: u8,
+    pub active: bool,
+    pub hovered: bool,
+}
+
 /// On-canvas interactive live gradient axis, endpoint handles, color stops, and midpoints (`L5`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StageGradientWidget {
@@ -555,6 +564,10 @@ pub struct StageOverlay {
     pub vector_handle_arms_uv: Vec<([f32; 2], [f32; 2])>,
     /// Vector anchor and handle markers in normalized image UVs.
     pub vector_markers_uv: Vec<StageAnchorMarker>,
+    /// Interactive live corner-rounding handles in normalized image UVs (`PathSelect` only).
+    pub live_corner_handles_uv: Vec<StageCornerHandle>,
+    /// Compact live radius badge `(pos_uv, text)` rendered beside the dragged corner handle.
+    pub live_corner_label: Option<([f32; 2], String)>,
     /// Hovered Bézier segment body polylines in normalized image UVs.
     pub hovered_vector_lines_uv: Vec<([f32; 2], [f32; 2])>,
     /// Highlight color for rubber-band borders.
@@ -1376,6 +1389,7 @@ fn draw_stage_overlay<Renderer>(
         for marker in &overlay.vector_markers_uv {
             draw_vector_marker(renderer, &m, *marker, border_col);
         }
+        draw_live_corner_overlays(renderer, &m, overlay, border_col, bounds, clip);
         if let Some(uv) = overlay.clone_source_uv {
             draw_clone_reticle(renderer, &m, uv);
         }
@@ -2643,6 +2657,107 @@ fn draw_vector_marker<Renderer: CoreRenderer>(
             snap: true,
         },
         fill,
+    );
+}
+
+fn draw_live_corner_overlays<Renderer: CoreRenderer + TextRenderer<Font = iced::Font>>(
+    renderer: &mut Renderer,
+    m: &UvMap,
+    overlay: &StageOverlay,
+    accent: Color,
+    bounds: Rectangle,
+    clip: Rectangle,
+) {
+    for corner in &overlay.live_corner_handles_uv {
+        draw_live_corner_handle(renderer, m, *corner, accent);
+    }
+    if let Some((uv, ref label)) = overlay.live_corner_label {
+        draw_live_corner_label(renderer, m, uv, label, bounds, clip);
+    }
+}
+
+fn draw_live_corner_handle<Renderer: CoreRenderer>(
+    renderer: &mut Renderer,
+    m: &UvMap,
+    handle: StageCornerHandle,
+    accent: Color,
+) {
+    let (px, py) = m.map(handle.pos_uv);
+    let highlighted = handle.active || handle.hovered;
+    let outer_size = if highlighted { 15.5 } else { 14.0 };
+    let outer_half = outer_size * 0.5;
+    renderer.fill_quad(
+        Quad {
+            bounds: Rectangle::new(Point::new(px - outer_half, py - outer_half), Size::new(outer_size, outer_size)),
+            border: Border { color: Color::TRANSPARENT, width: 0.0, radius: outer_half.into() },
+            shadow: Shadow::default(),
+            snap: true,
+        },
+        Color::from_rgba(0.0, 0.0, 0.0, 0.65),
+    );
+    let ring_size = if highlighted { 12.5 } else { 11.0 };
+    let ring_half = ring_size * 0.5;
+    let (fill, ring_border) = if highlighted { (accent, Color::WHITE) } else { (Color::WHITE, accent) };
+    renderer.fill_quad(
+        Quad {
+            bounds: Rectangle::new(Point::new(px - ring_half, py - ring_half), Size::new(ring_size, ring_size)),
+            border: Border { color: ring_border, width: 2.0, radius: ring_half.into() },
+            shadow: Shadow::default(),
+            snap: true,
+        },
+        fill,
+    );
+    let dot_size = 3.5;
+    let dot_half = dot_size * 0.5;
+    let dot_col = if highlighted { Color::WHITE } else { accent };
+    renderer.fill_quad(
+        Quad {
+            bounds: Rectangle::new(Point::new(px - dot_half, py - dot_half), Size::new(dot_size, dot_size)),
+            border: Border { color: Color::TRANSPARENT, width: 0.0, radius: dot_half.into() },
+            shadow: Shadow::default(),
+            snap: true,
+        },
+        dot_col,
+    );
+}
+
+fn draw_live_corner_label<Renderer: CoreRenderer + TextRenderer<Font = iced::Font>>(
+    renderer: &mut Renderer,
+    m: &UvMap,
+    uv: [f32; 2],
+    label: &str,
+    bounds: Rectangle,
+    clip: Rectangle,
+) {
+    let (px, py) = m.map(uv);
+    let w = (label.len() as f32 * 6.8 + 14.0).clamp(44.0, 120.0);
+    let h = 20.0;
+    let x = (px + 12.0).clamp(bounds.x + 4.0, (bounds.x + bounds.width - w - 4.0).max(bounds.x + 4.0));
+    let y = (py - h - 8.0).clamp(bounds.y + 4.0, (bounds.y + bounds.height - h - 4.0).max(bounds.y + 4.0));
+    renderer.fill_quad(
+        Quad {
+            bounds: Rectangle::new(Point::new(x, y), Size::new(w, h)),
+            border: Border { color: Color::from_rgba(1.0, 1.0, 1.0, 0.25), width: 1.0, radius: 5.0.into() },
+            shadow: Shadow::default(),
+            snap: true,
+        },
+        Color::from_rgba(0.08, 0.09, 0.12, 0.90),
+    );
+    renderer.fill_text(
+        text::Text {
+            content: label.to_string(),
+            bounds: Size::new(w, h),
+            size: iced::Pixels(11.0),
+            line_height: text::LineHeight::default(),
+            font: renderer.default_font(),
+            align_x: text::Alignment::Center,
+            align_y: iced::alignment::Vertical::Center,
+            shaping: text::Shaping::default(),
+            wrapping: text::Wrapping::None,
+        },
+        Point::new(x + w * 0.5, y + h * 0.5),
+        Color::WHITE,
+        clip,
     );
 }
 

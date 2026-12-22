@@ -538,6 +538,14 @@ impl PainterApp {
                 "key.escape.path_multi",
                 CommandInvocation::new("painter.path.moveNodesCancel", serde_json::json!({})),
             );
+        } else if self.dragging_live_corner {
+            self.dragging_live_corner = false;
+            self.last_path_step_at = None;
+            self.last_path_step_pos = None;
+            self.exec(
+                "shortcut.shape.corner_cancel",
+                CommandInvocation::new("painter.shape.cornerDragCancel", serde_json::json!({})),
+            );
         } else if self.editing_path_node {
             self.editing_path_node = false;
             self.path_edit_force_break = false;

@@ -1367,6 +1367,7 @@ impl PainterApp {
         let is_double = self.take_canvas_double_click(PainterTool::PathSelect, &ev);
         let zoom = self.effective_zoom(ev.stage_size).max(0.1);
         let tol = pen_anchor_grab_radius(zoom);
+        let handle_tol = path_handle_grab_radius(zoom);
         let has_doc = self.snapshot.active_doc.is_some();
         let hit = if has_doc {
             self.session.lock().ok().and_then(|mut g| {
@@ -1376,7 +1377,10 @@ impl PainterApp {
                         "x": ev.doc_pos[0],
                         "y": ev.doc_pos[1],
                         "tolerance": tol,
+                        "handle_tolerance": handle_tol,
                         "include_interior": true,
+                        "include_live_corners": true,
+                        "zoom": zoom,
                     }),
                 ))
                 .ok()
@@ -1388,6 +1392,49 @@ impl PainterApp {
         let hit_lid = hit.as_ref().and_then(|h| h.data.get("layer_id").and_then(serde_json::Value::as_u64));
         let si = hit.as_ref().and_then(|h| h.data.get("subpath_idx").and_then(serde_json::Value::as_u64));
         let ki = hit.as_ref().and_then(|h| h.data.get("knot_idx").and_then(serde_json::Value::as_u64));
+        if kind == "live_corner"
+            && let Some(corner_idx) =
+                hit.as_ref().and_then(|h| h.data.get("corner_idx").and_then(serde_json::Value::as_u64))
+        {
+            if is_double {
+                self.exec(
+                    "canvas.shape.corner_reset",
+                    CommandInvocation::new(
+                        "painter.shape.commitCornerEdit",
+                        serde_json::json!({
+                            "layer_id": hit_lid,
+                            "corner_idx": corner_idx,
+                            "radius": 0.0,
+                            "single_corner": self.modifiers.alt(),
+                        }),
+                    ),
+                );
+                return;
+            }
+            self.exec(
+                "canvas.shape.corner_begin",
+                CommandInvocation::new(
+                    "painter.shape.cornerDragBegin",
+                    serde_json::json!({
+                        "corner_idx": corner_idx,
+                        "zoom": zoom,
+                        "single_corner": self.modifiers.alt(),
+                    }),
+                ),
+            );
+            let started = self
+                .session
+                .lock()
+                .ok()
+                .and_then(|g| g.slot::<PainterState>().ok().map(|ws| ws.active_live_corner.is_some()))
+                .unwrap_or(false);
+            if started {
+                self.dragging_live_corner = true;
+                self.last_path_step_at = None;
+                self.last_path_step_pos = Some(ev.doc_pos);
+            }
+            return;
+        }
         if is_double {
             if matches!(kind, "node" | "segment" | "handle" | "interior")
                 && let Some(sub_idx) = si
@@ -1891,6 +1938,27 @@ impl PainterApp {
     }
 
     fn step_path_gesture(&mut self, ev: StagePointerEvent) -> bool {
+        if self.dragging_live_corner {
+            self.last_path_step_pos = Some(ev.doc_pos);
+            let now = std::time::Instant::now();
+            if self.last_path_step_at.is_none_or(|prev| now.duration_since(prev).as_millis() >= 16) {
+                self.last_path_step_at = Some(now);
+                self.exec_path_hot_step(
+                    "canvas.shape.corner_step",
+                    CommandInvocation::new(
+                        "painter.shape.cornerDragStep",
+                        serde_json::json!({
+                            "x": ev.doc_pos[0],
+                            "y": ev.doc_pos[1],
+                            "single_corner": self.modifiers.alt(),
+                            "snap": self.modifiers.shift(),
+                            "preview": true,
+                        }),
+                    ),
+                );
+            }
+            return true;
+        }
         if self.editing_path_node {
             self.last_path_step_pos = Some(ev.doc_pos);
             let now = std::time::Instant::now();
@@ -1935,6 +2003,19 @@ impl PainterApp {
     }
 
     fn finish_path_gestures(&mut self) {
+        if self.dragging_live_corner {
+            self.dragging_live_corner = false;
+            self.last_path_step_at = None;
+            let single_corner = self.modifiers.alt();
+            let snap = self.modifiers.shift();
+            let params = match self.last_path_step_pos.take() {
+                Some([x, y]) => {
+                    serde_json::json!({ "x": x, "y": y, "single_corner": single_corner, "snap": snap })
+                }
+                None => serde_json::json!({ "single_corner": single_corner, "snap": snap }),
+            };
+            self.exec("canvas.shape.corner_end", CommandInvocation::new("painter.shape.cornerDragEnd", params));
+        }
         if self.editing_path_node {
             self.editing_path_node = false;
             let break_smooth = std::mem::take(&mut self.path_edit_force_break) || self.modifiers.alt();
