@@ -767,5 +767,42 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             transform_batch_handlers::handle_transform_repeat,
             true,
         ),
+        cmd_schema(
+            "painter.transform.each",
+            "Transform Each",
+            "Apply the same affine transform independently to each selected layer around its own pivot",
+            json!({
+                "type": "object",
+                "properties": {
+                    "tx": { "type": "number", "minimum": -65536.0, "maximum": 65536.0 },
+                    "ty": { "type": "number", "minimum": -65536.0, "maximum": 65536.0 },
+                    "scale_x": { "type": "number", "minimum": 1.0, "maximum": 10000.0 },
+                    "scale_y": { "type": "number", "minimum": 1.0, "maximum": 10000.0 },
+                    "rotation_deg": { "type": "number", "minimum": -3600.0, "maximum": 3600.0 },
+                    "skew_x_deg": { "type": "number", "minimum": -85.0, "maximum": 85.0 },
+                    "skew_y_deg": { "type": "number", "minimum": -85.0, "maximum": 85.0 },
+                    "flip_h": { "type": "boolean" },
+                    "flip_v": { "type": "boolean" },
+                    "duplicate": { "type": "boolean" },
+                    "anchor": {
+                        "type": "string",
+                        "enum": ["top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"]
+                    },
+                    "resample": { "type": "string", "enum": ["nearest", "bilinear", "bicubic"] }
+                }
+            }),
+            has_active_doc,
+            transform_batch_handlers::handle_transform_each,
+            true,
+        ),
+        cmd_schema(
+            "painter.dialog.transform.each",
+            "Transform Each Dialog",
+            "Open the Transform Each dialog to move, scale, rotate, skew, or flip each selected object around its own pivot",
+            json!({ "type": "object", "properties": {} }),
+            has_active_doc,
+            transform_batch_handlers::handle_dialog_transform_each,
+            false,
+        ),
     ]
 }

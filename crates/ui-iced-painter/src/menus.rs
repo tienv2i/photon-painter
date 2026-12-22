@@ -271,6 +271,15 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             ),
                             MenuNode::Separator,
                             act(
+                                "edit.transform.each",
+                                "painter.menu.edit.transform_each",
+                                "Ctrl+Alt+Shift+D",
+                                "painter.dialog.transform.each",
+                                json!({}),
+                                has_doc,
+                            ),
+                            MenuNode::Separator,
+                            act(
                                 "edit.transform.skew",
                                 "painter.transform.mode.skew",
                                 "",

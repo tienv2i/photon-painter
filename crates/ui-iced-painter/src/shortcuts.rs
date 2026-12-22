@@ -1055,6 +1055,7 @@ fn doc_modifier_shortcut(ch: &str, shift: bool, alt: bool) -> Option<(&'static s
         ("h", false, false) => ("painter.view.toggleSelectionEdges", serde_json::json!({})),
         ("a", true, false) => ("painter.filter.cameraRaw.open", serde_json::json!({})),
         ("a", _, _) => ("painter.select.all", serde_json::json!({})),
+        ("d", true, true) => ("painter.dialog.transform.each", serde_json::json!({})),
         ("d", true, false) => ("painter.select.reselect", serde_json::json!({})),
         ("d", _, _) => ("painter.select.deselect", serde_json::json!({})),
         ("j", _, _) => ("painter.layer.duplicate", serde_json::json!({})),

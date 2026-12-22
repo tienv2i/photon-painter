@@ -228,3 +228,63 @@ fn repeat_transform_in_place_and_duplicate_undo_and_locked_guard() -> Result<(),
     assert_eq!(s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)), count_before);
     Ok(())
 }
+
+#[test]
+fn transform_each_uses_individual_pivots_dialog_and_single_undo() -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = test_session()?;
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rectangle", "x0": 10.0, "y0": 20.0, "x1": 50.0, "y1": 40.0 }),
+    ))?;
+    let id1 = s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id).ok_or("id1")?;
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rectangle", "x0": 120.0, "y0": 100.0, "x1": 180.0, "y1": 120.0 }),
+    ))?;
+    let id2 = s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id).ok_or("id2")?;
+
+    {
+        let doc = s.slot_mut::<PainterDocumentSlot>()?.active_doc_mut().ok_or("doc")?;
+        doc.active_layer_id = Some(id1);
+        doc.move_layer_selection = vec![id1, id2];
+    }
+
+    s.execute(CommandInvocation::new("painter.transform.each", json!({ "rotation_deg": 90.0, "anchor": "center" })))?;
+
+    {
+        let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or("doc")?;
+        let b1 = compute_layer_bounds(doc.layer(id1).ok_or("l1")?).ok_or("b1")?;
+        let b2 = compute_layer_bounds(doc.layer(id2).ok_or("l2")?).ok_or("b2")?;
+        let c1 = [(b1[0] + b1[2]) * 0.5, (b1[1] + b1[3]) * 0.5];
+        let c2 = [(b2[0] + b2[2]) * 0.5, (b2[1] + b2[3]) * 0.5];
+        assert!((c1[0] - 30.0).abs() < 1.0 && (c1[1] - 30.0).abs() < 1.0);
+        assert!((c2[0] - 150.0).abs() < 1.0 && (c2[1] - 110.0).abs() < 1.0);
+        assert!(((b1[2] - b1[0]) - 20.0).abs() < 1.0 && ((b1[3] - b1[1]) - 40.0).abs() < 1.0);
+        assert!(((b2[2] - b2[0]) - 20.0).abs() < 1.0 && ((b2[3] - b2[1]) - 60.0).abs() < 1.0);
+    }
+
+    // Single Undo restores both objects at once.
+    s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+    {
+        let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or("doc")?;
+        let b1 = compute_layer_bounds(doc.layer(id1).ok_or("l1")?).ok_or("b1")?;
+        let b2 = compute_layer_bounds(doc.layer(id2).ok_or("l2")?).ok_or("b2")?;
+        assert!(((b1[2] - b1[0]) - 40.0).abs() < 1.0);
+        assert!(((b2[2] - b2[0]) - 60.0).abs() < 1.0);
+    }
+
+    // Dialog open & confirm flow + invalid anchor validation.
+    s.execute(CommandInvocation::new("painter.layer.select", json!({ "id": id1 })))?;
+    assert!(s.execute(CommandInvocation::new("painter.transform.each", json!({ "anchor": "bogus" }))).is_err());
+    let dlg = s.execute(CommandInvocation::new("painter.dialog.transform.each", json!({})))?;
+    assert_eq!(dlg.data["kind"], json!("painter.transform.each"));
+    s.execute(CommandInvocation::new("ui.dialog.setField", json!({ "field": "tx", "value": 10.0 })))?;
+    s.execute(CommandInvocation::new("ui.dialog.confirm", json!({})))?;
+    let b1_after = s
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| compute_layer_bounds(d.layer(id1)?))
+        .ok_or("b1_after")?;
+    assert!((b1_after[0] - 20.0).abs() < 1.0);
+    Ok(())
+}
