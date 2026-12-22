@@ -399,6 +399,72 @@ impl BlendIfRamp {
     }
 }
 
+/// Blending Options › Advanced Blending › Knockout mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnockoutMode {
+    #[default]
+    None,
+    Shallow,
+    Deep,
+}
+
+impl KnockoutMode {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Shallow => "shallow",
+            Self::Deep => "deep",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "shallow" => Some(Self::Shallow),
+            "deep" => Some(Self::Deep),
+            _ => None,
+        }
+    }
+}
+
+/// Photoshop-compatible Advanced Blending switches (`Layer Style › Blending Options`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedBlending {
+    pub knockout: KnockoutMode,
+    /// Combine interior effects (Color/Gradient Overlay, Inner Glow) with content before Fill & Blend Mode.
+    pub blend_interior_effects: bool,
+    /// Composite clipping group as a whole in base layer's blend mode (default `true`).
+    pub blend_clipped_layers: bool,
+    /// Layer transparency shapes effects & knockout (default `true`).
+    pub transparency_shapes_layer: bool,
+    /// Layer mask hides effects instead of shaping their silhouette (default `false`).
+    pub layer_mask_hides_effects: bool,
+}
+
+impl Default for AdvancedBlending {
+    fn default() -> Self {
+        Self {
+            knockout: KnockoutMode::None,
+            blend_interior_effects: false,
+            blend_clipped_layers: true,
+            transparency_shapes_layer: true,
+            layer_mask_hides_effects: false,
+        }
+    }
+}
+
+impl AdvancedBlending {
+    pub const fn is_default(&self) -> bool {
+        matches!(self.knockout, KnockoutMode::None)
+            && !self.blend_interior_effects
+            && self.blend_clipped_layers
+            && self.transparency_shapes_layer
+            && !self.layer_mask_hides_effects
+    }
+}
+
 /// Non-destructive layer style stack attached to [`crate::doc::LayerNode`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayerEffects {
@@ -417,6 +483,8 @@ pub struct LayerEffects {
     pub bevel_emboss: BevelEmbossEffect,
     #[serde(default)]
     pub blend_if: BlendIfRamp,
+    #[serde(default)]
+    pub advanced: AdvancedBlending,
 }
 
 impl Default for LayerEffects {
@@ -432,6 +500,7 @@ impl Default for LayerEffects {
             inner_glow: InnerGlowEffect::default(),
             bevel_emboss: BevelEmbossEffect::default(),
             blend_if: BlendIfRamp::default(),
+            advanced: AdvancedBlending::default(),
         }
     }
 }

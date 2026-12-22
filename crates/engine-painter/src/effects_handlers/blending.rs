@@ -79,6 +79,10 @@ pub struct ParsedBlendingPatch {
     pub clear_blend_if: bool,
     /// Per-channel Blend If patches (`Gray` / `Red` / `Green` / `Blue`).
     pub blend_if_channels: Vec<BlendIfChannelPatch>,
+    /// B3 Advanced Blending flags.
+    pub layer_mask_hides_effects: Option<bool>,
+    pub blend_interior_effects: Option<bool>,
+    pub transparency_shapes_layer: Option<bool>,
 }
 
 impl ParsedBlendingPatch {
@@ -113,6 +117,15 @@ impl ParsedBlendingPatch {
                 cur.under_white = w;
             }
             layer.effects.blend_if.set_channel(cp.channel_idx, cur);
+        }
+        if let Some(v) = self.layer_mask_hides_effects {
+            layer.effects.advanced.layer_mask_hides_effects = v;
+        }
+        if let Some(v) = self.blend_interior_effects {
+            layer.effects.advanced.blend_interior_effects = v;
+        }
+        if let Some(v) = self.transparency_shapes_layer {
+            layer.effects.advanced.transparency_shapes_layer = v;
         }
     }
 }
@@ -249,7 +262,37 @@ pub fn parse_blending_patch(args: &Value, is_group: bool, cmd_id: &str) -> Resul
         }
     }
 
+    // B3 Advanced Blending flags (dialog flat keys or structured `blending.*`).
+    patch.layer_mask_hides_effects = parse_opt_bool_pair(
+        args.get("adv_mask_hides_fx"),
+        blending_obj.and_then(|o| o.get("layer_mask_hides_effects")),
+        "layer_mask_hides_effects",
+        cmd_id,
+    )?;
+    patch.blend_interior_effects = parse_opt_bool_pair(
+        args.get("adv_blend_interior"),
+        blending_obj.and_then(|o| o.get("blend_interior_effects")),
+        "blend_interior_effects",
+        cmd_id,
+    )?;
+    patch.transparency_shapes_layer = parse_opt_bool_pair(
+        args.get("adv_transparency_shapes"),
+        blending_obj.and_then(|o| o.get("transparency_shapes_layer")),
+        "transparency_shapes_layer",
+        cmd_id,
+    )?;
+
     Ok(patch)
+}
+
+fn parse_opt_bool_pair(flat: Option<&Value>, nested: Option<&Value>, name: &str, cmd_id: &str) -> Result<Option<bool>> {
+    if flat.is_some() && nested.is_some() {
+        return Err(invalid(cmd_id, format!("conflicting `{name}` parameters")));
+    }
+    let Some(val) = flat.or(nested) else {
+        return Ok(None);
+    };
+    val.as_bool().map(Some).ok_or_else(|| invalid(cmd_id, format!("`{name}` must be a boolean")))
 }
 
 fn parse_blend_if_channel_idx(raw: &str, cmd_id: &str) -> Result<usize> {
@@ -361,7 +404,10 @@ pub fn effects_command_schema(include_id: bool) -> Value {
                             "underlying": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 } }
                         }
                     }
-                }
+                },
+                "layer_mask_hides_effects": { "type": "boolean" },
+                "blend_interior_effects": { "type": "boolean" },
+                "transparency_shapes_layer": { "type": "boolean" }
             }
         }),
     );
@@ -621,6 +667,138 @@ mod tests {
                 assert_eq!(l.effects.blend_if.channel_mask, [true, false, true]);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn b3_mask_hides_effects_blend_interior_transparency_shapes_and_channel_mask_on_fx() -> Result<()> {
+        use photon_painter_engine_ui::Rgba8;
+
+        use crate::compose::flatten_document;
+        use crate::doc::LayerKind;
+        use crate::geom::PixelRect;
+        use crate::mask::LayerMask;
+        use crate::surface::TiledSurface;
+
+        let mut s = test_session()?;
+        s.execute(CommandInvocation::new("painter.layer.add", json!({ "name": "FX Layer" })))?;
+        let lid = s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id).unwrap_or(0);
+        // Paint a 20x20 red square at [20..40, 20..40) with a mask revealing only [20..30, 20..40).
+        if let Some(doc) = s.slot_mut::<PainterDocumentSlot>()?.active_doc_mut()
+            && let Some(layer) = doc.layer_mut(lid)
+        {
+            layer.kind =
+                LayerKind::Raster(TiledSurface::solid_rect(PixelRect::new(20, 20, 40, 40), Rgba8::rgb(200, 30, 30)));
+            let mut mask = LayerMask::hide_all();
+            for y in 20..40 {
+                for x in 20..30 {
+                    mask.write_raw_byte(x, y, 255);
+                }
+            }
+            layer.mask = Some(mask);
+            doc.touch();
+        }
+
+        // 1. Fill 0% + Color Overlay (blue): default blend_interior_effects=false keeps Color Overlay visible!
+        s.execute(CommandInvocation::new(
+            "painter.layer.setEffects",
+            json!({
+                "blending": { "fill_percent": 0, "blend_interior_effects": false },
+                "co_enabled": true,
+                "co_color": "#0000FF",
+                "co_opacity": 100.0
+            }),
+        ))?;
+        let flat1 = flatten_document(
+            s.slot::<PainterDocumentSlot>()?
+                .active_doc()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?,
+        );
+        let px_in = |flat: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 64 + x) * 4;
+            [flat[i], flat[i + 1], flat[i + 2], flat[i + 3]]
+        };
+        assert_eq!(
+            px_in(&flat1, 24, 24),
+            [0, 0, 255, 255],
+            "Fill 0% + Color Overlay must show blue when blend_interior=false"
+        );
+
+        // 2. Toggle blend_interior_effects=true -> Fill 0% hides Color Overlay too!
+        s.execute(CommandInvocation::new(
+            "painter.layer.setEffects",
+            json!({ "blending": { "blend_interior_effects": true } }),
+        ))?;
+        let flat2 = flatten_document(
+            s.slot::<PainterDocumentSlot>()?
+                .active_doc()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?,
+        );
+        assert_eq!(
+            px_in(&flat2, 24, 24),
+            [255, 255, 255, 255],
+            "blend_interior=true at Fill 0% must hide Color Overlay"
+        );
+
+        // 3. Layer Mask Hides Effects: Drop Shadow at x=32 (outside mask [20..30)) is visible when false, clipped when true!
+        s.execute(CommandInvocation::new(
+            "painter.layer.setEffects",
+            json!({
+                "blending": { "fill_percent": 100, "blend_interior_effects": false, "layer_mask_hides_effects": false },
+                "co_enabled": false,
+                "ds_enabled": true,
+                "ds_color": "#000000",
+                "ds_opacity": 100.0,
+                "ds_angle": 180.0,
+                "ds_distance": 4.0,
+                "ds_blur": 0.0
+            }),
+        ))?;
+        let flat3 = flatten_document(
+            s.slot::<PainterDocumentSlot>()?
+                .active_doc()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?,
+        );
+        assert_eq!(
+            px_in(&flat3, 32, 25),
+            [0, 0, 0, 255],
+            "drop shadow must spill past mask edge when mask_hides_effects=false"
+        );
+
+        s.execute(CommandInvocation::new(
+            "painter.layer.setEffects",
+            json!({ "blending": { "layer_mask_hides_effects": true } }),
+        ))?;
+        let flat4 = flatten_document(
+            s.slot::<PainterDocumentSlot>()?
+                .active_doc()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?,
+        );
+        assert_eq!(
+            px_in(&flat4, 32, 25),
+            [255, 255, 255, 255],
+            "layer_mask_hides_effects=true must clip shadow outside mask"
+        );
+
+        // 4. Channel mask applies to FX (disabling R preserves white backdrop R=255 on Color Overlay).
+        s.execute(CommandInvocation::new(
+            "painter.layer.setEffects",
+            json!({
+                "blending": { "channels": [false, true, true], "transparency_shapes_layer": false, "layer_mask_hides_effects": false },
+                "ds_enabled": false,
+                "co_enabled": true,
+                "co_color": "#0000FF",
+                "co_opacity": 100.0
+            }),
+        ))?;
+        let flat5 = flatten_document(
+            s.slot::<PainterDocumentSlot>()?
+                .active_doc()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?,
+        );
+        // At (5, 5) outside painted rect: transparency_shapes_layer=false makes Color Overlay cover it,
+        // and R channel disabled keeps R=255 (magenta [255, 0, 255, 255])!
+        assert_eq!(px_in(&flat5, 5, 5), [255, 0, 255, 255]);
         Ok(())
     }
 }
