@@ -1172,6 +1172,17 @@ pub struct SelectedPathNode {
 }
 
 /// Live in-progress anchor or Bézier handle drag state committed as 1 atomic Undo step on release.
+/// Live in-progress parametric corner-radius drag session (`PathSelect` only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveLiveCornerSession {
+    pub doc_id: u64,
+    pub layer_id: u64,
+    pub handle: crate::live_corners::LiveCornerHandle,
+    pub single_corner: bool,
+    pub pre_data: VectorLayerData,
+    pub last_radius: f64,
+}
+
 /// Interactive sub-mode for the `PathSelect` (`A`) tool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1609,6 +1620,8 @@ pub struct PainterState {
     #[serde(skip)]
     pub active_path_edit: Option<ActivePathEditSession>,
     #[serde(skip)]
+    pub active_live_corner: Option<ActiveLiveCornerSession>,
+    #[serde(skip)]
     pub active_path_bend: Option<ActivePathBendSession>,
     #[serde(skip)]
     pub active_multi_node_edit: Option<ActiveMultiNodeEditSession>,
@@ -2004,6 +2017,7 @@ impl Default for PainterState {
             selected_path_nodes: Vec::new(),
             hovered_path_segment: None,
             active_path_edit: None,
+            active_live_corner: None,
             active_path_bend: None,
             active_multi_node_edit: None,
             active_stroke: None,

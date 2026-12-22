@@ -149,8 +149,10 @@ pub fn handle_path_hit_test(session: &mut Session, args: &Value) -> Result<Value
     let tol = num_arg(args, "tolerance").unwrap_or(10.0).max(1.0);
     let handle_tol = num_arg(args, "handle_tolerance").unwrap_or(tol).max(1.0);
     let include_interior = args.get("include_interior").and_then(Value::as_bool).unwrap_or(false);
+    let include_live_corners = args.get("include_live_corners").and_then(Value::as_bool).unwrap_or(false);
+    let zoom = num_arg(args, "zoom").unwrap_or(1.0).max(0.05);
 
-    let (all_layers, selected_nodes) = {
+    let (all_layers, selected_nodes, is_path_select) = {
         let ws = session.slot::<PainterState>()?;
         let all = args.get("all_layers").and_then(Value::as_bool).unwrap_or(ws.path_select_all_layers);
         let mut nodes = ws.selected_path_nodes.clone();
@@ -159,13 +161,40 @@ pub fn handle_path_hit_test(session: &mut Session, args: &Value) -> Result<Value
         {
             nodes.push(primary);
         }
-        (all, nodes)
+        (all, nodes, ws.active_tool == crate::tools::PainterTool::PathSelect)
     };
 
     let doc = session
         .slot::<PainterDocumentSlot>()?
         .active_doc()
         .ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+
+    // Priority 0 (PathSelect ONLY): Live corner-rounding handles on the active unlocked live-shape vector layer.
+    if include_live_corners
+        && is_path_select
+        && let Some(active_id) = doc.active_layer_id
+        && let Some(layer) = doc.layer(active_id)
+        && !layer.locked
+        && let LayerKind::Vector(data) = &layer.kind
+        && let Some(live) = data.live_shape.filter(|l| crate::live_corners::supports_live_corners(l.kind))
+    {
+        let mut best_corner: Option<(f64, crate::live_corners::LiveCornerHandle)> = None;
+        for h in crate::live_corners::live_shape_corner_handles(&live, zoom) {
+            let d = (x - h.handle_pos[0]).hypot(y - h.handle_pos[1]);
+            if d <= handle_tol && best_corner.is_none_or(|(bd, _)| d < bd) {
+                best_corner = Some((d, h));
+            }
+        }
+        if let Some((_, h)) = best_corner {
+            return Ok(json!({
+                "kind": "live_corner",
+                "layer_id": active_id,
+                "corner_idx": h.corner_idx,
+                "radius": h.radius,
+                "max_radius": h.max_radius,
+            }));
+        }
+    }
 
     // Priority 1: Bézier control handles on currently selected nodes of the active vector or blend spine layer.
     if let Some(active_id) = doc.active_layer_id {

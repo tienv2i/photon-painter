@@ -71,6 +71,7 @@ mod lineart;
 pub mod liquify;
 pub mod liquify_handlers;
 pub mod liquify_session;
+pub mod live_corner_handlers;
 pub mod live_corners;
 pub mod mask;
 pub mod mask_handlers;

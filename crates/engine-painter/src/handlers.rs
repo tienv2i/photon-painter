@@ -188,6 +188,7 @@ fn clear_path_selection_state(session: &mut Session) {
     if let Ok(ws) = session.slot_mut::<PainterState>() {
         ws.selected_path_node = None;
         ws.active_path_edit = None;
+        ws.active_live_corner = None;
     }
 }
 
@@ -195,6 +196,7 @@ fn clear_tab_transient_state(session: &mut Session) {
     if let Ok(ws) = session.slot_mut::<PainterState>() {
         ws.selected_path_node = None;
         ws.active_path_edit = None;
+        ws.active_live_corner = None;
         ws.quick_mask = false;
     }
 }

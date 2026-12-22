@@ -2,7 +2,10 @@ use photon_painter_engine_core::registry::{CommandSpec, always_enabled};
 use serde_json::json;
 
 use super::{cmd, cmd_quiet_schema, cmd_schema, has_active_doc};
-use crate::{inline_text_handlers, path_edit_handlers, path_multi_ops, sidebar_ops_handlers, vector_handlers};
+use crate::{
+    inline_text_handlers, live_corner_handlers, path_edit_handlers, path_multi_ops, sidebar_ops_handlers,
+    vector_handlers,
+};
 
 pub(super) fn commands() -> Vec<CommandSpec> {
     vec![
@@ -59,6 +62,82 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             json!({ "type": "object", "properties": {} }),
             has_active_vector_layer,
             vector_handlers::handle_shape_convert_to_path,
+            true,
+        ),
+        cmd_quiet_schema(
+            "painter.shape.cornerDragBegin",
+            "Begin Live Corner Drag",
+            "Begin an interactive live-corner rounding drag on the active live shape (Path Select tool only)",
+            json!({
+                "type": "object",
+                "required": ["corner_idx"],
+                "properties": {
+                    "corner_idx": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "zoom": { "type": "number", "minimum": 0.05 },
+                    "single_corner": { "type": "boolean" }
+                }
+            }),
+            has_active_vector_layer,
+            live_corner_handlers::handle_shape_corner_drag_begin,
+        ),
+        cmd_quiet_schema(
+            "painter.shape.cornerDragStep",
+            "Step Live Corner Drag",
+            "Update the active live-corner drag preview from a pointer position in document space",
+            json!({
+                "type": "object",
+                "required": ["x", "y"],
+                "properties": {
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "single_corner": { "type": "boolean" },
+                    "snap": { "type": "boolean" },
+                    "preview": { "type": "boolean" }
+                }
+            }),
+            has_active_vector_layer,
+            live_corner_handlers::handle_shape_corner_drag_step,
+        ),
+        cmd_quiet_schema(
+            "painter.shape.cornerDragEnd",
+            "End Live Corner Drag",
+            "Finish the active live-corner drag and commit one atomic undoable corner update",
+            json!({
+                "type": "object",
+                "properties": {
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "single_corner": { "type": "boolean" },
+                    "snap": { "type": "boolean" }
+                }
+            }),
+            has_active_vector_layer,
+            live_corner_handlers::handle_shape_corner_drag_end,
+        ),
+        cmd_quiet_schema(
+            "painter.shape.cornerDragCancel",
+            "Cancel Live Corner Drag",
+            "Cancel the active live-corner drag and restore the pre-drag live shape",
+            json!({ "type": "object", "properties": {} }),
+            has_active_doc,
+            live_corner_handlers::handle_shape_corner_drag_cancel,
+        ),
+        cmd_schema(
+            "painter.shape.commitCornerEdit",
+            "Commit Live Corner Edit",
+            "Apply a live-corner radius update to a live shape layer and rebuild its raster cache (undoable)",
+            json!({
+                "type": "object",
+                "required": ["radius"],
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "corner_idx": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "radius": { "type": "number", "minimum": 0.0 },
+                    "single_corner": { "type": "boolean" }
+                }
+            }),
+            has_active_vector_layer,
+            live_corner_handlers::handle_shape_commit_corner_edit,
             true,
         ),
         cmd_schema(
@@ -233,7 +312,11 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "properties": {
                     "x": { "type": "number" },
                     "y": { "type": "number" },
-                    "tolerance": { "type": "number" }
+                    "tolerance": { "type": "number" },
+                    "handle_tolerance": { "type": "number" },
+                    "include_interior": { "type": "boolean" },
+                    "include_live_corners": { "type": "boolean" },
+                    "zoom": { "type": "number" }
                 }
             }),
             has_active_doc,
@@ -609,7 +692,11 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "properties": {
                     "x": { "type": "number" },
                     "y": { "type": "number" },
-                    "tolerance": { "type": "number" }
+                    "tolerance": { "type": "number" },
+                    "handle_tolerance": { "type": "number" },
+                    "include_interior": { "type": "boolean" },
+                    "include_live_corners": { "type": "boolean" },
+                    "zoom": { "type": "number" }
                 }
             }),
             has_active_doc,
@@ -973,7 +1060,11 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "properties": {
                     "x": { "type": "number" },
                     "y": { "type": "number" },
-                    "tolerance": { "type": "number" }
+                    "tolerance": { "type": "number" },
+                    "handle_tolerance": { "type": "number" },
+                    "include_interior": { "type": "boolean" },
+                    "include_live_corners": { "type": "boolean" },
+                    "zoom": { "type": "number" }
                 }
             }),
             has_active_doc,
