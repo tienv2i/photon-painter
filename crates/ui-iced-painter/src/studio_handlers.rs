@@ -380,7 +380,10 @@ impl PainterApp {
                         let curve = self.snapshot.active_tool == PainterTool::CurvaturePen;
                         self.exec(
                             "pen.commit",
-                            CommandInvocation::new("painter.pen.finishOpen", serde_json::json!({ "curve": curve })),
+                            CommandInvocation::new(
+                                "painter.pen.finishOpen",
+                                serde_json::json!({ "curve": curve, "target_mode": "auto" }),
+                            ),
                         );
                     }
                     return Task::none();

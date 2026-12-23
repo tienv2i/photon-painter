@@ -666,7 +666,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "properties": {
                     "closed": { "type": "boolean" },
                     "curve": { "type": "boolean" },
-                    "points": { "type": "array" }
+                    "points": { "type": "array" },
+                    "target_mode": { "type": "string", "enum": ["auto", "vector", "raster_float"], "default": "vector" }
                 }
             }),
             has_active_doc,
@@ -677,7 +678,13 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             "painter.pen.finishOpen",
             "Finish Open Path",
             "Commit the active Pen path as an open path with a visible stroke",
-            json!({ "type": "object", "properties": { "curve": { "type": "boolean" } } }),
+            json!({
+                "type": "object",
+                "properties": {
+                    "curve": { "type": "boolean" },
+                    "target_mode": { "type": "string", "enum": ["auto", "vector", "raster_float"], "default": "vector" }
+                }
+            }),
             has_active_doc,
             vector_handlers::handle_pen_finish_open,
             true,

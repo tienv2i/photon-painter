@@ -22,6 +22,28 @@ use crate::text::{TextAlign, TextLayerData};
 use crate::tools::{ActivePenSession, PainterState, PenResumeTarget};
 use crate::vector::{FillRule, PathOp};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum VectorTargetMode {
+    /// Use Vector layer when active layer is Vector (or Vector Group), otherwise float-rasterize onto active Raster layer.
+    Auto,
+    /// Always create/append a Vector layer (default for backwards-compatible CLI/MCP scripts).
+    #[default]
+    Vector,
+    /// Always float-rasterize onto the active Raster layer.
+    RasterFloat,
+}
+
+impl VectorTargetMode {
+    fn parse(command: &str, args: &Value) -> Result<Self> {
+        match args.get("target_mode").and_then(Value::as_str) {
+            None | Some("vector") => Ok(Self::Vector),
+            Some("auto") => Ok(Self::Auto),
+            Some("raster_float") => Ok(Self::RasterFloat),
+            Some(other) => Err(invalid(command, format!("unknown target_mode `{other}`"))),
+        }
+    }
+}
+
 fn invalid(command: &str, msg: impl Into<String>) -> EngineError {
     EngineError::InvalidParams { command: command.to_string(), message: msg.into() }
 }
@@ -347,6 +369,7 @@ pub fn handle_shape_swap_fill_stroke(session: &mut Session, _args: &Value) -> Re
 }
 
 pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value> {
+    let target_mode = VectorTargetMode::parse("painter.shape.create", args)?;
     let mut x0 =
         args.get("x0").and_then(Value::as_f64).ok_or_else(|| invalid("painter.shape.create", "missing `x0`"))?;
     let mut y0 =
@@ -464,11 +487,16 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         op,
     });
     let label = format!("{} Shape", kind.label());
-    let (layer_id, subpath_count) =
-        upsert_vector_subpath(session, sub, fill_color, stroke, Some(live_spec), &label, add_to_active)?;
-    Ok(
-        json!({ "layer_id": layer_id, "kind": kind.id(), "op": op.key(), "subpaths": subpath_count, "live_shape": !add_to_active }),
-    )
+    let (layer_id, subpath_count, floated) =
+        upsert_vector_subpath(session, sub, fill_color, stroke, Some(live_spec), &label, add_to_active, target_mode)?;
+    Ok(json!({
+        "layer_id": layer_id,
+        "kind": kind.id(),
+        "op": op.key(),
+        "subpaths": subpath_count,
+        "live_shape": !add_to_active && !floated,
+        "floated": floated,
+    }))
 }
 
 fn subpath_dirty_rect(sub: &VectorSubpath, stroke: Option<ShapeStroke>, bounds: PixelRect) -> Option<PixelRect> {
@@ -501,6 +529,7 @@ fn subpath_dirty_rect(sub: &VectorSubpath, stroke: Option<ShapeStroke>, bounds: 
     (!rect.is_empty()).then_some(rect)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn upsert_vector_subpath(
     session: &mut Session,
     sub: VectorSubpath,
@@ -509,7 +538,37 @@ fn upsert_vector_subpath(
     live_shape: Option<LiveShapeSpec>,
     layer_name: &str,
     add_to_active: bool,
-) -> Result<(u64, usize)> {
+    target_mode: VectorTargetMode,
+) -> Result<(u64, usize, bool)> {
+    let should_float_raster = match target_mode {
+        VectorTargetMode::Vector => false,
+        VectorTargetMode::RasterFloat => true,
+        VectorTargetMode::Auto => {
+            let slot = session.slot::<PainterDocumentSlot>()?;
+            slot.active_doc().is_some_and(|doc| {
+                doc.active_layer().is_some_and(|layer| !layer.locked && matches!(layer.kind, LayerKind::Raster(_)))
+            })
+        }
+    };
+    if should_float_raster {
+        crate::float_selection::commit_active_float(session)?;
+        let (doc_id, rev, dirty, layer_id, fl) = {
+            let slot = session.slot_mut::<PainterDocumentSlot>()?;
+            let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+            let active_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
+            let bounds = PixelRect::from_size(doc.size);
+            let path = VectorPath { subpaths: vec![sub], fill_rule: FillRule::NonZero, inverted: false };
+            let data = VectorLayerData::new_live(path, fill_color, stroke, live_shape, bounds);
+            let (fl, dirty) =
+                crate::float_selection::FloatingSelection::from_inserted_piece(doc, active_id, data.cache)?;
+            (doc.id, doc.revision, dirty, active_id, fl)
+        };
+        let ws = session.slot_mut::<PainterState>()?;
+        ws.active_float = Some(fl);
+        ws.record_dirty(doc_id, rev, dirty);
+        return Ok((layer_id, 1, true));
+    }
+
     let (doc_id, rev, dirty, layer_id, count) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
@@ -539,7 +598,7 @@ fn upsert_vector_subpath(
         }
     };
     session.slot_mut::<PainterState>()?.record_dirty(doc_id, rev, dirty);
-    Ok((layer_id, count))
+    Ok((layer_id, count, false))
 }
 
 fn parse_point2(val: &Value) -> Option<[f64; 2]> {
@@ -792,6 +851,7 @@ pub fn handle_path_insert_anchor(session: &mut Session, args: &Value) -> Result<
 }
 
 pub fn handle_pen_close(session: &mut Session, args: &Value) -> Result<Value> {
+    let target_mode = VectorTargetMode::parse("painter.pen.close", args)?;
     let explicit_pts: Option<Vec<[f64; 2]>> =
         args.get("points").and_then(Value::as_array).map(|arr| arr.iter().filter_map(parse_point2).collect());
     // Open paths are the default; only an explicit close gesture passes `closed: true`.
@@ -877,8 +937,9 @@ pub fn handle_pen_close(session: &mut Session, args: &Value) -> Result<Value> {
             }
         }
     }
-    let (layer_id, _) = upsert_vector_subpath(session, sub, fill, stroke, None, "Pen Path", add_to_active)?;
-    Ok(json!({ "layer_id": layer_id, "closed": closed, "resumed": false }))
+    let (layer_id, _, floated) =
+        upsert_vector_subpath(session, sub, fill, stroke, None, "Pen Path", add_to_active, target_mode)?;
+    Ok(json!({ "layer_id": layer_id, "closed": closed, "resumed": false, "floated": floated }))
 }
 
 pub fn handle_pen_cancel(session: &mut Session, _args: &Value) -> Result<Value> {

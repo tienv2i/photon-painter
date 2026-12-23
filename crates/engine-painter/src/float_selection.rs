@@ -294,6 +294,56 @@ impl FloatingSelection {
         })
     }
 
+    pub fn from_inserted_piece(
+        doc: &mut PainterDocument,
+        layer_id: u64,
+        piece: TiledSurface,
+    ) -> Result<(Self, Option<PixelRect>)> {
+        let canvas = PixelRect::from_size(doc.size);
+        let start_revision = doc.revision;
+        let start_dirty = doc.dirty;
+        let original = {
+            let layer = doc.layer(layer_id).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
+            if layer.locked {
+                return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+            }
+            let LayerKind::Raster(surf) = &layer.kind else {
+                return Err(EngineError::Failed(format!("layer `{}` is not a raster layer", layer.name)));
+            };
+            surf.clone()
+        };
+        let outline = selection_from_surface(&piece);
+        let start_bbox = outline.bounds();
+        let merged = composite_surface_over(&original, &piece);
+        if let Some(layer) = doc.layer_mut(layer_id) {
+            layer.kind = LayerKind::Raster(merged);
+        }
+        doc.selection = (!outline.is_empty()).then_some(outline.clone());
+        doc.touch();
+        let dirty = start_bbox.map(|b| b.inflate(2).intersect(&canvas)).filter(|r| !r.is_empty());
+        let float = Self {
+            doc_id: doc.id,
+            layer_id,
+            mask_only: false,
+            original_surface: Some(original.clone()),
+            original_mask: None,
+            rest_surface: Some(original),
+            rest_mask: None,
+            piece_surface: Some(piece),
+            piece_mask: None,
+            base_selection: SelectionMask::default(),
+            outline_selection: outline,
+            offset_x: 0,
+            offset_y: 0,
+            start_bbox,
+            start_revision,
+            start_dirty,
+            last_bounds: start_bbox,
+            deferred: false,
+        };
+        Ok((float, dirty))
+    }
+
     pub fn place_at(&mut self, doc: &mut PainterDocument, dx: i32, dy: i32) -> Result<Option<PixelRect>> {
         let canvas = PixelRect::from_size(doc.size);
         if self.deferred {

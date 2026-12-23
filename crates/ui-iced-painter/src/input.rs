@@ -282,7 +282,10 @@ impl PainterApp {
             } else if self.snapshot.pen_knots.len() >= 2 {
                 self.dragging_pen_handle = false;
                 self.pen_options_dirty = false;
-                self.exec("pen.commit", CommandInvocation::new("painter.pen.finishOpen", serde_json::json!({})));
+                self.exec(
+                    "pen.commit",
+                    CommandInvocation::new("painter.pen.finishOpen", serde_json::json!({ "target_mode": "auto" })),
+                );
             }
             return;
         }
@@ -339,7 +342,10 @@ impl PainterApp {
             self.pen_options_dirty = false;
             self.exec(
                 "canvas.pen.close",
-                CommandInvocation::new("painter.pen.close", serde_json::json!({ "closed": true, "curve": curve })),
+                CommandInvocation::new(
+                    "painter.pen.close",
+                    serde_json::json!({ "closed": true, "curve": curve, "target_mode": "auto" }),
+                ),
             );
         } else {
             let prev_len = self.snapshot.pen_knots.len();
@@ -779,6 +785,11 @@ impl PainterApp {
                 if self.try_begin_crop_drag(ev) {
                     return Task::none();
                 }
+                if self.snapshot.active_tool == PainterTool::Shape
+                    && self.handle_floating_selection_before_vector_press(ev)
+                {
+                    return Task::none();
+                }
                 if self.snapshot.active_tool == PainterTool::MarqueeRect
                     && !self.modifiers.shift()
                     && !self.modifiers.alt()
@@ -800,7 +811,12 @@ impl PainterApp {
                     self.crop_drag = None;
                 }
             }
-            PainterTool::Pen | PainterTool::CurvaturePen => self.on_pen_press(ev),
+            PainterTool::Pen | PainterTool::CurvaturePen => {
+                if self.snapshot.pen_knots.is_empty() && self.handle_floating_selection_before_vector_press(ev) {
+                    return Task::none();
+                }
+                self.on_pen_press(ev);
+            }
             PainterTool::Type => {
                 return self.on_inline_text_stage_press(ev.doc_pos);
             }
@@ -1104,6 +1120,19 @@ impl PainterApp {
             };
             self.exec(tag, CommandInvocation::new(cmd, params));
         }
+    }
+
+    fn handle_floating_selection_before_vector_press(&mut self, ev: StagePointerEvent) -> bool {
+        if !self.snapshot.has_floating_selection {
+            return false;
+        }
+        if self.point_inside_selection(ev.doc_pos) {
+            self.begin_move_gesture(ev);
+            return true;
+        }
+        self.exec("vector.float.commit", CommandInvocation::new("painter.select.drop", serde_json::json!({})));
+        self.exec("vector.float.deselect", CommandInvocation::new("painter.select.deselect", serde_json::json!({})));
+        false
     }
 
     fn on_stage_move_inner(&mut self, ev: StagePointerEvent) -> Task<PainterMsg> {
@@ -2336,7 +2365,7 @@ impl PainterApp {
                         "canvas.shape",
                         CommandInvocation::new(
                             "painter.shape.create",
-                            serde_json::json!({ "x0": sa[0], "y0": sa[1], "x1": sb[0], "y1": sb[1] }),
+                            serde_json::json!({ "x0": sa[0], "y0": sa[1], "x1": sb[0], "y1": sb[1], "target_mode": "auto" }),
                         ),
                     );
                 } else if tool == PainterTool::MarqueeRect && bw >= 1.0 && bh >= 1.0 {

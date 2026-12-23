@@ -301,3 +301,78 @@ fn wave3_stroke_styles_alignment_dash_arrowhead_and_swap_fill_stroke() -> Result
     assert_eq!(swap.data["updated_layer"], json!(true));
     Ok(())
 }
+
+#[test]
+fn shape_and_pen_auto_mode_float_on_raster_and_create_vector_on_vector_layer() -> Result<()> {
+    let mut s = session();
+    new_doc(&mut s)?;
+    let raster_id = {
+        let docs = s.slot::<PainterDocumentSlot>()?;
+        docs.active_doc().and_then(|d| d.active_layer_id).ok_or_else(|| failed("no active layer"))?
+    };
+
+    // 1. Shape on Raster layer with target_mode="auto" creates a floating selection on the Raster layer.
+    let shape_res = s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({
+            "kind": "rectangle",
+            "x0": 10.0,
+            "y0": 10.0,
+            "x1": 40.0,
+            "y1": 40.0,
+            "fill_enabled": true,
+            "fill_color": [255, 0, 0, 255],
+            "stroke_enabled": false,
+            "target_mode": "auto",
+        }),
+    ))?;
+    assert_eq!(shape_res.data["floated"], json!(true));
+    assert_eq!(shape_res.data["layer_id"], json!(raster_id));
+    assert!(s.slot::<crate::tools::PainterState>()?.active_float.is_some());
+
+    // Move floating shape by (+20, 0) and drop it into the Raster layer.
+    s.execute(CommandInvocation::new("painter.select.float", json!({ "dx": 20.0, "dy": 0.0 })))?;
+    s.execute(CommandInvocation::new("painter.select.drop", json!({})))?;
+    assert!(s.slot::<crate::tools::PainterState>()?.active_float.is_none());
+    {
+        let docs = s.slot::<PainterDocumentSlot>()?;
+        let doc = docs.active_doc().ok_or_else(|| failed("no doc"))?;
+        assert_eq!(doc.layers.len(), 1, "raster auto-float must merge into existing raster layer");
+        let crate::LayerKind::Raster(ref surf) = doc.layer(raster_id).ok_or_else(|| failed("no layer"))?.kind else {
+            return Err(failed("expected raster layer"));
+        };
+        assert_eq!(surf.read_pixel(45, 25), [255, 0, 0, 255], "moved floating shape must be merged at new position");
+    }
+
+    // 2. Pen on Raster layer with target_mode="auto" also creates a floating selection.
+    let pen_res = s.execute(CommandInvocation::new(
+        "painter.pen.close",
+        json!({
+            "points": [[60.0, 60.0], [90.0, 60.0], [90.0, 90.0]],
+            "closed": true,
+            "target_mode": "auto",
+        }),
+    ))?;
+    assert_eq!(pen_res.data["floated"], json!(true));
+    assert!(s.slot::<crate::tools::PainterState>()?.active_float.is_some());
+    // Switching tools auto-commits the floating piece into the Raster layer.
+    s.execute(CommandInvocation::new("painter.tool.select", json!({ "tool": "eraser" })))?;
+    assert!(s.slot::<crate::tools::PainterState>()?.active_float.is_none());
+
+    // 3. When on a Vector layer, target_mode="auto" creates Vector geometry instead of floating raster.
+    s.execute(CommandInvocation::new("painter.layer.addVector", json!({})))?;
+    let vec_shape = s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({
+            "kind": "ellipse",
+            "x0": 10.0,
+            "y0": 10.0,
+            "x1": 50.0,
+            "y1": 50.0,
+            "target_mode": "auto",
+        }),
+    ))?;
+    assert_eq!(vec_shape.data["floated"], json!(false));
+    assert!(s.slot::<crate::tools::PainterState>()?.active_float.is_none());
+    Ok(())
+}

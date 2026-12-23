@@ -389,10 +389,13 @@ impl PainterApp {
                         let invocation = if modifiers.shift() {
                             CommandInvocation::new(
                                 "painter.pen.close",
-                                serde_json::json!({ "closed": true, "curve": curve }),
+                                serde_json::json!({ "closed": true, "curve": curve, "target_mode": "auto" }),
                             )
                         } else {
-                            CommandInvocation::new("painter.pen.finishOpen", serde_json::json!({ "curve": curve }))
+                            CommandInvocation::new(
+                                "painter.pen.finishOpen",
+                                serde_json::json!({ "curve": curve, "target_mode": "auto" }),
+                            )
                         };
                         self.exec("pen.commit", invocation);
                     }

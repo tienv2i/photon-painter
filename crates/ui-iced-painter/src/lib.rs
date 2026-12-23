@@ -4621,6 +4621,7 @@ mod tests {
         let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
         let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1440.0, 900.0]);
         app.exec("d.new", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec("l.vec", CommandInvocation::new("painter.layer.addVector", json!({})));
         app.exec("t.pen", CommandInvocation::new("painter.tool.select", json!({ "tool": "pen" })));
 
         let stage_size = Size::new(800.0, 800.0);
@@ -4696,6 +4697,7 @@ mod tests {
         let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
         let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1440.0, 900.0]);
         app.exec("d.new", CommandInvocation::new("painter.doc.new", json!({ "width": 240, "height": 240 })));
+        app.exec("l.vec", CommandInvocation::new("painter.layer.addVector", json!({})));
         app.exec("t.pen", CommandInvocation::new("painter.tool.select", json!({ "tool": "pen" })));
         let stage_size = Size::new(800.0, 800.0);
         let ptr = |kind, doc_pos: [f64; 2]| StagePointerEvent {
