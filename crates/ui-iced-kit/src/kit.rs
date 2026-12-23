@@ -309,7 +309,7 @@ fn typed_field<'a>(
             control.into()
         }
         DialogFieldKind::Number { min, max, step } => {
-            let use_slider = (force_slider || max - min <= 400.0) && max > min;
+            let use_slider = (force_slider || max - min <= 1000.0) && max > min;
             let placeholder = fld.clone();
             let mut ti = text_input(&placeholder, &field.text_value)
                 .width(if use_slider { Length::Fixed(64.0) } else { Length::Fill })
@@ -937,32 +937,37 @@ pub fn dialog_model_overlay<'a, Message: 'a>(
     modal_overlay(tokens, base, card, dialog_pos, dialog_size, window_size)
 }
 
-/// Positions an engine dialog at the right edge while leaving the uncovered canvas interactive.
+/// Positions an engine dialog as a floating non-modal panel while leaving the uncovered canvas interactive.
 #[allow(clippy::too_many_arguments)]
 pub fn dialog_model_panel<'a, Message: 'a>(
     tokens: ThemeTokens,
     base: Element<'a, Message>,
     model: DialogViewModel,
     window_id: u64,
+    dialog_pos: Option<[f32; 2]>,
     window_size: Size,
     map_event: fn(KitEvent) -> Message,
     preview: Option<Handle>,
     tools: &[(&str, IconId)],
 ) -> Element<'a, Message> {
-    let panel_w = 352.0_f32.min((window_size.width - 32.0).max(220.0));
+    let panel_w = 388.0_f32.min((window_size.width - 32.0).max(240.0));
     let max_card_h = (window_size.height - 32.0).max(160.0);
     let card = dialog_model_card(tokens, model, window_id, false, false, Some(max_card_h), preview, tools, panel_w)
         .map(map_event);
-    stack![
-        base,
+    let overlay: Element<'a, Message> = if let Some([px, py]) = dialog_pos {
+        let clamped_x = px.clamp(8.0, (window_size.width - panel_w - 8.0).max(8.0));
+        let clamped_y = py.clamp(8.0, (window_size.height - 120.0).max(8.0));
+        pin(opaque(container(card).width(Length::Fixed(panel_w)))).x(clamped_x).y(clamped_y).into()
+    } else {
         container(opaque(container(card).width(Length::Fixed(panel_w))))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Alignment::End)
             .align_y(Alignment::Center)
             .padding(16)
-    ]
-    .into()
+            .into()
+    };
+    stack![base, overlay].into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -995,9 +1000,7 @@ fn dialog_model_card<'a>(
 
     let (mut body, fields) = about::start_body(tokens, model.about, model.fields);
     body = body.spacing(if vertical { metrics.footer_spacing } else { metrics.section_spacing });
-    if let Some(preview) = preview {
-        body = body.push(image(preview).width(Length::Fill).height(104.0));
-    }
+    let pinned_preview_h = if preview.is_some() { 116.0 } else { 0.0 };
     for field in fields {
         if field.key == "tool"
             && !tools.is_empty()
@@ -1080,7 +1083,7 @@ fn dialog_model_card<'a>(
     .width(Length::Fill)
     .height(body_height);
     if !resizable_height {
-        let cap_h = max_card_height.unwrap_or(metrics.max_height);
+        let cap_h = (max_card_height.unwrap_or(metrics.max_height) - pinned_preview_h).max(120.0);
         body_scroll =
             body_scroll.max_height(metrics.body_max_height(cap_h, !model.tabs.is_empty() && side_width.is_none()));
     }
@@ -1109,7 +1112,8 @@ fn dialog_model_card<'a>(
         dialog_footer_strip(tokens, metrics, footer_row)
     };
 
-    let mut card_col = column![header, divider(tokens)];
+    let card_col = push_dialog_preview_strip(tokens, column![header, divider(tokens)], preview);
+    let mut card_col = card_col;
     if let Some(width) = side_width {
         let available = metrics.body_max_height(max_card_height.unwrap_or(metrics.max_height), false);
         let tabs = dialog_navigation::side(tokens, window_id, model.id, &model.tabs, width, available);
@@ -1145,6 +1149,23 @@ fn dialog_model_card<'a>(
         .clip(true)
         .style(move |_| tokens.dialog_style())
         .into()
+}
+
+fn push_dialog_preview_strip<'a>(
+    tokens: ThemeTokens,
+    card_col: iced::widget::Column<'a, KitEvent>,
+    preview_handle: Option<Handle>,
+) -> iced::widget::Column<'a, KitEvent> {
+    let Some(preview_handle) = preview_handle else {
+        return card_col;
+    };
+    card_col
+        .push(
+            container(image(preview_handle).width(Length::Fill).height(Length::Fixed(104.0)))
+                .padding([6, 12])
+                .width(Length::Fill),
+        )
+        .push(divider(tokens))
 }
 
 fn dialog_tools<'a>(

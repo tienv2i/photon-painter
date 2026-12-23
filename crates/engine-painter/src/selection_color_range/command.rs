@@ -211,7 +211,8 @@ pub(crate) fn handle_dialog(session: &mut Session, _args: &Value) -> Result<Valu
     let doc_id = session.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(no_doc)?.id;
     let fields = json!({
         "doc_id": doc_id,
-        "preset": "sampled_colors", "samples": [rgb], "exclude_samples": [], "sample_points": [],
+        "preset": "sampled_colors", "pick_mode": "replace",
+        "samples": [rgb], "exclude_samples": [], "sample_points": [],
         "fuzziness": 40, "localized": false, "range_px": 100, "invert": false, "include_pixels": false,
     });
     let presets = [
@@ -236,6 +237,23 @@ pub(crate) fn handle_dialog(session: &mut Session, _args: &Value) -> Result<Valu
                     .into_iter()
                     .map(|id| DialogChoice { value: id.to_string(), label: format!("painter.color_range.{id}") })
                     .collect(),
+            },
+        ),
+        field(
+            "pick_mode",
+            "painter.color_range.pick_mode",
+            DialogFieldKind::LocalizedSelect {
+                options: vec![
+                    DialogChoice {
+                        value: "replace".to_string(),
+                        label: "painter.color_range.pick_replace".to_string(),
+                    },
+                    DialogChoice { value: "add".to_string(), label: "painter.color_range.pick_add".to_string() },
+                    DialogChoice {
+                        value: "subtract".to_string(),
+                        label: "painter.color_range.pick_subtract".to_string(),
+                    },
+                ],
             },
         ),
         field(
@@ -278,7 +296,7 @@ pub(crate) fn handle_pick(session: &mut Session, args: &Value) -> Result<Value> 
         })
     };
     let [x, y] = [xy("x")?, xy("y")?];
-    let mode = args.get("mode").and_then(Value::as_str).unwrap_or("replace");
+    let explicit_mode = args.get("mode").and_then(Value::as_str);
     let doc = session.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(no_doc)?;
     if x < 0.0 || y < 0.0 || x >= f64::from(doc.size.width) || y >= f64::from(doc.size.height) {
         return Ok(json!({ "picked": false }));
@@ -294,6 +312,10 @@ pub(crate) fn handle_pick(session: &mut Session, args: &Value) -> Result<Value> 
     if dlg.fields.get("doc_id").and_then(Value::as_u64) != Some(doc_id) {
         return Err(EngineError::Failed("Color Range document changed".to_string()));
     }
+    let mode = explicit_mode
+        .filter(|m| !m.is_empty() && *m != "default")
+        .or_else(|| dlg.fields.get("pick_mode").and_then(Value::as_str))
+        .unwrap_or("replace");
     let mut fields = dlg.fields.clone();
     let append = |key: &str, value: Value, fields: &mut std::collections::BTreeMap<String, Value>| {
         let mut items = fields.get(key).and_then(Value::as_array).cloned().unwrap_or_default();

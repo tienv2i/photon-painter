@@ -292,6 +292,14 @@ impl PainterApp {
                 self.snapshot.ui_dialog = photon_painter_ui_kit::DialogViewModel::from_active(ui);
                 self.snapshot.refine_controls = crate::snapshot::project_refine_controls(ui);
             }
+            if self.snapshot.color_range_active
+                && let Ok(ws) = guard.slot::<photon_painter_engine::PainterState>()
+                && let Some(preview) = ws.color_range_preview.as_ref()
+            {
+                let doc_id = self.snapshot.active_doc.as_ref().map(|d| d.id);
+                (self.snapshot.color_range_overlay, self.snapshot.color_range_thumbnail) =
+                    crate::gpu_cache::color_range_handles(Some(preview), doc_id);
+            }
         }
         if is_gpu_tone_live && self.sync_modal_tone_gpu_preview_if_active() {
             return Some((false, true));
@@ -412,10 +420,21 @@ impl PainterApp {
         if self.dialog_dragging
             && let Some(prev) = self.dialog_drag_cursor.replace(pos)
         {
-            let card_w = self.dialog_size.map_or(default_w, |s| s[0]);
+            let is_floating_panel = self.snapshot.color_range_active || self.snapshot.refine_controls.is_some();
+            let card_w = if is_floating_panel {
+                388.0_f32.min((avail[0] - 32.0).max(240.0))
+            } else {
+                self.dialog_size.map_or(default_w, |s| s[0])
+            };
             let card_h =
                 self.dialog_size.map_or(if is_new_doc { default_h } else { metrics.min_height.min(cap_h) }, |s| s[1]);
-            let cur = self.dialog_pos.unwrap_or_else(|| metrics.initial_top_left(avail, [card_w, default_h]));
+            let cur = self.dialog_pos.unwrap_or_else(|| {
+                if is_floating_panel {
+                    [(avail[0] - card_w - 16.0).max(8.0), ((avail[1] - 460.0) * 0.5).max(16.0)]
+                } else {
+                    metrics.initial_top_left(avail, [card_w, default_h])
+                }
+            });
             self.dialog_pos = Some(metrics.clamp_top_left(
                 avail,
                 [card_w, card_h],

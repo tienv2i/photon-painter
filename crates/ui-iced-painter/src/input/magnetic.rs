@@ -188,6 +188,16 @@ mod tests {
         assert!(app.snapshot.color_range_active);
         assert!(app.snapshot.color_range_thumbnail.is_some());
         click(&mut app, [32.0, 32.0]);
+        // Scroll zoom passes through while Color Range panel is open.
+        let zoom_before = app.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override);
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Scrolled(mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 }),
+            doc_pos: [20.0, 20.0],
+            stage_pos: Point::new(200.0, 200.0),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        let zoom_after = app.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override);
+        assert_ne!(zoom_before, zoom_after, "Color Range must allow canvas scroll zoom");
         let id = app.snapshot.ui_dialog.as_ref().map(|d| d.id);
         app.exec("test", CommandInvocation::new("ui.dialog.confirm", json!({ "dialog_id": id })));
         assert!(!app.snapshot.color_range_active);

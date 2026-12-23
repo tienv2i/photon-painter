@@ -109,21 +109,62 @@ impl PainterApp {
             return Task::none();
         }
         if self.snapshot.color_range_active {
-            if ev.kind == StagePointerKind::Pressed(mouse::Button::Left) {
-                let mode = if self.modifiers.shift() {
-                    "add"
-                } else if self.modifiers.alt() {
-                    "subtract"
-                } else {
-                    "replace"
-                };
-                self.exec(
-                    "color_range.pick",
-                    CommandInvocation::new(
-                        "painter.select.colorRange.pick",
-                        serde_json::json!({ "x": ev.doc_pos[0], "y": ev.doc_pos[1], "mode": mode }),
-                    ),
-                );
+            match ev.kind {
+                StagePointerKind::Scrolled(delta) => {
+                    return self.handle_canvas_scroll(delta, ev);
+                }
+                StagePointerKind::Pressed(mouse::Button::Middle) => {
+                    self.panning = true;
+                    self.last_pointer = Some(ev.stage_pos);
+                }
+                StagePointerKind::Pressed(mouse::Button::Left) if self.space_held => {
+                    self.panning = true;
+                    self.last_pointer = Some(ev.stage_pos);
+                }
+                StagePointerKind::Moved => {
+                    if self.panning
+                        && let Some(prev) = self.last_pointer.replace(ev.stage_pos)
+                    {
+                        let delta = ev.stage_pos - prev;
+                        self.exec_view_only(
+                            "color_range.pan",
+                            CommandInvocation::new(
+                                "painter.view.pan",
+                                serde_json::json!({ "dx": delta.x, "dy": delta.y }),
+                            ),
+                        );
+                    }
+                }
+                StagePointerKind::Released(mouse::Button::Middle | mouse::Button::Left) => {
+                    self.panning = false;
+                    self.last_pointer = None;
+                }
+                StagePointerKind::Pressed(mouse::Button::Left) => {
+                    let mode = if self.modifiers.shift() {
+                        "add"
+                    } else if self.modifiers.alt() {
+                        "subtract"
+                    } else {
+                        "default"
+                    };
+                    if let Ok(mut guard) = self.session.lock() {
+                        let _ = guard.execute(CommandInvocation::new(
+                            "painter.select.colorRange.pick",
+                            serde_json::json!({ "x": ev.doc_pos[0], "y": ev.doc_pos[1], "mode": mode }),
+                        ));
+                        if let Ok(ui) = guard.slot::<photon_painter_engine::UiState>() {
+                            self.snapshot.ui_dialog = photon_painter_ui_kit::DialogViewModel::from_active(ui);
+                        }
+                        if let Ok(ws) = guard.slot::<photon_painter_engine::PainterState>()
+                            && let Some(preview) = ws.color_range_preview.as_ref()
+                        {
+                            let doc_id = self.snapshot.active_doc.as_ref().map(|d| d.id);
+                            (self.snapshot.color_range_overlay, self.snapshot.color_range_thumbnail) =
+                                crate::gpu_cache::color_range_handles(Some(preview), doc_id);
+                        }
+                    }
+                }
+                _ => {}
             }
             return Task::none();
         }
