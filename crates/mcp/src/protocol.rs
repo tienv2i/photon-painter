@@ -372,7 +372,7 @@ pub fn code_mode_tool_specs() -> Value {
         },
         {
             "name": "execute",
-            "description": "Execute a sandboxed Rhai script against photon-painter in a single round-trip. Available host functions: `cmd(id, #{ ... })` or `cmd(id)` to run any engine command and get its JSON result as a Rhai map; `commands(query)` to list commands; `log(msg)` / `print(msg)` to emit logs. Return a value (map/array/primitive) as the final expression.",
+            "description": "Execute a sandboxed Rhai script against photon-painter in a single round-trip. Available host functions: `cmd(id, #{ ... })` or `cmd(id)` to run any engine command and get its JSON result as a Rhai map; `commands(query)` to list commands; `log(msg)` / `print(msg)` to emit logs. Return a value (map/array/primitive) as the final expression. Tips: always verify exact command IDs and param units via `search` first (`painter.brush.set` uses 0..100 percentages for `opacity`/`flow`/`hardness`), avoid Rhai reserved keywords like `export` as unquoted variable/map keys, and paint `painter.stroke.*` on Raster layers (`painter.shape.create` creates a Vector layer).",
             "inputSchema": {
                 "type": "object",
                 "required": ["code"],

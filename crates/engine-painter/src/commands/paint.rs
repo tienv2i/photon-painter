@@ -161,9 +161,11 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "points": { "type": "array", "description": "Array of {x, y, pressure?} or [x, y, pressure?]" },
                     "tool": { "type": "string", "enum": ["brush", "eraser", "selection_brush"] },
                     "erase": { "type": "boolean" },
-                    "size": { "type": "number", "minimum": 0.5 },
-                    "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-                    "color": { "type": "array", "description": "[r, g, b, a] RGBA8" }
+                    "size": { "type": "number", "minimum": 0.5, "description": "Brush diameter in pixels" },
+                    "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Normalized 0.0..=1.0 (unlike painter.brush.set which uses 0..=100 percentage)" },
+                    "flow": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Normalized 0.0..=1.0" },
+                    "hardness": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Normalized 0.0..=1.0" },
+                    "color": { "type": "array", "description": "[r, g, b, a] RGBA8 or \"#RRGGBB\" hex string" }
                 }
             }),
             has_active_doc,
@@ -349,15 +351,15 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             json!({
                 "type": "object",
                 "properties": {
-                    "size": { "type": "number" },
+                    "size": { "type": "number", "minimum": 0.5, "maximum": 2000.0, "description": "Brush diameter in pixels" },
                     "delta_size": { "type": "number" },
                     "scale_size": { "type": "number" },
-                    "hardness": { "type": "number" },
+                    "hardness": { "type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Percentage 0..=100 (100 = hard edge; do NOT pass 0..1)" },
                     "delta_hardness": { "type": "number" },
-                    "opacity": { "type": "number" },
+                    "opacity": { "type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Percentage 0..=100 (100 = fully opaque; do NOT pass 0..1)" },
                     "delta_opacity": { "type": "number" },
-                    "flow": { "type": "number" },
-                    "spacing": { "type": "number" },
+                    "flow": { "type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Percentage 0..=100 (100 = full flow; do NOT pass 0..1)" },
+                    "spacing": { "type": "number", "minimum": 0.01, "maximum": 5.0, "description": "Dab spacing as fraction of brush diameter (e.g. 0.05 = 5%)" },
                     "tip_shape": { "type": "string", "enum": ["round", "square", "soft_star", "chalk"] },
                     "eraser_mode": { "type": "boolean" },
                     "toggle_eraser_mode": { "type": "boolean" },
