@@ -44,7 +44,7 @@ use iced::{
 };
 use photon_painter_automation::{InstanceGuard, LiveControlServer, default_instance_file};
 use photon_painter_engine::{
-    CommandInvocation, CommandSource, EngineError, LassoMode, MarqueeMode, PainterTool, Session, resolve_startup_path,
+    CommandInvocation, CommandSource, EngineError, MarqueeMode, PainterTool, Session, resolve_startup_path,
     set_autosave_instance_id,
 };
 use photon_painter_system_dialog::{SystemClipboard, SystemDialogKind, SystemDialogManager};
@@ -214,8 +214,6 @@ struct PainterApp {
     gradient_canvas_drag: Option<gradient_canvas_drag::GradientCanvasDrag>,
     gradient_redraw_origin: Option<(u64, [f64; 2], [f64; 2])>,
     last_grad_stop_click: Option<(usize, Instant)>,
-    pending_dialog_preview: Option<(u64, u64, bool)>,
-    dialog_preview_debounce_seq: u64,
     last_stroke_doc_pos: Option<[f64; 2]>,
     layer_filter_open: bool,
     layer_filter_query: String,
@@ -391,8 +389,6 @@ impl PainterApp {
             gradient_canvas_drag: None,
             gradient_redraw_origin: None,
             last_grad_stop_click: None,
-            pending_dialog_preview: None,
-            dialog_preview_debounce_seq: 0,
             last_stroke_doc_pos: None,
             layer_filter_open: false,
             layer_filter_query: String::new(),
@@ -757,7 +753,8 @@ impl PainterApp {
         let mut preview_poly_uv: Vec<[f32; 2]> = if !self.geometry_points.is_empty() {
             self.geometry_preview(doc_w, doc_h)
         } else if let Some((_, a, b)) = ellipse_marquee {
-            ellipse_preview_poly_uv(a, b, doc_w, doc_h)
+            let zoom = self.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override).unwrap_or(1.0);
+            ellipse_preview_poly_uv(a, b, doc_w, doc_h, zoom)
         } else if self.magnetic_lasso.is_active() {
             self.magnetic_lasso.points().map(|[x, y]| [x as f32 / doc_w, y as f32 / doc_h]).collect()
         } else {
@@ -773,12 +770,14 @@ impl PainterApp {
             poly_src.iter().map(|&[x, y]| [(x as f32) / doc_w, (y as f32) / doc_h]).collect()
         };
         if ellipse_marquee.is_none()
-            && !self.lasso_draft.points.is_empty()
-            && self.snapshot.active_tool != PainterTool::OutlineFill
-            && self.snapshot.lasso_mode == LassoMode::Polygonal
+            && !preview_poly_uv.is_empty()
+            && (!self.lasso_draft.points.is_empty() || !self.quick_select_draft.points.is_empty())
             && let Some([cx, cy]) = self.last_doc_pointer
         {
-            preview_poly_uv.push([(cx as f32) / doc_w, (cy as f32) / doc_h]);
+            let live_uv = [(cx as f32) / doc_w, (cy as f32) / doc_h];
+            if preview_poly_uv.last().is_none_or(|last| (last[0] - live_uv[0]).hypot(last[1] - live_uv[1]) > 1e-6) {
+                preview_poly_uv.push(live_uv);
+            }
         }
         let (mut vector_lines_uv, vector_handle_arms_uv, vector_markers_uv) =
             build_vector_overlay_uv(&self.snapshot.vector_knots, &self.snapshot.vector_wire_segments, doc_w, doc_h);
@@ -1262,10 +1261,6 @@ impl PainterApp {
                 self.split_view_drag = input::split_view::SplitViewDrag::None;
                 Task::none()
             }
-            PainterMsg::DialogPreviewDebounceTick { dialog_id, seq } => {
-                let _ = self.flush_dialog_preview_debounce(dialog_id, seq);
-                Task::none()
-            }
             PainterMsg::LevelsDialog(ev) => self.handle_levels_dialog_event(ev),
             PainterMsg::CurvesDialog(ev) => self.handle_curves_dialog_event(ev),
             PainterMsg::SizeDialog(ev) => self.handle_size_dialog_event(ev),
@@ -1684,12 +1679,15 @@ fn push_shape_preview_lines(
     }
 }
 
-fn ellipse_preview_poly_uv(a: [f64; 2], b: [f64; 2], doc_w: f32, doc_h: f32) -> Vec<[f32; 2]> {
+fn ellipse_preview_poly_uv(a: [f64; 2], b: [f64; 2], doc_w: f32, doc_h: f32, zoom: f32) -> Vec<[f32; 2]> {
     let cx = ((a[0] + b[0]) * 0.5) as f32 / doc_w;
     let cy = ((a[1] + b[1]) * 0.5) as f32 / doc_h;
-    let rx = ((b[0] - a[0]).abs() * 0.5) as f32 / doc_w;
-    let ry = ((b[1] - a[1]).abs() * 0.5) as f32 / doc_h;
-    let steps = 36usize;
+    let rx_px = ((b[0] - a[0]).abs() * 0.5) as f32;
+    let ry_px = ((b[1] - a[1]).abs() * 0.5) as f32;
+    let rx = rx_px / doc_w;
+    let ry = ry_px / doc_h;
+    let approx_perim_screen = std::f32::consts::PI * (rx_px + ry_px) * zoom.max(0.25);
+    let steps = ((approx_perim_screen / 4.0).round() as usize).clamp(48, 256);
     (0..=steps)
         .map(|i| {
             let theta = (i as f32 / steps as f32) * std::f32::consts::TAU;
@@ -1837,7 +1835,7 @@ mod tests {
     }
 
     #[test]
-    fn dialog_slider_drag_debounces_preview_until_latest_tick() -> photon_painter_engine::Result<()> {
+    fn dialog_slider_drag_updates_preview_immediately_without_delay() -> photon_painter_engine::Result<()> {
         let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
         let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [800.0, 600.0]);
         app.exec("t.doc", CommandInvocation::new("painter.doc.new", json!({ "width": 32, "height": 32 })));
@@ -1853,35 +1851,18 @@ mod tests {
             .ok()
             .and_then(|g| g.slot::<PainterDocumentSlot>().ok().and_then(|s| s.active_doc().map(|d| d.revision)));
 
-        // Rapid slider drags update the field immediately without firing CPU preview yet.
+        // Slider drags apply live preview immediately (0 ms debounce).
         let _ = app.handle_kit_event(photon_painter_ui_iced_kit::KitEvent::DialogFieldChanged {
             window_id: 1,
             dialog_id: dlg_id,
             field: "radius".to_string(),
-            value: json!(2.0),
+            value: json!(4.0),
         });
-        let seq1 = app.dialog_preview_debounce_seq;
-        let _ = app.handle_kit_event(photon_painter_ui_iced_kit::KitEvent::DialogFieldChanged {
-            window_id: 1,
-            dialog_id: dlg_id,
-            field: "radius".to_string(),
-            value: json!(6.0),
-        });
-        let seq2 = app.dialog_preview_debounce_seq;
-        let rev_mid = session
-            .lock()
-            .ok()
-            .and_then(|g| g.slot::<PainterDocumentSlot>().ok().and_then(|s| s.active_doc().map(|d| d.revision)));
-        assert_eq!(rev_before, rev_mid, "slider drag must defer preview until debounce tick");
-        // Stale tick is ignored.
-        assert!(!app.flush_dialog_preview_debounce(dlg_id, seq1));
-        // Latest tick flushes preview once and updates document revision.
-        assert!(app.flush_dialog_preview_debounce(dlg_id, seq2));
         let rev_after = session
             .lock()
             .ok()
             .and_then(|g| g.slot::<PainterDocumentSlot>().ok().and_then(|s| s.active_doc().map(|d| d.revision)));
-        assert_ne!(rev_before, rev_after, "latest debounce tick must apply live preview");
+        assert_ne!(rev_before, rev_after, "slider drag must apply live preview immediately");
         Ok(())
     }
 
@@ -1908,7 +1889,6 @@ mod tests {
             field: "brightness".to_string(),
             value: json!(40.0),
         });
-        assert!(app.pending_dialog_preview.is_none(), "GPU LUT proxy must not schedule CPU debounce");
         assert!(
             app.gpu_cache.as_ref().and_then(|c| c.active_preview.as_ref()).is_some(),
             "GPU LUT proxy preview should be active"

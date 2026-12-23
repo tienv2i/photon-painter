@@ -77,10 +77,6 @@ pub enum PainterMsg {
     DebugScreenshotDone(DebugScreenshotOutcome),
     GlobalPointerMove(Point),
     GlobalPointerReleased,
-    DialogPreviewDebounceTick {
-        dialog_id: u64,
-        seq: u64,
-    },
     LevelsDialog(photon_painter_ui_iced_kit::LevelsDialogEvent),
     CurvesDialog(photon_painter_ui_iced_kit::CurvesDialogEvent),
     SizeDialog(super::size_dialog::SizeDialogMsg),

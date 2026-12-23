@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use iced::{Point, keyboard, mouse};
 use photon_painter_engine::CommandInvocation;
 use photon_painter_ui_iced_kit::{StagePointerEvent, StagePointerKind};
@@ -21,7 +19,6 @@ pub(crate) struct RefineControls {
 pub(crate) struct RefineGesture {
     points: Vec<[f64; 2]>,
     pan_at: Option<Point>,
-    last_preview: Option<Instant>,
     subtract: bool,
 }
 
@@ -59,7 +56,6 @@ impl PainterApp {
             _ => {
                 self.refine_gesture.points = vec![ev.doc_pos];
                 self.refine_gesture.subtract = self.modifiers.alt();
-                self.refine_gesture.last_preview = None;
             }
         }
     }
@@ -81,10 +77,7 @@ impl PainterApp {
             return;
         }
         points.push(ev.doc_pos);
-        if self.refine_gesture.last_preview.is_none_or(|t| t.elapsed() > Duration::from_millis(60)) {
-            self.refine_gesture.last_preview = Some(Instant::now());
-            self.submit_refine_edit(ui, true);
-        }
+        self.submit_refine_edit(ui, true);
     }
 
     fn refine_zoom(&mut self, ev: StagePointerEvent, delta: f32) {

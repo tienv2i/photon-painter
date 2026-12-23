@@ -350,4 +350,36 @@ mod tests {
             Some(("painter.select.lasso".to_string(), json!("add")))
         );
     }
+
+    #[test]
+    fn freehand_lasso_samples_finely_when_zoomed_in() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 120, "height": 120 })));
+        app.exec("test", CommandInvocation::new("painter.view.setZoom", json!({ "zoom": 8.0 })));
+        app.exec(
+            "test",
+            CommandInvocation::new("painter.tool.select", json!({ "tool": "lasso", "sub_mode": "freehand" })),
+        );
+
+        let pointer = |app: &mut PainterApp, kind, doc_pos: [f64; 2]| {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind,
+                doc_pos,
+                stage_pos: Point::new((doc_pos[0] * 8.0) as f32, (doc_pos[1] * 8.0) as f32),
+                stage_size: Size::new(800.0, 600.0),
+            });
+        };
+        pointer(&mut app, StagePointerKind::Pressed(mouse::Button::Left), [10.0, 10.0]);
+        // Move in 0.5 doc-px increments (4 screen-px at 800% zoom) — must record fine points, not skip 3 doc-px!
+        for step in 1..=6 {
+            let d = 10.0 + f64::from(step) * 0.5;
+            pointer(&mut app, StagePointerKind::Moved, [d, 10.0 + f64::from(step) * 0.25]);
+        }
+        assert!(
+            app.lasso_draft.points.len() >= 6,
+            "zoomed-in freehand lasso must record sub-pixel screen-space steps, got {} points",
+            app.lasso_draft.points.len()
+        );
+    }
 }

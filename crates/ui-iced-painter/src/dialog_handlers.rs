@@ -232,7 +232,7 @@ impl PainterApp {
     /// `refine_controls`, and canvas preview tiles — never rebuilding `MenuBar`, `Sidebar`,
     /// thumbnails, or histogram. Returns `true` when handled on the hot path.
     pub(crate) fn exec_dialog_field_hot(&mut self, dialog_id: u64, field: &str, value: &serde_json::Value) -> bool {
-        self.exec_dialog_field_hot_inner(dialog_id, field, value, false).is_some()
+        self.exec_dialog_field_hot_inner(dialog_id, field, value).is_some()
     }
 
     fn exec_dialog_field_hot_inner(
@@ -240,7 +240,6 @@ impl PainterApp {
         dialog_id: u64,
         field: &str,
         value: &serde_json::Value,
-        skip_preview: bool,
     ) -> Option<(bool, bool)> {
         let is_live_dlg = |d: &photon_painter_engine::DialogState| {
             d.preview_command.as_deref() == Some("painter.filter.preview")
@@ -280,7 +279,7 @@ impl PainterApp {
                 "dialog_id": dialog_id,
                 "field": field,
                 "value": value,
-                "skip_preview": skip_preview || is_gpu_tone_live,
+                "skip_preview": is_gpu_tone_live,
             }),
         );
         let viewport = syncs_canvas.then(|| self.visible_doc_viewport()).flatten();
@@ -297,37 +296,10 @@ impl PainterApp {
         if is_gpu_tone_live && self.sync_modal_tone_gpu_preview_if_active() {
             return Some((false, true));
         }
-        if !skip_preview && syncs_canvas {
-            crate::gpu_cache::sync_stroke_canvas_only(&self.session, &mut self.gpu_cache, &mut self.snapshot);
-        }
-        Some((syncs_canvas, false))
-    }
-
-    /// Flushes a debounced slider live preview when its sequence number is still the latest.
-    pub(crate) fn flush_dialog_preview_debounce(&mut self, dialog_id: u64, seq: u64) -> bool {
-        let Some((pending_id, pending_seq, syncs_canvas)) = self.pending_dialog_preview else {
-            return false;
-        };
-        if pending_id != dialog_id || pending_seq != seq {
-            return false;
-        }
-        self.pending_dialog_preview = None;
-        let viewport = syncs_canvas.then(|| self.visible_doc_viewport()).flatten();
-        let cmd = CommandInvocation::new("ui.dialog.flushPreview", serde_json::json!({ "dialog_id": dialog_id }));
-        if let Ok(mut guard) = self.session.lock() {
-            if syncs_canvas && let Ok(ws) = guard.slot_mut::<photon_painter_engine::PainterState>() {
-                ws.preview_viewport = viewport;
-            }
-            let _ = guard.execute(cmd);
-            if let Ok(ui) = guard.slot::<photon_painter_engine::UiState>() {
-                self.snapshot.ui_dialog = photon_painter_ui_kit::DialogViewModel::from_active(ui);
-                self.snapshot.refine_controls = crate::snapshot::project_refine_controls(ui);
-            }
-        }
         if syncs_canvas {
             crate::gpu_cache::sync_stroke_canvas_only(&self.session, &mut self.gpu_cache, &mut self.snapshot);
         }
-        true
+        Some((syncs_canvas, false))
     }
 
     fn restore_picker_parent(&mut self, id: Option<u64>) {
@@ -352,20 +324,7 @@ impl PainterApp {
                 );
             }
             KitEvent::DialogFieldChanged { dialog_id, field, value, .. } => {
-                // Debounce continuous numeric slider drags (~135 ms) so heavy previews never stutter mid-drag.
-                let debounce = value.is_number();
-                if let Some((syncs_canvas, gpu_handled)) =
-                    self.exec_dialog_field_hot_inner(dialog_id, &field, &value, debounce)
-                {
-                    if debounce && !gpu_handled {
-                        self.dialog_preview_debounce_seq = self.dialog_preview_debounce_seq.saturating_add(1);
-                        let seq = self.dialog_preview_debounce_seq;
-                        self.pending_dialog_preview = Some((dialog_id, seq, syncs_canvas));
-                        return schedule_dialog_preview_debounce(dialog_id, seq);
-                    }
-                    self.pending_dialog_preview = None;
-                } else {
-                    self.pending_dialog_preview = None;
+                if self.exec_dialog_field_hot_inner(dialog_id, &field, &value).is_none() {
                     self.exec(
                         "ui_dialog.field",
                         CommandInvocation::new(
@@ -376,7 +335,6 @@ impl PainterApp {
                 }
             }
             KitEvent::DialogLivePreviewToggled { dialog_id, enabled, .. } => {
-                self.pending_dialog_preview = None;
                 self.exec(
                     "ui_dialog.live_preview",
                     CommandInvocation::new(
@@ -387,7 +345,6 @@ impl PainterApp {
                 let _ = self.sync_modal_tone_gpu_preview_if_active();
             }
             KitEvent::DialogButtonPressed { dialog_id, button_id, .. } => {
-                self.pending_dialog_preview = None;
                 self.exec(
                     "ui_dialog.button",
                     CommandInvocation::new(
@@ -1465,20 +1422,6 @@ impl PainterApp {
         }
         Task::none()
     }
-}
-
-fn schedule_dialog_preview_debounce(dialog_id: u64, seq: u64) -> Task<PainterMsg> {
-    Task::perform(
-        async move {
-            let (tx, rx) = iced::futures::channel::oneshot::channel();
-            let _ = std::thread::Builder::new().name("painter-preview-debounce".to_string()).spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(135));
-                let _ = tx.send(());
-            });
-            let _ = rx.await;
-        },
-        move |_| PainterMsg::DialogPreviewDebounceTick { dialog_id, seq },
-    )
 }
 
 pub(crate) struct PickerParent {

@@ -1167,22 +1167,40 @@ impl PainterApp {
             && (self.snapshot.lasso_mode == LassoMode::Freehand
                 || self.snapshot.active_tool == PainterTool::OutlineFill)
         {
+            let zoom = self
+                .snapshot
+                .active_doc
+                .as_ref()
+                .and_then(|d| d.zoom_override)
+                .unwrap_or_else(|| self.compute_fit_zoom(ev.stage_size))
+                .max(0.05) as f64;
+            let min_doc_step = (1.5 / zoom).clamp(0.15, 2.0);
+            let min_sq = min_doc_step * min_doc_step;
             let push = self
                 .lasso_draft
                 .points
                 .last()
-                .is_none_or(|&[lx, ly]| (ev.doc_pos[0] - lx).powi(2) + (ev.doc_pos[1] - ly).powi(2) >= 9.0);
+                .is_none_or(|&[lx, ly]| (ev.doc_pos[0] - lx).powi(2) + (ev.doc_pos[1] - ly).powi(2) >= min_sq);
             if push {
                 self.lasso_draft.points.push(ev.doc_pos);
             }
         } else if !self.quick_select_draft.points.is_empty()
             && self.snapshot.wand_mode != photon_painter_engine::WandToolMode::MagicWand
         {
+            let zoom = self
+                .snapshot
+                .active_doc
+                .as_ref()
+                .and_then(|d| d.zoom_override)
+                .unwrap_or_else(|| self.compute_fit_zoom(ev.stage_size))
+                .max(0.05) as f64;
+            let min_doc_step = (1.5 / zoom).clamp(0.15, 2.0);
+            let min_sq = min_doc_step * min_doc_step;
             let push = self
                 .quick_select_draft
                 .points
                 .last()
-                .is_none_or(|&[lx, ly]| (ev.doc_pos[0] - lx).powi(2) + (ev.doc_pos[1] - ly).powi(2) >= 9.0);
+                .is_none_or(|&[lx, ly]| (ev.doc_pos[0] - lx).powi(2) + (ev.doc_pos[1] - ly).powi(2) >= min_sq);
             if push {
                 self.quick_select_draft.points.push(ev.doc_pos);
             }
