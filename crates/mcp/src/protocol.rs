@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::backend::McpBackend;
+use crate::backend::{CaptureRegion, McpBackend};
 use crate::sandbox::{RhaiCodeRunner, SandboxLimits};
 
 /// Supported MCP protocol revision advertised during `initialize`.
@@ -238,9 +238,35 @@ impl McpServer {
 
     fn tool_screenshot(&self, args: &Value) -> Result<Value, String> {
         let path = args.get("path").and_then(Value::as_str);
+        let source = args.get("source").and_then(Value::as_str).unwrap_or("window");
+        if source == "canvas" {
+            let region = parse_capture_region(args.get("region"))?;
+            let max_dim = args.get("max_dim").and_then(Value::as_u64).map(|v| v.clamp(64, 4096) as u32);
+            let cap = self.backend.capture_canvas(path, region, max_dim)?;
+            let meta = json!({
+                "source": "canvas",
+                "width": cap.width,
+                "height": cap.height,
+                "doc_width": cap.doc_width,
+                "doc_height": cap.doc_height,
+                "bytes": cap.bytes.len(),
+                "saved_path": cap.saved_path,
+            });
+            return Ok(json!({
+                "content": [
+                    { "type": "image", "data": encode_base64(&cap.bytes), "mimeType": "image/png" },
+                    { "type": "text", "text": serde_json::to_string(&meta).unwrap_or_else(|_| meta.to_string()) }
+                ],
+                "isError": false,
+            }));
+        }
+        if source != "window" {
+            return Err(format!("invalid `source` `{source}` (expected `window` or `canvas`)"));
+        }
         let timeout_ms = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(5000).clamp(200, 30_000);
         let (bytes, width, height, saved_path) = self.backend.capture_screenshot(path, timeout_ms)?;
         let meta = json!({
+            "source": "window",
             "width": width,
             "height": height,
             "bytes": bytes.len(),
@@ -254,6 +280,34 @@ impl McpServer {
             "isError": false,
         }))
     }
+}
+
+fn parse_capture_region(val: Option<&Value>) -> Result<Option<CaptureRegion>, String> {
+    let Some(v) = val else { return Ok(None) };
+    let obj = v.as_object().ok_or_else(|| "`region` must be an object".to_string())?;
+    let num = |k: &str| obj.get(k).and_then(Value::as_f64);
+    if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (num("x0"), num("y0"), num("x1"), num("y1")) {
+        let min_x = x0.min(x1).max(0.0) as u32;
+        let min_y = y0.min(y1).max(0.0) as u32;
+        let max_x = x0.max(x1).max(0.0) as u32;
+        let max_y = y0.max(y1).max(0.0) as u32;
+        if max_x <= min_x || max_y <= min_y {
+            return Err("`region` must have non-empty width and height".to_string());
+        }
+        return Ok(Some(CaptureRegion { x: min_x, y: min_y, width: max_x - min_x, height: max_y - min_y }));
+    }
+    if let (Some(x), Some(y), Some(w), Some(h)) = (num("x"), num("y"), num("width"), num("height")) {
+        if w <= 0.0 || h <= 0.0 {
+            return Err("`region` width and height must be positive".to_string());
+        }
+        return Ok(Some(CaptureRegion {
+            x: x.max(0.0) as u32,
+            y: y.max(0.0) as u32,
+            width: w as u32,
+            height: h as u32,
+        }));
+    }
+    Err("`region` requires either {x0, y0, x1, y1} or {x, y, width, height}".to_string())
 }
 
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -332,10 +386,36 @@ pub fn code_mode_tool_specs() -> Value {
         },
         {
             "name": "screenshot",
-            "description": "Capture a PNG screenshot of the attached live photon-painter GUI window (requires `--attach <addr|auto>`). Returns an inline `image/png` content block plus dimensions metadata.",
+            "description": "Capture a PNG screenshot of the attached live GUI window (`source: \"window\"`, default) OR render the active document canvas (`source: \"canvas\"`, works in both headless and live `--attach` modes, with optional `region` crop in document pixels and `max_dim` resize). Returns an inline `image/png` content block plus dimensions metadata.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "source": {
+                        "type": "string",
+                        "enum": ["window", "canvas"],
+                        "default": "window",
+                        "description": "`window` captures the attached GUI window; `canvas` renders the active document directly in 1:1 document coordinates."
+                    },
+                    "region": {
+                        "type": "object",
+                        "description": "Optional crop rectangle in document pixels (only when `source` is `canvas`). Accepts `{x0, y0, x1, y1}` or `{x, y, width, height}`.",
+                        "properties": {
+                            "x0": { "type": "number" },
+                            "y0": { "type": "number" },
+                            "x1": { "type": "number" },
+                            "y1": { "type": "number" },
+                            "x": { "type": "number" },
+                            "y": { "type": "number" },
+                            "width": { "type": "number" },
+                            "height": { "type": "number" }
+                        }
+                    },
+                    "max_dim": {
+                        "type": "integer",
+                        "minimum": 64,
+                        "maximum": 4096,
+                        "description": "Optional max width/height in pixels to downscale the returned canvas PNG."
+                    },
                     "path": {
                         "type": "string",
                         "description": "Optional output file path to persist the PNG (omit to use a temporary file that is removed after returning base64)."

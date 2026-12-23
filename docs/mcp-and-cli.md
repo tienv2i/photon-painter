@@ -68,11 +68,16 @@ Khi dùng `--attach auto`, CLI tự động đọc `instance.json`, kiểm tra p
      - `commands(query)` hoặc `commands()`: Liệt kê danh sách lệnh khớp từ khóa.
      - `log(msg)` / `print(msg)`: Ghi log chẩn đoán (trả về trong mảng `logs`).
    - Kết quả trả về: `{ "result": <giá trị biểu thức cuối>, "logs": [...], "commands_run": <số lệnh đã chạy> }`.
-3. **`screenshot`** — Chụp ảnh màn hình PNG của cửa sổ GUI đang mở (**bắt buộc dùng `--attach`**).
+3. **`screenshot`** — Chụp ảnh màn hình PNG của cửa sổ GUI đang mở (`source: "window"`, mặc định, cần `--attach`) **hoặc** xuất trực tiếp canvas tài liệu hiện tại (`source: "canvas"`, chạy được cả chế độ headless lẫn `--attach`).
    - Tham số tùy chọn:
+     - `source` *(string, `"window"` | `"canvas"`, mặc định `"window"`)*: `"window"` chụp cửa sổ GUI; `"canvas"` render trực tiếp document theo hệ tọa độ 1:1.
+     - `region` *(object, chỉ dùng với `source: "canvas"`)*: Crop vùng ảnh theo tọa độ pixel tài liệu (`{ x0, y0, x1, y1 }` hoặc `{ x, y, width, height }`).
+     - `max_dim` *(integer, `64..=4096`, chỉ dùng với `source: "canvas"`)*: Tự thu nhỏ ảnh trả về không vượt quá cạnh tối đa.
      - `path` *(string)*: Đường dẫn lưu file PNG (nếu bỏ qua sẽ dùng file tạm và tự xóa sau khi đọc).
-     - `timeout_ms` *(integer, `200..=30000`, mặc định `5000`)*: Thời gian chờ chụp framebuffer từ GUI.
-   - Trả về khối `image/png` (base64) để AI quan sát trực tiếp, kèm metadata `{ width, height, bytes, saved_path }`.
+     - `timeout_ms` *(integer, `200..=30000`, mặc định `5000`)*: Thời gian chờ chụp framebuffer từ GUI (`source: "window"`).
+   - Trả về khối `image/png` (base64) để AI quan sát trực tiếp, kèm metadata `{ source, width, height, doc_width, doc_height, bytes, saved_path }`.
+
+> **Wrapper `photon-painter-mcp`**: Bạn có thể dùng trực tiếp lệnh `photon-painter-mcp` (tương đương `photon-painter-cli --attach auto mcp`) để các client hỗ trợ auto-discovery (như `photon-chat`) tự nhận diện đúng MCP server.
 
 ### Tùy chọn giới hạn Sandbox cho `mcp`
 

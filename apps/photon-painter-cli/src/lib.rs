@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use clap::{Parser, Subcommand, ValueEnum};
 use photon_painter_automation::{HeadlessRunner, RpcClient};
 use photon_painter_engine::{CommandInvocation, CommandSource, Session};
-use photon_painter_mcp::{LocalSessionBackend, McpServer, RemoteTcpBackend, SandboxLimits};
+use photon_painter_mcp::{AutoAttachBackend, LocalSessionBackend, McpServer, RemoteTcpBackend, SandboxLimits};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -117,6 +117,24 @@ fn dispatch<R: BufRead, W: Write>(
     out: &mut W,
 ) -> Result<(), String> {
     if let Some(addr) = attach {
+        if addr.eq_ignore_ascii_case("auto")
+            && let SubCmd::Mcp { max_commands, max_operations } = cmd
+        {
+            let limits = build_sandbox_limits(max_commands, max_operations);
+            let fallback = match profile {
+                Profile::Painter => LocalSessionBackend::painter(),
+            };
+            let backend = AutoAttachBackend::new(
+                || {
+                    photon_painter_automation::probe_live_instance(&photon_painter_automation::default_instance_file())
+                        .map(|info| format!("127.0.0.1:{}", info.port))
+                },
+                fallback,
+            );
+            let server = McpServer::new(Arc::new(backend)).with_limits(limits);
+            server.serve(reader, out).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
         let resolved = if addr.eq_ignore_ascii_case("auto") {
             let info =
                 photon_painter_automation::probe_live_instance(&photon_painter_automation::default_instance_file())

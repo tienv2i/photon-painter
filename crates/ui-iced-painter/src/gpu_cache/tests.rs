@@ -6,7 +6,7 @@ use photon_painter_engine::{
 };
 use serde_json::json;
 
-use super::{build_cached_gpu_doc, patch_cached_gpu_doc, quick_mask};
+use super::{build_cached_gpu_doc, can_gpu_move_preview_ids, patch_cached_gpu_doc, quick_mask};
 use crate::{PainterApp, PainterMsg};
 
 #[test]
@@ -203,5 +203,68 @@ fn quick_mask_stroke_begin_and_move_on_4k_stay_sparse_and_skip_full_snapshot_reb
         patch_cached_gpu_doc(cache, doc, PixelRect::new(280, 280, 360, 320), true, false);
         assert!(cache.quick_mask_tiles.as_ref().is_some_and(|m| m.tiles.len() <= 2));
     }
+    Ok(())
+}
+
+#[test]
+fn offcanvas_raster_layer_uses_gpu_move_preview_and_caches_quads_across_steps() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut s = Session::painter_desktop();
+    s.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 128, "height": 128 })))?;
+    s.execute(CommandInvocation::new("painter.layer.add", json!({ "name": "Box" })))?;
+    s.execute(CommandInvocation::new("painter.select.rect", json!({ "x0": 0, "y0": 10, "x1": 40, "y1": 50 })))?;
+    s.execute(CommandInvocation::new(
+        "painter.edit.fill",
+        json!({ "contents": "color", "color": [220, 40, 40, 255] }),
+    ))?;
+    s.execute(CommandInvocation::new("painter.select.deselect", json!({})))?;
+    // Push layer partially off-canvas to the left (x0 = -20).
+    s.execute(CommandInvocation::new("painter.layer.move", json!({ "dx": -20.0, "dy": 0.0 })))?;
+
+    let layer_id =
+        s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id).ok_or("missing layer")?;
+    let session = Arc::new(Mutex::new(s));
+    let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1200.0, 800.0]);
+
+    app.exec("test.move.begin", CommandInvocation::new("painter.layer.moveBegin", json!({})));
+    assert!(
+        session
+            .lock()
+            .ok()
+            .and_then(|g| g
+                .slot::<PainterDocumentSlot>()
+                .ok()
+                .and_then(|sl| sl.active_doc().map(|d| can_gpu_move_preview_ids(d, &[layer_id]))))
+            .unwrap_or(false),
+        "single raster layer with off-canvas pixels must stay on the GPU move preview path"
+    );
+
+    app.exec_stroke_move(
+        "test.move.step1",
+        CommandInvocation::new(
+            "painter.layer.moveStep",
+            json!({ "dx": 5.0, "dy": 2.0, "absolute": true, "preview": true }),
+        ),
+    );
+    let preview_handle_id = app
+        .gpu_cache
+        .as_ref()
+        .and_then(|c| c.move_preview.as_ref())
+        .and_then(|mp| mp.moving_quads.first())
+        .map(|(r, h)| (*r, h.id()))
+        .ok_or("expected GPU move preview quad")?;
+    assert!(preview_handle_id.0.x0 < 0, "off-canvas quad must preserve negative x0, got {:?}", preview_handle_id.0);
+
+    // Subsequent drag steps must reuse the cached preview quad and only update offset_px.
+    app.exec_stroke_move(
+        "test.move.step2",
+        CommandInvocation::new(
+            "painter.layer.moveStep",
+            json!({ "dx": 18.0, "dy": 6.0, "absolute": true, "preview": true }),
+        ),
+    );
+    let mp = app.gpu_cache.as_ref().and_then(|c| c.move_preview.as_ref()).ok_or("missing move_preview")?;
+    assert_eq!(mp.offset_px, [18, 6]);
+    assert_eq!(mp.moving_quads[0].1.id(), preview_handle_id.1);
     Ok(())
 }

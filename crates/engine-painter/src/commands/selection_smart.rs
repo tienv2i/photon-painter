@@ -20,7 +20,17 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             "invert": { "type": "boolean" },
             "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"] },
             "sample_all_layers": { "type": "boolean" },
-            "include_pixels": { "type": "boolean" }
+            "include_pixels": { "type": "boolean" },
+            "bounds": {
+                "type": "object",
+                "required": ["x0", "y0", "x1", "y1"],
+                "properties": {
+                    "x0": { "type": "number" },
+                    "y0": { "type": "number" },
+                    "x1": { "type": "number" },
+                    "y1": { "type": "number" }
+                }
+            }
         }
     });
     let mut trace = cmd_schema(

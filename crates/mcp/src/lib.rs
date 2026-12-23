@@ -12,7 +12,7 @@ pub mod backend;
 pub mod protocol;
 pub mod sandbox;
 
-pub use backend::{LocalSessionBackend, McpBackend, RemoteTcpBackend};
+pub use backend::{AutoAttachBackend, LocalSessionBackend, McpBackend, RemoteTcpBackend};
 pub use protocol::{MCP_PROTOCOL_VERSION, McpServer, code_mode_tool_specs};
 pub use sandbox::{CodeExecReport, RhaiCodeRunner, SandboxLimits};
 
@@ -23,7 +23,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{LocalSessionBackend, McpServer, SandboxLimits};
+    use super::{AutoAttachBackend, LocalSessionBackend, McpServer, SandboxLimits};
 
     fn parse_tool_payload(resp_line: &str) -> Result<(Value, bool), String> {
         let resp: Value = serde_json::from_str(resp_line).map_err(|e| e.to_string())?;
@@ -221,6 +221,87 @@ mod tests {
         let (payload3, is_err3) = parse_tool_payload(&line3)?;
         assert!(is_err3);
         assert!(payload3["error"].as_str().is_some_and(|m| m.contains("--attach")));
+
+        // `screenshot` with `source: "canvas"` + `region` works headlessly!
+        let new_doc = json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {
+                "name": "execute",
+                "arguments": { "code": "cmd(\"painter.doc.new\", #{ width: 120, height: 80, bg_preset: \"white\" })" }
+            }
+        });
+        let _ = server.handle_line(&new_doc.to_string());
+        let req4 = json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "tools/call",
+            "params": {
+                "name": "screenshot",
+                "arguments": {
+                    "source": "canvas",
+                    "region": { "x0": 10, "y0": 10, "x1": 50, "y1": 30 }
+                }
+            }
+        });
+        let line4 = server.handle_line(&req4.to_string()).ok_or_else(|| "missing response".to_string())?;
+        let resp4: Value = serde_json::from_str(&line4).map_err(|e| e.to_string())?;
+        assert_eq!(resp4["result"]["isError"], false);
+        assert_eq!(resp4["result"]["content"][0]["type"], "image");
+        assert_eq!(resp4["result"]["content"][0]["mimeType"], "image/png");
+        let meta_txt = resp4["result"]["content"][1]["text"].as_str().ok_or_else(|| "missing meta".to_string())?;
+        let meta: Value = serde_json::from_str(meta_txt).map_err(|e| e.to_string())?;
+        assert_eq!(meta["source"], "canvas");
+        assert_eq!(meta["width"], 40);
+        assert_eq!(meta["height"], 20);
+        assert_eq!(meta["doc_width"], 120);
+        assert_eq!(meta["doc_height"], 80);
+        Ok(())
+    }
+
+    #[test]
+    fn auto_attach_backend_falls_back_to_headless_when_gui_is_closed() -> Result<(), String> {
+        let backend = AutoAttachBackend::new(|| None, LocalSessionBackend::painter());
+        let server = McpServer::new(Arc::new(backend));
+
+        // `search` and `execute` work headlessly without a running GUI
+        let exec_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "execute",
+                "arguments": { "code": "cmd(\"painter.doc.new\", #{ width: 64, height: 48, bg_preset: \"white\" })" }
+            }
+        });
+        let exec_line = server.handle_line(&exec_req.to_string()).ok_or_else(|| "missing exec response".to_string())?;
+        let (_, is_err) = parse_tool_payload(&exec_line)?;
+        assert!(!is_err);
+
+        // `screenshot` with `source: "canvas"` succeeds headlessly
+        let canvas_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "screenshot", "arguments": { "source": "canvas" } }
+        });
+        let canvas_line =
+            server.handle_line(&canvas_req.to_string()).ok_or_else(|| "missing canvas response".to_string())?;
+        let canvas_resp: Value = serde_json::from_str(&canvas_line).map_err(|e| e.to_string())?;
+        assert_eq!(canvas_resp["result"]["isError"], false);
+
+        // `screenshot` with `source: "window"` gives a helpful auto-attach hint
+        let win_req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "screenshot", "arguments": { "source": "window" } }
+        });
+        let win_line = server.handle_line(&win_req.to_string()).ok_or_else(|| "missing win response".to_string())?;
+        let (win_payload, win_err) = parse_tool_payload(&win_line)?;
+        assert!(win_err);
+        assert!(win_payload["error"].as_str().is_some_and(|m| m.contains("attach automatically")));
         Ok(())
     }
 }

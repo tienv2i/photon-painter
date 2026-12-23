@@ -175,6 +175,19 @@ fn parse(args: &Value) -> Result<RangeParams> {
             message: "at most 64 inclusion and exclusion samples are supported".to_string(),
         });
     }
+    if let Some(b) = params.bounds
+        && (!b.x0.is_finite()
+            || !b.y0.is_finite()
+            || !b.x1.is_finite()
+            || !b.y1.is_finite()
+            || b.x0 == b.x1
+            || b.y0 == b.y1)
+    {
+        return Err(EngineError::InvalidParams {
+            command: KIND.to_string(),
+            message: "bounds must have finite non-empty x0..x1 and y0..y1 coordinates".to_string(),
+        });
+    }
     Ok(params)
 }
 

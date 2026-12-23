@@ -498,7 +498,7 @@ pub(crate) fn sync_stroke_canvas_only(
     let active_move = ws_state.and_then(|ws| ws.active_move.as_ref().filter(|mv| mv.doc_id == doc.id));
     let active_float = ws_state.and_then(|ws| ws.active_float.as_ref().filter(|fl| fl.doc_id == doc.id));
     let active_transform = ws_state.and_then(|ws| ws.active_transform.as_ref().filter(|t| t.doc_id == doc.id));
-    if (active_move.is_some() || active_transform.is_some())
+    if active_transform.is_some()
         && let Some(ws) = ws_state
     {
         refresh_options_bar_from_session(&guard, docs, ws, snap);
@@ -529,14 +529,21 @@ pub(crate) fn sync_stroke_canvas_only(
         && mv.deferred
         && !mv.layers.is_empty()
     {
+        if let Some(c) = gpu_cache.as_mut()
+            && let Some(mp) = c.move_preview.as_mut()
+            && mp.doc_id == doc.id
+            && mp.layer_id == mv.layer_id
+            && !mp.float
+        {
+            mp.offset_px = [mv.last_ix, mv.last_iy];
+            snap.overview_handle = Some(mp.below_overview.clone());
+            c.revision = doc.revision;
+            return;
+        }
         let moving_ids: Vec<u64> = mv.layers.iter().map(|l| l.id).collect();
         if can_gpu_move_preview_ids(doc, &moving_ids) {
             let c = gpu_cache.get_or_insert_with(|| build_cached_gpu_doc(doc, quick_mask_active));
-            let needs_build =
-                c.move_preview.as_ref().is_none_or(|mp| mp.doc_id != doc.id || mp.layer_id != mv.layer_id || mp.float);
-            if needs_build {
-                c.move_preview = build_move_gpu_preview_multi(doc, &moving_ids);
-            }
+            c.move_preview = build_move_gpu_preview_multi(doc, &moving_ids);
             if let Some(mp) = c.move_preview.as_mut() {
                 mp.offset_px = [mv.last_ix, mv.last_iy];
                 snap.overview_handle = Some(mp.below_overview.clone());
@@ -1273,19 +1280,37 @@ fn can_gpu_layer_preview_base(doc: &PainterDocument, layer_id: u64) -> bool {
     found && valid
 }
 
-pub(crate) fn can_gpu_move_preview(doc: &PainterDocument, layer_id: u64) -> bool {
+const MAX_OFFCANVAS_GPU_EDGE: u32 = 8192;
+
+fn raster_offcanvas_bounds(doc: &PainterDocument, layer: &LayerNode) -> Option<PixelRect> {
+    if layer.mask.as_ref().is_some_and(|m| m.enabled) {
+        return None;
+    }
+    let LayerKind::Raster(surf) = &layer.kind else {
+        return None;
+    };
+    let b = surf.content_bounds()?;
+    let outside = b.x0 < 0 || b.y0 < 0 || b.x1 > doc.size.width as i32 || b.y1 > doc.size.height as i32;
+    (outside && b.width() <= MAX_OFFCANVAS_GPU_EDGE && b.height() <= MAX_OFFCANVAS_GPU_EDGE).then_some(b)
+}
+
+fn can_gpu_move_preview_inner(doc: &PainterDocument, layer_id: u64, allow_offcanvas: bool) -> bool {
     if !can_gpu_layer_preview_base(doc, layer_id) {
         return false;
     }
     let Some(layer) = doc.layer(layer_id) else {
         return false;
     };
+    if allow_offcanvas && raster_offcanvas_bounds(doc, layer).is_some() {
+        return true;
+    }
     let bounds = photon_painter_engine::painter::selection_handlers::layer_content_bounds(layer, false);
     bounds.is_none_or(|b| b.x0 >= 0 && b.y0 >= 0 && b.x1 <= doc.size.width as i32 && b.y1 <= doc.size.height as i32)
 }
 
 pub(crate) fn can_gpu_move_preview_ids(doc: &PainterDocument, ids: &[u64]) -> bool {
-    !ids.is_empty() && ids.iter().all(|&id| can_gpu_move_preview(doc, id))
+    let allow_offcanvas = ids.len() == 1;
+    !ids.is_empty() && ids.iter().all(|&id| can_gpu_move_preview_inner(doc, id, allow_offcanvas))
 }
 
 /// Gates the GPU floating-selection preview (raster pieces only; masks keep the CPU path).
@@ -1599,8 +1624,29 @@ fn build_move_gpu_preview_multi(doc: &PainterDocument, ids: &[u64]) -> Option<Mo
     let w = doc.size.width.max(1);
     let h = doc.size.height.max(1);
     let (below_overview, below_tiles, above_quads, moving_layers) = build_below_above_preview_for_ids(doc, ids, None)?;
-    let moving_rgba = flatten_slice(doc.size, &moving_layers);
-    let (moving_quads, _) = slice_non_empty_quads(&moving_rgba, w, h, false);
+    let moving_quads = if ids.len() == 1
+        && let Some(layer) = doc.layer(primary_id)
+        && let Some(bounds) = raster_offcanvas_bounds(doc, layer)
+        && let LayerKind::Raster(surf) = &layer.kind
+    {
+        let rw = bounds.width().max(1);
+        let rh = bounds.height().max(1);
+        let mut raw = surf.copy_rect_rgba8(bounds, None);
+        if layer.opacity < 1.0 {
+            let op = layer.opacity.clamp(0.0, 1.0);
+            for px in raw.as_chunks_mut::<4>().0 {
+                px[3] = (f32::from(px[3]) * op).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let (mut quads, _) = slice_non_empty_quads(&raw, rw, rh, false);
+        for (rect, _) in &mut quads {
+            *rect = rect.translate(bounds.x0, bounds.y0);
+        }
+        quads
+    } else {
+        let moving_rgba = flatten_slice(doc.size, &moving_layers);
+        slice_non_empty_quads(&moving_rgba, w, h, false).0
+    };
     Some(MoveGpuPreview {
         doc_id: doc.id,
         layer_id: primary_id,

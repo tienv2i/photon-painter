@@ -25,6 +25,24 @@ enum Preset {
     SkinTones,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct BoundsParam {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl BoundsParam {
+    fn contains(self, pos: [f32; 2]) -> bool {
+        let min_x = self.x0.min(self.x1);
+        let max_x = self.x0.max(self.x1);
+        let min_y = self.y0.min(self.y1);
+        let max_y = self.y0.max(self.y1);
+        pos[0] >= min_x && pos[0] < max_x && pos[1] >= min_y && pos[1] < max_y
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 struct RangeParams {
@@ -40,6 +58,7 @@ struct RangeParams {
     sample_all_layers: bool,
     include_pixels: bool,
     doc_id: Option<u64>,
+    bounds: Option<BoundsParam>,
 }
 
 impl Default for RangeParams {
@@ -57,6 +76,7 @@ impl Default for RangeParams {
             sample_all_layers: true,
             include_pixels: true,
             doc_id: None,
+            bounds: None,
         }
     }
 }
@@ -77,6 +97,11 @@ impl<'a> ColorRange<'a> {
     }
 
     fn coverage(&self, rgba: [u8; 4], pos: [f32; 2]) -> f32 {
+        if let Some(bounds) = self.params.bounds
+            && !bounds.contains(pos)
+        {
+            return 0.0;
+        }
         let [r, g, b, a] = rgba;
         let fuzziness = self.params.fuzziness.clamp(0.0, 200.0);
         let value = if a == 0 {
@@ -194,4 +219,26 @@ fn proxy_size(size: PixelSize) -> PixelSize {
     let width = size.width.saturating_mul(1024) / edge;
     let height = size.height.saturating_mul(1024) / edge;
     PixelSize { width: size.width.min(width.max(1)), height: size.height.min(height.max(1)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_range_bounds_restricts_coverage_to_box() {
+        let params = RangeParams {
+            preset: Preset::Blues,
+            fuzziness: 60.0,
+            bounds: Some(BoundsParam { x0: 10.0, y0: 20.0, x1: 30.0, y1: 40.0 }),
+            ..RangeParams::default()
+        };
+        let range = ColorRange::new(&params);
+        let blue = [20, 60, 240, 255];
+        let red = [240, 30, 30, 255];
+        assert!(range.coverage(blue, [15.0, 25.0]) > 0.5);
+        assert_eq!(range.coverage(red, [15.0, 25.0]), 0.0);
+        assert_eq!(range.coverage(blue, [5.0, 25.0]), 0.0);
+        assert_eq!(range.coverage(blue, [35.0, 25.0]), 0.0);
+    }
 }

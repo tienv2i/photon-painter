@@ -9,6 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+image = { workspace = true }
 photon-painter-engine = { workspace = true }
 rhai = { workspace = true }
 serde = { workspace = true }

@@ -229,6 +229,7 @@ impl PainterApp {
                 self.moving_layer = true;
                 self.move_float_copy = false;
                 let preview = self.can_preview_active_move();
+                self.moving_layer_gpu_preview = preview;
                 self.exec_stroke_move(
                     "canvas.move.step",
                     CommandInvocation::new(
@@ -249,7 +250,7 @@ impl PainterApp {
                 ),
             );
         } else {
-            let preview = self.can_preview_active_move();
+            let preview = self.moving_layer_gpu_preview;
             self.exec_stroke_move(
                 "canvas.move.step",
                 CommandInvocation::new(
