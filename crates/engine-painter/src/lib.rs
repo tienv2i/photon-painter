@@ -372,3 +372,6 @@ mod undo_after_open_tests;
 
 #[cfg(test)]
 mod undo_lifecycle_tests;
+
+#[cfg(test)]
+mod command_schema_tests;

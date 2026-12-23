@@ -861,7 +861,7 @@ pub fn handle_brush_set(session: &mut Session, args: &Value) -> Result<Value> {
     if let Some(v) = args.get("smoothing_enabled").and_then(Value::as_bool) {
         ws.brush_smoothing_enabled = v;
     }
-    if let Some(fg) = args.get("color").and_then(parse_rgba) {
+    if let Some(fg) = args.get("color").or_else(|| args.get("fg_color")).and_then(parse_rgba) {
         ws.fg_color = fg;
     }
     let brush_param_keys = [

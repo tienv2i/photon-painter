@@ -581,10 +581,20 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             handlers::handle_view_zoom_step,
             false,
         ),
-        cmd(
+        cmd_schema(
             "painter.view.zoomSet",
             "Set Zoom",
-            "Set explicit canvas zoom scale",
+            "Set explicit canvas zoom scale (0.05..=32.0); optional anchor keeps a stage point fixed",
+            json!({
+                "type": "object",
+                "required": ["zoom"],
+                "properties": {
+                    "zoom": { "type": "number", "minimum": 0.05, "maximum": 32.0, "description": "Explicit canvas zoom scale (1.0 = 100%)" },
+                    "fit_zoom": { "type": "number", "minimum": 0.05, "maximum": 32.0, "description": "Current base zoom when no zoom override is set (used for cursor-anchored zoom)" },
+                    "anchor_stage": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "Optional [x, y] anchor point in stage pixels kept fixed while zooming" },
+                    "stage_size": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "Optional [width, height] stage size used together with anchor_stage" }
+                }
+            }),
             has_active_doc,
             handlers::handle_view_zoom_set,
             false,

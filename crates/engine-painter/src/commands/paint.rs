@@ -389,7 +389,11 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "pressure_opacity": { "type": "boolean" },
                     "tilt_angle": { "type": "boolean" },
                     "smudge_length": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
-                    "smudge_color_rate": { "type": "number", "minimum": 0.0, "maximum": 100.0 }
+                    "smudge_color_rate": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "color": { "type": ["array", "string"], "description": "Foreground color as [r, g, b, a] RGBA8 or \"#RRGGBB\" hex string" },
+                    "color_dynamics_enabled": { "type": "boolean" },
+                    "fg_bg_jitter": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "fg_color": { "type": ["array", "string"], "description": "Accepted alias of `color` for setting foreground color as [r, g, b, a] RGBA8 or \"#RRGGBB\" hex" }
                 }
             }),
             always_enabled,
