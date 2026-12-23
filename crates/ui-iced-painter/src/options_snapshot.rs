@@ -771,6 +771,9 @@ fn active_tool_header(ws: &PainterState, retouch: &RetouchState, tr: &dyn Fn(&st
         PainterTool::QuickSelect if ws.wand_mode == photon_painter_engine::WandToolMode::MagicWand => {
             (IconId::Wand, tr("painter.tool.magic_wand"))
         }
+        PainterTool::QuickSelect if ws.wand_mode == photon_painter_engine::WandToolMode::SimilarColor => {
+            (IconId::Eyedropper, tr("painter.tool.similar_color"))
+        }
         PainterTool::QuickSelect if ws.wand_mode == photon_painter_engine::WandToolMode::ObjectSelection => {
             (IconId::Marquee, tr("painter.tool.object_selection"))
         }
@@ -1492,24 +1495,26 @@ fn build_quick_select_options(
 ) -> Vec<OptionControlSpec> {
     let has_doc = doc.is_some();
     let has_sel = doc.is_some_and(|d| d.has_selection);
-    vec![
-        sized_scrubber(
-            "qsel.tolerance",
-            tr("painter.select.tolerance"),
-            ws.quick_select_tolerance.to_string(),
-            (f32::from(ws.quick_select_tolerance), 0.0, 255.0, 1.0),
-            96.0,
-            ("painter.select.options.set", "tolerance"),
-            true,
-        ),
-        OptionControlSpec::Toggle {
+    let mut out = vec![sized_scrubber(
+        "qsel.tolerance",
+        tr("painter.select.tolerance"),
+        ws.quick_select_tolerance.to_string(),
+        (f32::from(ws.quick_select_tolerance), 0.0, 255.0, 1.0),
+        96.0,
+        ("painter.select.options.set", "tolerance"),
+        true,
+    )];
+    if ws.wand_mode != photon_painter_engine::WandToolMode::SimilarColor {
+        out.push(OptionControlSpec::Toggle {
             id: "qsel.contiguous".to_string(),
             label: tr("painter.select.contiguous"),
             command_id: "painter.select.options.set".to_string(),
             params: json!({ "contiguous": !ws.quick_select_contiguous }),
             checked: ws.quick_select_contiguous,
             enabled: true,
-        },
+        });
+    }
+    out.extend([
         OptionControlSpec::Toggle {
             id: "qsel.sample_all".to_string(),
             label: tr("painter.select.sample_all"),
@@ -1535,7 +1540,8 @@ fn build_quick_select_options(
             active: false,
             enabled: has_sel,
         },
-    ]
+    ]);
+    out
 }
 
 fn build_clone_stamp_options(

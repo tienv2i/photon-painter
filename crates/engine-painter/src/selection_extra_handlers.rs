@@ -39,7 +39,19 @@ fn parse_op(args: &Value, default: SelectOp) -> SelectOp {
 }
 
 pub fn handle_select_magic_wand(session: &mut Session, args: &Value) -> Result<Value> {
-    let cmd = "painter.select.magic_wand";
+    select_by_color_seed(session, args, "painter.select.magic_wand", None)
+}
+
+pub fn handle_select_similar_color(session: &mut Session, args: &Value) -> Result<Value> {
+    select_by_color_seed(session, args, "painter.select.similarColor", Some(false))
+}
+
+fn select_by_color_seed(
+    session: &mut Session,
+    args: &Value,
+    cmd: &str,
+    force_contiguous: Option<bool>,
+) -> Result<Value> {
     let x = args.get("x").and_then(Value::as_f64).ok_or_else(|| invalid(cmd, "missing numeric `x`"))?.round() as i32;
     let y = args.get("y").and_then(Value::as_f64).ok_or_else(|| invalid(cmd, "missing numeric `y`"))?.round() as i32;
     let (def_tol, def_cont, def_aa, def_all) = {
@@ -47,7 +59,8 @@ pub fn handle_select_magic_wand(session: &mut Session, args: &Value) -> Result<V
         (ws.quick_select_tolerance, ws.quick_select_contiguous, ws.selection_anti_alias, ws.quick_select_sample_all)
     };
     let tol = args.get("tolerance").and_then(Value::as_u64).map_or(def_tol, |v| v.min(255) as u8);
-    let contiguous = args.get("contiguous").and_then(Value::as_bool).unwrap_or(def_cont);
+    let contiguous =
+        force_contiguous.unwrap_or_else(|| args.get("contiguous").and_then(Value::as_bool).unwrap_or(def_cont));
     let anti_alias = args.get("anti_alias").and_then(Value::as_bool).unwrap_or(def_aa);
     let sample_all = args.get("sample_all_layers").and_then(Value::as_bool).unwrap_or(def_all);
     let op = parse_op(args, SelectOp::Replace);

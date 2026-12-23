@@ -761,7 +761,10 @@ impl PainterApp {
             let poly_src: &[[f64; 2]] = if !self.lasso_draft.points.is_empty() {
                 &self.lasso_draft.points
             } else if !self.quick_select_draft.points.is_empty()
-                && self.snapshot.wand_mode != photon_painter_engine::WandToolMode::MagicWand
+                && !matches!(
+                    self.snapshot.wand_mode,
+                    photon_painter_engine::WandToolMode::MagicWand | photon_painter_engine::WandToolMode::SimilarColor
+                )
             {
                 &self.quick_select_draft.points
             } else {

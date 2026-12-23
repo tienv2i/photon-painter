@@ -868,7 +868,8 @@ fn cycle_tool_sub_mode(session: &mut Session, tool: PainterTool) -> Result<()> {
             let ws = session.slot_mut::<PainterState>()?;
             ws.wand_mode = match ws.wand_mode {
                 WandToolMode::QuickSelect => WandToolMode::MagicWand,
-                WandToolMode::MagicWand => WandToolMode::ObjectSelection,
+                WandToolMode::MagicWand => WandToolMode::SimilarColor,
+                WandToolMode::SimilarColor => WandToolMode::ObjectSelection,
                 WandToolMode::ObjectSelection => WandToolMode::QuickSelect,
             };
         }

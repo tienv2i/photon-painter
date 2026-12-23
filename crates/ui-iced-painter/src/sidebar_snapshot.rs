@@ -69,6 +69,13 @@ fn build_tool_slot(
                 tool_item("quick_select", Some("magic_wand"), IconId::Wand, tr("painter.tool.magic_wand"), wand_key),
                 tool_item(
                     "quick_select",
+                    Some("similar_color"),
+                    IconId::Eyedropper,
+                    tr("painter.tool.similar_color"),
+                    wand_key,
+                ),
+                tool_item(
+                    "quick_select",
                     Some("object_selection"),
                     IconId::ObjectSelection,
                     tr("painter.tool.object_selection"),
@@ -77,12 +84,13 @@ fn build_tool_slot(
                 tool_item("selection_brush", None, IconId::SelectionBrush, tr("painter.tool.selection_brush"), ""),
             ];
             let idx = if ws.active_tool == PainterTool::SelectionBrush {
-                3
+                4
             } else {
                 match ws.wand_mode {
                     WandToolMode::QuickSelect => 0,
                     WandToolMode::MagicWand => 1,
-                    WandToolMode::ObjectSelection => 2,
+                    WandToolMode::SimilarColor => 2,
+                    WandToolMode::ObjectSelection => 3,
                 }
             };
             ToolSlotSpec {

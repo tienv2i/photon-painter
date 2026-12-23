@@ -286,6 +286,7 @@ pub enum WandToolMode {
     #[default]
     QuickSelect,
     MagicWand,
+    SimilarColor,
     ObjectSelection,
 }
 

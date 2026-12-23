@@ -619,6 +619,31 @@ fn undoing_selection_after_save_keeps_document_clean() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn similar_color_tool_selects_non_contiguous_matching_pixels() -> Result<()> {
+    let mut session = boot();
+    session.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 16, "height": 16 })))?;
+    {
+        let doc = session.slot_mut::<PainterDocumentSlot>()?.active_doc_mut().ok_or_else(unreachable_err)?;
+        let lid = doc.active_layer_id.ok_or_else(unreachable_err)?;
+        let surf = doc.raster_surface_mut(lid).map_err(photon_painter_engine_core::EngineError::Failed)?;
+        // Two disconnected red islands separated by white pixels.
+        surf.write_pixel(2, 2, [220, 20, 20, 255]);
+        surf.write_pixel(12, 12, [222, 22, 20, 255]);
+        surf.write_pixel(7, 7, [20, 200, 20, 255]);
+    }
+    session.execute(CommandInvocation::new(
+        "painter.select.similarColor",
+        json!({ "x": 2.0, "y": 2.0, "tolerance": 16 }),
+    ))?;
+    let doc = session.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(unreachable_err)?;
+    let sel = doc.selection.as_ref().ok_or_else(unreachable_err)?;
+    assert!(sel.byte_at(2, 2) > 0, "seed pixel must be selected");
+    assert!(sel.byte_at(12, 12) > 0, "disconnected matching pixel must be selected");
+    assert_eq!(sel.byte_at(7, 7), 0, "different color pixel must not be selected");
+    Ok(())
+}
+
 mod refine;
 mod smart;
 mod studio;

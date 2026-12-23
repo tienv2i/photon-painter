@@ -174,6 +174,26 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             true,
         ),
         cmd_schema(
+            "painter.select.similarColor",
+            "Similar Color Select",
+            "Select all pixels across the image matching the clicked seed color within tolerance (non-contiguous)",
+            json!({
+                "type": "object",
+                "required": ["x", "y"],
+                "properties": {
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "tolerance": { "type": "integer", "minimum": 0, "maximum": 255, "default": 32 },
+                    "anti_alias": { "type": "boolean", "default": true },
+                    "sample_all_layers": { "type": "boolean", "default": false },
+                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"], "default": "replace" }
+                }
+            }),
+            has_active_doc,
+            selection_extra_handlers::handle_select_similar_color,
+            true,
+        ),
+        cmd_schema(
             "painter.select.quick",
             "Quick Select",
             "Brush-seeded tolerance-adaptive selection grow along stroke points",
@@ -213,7 +233,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "ratio_h": { "type": "number", "minimum": 0.1, "maximum": 100 },
                     "fixed_w": { "type": "number", "minimum": 1, "maximum": 32768 },
                     "fixed_h": { "type": "number", "minimum": 1, "maximum": 32768 },
-                    "wand_mode": { "type": "string", "enum": ["quick_select", "magic_wand", "object_selection"] },
+                    "wand_mode": { "type": "string", "enum": ["quick_select", "magic_wand", "similar_color", "object_selection"] },
                     "object_finder": { "type": "boolean" },
                     "object_lasso": { "type": "boolean" },
                     "object_show_all": { "type": "boolean" },

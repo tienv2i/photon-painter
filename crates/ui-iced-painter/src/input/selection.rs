@@ -109,6 +109,10 @@ impl PainterApp {
                 let Some(&[x, y]) = pts.first() else { return };
                 CommandInvocation::new("painter.select.magic_wand", json!({ "x": x, "y": y, "op": op }))
             }
+            WandToolMode::SimilarColor => {
+                let Some(&[x, y]) = pts.first() else { return };
+                CommandInvocation::new("painter.select.similarColor", json!({ "x": x, "y": y, "op": op }))
+            }
             WandToolMode::ObjectSelection => {
                 let Some(&[x, y]) = pts.first() else { return };
                 let args = if pts.len() >= 3 {
@@ -181,6 +185,8 @@ mod tests {
         assert_eq!(app.snapshot.lasso_mode, photon_painter_engine::LassoMode::Polygonal);
         let _ = app.handle_key_shortcut(keyboard::Key::Character("w".into()), keyboard::Modifiers::SHIFT);
         assert_eq!(app.snapshot.wand_mode, photon_painter_engine::WandToolMode::MagicWand);
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("w".into()), keyboard::Modifiers::SHIFT);
+        assert_eq!(app.snapshot.wand_mode, photon_painter_engine::WandToolMode::SimilarColor);
         let _ = app.handle_key_shortcut(keyboard::Key::Character("w".into()), keyboard::Modifiers::SHIFT);
         assert_eq!(app.snapshot.wand_mode, photon_painter_engine::WandToolMode::ObjectSelection);
         let _ = app.handle_key_shortcut(keyboard::Key::Character("w".into()), keyboard::Modifiers::SHIFT);

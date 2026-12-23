@@ -571,13 +571,15 @@ fn tool_cycling_includes_blend_and_selection_brush_and_eyedrop_supports_bg() -> 
     s.execute(CommandInvocation::new("painter.tool.select", json!({ "tool": "path_select", "cycle": true })))?;
     assert_eq!(s.slot::<PainterState>()?.active_tool, crate::tools::PainterTool::PathSelect);
 
-    // Shift+W cycles QuickSelect -> MagicWand -> ObjectSelection -> SelectionBrush -> QuickSelect
+    // Shift+W cycles QuickSelect -> MagicWand -> SimilarColor -> ObjectSelection -> SelectionBrush -> QuickSelect
     s.execute(CommandInvocation::new(
         "painter.tool.select",
         json!({ "tool": "quick_select", "sub_mode": "quick_select" }),
     ))?;
     s.execute(CommandInvocation::new("painter.tool.select", json!({ "tool": "quick_select", "cycle": true })))?;
     assert_eq!(s.slot::<PainterState>()?.wand_mode, crate::tools::WandToolMode::MagicWand);
+    s.execute(CommandInvocation::new("painter.tool.select", json!({ "tool": "quick_select", "cycle": true })))?;
+    assert_eq!(s.slot::<PainterState>()?.wand_mode, crate::tools::WandToolMode::SimilarColor);
     s.execute(CommandInvocation::new("painter.tool.select", json!({ "tool": "quick_select", "cycle": true })))?;
     assert_eq!(s.slot::<PainterState>()?.wand_mode, crate::tools::WandToolMode::ObjectSelection);
     s.execute(CommandInvocation::new("painter.tool.select", json!({ "tool": "quick_select", "cycle": true })))?;
