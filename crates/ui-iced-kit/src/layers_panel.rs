@@ -723,11 +723,23 @@ fn layers_footer<'a>(tokens: ThemeTokens, layers: &'a LayersPanelSpec) -> Elemen
         ),
         &layers.new_group_tooltip,
     );
-    let add_btn = with_tip(
-        tokens,
-        mini_icon_btn(tokens, IconId::NewFile, false, has_active, StudioEvent::AddLayer),
-        &layers.add_label,
-    );
+    let add_quick = mouse_area(mini_icon_btn(tokens, IconId::NewFile, false, has_active, StudioEvent::AddLayer))
+        .on_right_press(StudioEvent::OpenAddLayerMenu);
+    let add_chevron = {
+        let icon =
+            vector_icon_widget(IconId::ChevronDown, 10.0, if has_active { tokens.text_muted } else { tokens.border });
+        let mut b = button(center(icon))
+            .width(Length::Fixed(14.0))
+            .height(Length::Fixed(24.0))
+            .padding(0)
+            .style(move |_, st| tokens.button_style(st, ButtonVariant::Ghost, false));
+        if has_active {
+            b = b.on_press(StudioEvent::OpenAddLayerMenu);
+        }
+        b
+    };
+    let add_btn =
+        with_tip(tokens, row![add_quick, add_chevron].spacing(0).align_y(Alignment::Center), &layers.add_label);
     let del_raw = match layers.active_layer_id {
         Some(id) if layers.can_delete => {
             mini_icon_btn(tokens, IconId::Trash, false, true, StudioEvent::DeleteLayer(id))

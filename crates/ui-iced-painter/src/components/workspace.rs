@@ -221,6 +221,7 @@ pub fn view<'a>(
         && snap.open_tool_flyout_id.is_none()
         && snap.tab_context_menu.is_none()
         && snap.layer_context_menu.is_none()
+        && snap.add_layer_menu.is_none()
         && snap.brush_picker_anchor.is_none()
         && snap.active_toolbar_popover.is_none();
     let options_bar =
@@ -297,6 +298,16 @@ pub fn view<'a>(
             root.into(),
             anchor,
             &snap.layer_context_items,
+            snap.hovered_submenu_id.as_deref(),
+            window_size,
+            PainterMsg::Studio,
+        )
+    } else if let Some(anchor) = snap.add_layer_menu {
+        studio::context_menu_overlay(
+            tokens,
+            root.into(),
+            anchor,
+            &snap.add_layer_menu_items,
             snap.hovered_submenu_id.as_deref(),
             window_size,
             PainterMsg::Studio,

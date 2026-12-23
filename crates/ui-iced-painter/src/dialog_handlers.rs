@@ -1181,6 +1181,7 @@ impl PainterApp {
             }
             self.tab_context_menu = None;
             self.layer_context_menu = None;
+            self.add_layer_menu = None;
             self.brush_picker_anchor = None;
             self.last_stroke_doc_pos = None;
             self.renaming_layer = None;
@@ -1197,6 +1198,7 @@ impl PainterApp {
         self.tab_context_menu = self.snapshot.tab_context_menu;
         self.snapshot.apply_layer_context(self.layer_context_menu);
         self.layer_context_menu = self.snapshot.layer_context_menu;
+        self.snapshot.add_layer_menu = self.add_layer_menu;
         self.snapshot.brush_picker_anchor = self.brush_picker_anchor;
         self.snapshot.open_tool_flyout_anchor = self.open_tool_flyout_anchor;
         self.snapshot.system_dialog_open = self.system_dialogs.is_open();

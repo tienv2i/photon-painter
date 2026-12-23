@@ -500,6 +500,7 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     ("painter.menu.path.fill_raster", "Fill Path to Raster", "Tô Đường dẫn ra Raster"),
     ("painter.menu.path.stroke_brush", "Stroke Path with Brush", "Vẽ viền Đường dẫn bằng Cọ"),
     ("painter.menu.layer.new", "New Layer", "Tạo lớp mới"),
+    ("painter.menu.layer.adjustment_layer", "Adjustment Layer", "Lớp điều chỉnh"),
     ("painter.menu.layer.visibility", "Toggle Visibility", "Hiện / Ẩn lớp"),
     ("painter.menu.layer.rasterize", "Rasterize Layer", "Chuyển sang lớp Raster"),
     ("painter.menu.layer.to_selection", "Vector Path to Selection", "Đổi Path thành vùng chọn"),

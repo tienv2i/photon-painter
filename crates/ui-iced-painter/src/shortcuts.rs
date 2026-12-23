@@ -614,11 +614,16 @@ impl PainterApp {
             self.open_tool_flyout_id = None;
             self.open_tool_flyout_anchor = None;
             self.refresh_snapshot();
-        } else if self.open_menu_id.is_some() || self.tab_context_menu.is_some() || self.layer_context_menu.is_some() {
+        } else if self.open_menu_id.is_some()
+            || self.tab_context_menu.is_some()
+            || self.layer_context_menu.is_some()
+            || self.add_layer_menu.is_some()
+        {
             self.open_menu_id = None;
             self.hovered_submenu_id = None;
             self.tab_context_menu = None;
             self.layer_context_menu = None;
+            self.add_layer_menu = None;
             self.refresh_snapshot();
         }
     }

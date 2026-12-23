@@ -89,6 +89,120 @@ pub struct MenuEnableFlags {
     pub open_tabs: Vec<(u64, String, bool)>,
 }
 
+/// Builds the dropdown menu for the Layers Panel `+` split-button (all layer kinds + Adjustment Layer submenu).
+pub fn build_add_layer_menu(i18n: &I18nCatalog, locale: Locale, has_doc: bool) -> Vec<MenuNode> {
+    let tr = |k: &str| i18n.tr(locale, k);
+    let act = |id: &str, label_key: &str, cmd: &str, params: serde_json::Value| {
+        MenuBarModel::action(id, tr(label_key), "", cmd, params, has_doc)
+    };
+    vec![
+        act("add_layer.raster", "painter.menu.layer.new", "painter.layer.add", json!({})),
+        act("add_layer.vector", "painter.layers.new_vector_tip", "painter.layer.addVector", json!({})),
+        act("add_layer.group", "painter.layers.new_group_tip", "painter.layer.addGroup", json!({})),
+        act("add_layer.gradient_fill", "painter.gradient.layer.new", "painter.layer.addGradientFill", json!({})),
+        act("add_layer.clone", "painter.menu.layer.new_clone", "painter.layer.addClone", json!({})),
+        act("add_layer.file", "painter.menu.layer.new_file", "painter.layer.addFile", json!({})),
+        MenuNode::Separator,
+        MenuNode::Submenu {
+            id: "add_layer.adjustment".to_string(),
+            label: tr("painter.menu.layer.adjustment_layer"),
+            enabled: has_doc,
+            children: vec![
+                act(
+                    "add_layer.adj.bc",
+                    "painter.menu.image.adj_bc",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "brightness_contrast" }),
+                ),
+                act(
+                    "add_layer.adj.levels",
+                    "painter.menu.image.adj_levels",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "levels" }),
+                ),
+                act(
+                    "add_layer.adj.hsl",
+                    "painter.menu.image.adj_hsl",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "hue_saturation" }),
+                ),
+                act(
+                    "add_layer.adj.curves",
+                    "painter.menu.layer.adj_curves",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "curves" }),
+                ),
+                act(
+                    "add_layer.adj.vibrance",
+                    "painter.menu.image.adj_vibrance",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "vibrance" }),
+                ),
+                act(
+                    "add_layer.adj.exposure",
+                    "painter.menu.image.adj_exposure",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "exposure" }),
+                ),
+                act(
+                    "add_layer.adj.color_balance",
+                    "painter.menu.image.adj_color_balance",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "color_balance" }),
+                ),
+                act(
+                    "add_layer.adj.posterize",
+                    "painter.menu.image.adj_posterize",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "posterize" }),
+                ),
+                act(
+                    "add_layer.adj.threshold",
+                    "painter.menu.image.adj_threshold",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "threshold" }),
+                ),
+                act(
+                    "add_layer.adj.black_and_white",
+                    "painter.menu.image.adj.black_and_white",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "black_and_white" }),
+                ),
+                act(
+                    "add_layer.adj.photo_filter",
+                    "painter.menu.image.adj.photo_filter",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "photo_filter" }),
+                ),
+                act(
+                    "add_layer.adj.gradient_map",
+                    "painter.menu.image.adj.gradient_map",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "gradient_map" }),
+                ),
+                act(
+                    "add_layer.adj.channel_mixer",
+                    "painter.menu.image.adj.channel_mixer",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "channel_mixer" }),
+                ),
+                act(
+                    "add_layer.adj.shadows_highlights",
+                    "painter.menu.image.adj.shadows_highlights",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "shadows_highlights" }),
+                ),
+                act(
+                    "add_layer.adj.invert",
+                    "painter.menu.image.adj_invert",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "invert" }),
+                ),
+            ],
+        },
+    ]
+}
+
 /// Builds the full 10-menu Painter Studio menu bar with 100% UI parity and EN/VI i18n.
 pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEnableFlags) -> MenuBarModel {
     let has_doc = flags.has_doc;

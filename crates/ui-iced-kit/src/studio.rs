@@ -124,6 +124,7 @@ pub enum StudioEvent {
     ClickMaskThumb(u64),
     ToggleLayerVisibility(u64),
     AddLayer,
+    OpenAddLayerMenu,
     DeleteLayer(u64),
     CycleLayerBlend(i8),
     StepLayerOpacity(f32),
