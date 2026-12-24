@@ -170,6 +170,7 @@ pub struct PainterSnapshot {
     pub active_doc: Option<ActiveDocSummary>,
     pub pen_knots: Vec<photon_painter_engine::painter::shapes::VectorKnot>,
     pub pen_rubber_band: bool,
+    pub curvature_mode: photon_painter_engine::painter::curve_math::CurveMode,
     pub path_edit_mode: photon_painter_engine::painter::PathEditSubMode,
     pub shape_kind: photon_painter_engine::painter::ShapeKind,
     pub shape_corner_radius: f32,
@@ -316,6 +317,7 @@ impl Default for PainterSnapshot {
             active_doc: None,
             pen_knots: Vec::new(),
             pen_rubber_band: true,
+            curvature_mode: photon_painter_engine::painter::curve_math::CurveMode::Centripetal,
             path_edit_mode: photon_painter_engine::painter::PathEditSubMode::Select,
             shape_kind: photon_painter_engine::painter::ShapeKind::Rectangle,
             shape_corner_radius: 12.0,
@@ -1024,6 +1026,7 @@ impl PainterSnapshot {
             .filter(|p| active_doc.as_ref().is_some_and(|d| d.id == p.doc_id))
             .map_or_else(Vec::new, |p| p.knots.clone());
         let pen_rubber_band = ws.pen_rubber_band;
+        let curvature_mode = ws.curvature_mode;
         let path_edit_mode = ws.path_edit_mode;
         let shape_kind = ws.shape_kind;
         let shape_corner_radius = ws.shape_corner_radius;
@@ -1152,6 +1155,7 @@ impl PainterSnapshot {
             active_doc,
             pen_knots,
             pen_rubber_band,
+            curvature_mode,
             path_edit_mode,
             shape_kind,
             shape_corner_radius,

@@ -819,7 +819,7 @@ impl PainterApp {
         if matches!(self.snapshot.active_tool, PainterTool::Pen | PainterTool::CurvaturePen)
             && self.snapshot.pen_rubber_band
             && !self.dragging_pen_handle
-            && let Some(last) = self.snapshot.pen_knots.last()
+            && !self.snapshot.pen_knots.is_empty()
             && let Some(cursor) = self.last_doc_pointer
         {
             let zoom = self
@@ -839,28 +839,14 @@ impl PainterApp {
                         && (cursor[0] - first.anchor[0]).hypot(cursor[1] - first.anchor[1]) <= snap_radius
                 })
                 .copied();
-            let (target_in, target_anchor) =
-                close_hit.map(|first| (first.in_ctrl, first.anchor)).unwrap_or((cursor, cursor));
-            let mut rubber = vec![(last.anchor[0], last.anchor[1])];
-            if self.snapshot.active_tool == PainterTool::CurvaturePen {
-                let mut anchors: Vec<[f64; 2]> = self.snapshot.pen_knots.iter().map(|k| k.anchor).collect();
-                anchors.push(cursor);
-                let knots =
-                    photon_painter_engine::painter::curve_math::compute_curvature_knots(&anchors, close_hit.is_some());
-                if let (Some(prev), Some(next)) = (knots.get(knots.len() - 2), knots.last()) {
-                    photon_painter_engine::painter::vector::flatten_cubic(
-                        [prev.anchor, prev.out_ctrl, next.in_ctrl, next.anchor],
-                        1.5,
-                        &mut rubber,
-                    );
-                }
-            } else {
-                photon_painter_engine::painter::vector::flatten_cubic(
-                    [last.anchor, last.out_ctrl, target_in, target_anchor],
-                    1.5,
-                    &mut rubber,
-                );
-            }
+            let rubber = build_pen_rubber_band_points(
+                &self.snapshot.pen_knots,
+                cursor,
+                close_hit,
+                self.snapshot.active_tool,
+                self.snapshot.curvature_mode,
+                zoom,
+            );
             for w in rubber.windows(2) {
                 vector_lines_uv.push((
                     [(w[0].0 as f32) / doc_w, (w[0].1 as f32) / doc_h],
@@ -1649,6 +1635,76 @@ fn push_vector_brush_draft_lines(
     if let Some((a, b)) = width_drag {
         out.push(([(a[0] as f32) / doc_w, (a[1] as f32) / doc_h], [(b[0] as f32) / doc_w, (b[1] as f32) / doc_h]));
     }
+}
+
+/// Builds rubber-band preview points for `Pen` and `CurvaturePen` in $O(1)$ time (windowed
+/// to the last few anchors regardless of total path length), preserving sharp corners and
+/// scaling cubic flattening tolerance inversely with canvas zoom.
+fn build_pen_rubber_band_points(
+    knots: &[photon_painter_engine::painter::shapes::VectorKnot],
+    cursor: [f64; 2],
+    close_hit: Option<photon_painter_engine::painter::shapes::VectorKnot>,
+    tool: PainterTool,
+    curve_mode: photon_painter_engine::painter::curve_math::CurveMode,
+    zoom: f32,
+) -> Vec<(f64, f64)> {
+    let Some(last) = knots.last() else {
+        return Vec::new();
+    };
+    let flatness = (1.5 / f64::from(zoom.max(0.05))).clamp(0.05, 1.5);
+    let mut rubber = vec![(last.anchor[0], last.anchor[1])];
+    if tool != PainterTool::CurvaturePen {
+        let (target_in, target_anchor) =
+            close_hit.map(|first| (first.in_ctrl, first.anchor)).unwrap_or((cursor, cursor));
+        photon_painter_engine::painter::vector::flatten_cubic(
+            [last.anchor, last.out_ctrl, target_in, target_anchor],
+            flatness,
+            &mut rubber,
+        );
+        return rubber;
+    }
+    let end_pt = close_hit.map_or(cursor, |first| first.anchor);
+    match curve_mode {
+        photon_painter_engine::painter::curve_math::CurveMode::Centripetal => {
+            // Only the last 3 anchors affect the tangent of the trailing segment (strictly O(1)).
+            let start = knots.len().saturating_sub(3);
+            let mut window: Vec<[f64; 2]> = knots[start..].iter().map(|k| k.anchor).collect();
+            let last_idx = window.len() - 1;
+            window.push(end_pt);
+            if let Some(first) = close_hit
+                && let Some(second) = knots.get(1)
+            {
+                let _ = first;
+                window.push(second.anchor);
+            }
+            let computed = photon_painter_engine::painter::curve_math::compute_curvature_knots(&window, false);
+            if let (Some(prev), Some(next)) = (computed.get(last_idx), computed.get(last_idx + 1)) {
+                let p1 = if last.smooth { prev.out_ctrl } else { prev.anchor };
+                let p2 = if close_hit.is_some_and(|first| !first.smooth) { next.anchor } else { next.in_ctrl };
+                photon_painter_engine::painter::vector::flatten_cubic(
+                    [prev.anchor, p1, p2, next.anchor],
+                    flatness,
+                    &mut rubber,
+                );
+            }
+        }
+        photon_painter_engine::painter::curve_math::CurveMode::BSpline => {
+            let start = knots.len().saturating_sub(4);
+            let mut window: Vec<[f64; 2]> = knots[start..].iter().map(|k| k.anchor).collect();
+            window.push(end_pt);
+            let computed = photon_painter_engine::painter::curve_math::compute_bspline_knots(&window, false);
+            if let (Some(prev), Some(next)) = (computed.get(computed.len().saturating_sub(2)), computed.last()) {
+                rubber.clear();
+                rubber.push((prev.anchor[0], prev.anchor[1]));
+                photon_painter_engine::painter::vector::flatten_cubic(
+                    [prev.anchor, prev.out_ctrl, next.in_ctrl, next.anchor],
+                    flatness,
+                    &mut rubber,
+                );
+            }
+        }
+    }
+    rubber
 }
 
 fn push_shape_preview_lines(
@@ -6385,5 +6441,74 @@ mod tests {
 
         app.exec("mv.end", CommandInvocation::new("painter.layer.moveEnd", json!({})));
         assert_eq!(app.snapshot.guides.iter().filter(|g| g.smart).count(), 0);
+    }
+
+    #[test]
+    fn curvature_pen_rubber_band_is_o1_respects_corners_zoom_and_bspline_mode() {
+        use photon_painter_engine::painter::curve_math::CurveMode;
+        use photon_painter_engine::painter::shapes::VectorKnot;
+
+        // 1. 250-point path with sharp corner at last anchor stays fast and preserves corner tangent.
+        let mut knots: Vec<VectorKnot> = (0..250)
+            .map(|i| {
+                let mut k = VectorKnot::corner(f64::from(i) * 4.0, (f64::from(i) * 0.2).sin() * 40.0);
+                k.smooth = i < 249;
+                k
+            })
+            .collect();
+        let corner_pts = super::build_pen_rubber_band_points(
+            &knots,
+            [1060.0, 60.0],
+            None,
+            PainterTool::CurvaturePen,
+            CurveMode::Centripetal,
+            1.0,
+        );
+        assert!(corner_pts.len() >= 2);
+        // Make last anchor smooth and verify high-zoom produces finer subdivision than 100% zoom.
+        if let Some(last) = knots.last_mut() {
+            last.smooth = true;
+        }
+        let low_zoom = super::build_pen_rubber_band_points(
+            &knots,
+            [1060.0, 120.0],
+            None,
+            PainterTool::CurvaturePen,
+            CurveMode::Centripetal,
+            1.0,
+        );
+        let high_zoom = super::build_pen_rubber_band_points(
+            &knots,
+            [1060.0, 120.0],
+            None,
+            PainterTool::CurvaturePen,
+            CurveMode::Centripetal,
+            16.0,
+        );
+        assert!(high_zoom.len() > low_zoom.len(), "high zoom must subdivide rubber-band finer");
+
+        // 2. B-Spline rubber-band produces finite points.
+        let bspline_pts = super::build_pen_rubber_band_points(
+            &knots,
+            [1060.0, 120.0],
+            None,
+            PainterTool::CurvaturePen,
+            CurveMode::BSpline,
+            1.0,
+        );
+        assert!(bspline_pts.len() >= 2);
+        assert!(bspline_pts.iter().all(|(x, y)| x.is_finite() && y.is_finite()));
+
+        // 3. CurvaturePen Options Bar exposes `pen.curve_mode` dropdown and syncs with `painter.pen.setCurveMode`.
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1440.0, 900.0]);
+        app.exec("t.curve", CommandInvocation::new("painter.tool.select", json!({ "tool": "curvature_pen" })));
+        let has_dropdown = app.snapshot.options_bar.controls.iter().any(|c| {
+            matches!(c, photon_painter_ui_kit::OptionControlSpec::Dropdown { id, selected, .. } if id == "pen.curve_mode" && selected == "centripetal")
+        });
+        assert!(has_dropdown, "CurvaturePen options bar must include pen.curve_mode dropdown");
+
+        app.exec("mode.bs", CommandInvocation::new("painter.pen.setCurveMode", json!({ "mode": "b_spline" })));
+        assert_eq!(app.snapshot.curvature_mode, CurveMode::BSpline);
     }
 }

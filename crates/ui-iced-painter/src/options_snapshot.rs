@@ -2394,12 +2394,12 @@ pub(crate) fn build_pen_options(
     has_doc: bool,
     has_vector: bool,
     can_rasterize: bool,
-    _curve: bool,
+    curve: bool,
     active_vector: Option<crate::snapshot::ActiveVectorSummary>,
     tr: &dyn Fn(&str) -> String,
 ) -> Vec<OptionControlSpec> {
     let stroke_val = if ws.shape_stroke_enabled { ws.shape_stroke_width } else { 0.0 };
-    vec![
+    let mut controls = vec![
         OptionControlSpec::IconAction {
             id: "pen.fill".to_string(),
             icon: IconId::Fill,
@@ -2449,6 +2449,24 @@ pub(crate) fn build_pen_options(
             active: ws.pen_rubber_band,
             enabled: true,
         },
+    ];
+    if curve {
+        let mode_opts: Vec<(String, String)> = photon_painter_engine::painter::curve_math::CurveMode::ALL
+            .iter()
+            .map(|m| (m.id().to_string(), tr(&format!("painter.pen.curve_mode.{}", m.id()))))
+            .collect();
+        controls.push(OptionControlSpec::Dropdown {
+            id: "pen.curve_mode".to_string(),
+            selected: ws.curvature_mode.id().to_string(),
+            options: mode_opts,
+            width: 136.0,
+            command_id: "painter.pen.setCurveMode".to_string(),
+            param_key: "mode".to_string(),
+            tooltip: tr("painter.pen.curve_mode"),
+            enabled: true,
+        });
+    }
+    controls.extend([
         OptionControlSpec::Divider,
         OptionControlSpec::IconAction {
             id: "pen.stroke_brush".to_string(),
@@ -2486,7 +2504,8 @@ pub(crate) fn build_pen_options(
             active: false,
             enabled: has_doc && can_rasterize,
         },
-    ]
+    ]);
+    controls
 }
 
 pub(crate) fn build_type_options(

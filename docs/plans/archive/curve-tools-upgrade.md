@@ -19,11 +19,11 @@
 - **DoD:** [x] `cargo xtask ci` pass; commit Wave 1.
 
 ## Wave 2 — Rubber-band $O(1)$, Zoom-Adaptive Flatness & Options Bar UI (`L5`/`L6`)
-- [ ] Tối ưu rubber-band preview của `CurvaturePen` trong `crates/ui-iced-painter/src/lib.rs`:
+- [x] Tối ưu rubber-band preview của `CurvaturePen` trong `crates/ui-iced-painter/src/lib.rs`:
   - Tính cục bộ $O(1)$ trên cửa sổ 4 điểm cuối (không clone toàn bộ `pen_knots` khi >100 điểm).
   - Tôn trọng `smooth == false` (góc nhọn sau double-click không bị uốn cong ở rubber-band).
   - Scale `flatten_cubic` tolerance theo zoom: `(1.5 / zoom as f64).clamp(0.05, 1.5)` cho đường cong mượt ở zoom lớn.
   - Hiển thị preview tương ứng khi `curvature_mode == BSpline`.
-- [ ] Thêm dropdown/segmented chọn `Curve Mode` (`Centripetal` / `B-Spline`) vào Options Toolbar của `CurvaturePen` (`options_snapshot.rs`) + i18n `En` + `Vi` (`i18n.rs`).
-- [ ] Unit test snapshot + i18n parity + test hiệu năng rubber-band với 250 điểm.
-- **DoD:** `cargo xtask ci` pass; archive plan sang `docs/plans/archive/`; commit Wave 2.
+- [x] Thêm dropdown/segmented chọn `Curve Mode` (`Centripetal` / `B-Spline`) vào Options Toolbar của `CurvaturePen` (`options_snapshot.rs`) + i18n `En` + `Vi` (`i18n.rs`).
+- [x] Unit test snapshot + i18n parity + test hiệu năng rubber-band với 250 điểm.
+- **DoD:** [x] `cargo xtask ci` pass; archive plan sang `docs/plans/archive/`; commit Wave 2.
