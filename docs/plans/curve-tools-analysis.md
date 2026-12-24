@@ -43,3 +43,12 @@ Analyze and compare non-Bézier curve drawing paradigms (curves authored **witho
 ## 4. Deliverable When Analysis Is Conducted
 
 Produce a short decision memo comparing the candidates above against the 4 research questions, with a recommended primary curve mode (and optional secondary mode) before any implementation plan is drafted.
+
+---
+
+## 5. Findings (2026-12-24)
+
+- **Curvature Pen đã tồn tại một phần:** `PainterTool::CurvaturePen` + `compute_curvature_knots` trong `curve_math.rs`; không cần tool mới cho Catmull-Rom.
+- **Không có curve model ngoài cubic Bézier** trong `VectorPath`; mọi model mới phải convert sang cubic Bézier khi commit nếu muốn tái dùng `PathSelect`.
+- **Đề xuất:** ưu tiên (1) hoàn thiện Curvature Pen (rẻ, UI đã có), (2) B-Spline clamped làm mode phụ vì convert chính xác sang cubic Bézier; Spiro/Hobby để sau (cần solver + kiểm tra license). Tiêu chí kỹ thuật còn thiếu: độ trễ rubber-band khi >100 điểm và hành vi khi zoom lớn.
+- **Liên quan:** plan `layer-style-contour-and-view-fixes.md` sẽ cần curve picker trong popover; widget contour nên tái dùng cùng trình soạn đường cong với Curvature/Bézier editor.
