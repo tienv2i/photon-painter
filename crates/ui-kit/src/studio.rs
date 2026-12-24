@@ -1174,6 +1174,9 @@ pub struct ColorPickerSpec {
     pub labels: ColorPickerLabels,
     pub left_buttons: Vec<crate::dialog::DialogButtonModel>,
     pub right_buttons: Vec<crate::dialog::DialogButtonModel>,
+    /// `true` when opened from another dialog's field swatch (the parent dialog stays visible
+    /// underneath instead of being replaced).
+    pub nested_in_dialog: bool,
 }
 
 /// View-model for an interactive Studio Swatches palette panel (`L4`, zero GUI).

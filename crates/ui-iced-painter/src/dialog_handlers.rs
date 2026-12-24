@@ -325,7 +325,9 @@ impl PainterApp {
     pub(crate) fn handle_kit_event(&mut self, ev: KitEvent) -> Task<PainterMsg> {
         match ev {
             KitEvent::DialogColorRequested { dialog_id, field, command } => {
-                self.picker_parent = Some(PickerParent { id: dialog_id, pos: self.dialog_pos, size: self.dialog_size });
+                let pos = self.dialog_pos.or(self.snapshot.dialog_pos);
+                let size = self.dialog_size.or(self.snapshot.dialog_size);
+                self.picker_parent = Some(PickerParent { id: dialog_id, pos, size });
                 self.exec(
                     "ui_dialog.color",
                     CommandInvocation::new(command, serde_json::json!({"dialog_id":dialog_id,"field":field})),
@@ -1117,6 +1119,14 @@ impl PainterApp {
             self.dialog_resizing = false;
             self.dialog_resize_cursor = None;
             self.dialog_size = None;
+            let nested_picker_parent = self
+                .snapshot
+                .color_picker
+                .as_ref()
+                .is_some_and(|picker| picker.nested_in_dialog)
+                .then_some(self.picker_parent.as_ref())
+                .flatten()
+                .map(|parent| (parent.pos, parent.size));
             self.dialog_pos = next_dialog_id.map(|id| {
                 let tokens = ThemeTokens::from_appearance(self.snapshot.theme, self.snapshot.appearance);
                 let metrics = DialogMetrics::from_tokens(&tokens.raw);
@@ -1133,12 +1143,38 @@ impl PainterApp {
                         .unwrap_or(440.0);
                     [metrics.card_width.min(cap_w), cap_h.min(height)]
                 };
+                if id != u64::MAX
+                    && let Some((parent_pos, parent_size)) = nested_picker_parent
+                {
+                    let card_w = metrics.card_width.min(cap_w);
+                    let parent_w = parent_size.map_or(card_w, |s| s[0].min((avail[0] - 24.0).max(160.0)));
+                    let base_pos = parent_pos.unwrap_or_else(|| metrics.initial_top_left(avail, card_size));
+                    let right_x = base_pos[0] + parent_w + 16.0;
+                    let left_x = base_pos[0] - card_w - 16.0;
+                    let desired = if right_x + card_w <= avail[0] - 12.0 {
+                        [right_x, base_pos[1]]
+                    } else if left_x >= 12.0 {
+                        [left_x, base_pos[1]]
+                    } else {
+                        [base_pos[0] + 32.0, base_pos[1] + 24.0]
+                    };
+                    return metrics.clamp_top_left(avail, [card_w, card_size[1]], desired);
+                }
                 metrics.initial_top_left(avail, card_size)
             });
         }
         self.restore_picker_parent(next_dialog_id);
         self.snapshot.dialog_pos = self.dialog_pos;
         self.snapshot.dialog_size = self.dialog_size;
+        let nested_picker_parent = self
+            .snapshot
+            .color_picker
+            .as_ref()
+            .is_some_and(|picker| picker.nested_in_dialog)
+            .then_some(self.picker_parent.as_ref())
+            .flatten();
+        self.snapshot.parent_dialog_pos = nested_picker_parent.and_then(|parent| parent.pos);
+        self.snapshot.parent_dialog_size = nested_picker_parent.and_then(|parent| parent.size);
         if self.snapshot.refine_controls.is_none() {
             self.refine_gesture = Default::default();
         } else if had_refine && prev_active == self.snapshot.active_doc.as_ref().map(|doc| doc.id) {

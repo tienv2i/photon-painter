@@ -704,16 +704,15 @@ pub fn dialog_footer_strip_resizable<'a>(
         .into()
 }
 
-/// Renders a top-left anchored (optical-center initial, draggable & resizable) modal dialog card
-/// over an input-blocking dimmed backdrop layer.
-pub fn modal_overlay<'a, Message: 'a>(
+/// Positions a top-left anchored (optical-center initial, draggable & resizable) floating dialog card
+/// layer inside the available viewport bounds.
+fn positioned_dialog_card<'a, Message: 'a>(
     tokens: ThemeTokens,
-    base: Element<'a, Message>,
     dialog_card: Element<'a, Message>,
     dialog_pos: Option<[f32; 2]>,
     dialog_size: Option<[f32; 2]>,
     window_size: Size,
-) -> Element<'a, Message> {
+) -> iced::widget::Container<'a, Message> {
     let metrics = DialogMetrics::from_tokens(&tokens.raw);
     let avail = [window_size.width.max(200.0), window_size.height.max(160.0)];
     let [cap_w, cap_h] = metrics.max_viewport_size(avail);
@@ -736,17 +735,177 @@ pub fn modal_overlay<'a, Message: 'a>(
         card_box = card_box.max_height(cap_h.min(avail_h_from_y));
     }
     let card = opaque(card_box);
+    container(pin(card).x(pos_x).y(pos_y)).width(Length::Fill).height(Length::Fill)
+}
+
+/// Wraps `content` so every mouse/touch event over its layout is captured (blocking clicks,
+/// drags, hover, and scroll-wheel delivery to layers beneath) — unlike `iced::widget::opaque`,
+/// which only captures mouse button presses.
+fn pointer_shield<'a, Message: 'a, Theme: 'a, Renderer: CoreRenderer + 'a>(
+    content: impl Into<Element<'a, Message, Theme, Renderer>>,
+) -> Element<'a, Message, Theme, Renderer> {
+    struct PointerShield<'a, Message, Theme, Renderer> {
+        content: Element<'a, Message, Theme, Renderer>,
+    }
+
+    impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for PointerShield<'_, Message, Theme, Renderer>
+    where
+        Renderer: CoreRenderer,
+    {
+        fn tag(&self) -> iced::advanced::widget::tree::Tag {
+            self.content.as_widget().tag()
+        }
+
+        fn state(&self) -> iced::advanced::widget::tree::State {
+            self.content.as_widget().state()
+        }
+
+        fn children(&self) -> Vec<Tree> {
+            self.content.as_widget().children()
+        }
+
+        fn diff(&self, tree: &mut Tree) {
+            self.content.as_widget().diff(tree);
+        }
+
+        fn size(&self) -> Size<Length> {
+            self.content.as_widget().size()
+        }
+
+        fn size_hint(&self) -> Size<Length> {
+            self.content.as_widget().size_hint()
+        }
+
+        fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
+            self.content.as_widget_mut().layout(tree, renderer, limits)
+        }
+
+        fn draw(
+            &self,
+            tree: &Tree,
+            renderer: &mut Renderer,
+            theme: &Theme,
+            style: &iced::advanced::renderer::Style,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+        ) {
+            self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+
+        fn operate(
+            &mut self,
+            tree: &mut Tree,
+            layout: Layout<'_>,
+            renderer: &Renderer,
+            operation: &mut dyn iced::advanced::widget::Operation,
+        ) {
+            self.content.as_widget_mut().operate(tree, layout, renderer, operation);
+        }
+
+        fn update(
+            &mut self,
+            tree: &mut Tree,
+            event: &iced::Event,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            renderer: &Renderer,
+            clipboard: &mut dyn Clipboard,
+            shell: &mut Shell<'_, Message>,
+            viewport: &Rectangle,
+        ) {
+            self.content.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+            if !shell.is_event_captured()
+                && cursor.is_over(layout.bounds())
+                && matches!(event, iced::Event::Mouse(_) | iced::Event::Touch(_))
+            {
+                shell.capture_event();
+            }
+        }
+
+        fn mouse_interaction(
+            &self,
+            state: &Tree,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+            renderer: &Renderer,
+        ) -> mouse::Interaction {
+            let interaction = self.content.as_widget().mouse_interaction(state, layout, cursor, viewport, renderer);
+            if interaction == mouse::Interaction::None && cursor.is_over(layout.bounds()) {
+                mouse::Interaction::Idle
+            } else {
+                interaction
+            }
+        }
+
+        fn overlay<'b>(
+            &'b mut self,
+            state: &'b mut Tree,
+            layout: Layout<'b>,
+            renderer: &Renderer,
+            viewport: &Rectangle,
+            translation: iced::Vector,
+        ) -> Option<iced::overlay::Element<'b, Message, Theme, Renderer>> {
+            self.content.as_widget_mut().overlay(state, layout, renderer, viewport, translation)
+        }
+    }
+
+    Element::new(PointerShield { content: content.into() })
+}
+
+/// Renders a top-left anchored (optical-center initial, draggable & resizable) modal dialog card
+/// over an input-blocking dimmed backdrop layer.
+pub fn modal_overlay<'a, Message: 'a>(
+    tokens: ThemeTokens,
+    base: Element<'a, Message>,
+    dialog_card: Element<'a, Message>,
+    dialog_pos: Option<[f32; 2]>,
+    dialog_size: Option<[f32; 2]>,
+    window_size: Size,
+) -> Element<'a, Message> {
     let backdrop = crate::inspect::inspect_occluder(
         "dialog.modal.backdrop",
         crate::inspect::InspectLayer::Modal,
-        opaque(
-            container(pin(card).x(pos_x).y(pos_y))
-                .width(Length::Fill)
-                .height(Length::Fill)
+        pointer_shield(
+            positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, window_size)
                 .style(move |_| tokens.backdrop_style()),
         ),
     );
     stack![base, backdrop].width(Length::Fill).height(Length::Fill).into()
+}
+
+/// Renders a floating dialog card layer above `base` without a dimmed backdrop or input shield.
+pub fn floating_card_layer<'a, Message: 'a>(
+    tokens: ThemeTokens,
+    base: Element<'a, Message>,
+    dialog_card: Element<'a, Message>,
+    dialog_pos: Option<[f32; 2]>,
+    dialog_size: Option<[f32; 2]>,
+    window_size: Size,
+) -> Element<'a, Message> {
+    let layer = positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, window_size);
+    stack![base, layer].width(Length::Fill).height(Length::Fill).into()
+}
+
+/// Renders a top-left anchored (optical-center initial, draggable & resizable) floating dialog card
+/// over a lightweight input-blocking layer (used for child pickers over their visible parent dialog).
+pub fn interaction_only_overlay<'a, Message: 'a>(
+    tokens: ThemeTokens,
+    base: Element<'a, Message>,
+    dialog_card: Element<'a, Message>,
+    dialog_pos: Option<[f32; 2]>,
+    dialog_size: Option<[f32; 2]>,
+    window_size: Size,
+) -> Element<'a, Message> {
+    let shield =
+        pointer_shield(positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, window_size).style(
+            move |_| iced::widget::container::Style {
+                background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.12).into()),
+                ..Default::default()
+            },
+        ));
+    stack![base, shield].width(Length::Fill).height(Length::Fill).into()
 }
 
 /// Renders a clamped floating right-click context menu over the current view.
@@ -895,18 +1054,31 @@ pub fn dialog_model_card_view<'a, Message: 'a>(
     max_card_height: Option<f32>,
     map_event: fn(KitEvent) -> Message,
 ) -> Element<'a, Message> {
-    dialog_model_card(
+    dialog_model_card_view_sized(
         tokens,
         model,
         window_id,
         resizable_height,
-        true,
         max_card_height,
-        None,
-        &[],
         DialogMetrics::from_tokens(&tokens.raw).card_width,
+        map_event,
     )
-    .map(map_event)
+}
+
+/// Renders an engine-driven [`DialogViewModel`] card with an explicit card width (for floating
+/// dialogs restored at a resized width and for parent cards shown beneath child pickers).
+#[allow(clippy::too_many_arguments)]
+pub fn dialog_model_card_view_sized<'a, Message: 'a>(
+    tokens: ThemeTokens,
+    model: DialogViewModel,
+    window_id: u64,
+    resizable_height: bool,
+    max_card_height: Option<f32>,
+    card_width: f32,
+    map_event: fn(KitEvent) -> Message,
+) -> Element<'a, Message> {
+    dialog_model_card(tokens, model, window_id, resizable_height, true, max_card_height, None, &[], card_width)
+        .map(map_event)
 }
 
 /// Renders an engine-driven [`DialogViewModel`] (e.g., Settings/Preferences) over a locking modal backdrop.

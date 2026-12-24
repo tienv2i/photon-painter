@@ -21,6 +21,8 @@ pub const FIELD_ONLY_WEB: &str = "only_web_colors";
 pub const FIELD_OPENING: &str = "opening_color";
 pub const FIELD_PREVIEW_COMMAND: &str = "preview_command";
 pub const FIELD_PREVIEW_PARAMS: &str = "preview_params";
+/// Parent dialog ID when the picker was opened from a dialog field swatch (e.g. Layer Style).
+pub const FIELD_PARENT_DIALOG: &str = "parent_dialog";
 
 pub fn invalid(msg: &str) -> EngineError {
     EngineError::Failed(format!("painter.colorPicker: {msg}"))
@@ -64,6 +66,7 @@ pub fn make_fields(
     model: ColorModelId,
     model_values: ModelValues,
     only_web: bool,
+    args: &Value,
 ) -> BTreeMap<String, Value> {
     let mut fields = BTreeMap::new();
     fields.insert(FIELD_TARGET.to_string(), json!(target));
@@ -73,6 +76,9 @@ pub fn make_fields(
     fields.insert(FIELD_MODEL_VALUES.to_string(), serde_json::to_value(model_values).unwrap_or(Value::Null));
     fields.insert(FIELD_ONLY_WEB.to_string(), json!(only_web));
     fields.insert(FIELD_OPENING.to_string(), json!([color.r, color.g, color.b, color.a]));
+    if let Some(parent) = args.get(FIELD_PARENT_DIALOG).and_then(Value::as_u64) {
+        fields.insert(FIELD_PARENT_DIALOG.to_string(), json!(parent));
+    }
     fields
 }
 

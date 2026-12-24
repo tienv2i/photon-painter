@@ -102,5 +102,6 @@ pub fn build(ui: &UiState, ws: &PainterState, tr: impl Fn(&str) -> String) -> Op
         labels,
         left_buttons: vm.left_buttons,
         right_buttons: vm.right_buttons,
+        nested_in_dialog: dialog.fields.contains_key("parent_dialog"),
     })
 }

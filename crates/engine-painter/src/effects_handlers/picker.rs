@@ -73,7 +73,8 @@ pub(crate) fn run(s: &mut Session, args: &Value) -> Result<Value> {
         "painter.colorPicker.open",
         json!({
             "color":hex_of(current),"only_web_colors":false,"title_key":"painter.fx.picker",
-            "preview_command":ID,"preview_params":{"dialog_id":parent,"field":key}
+            "preview_command":ID,"preview_params":{"dialog_id":parent,"field":key},
+            "parent_dialog":parent
         }),
     ))?;
     Ok(picker.data)

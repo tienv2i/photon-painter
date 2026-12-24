@@ -156,6 +156,10 @@ impl PainterApp {
             }
             return Some(Task::none());
         }
+        if self.snapshot.color_picker.is_some() {
+            let _ = self.handle_picker_shortcut(key, modifiers);
+            return Some(Task::none());
+        }
         if let Some(dlg) = self.snapshot.ui_dialog.as_ref() {
             if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
                 let id = dlg.id;

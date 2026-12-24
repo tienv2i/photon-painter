@@ -142,13 +142,35 @@ fn style_swatch_opens_picker_and_returns_to_same_tab_and_bounds() -> Result<()> 
         field: field.key.clone(),
         command: picker_command.clone(),
     };
+    let parent_id = dialog.id;
     app.dialog_pos = Some([42.0, 48.0]);
     app.dialog_size = Some([560.0, 460.0]);
+    let _ = app.handle_kit_event(request.clone());
+    assert!(app.snapshot.color_picker.as_ref().is_some_and(|picker| picker.nested_in_dialog));
+    let parent = app.snapshot.ui_dialog.as_ref().ok_or_else(|| EngineError::Failed("parent dialog hidden".into()))?;
+    assert_eq!(parent.id, parent_id, "nested picker must keep the Layer Style dialog projected");
+    assert_eq!(parent.active_tab.as_deref(), Some("drop_shadow"));
+    assert_eq!(app.snapshot.parent_dialog_pos, Some([42.0, 48.0]));
+    assert_eq!(app.snapshot.parent_dialog_size, Some([560.0, 460.0]));
+    assert_ne!(app.snapshot.dialog_pos, Some([42.0, 48.0]), "picker must not exactly overlap its parent");
+
+    // Esc must cancel only the foreground picker, never the parent Layer Style dialog.
+    let _ = app.handle_key_shortcut(
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+        iced::keyboard::Modifiers::empty(),
+    );
+    assert!(app.snapshot.color_picker.is_none());
+    assert_eq!(app.snapshot.ui_dialog.as_ref().map(|d| d.id), Some(parent_id));
+    assert_eq!(app.dialog_pos, Some([42.0, 48.0]));
+    assert_eq!(app.dialog_size, Some([560.0, 460.0]));
+    assert_eq!(app.snapshot.parent_dialog_pos, None);
+
     let _ = app.handle_kit_event(request);
     assert!(app.snapshot.color_picker.is_some());
     app.exec("test", CommandInvocation::new("painter.colorPicker.set", json!({"hex":"#1267DC"})));
     app.exec("test", CommandInvocation::new("ui.dialog.confirm", json!({})));
     let dialog = app.snapshot.ui_dialog.as_ref().ok_or_else(lock_error)?;
+    assert_eq!(dialog.id, parent_id);
     assert_eq!(dialog.active_tab.as_deref(), Some("drop_shadow"));
     assert!(dialog.fields.iter().any(|f| f.key == "ds_color" && f.text_value == "#1267DC"));
     assert_eq!(app.dialog_pos, Some([42.0, 48.0]));

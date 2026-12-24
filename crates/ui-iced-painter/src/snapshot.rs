@@ -223,6 +223,10 @@ pub struct PainterSnapshot {
     pub color_picker_preview: Option<ColorPickerPreviewSpec>,
     pub dialog_pos: Option<[f32; 2]>,
     pub dialog_size: Option<[f32; 2]>,
+    /// Position of the parent dialog rendered underneath a nested child picker (e.g. Layer Style).
+    pub parent_dialog_pos: Option<[f32; 2]>,
+    /// Size of the parent dialog rendered underneath a nested child picker (e.g. Layer Style).
+    pub parent_dialog_size: Option<[f32; 2]>,
     pub(crate) refine_controls: Option<crate::input::refine::RefineControls>,
     pub(crate) refine_image: Option<RefineImage>,
     pub color_range_active: bool,
@@ -406,6 +410,8 @@ impl Default for PainterSnapshot {
             color_picker_preview: None,
             dialog_pos: None,
             dialog_size: None,
+            parent_dialog_pos: None,
+            parent_dialog_size: None,
             refine_controls: None,
             refine_image: None,
             color_range_active: false,
@@ -857,7 +863,18 @@ impl PainterSnapshot {
         let clipboard_dims = ws.clipboard.as_ref().map(|c| (c.width, c.height));
         let new_doc_dialog = build_new_doc_dialog_spec(docs, clipboard_dims, &tr);
         let color_picker = crate::color_picker_snapshot::build(ui, ws, tr);
-        let ui_dialog = if color_picker.is_some() { None } else { DialogViewModel::from_active(ui) };
+        let nested_picker = color_picker.as_ref().is_some_and(|p| p.nested_in_dialog);
+        let ui_dialog = if color_picker.is_some() && !nested_picker {
+            None
+        } else if nested_picker {
+            ui.dialogs
+                .last()
+                .and_then(|picker| picker.fields.get("parent_dialog").and_then(serde_json::Value::as_u64))
+                .and_then(|parent_id| ui.dialogs.iter().find(|dialog| dialog.id == parent_id))
+                .map(|parent| DialogViewModel::from_dialog(ui, parent))
+        } else {
+            DialogViewModel::from_active(ui)
+        };
         let refine_controls = project_refine_controls(ui);
         let color_range_active = ui.dialogs.last().is_some_and(|d| d.kind == "painter.select.colorRange");
         let (color_range_overlay, color_range_thumbnail) = if color_range_active {
@@ -1180,6 +1197,8 @@ impl PainterSnapshot {
             }),
             dialog_pos: None,
             dialog_size: None,
+            parent_dialog_pos: None,
+            parent_dialog_size: None,
             refine_controls,
             refine_image: None,
             color_range_active,

@@ -23,7 +23,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "only_web_colors": { "type": "boolean" },
                     "defer_tool_switch": { "type": "boolean" },
                     "preview_command": { "type": "string" },
-                    "preview_params": { "type": "object" }
+                    "preview_params": { "type": "object" },
+                    "parent_dialog": { "type": "integer", "minimum": 1 }
                 }
             }),
             always_enabled,

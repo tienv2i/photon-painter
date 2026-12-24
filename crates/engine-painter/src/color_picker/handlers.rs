@@ -46,7 +46,7 @@ pub fn handle_open(session: &mut Session, args: &Value) -> Result<Value> {
     let mut hue = base_hue;
     crate::handlers::sync_chromatic_hue(color, &mut hue);
     let model_values = ModelValues::from_rgb(model, color);
-    let mut fields = make_fields(target, color, hue, model, model_values, only_web);
+    let mut fields = make_fields(target, color, hue, model, model_values, only_web, args);
     if let Some(command) = args.get(FIELD_PREVIEW_COMMAND).and_then(Value::as_str) {
         fields.insert(FIELD_PREVIEW_COMMAND.to_string(), json!(command));
     }

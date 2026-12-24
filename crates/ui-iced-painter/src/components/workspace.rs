@@ -13,9 +13,10 @@ use photon_painter_ui_iced_kit::{
     StagePointerEvent, StageTransformQuad, StudioEvent, ThemeTokens, TileQuad, brush_popover_content,
     brush_popover_list_height, color_picker::color_picker_dialog_card, curves_dialog_card,
     floating_tone_dialog_overlay, full_text_editor_dialog, gradient_editor_dialog_card, gradient_popover_content,
-    gradient_popover_list_height, inline_text_ime_sink, kit::dialog_model_overlay, kit::dialog_model_panel,
-    kit::divider, kit::modal_overlay, kit::v_divider, levels_dialog_card, new_document_dialog_overlay, studio,
-    tool_flyout_overlay, toolbar_popover_max_height, toolbar_popover_overlay,
+    gradient_popover_list_height, inline_text_ime_sink, kit::dialog_model_card_view_sized, kit::dialog_model_overlay,
+    kit::dialog_model_panel, kit::divider, kit::floating_card_layer, kit::interaction_only_overlay, kit::modal_overlay,
+    kit::v_divider, levels_dialog_card, new_document_dialog_overlay, studio, tool_flyout_overlay,
+    toolbar_popover_max_height, toolbar_popover_overlay,
 };
 
 use crate::snapshot::{ActiveDocSummary, PainterSnapshot};
@@ -567,12 +568,17 @@ fn stack_editor_and_color_modals<'a>(
     let [_, cap_h] = metrics.max_viewport_size(avail);
     let mut stacked = base;
     if let Some(fte_spec) = full_text_editor_spec {
-        let fte_pos = if snap.color_picker.is_some() { None } else { snap.dialog_pos };
+        let parent_pos =
+            if snap.color_picker.is_some() && !snap.color_picker.as_ref().is_some_and(|p| p.nested_in_dialog) {
+                None
+            } else {
+                snap.dialog_pos
+            };
         let dlg = full_text_editor_dialog(
             tokens,
             fte_spec,
             full_text_editor_content,
-            fte_pos,
+            parent_pos,
             window_size,
             PainterMsg::FullTextEditor,
         );
@@ -580,7 +586,11 @@ fn stack_editor_and_color_modals<'a>(
     }
     if let Some(editor) = snap.gradient_editor.as_ref() {
         let (ed_pos, ed_size) =
-            if snap.color_picker.is_some() { (None, None) } else { (snap.dialog_pos, snap.dialog_size) };
+            if snap.color_picker.is_some() && !snap.color_picker.as_ref().is_some_and(|p| p.nested_in_dialog) {
+                (None, None)
+            } else {
+                (snap.dialog_pos, snap.dialog_size)
+            };
         let max_card_h = ed_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(160.0)));
         stacked = modal_overlay(
             tokens,
@@ -593,14 +603,29 @@ fn stack_editor_and_color_modals<'a>(
     }
     if let Some(picker) = snap.color_picker.as_ref() {
         let max_card_h = snap.dialog_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
-        stacked = modal_overlay(
-            tokens,
-            stacked,
-            color_picker_dialog_card(tokens, picker, snap.dialog_size.is_some(), Some(max_card_h)).map(PainterMsg::Kit),
-            snap.dialog_pos,
-            snap.dialog_size,
-            window_size,
-        );
+        let card =
+            color_picker_dialog_card(tokens, picker, snap.dialog_size.is_some(), Some(max_card_h)).map(PainterMsg::Kit);
+        if picker.nested_in_dialog {
+            if let Some(parent_model) = snap.ui_dialog.clone() {
+                let parent_pos = snap.parent_dialog_pos;
+                let parent_size = snap.parent_dialog_size;
+                let parent_w = parent_size.map_or(metrics.card_width, |s| s[0]).min((avail[0] - 24.0).max(160.0));
+                let max_parent_h = parent_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
+                let parent_card = dialog_model_card_view_sized(
+                    tokens,
+                    parent_model,
+                    1,
+                    parent_size.is_some(),
+                    Some(max_parent_h),
+                    parent_w,
+                    PainterMsg::Kit,
+                );
+                stacked = floating_card_layer(tokens, stacked, parent_card, parent_pos, parent_size, window_size);
+            }
+            stacked = interaction_only_overlay(tokens, stacked, card, snap.dialog_pos, snap.dialog_size, window_size);
+        } else {
+            stacked = modal_overlay(tokens, stacked, card, snap.dialog_pos, snap.dialog_size, window_size);
+        }
     }
     stacked
 }
