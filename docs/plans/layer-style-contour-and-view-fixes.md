@@ -47,11 +47,10 @@
 - **DoD:** Mở Layer Style → bấm swatch màu → dialog Layer Style vẫn hiển thị phía sau picker; đóng picker trở về đúng tab/vị trí; không đổi foreground color.
 
 ## Wave 2 — Contour domain + renderer (L2)
-- [ ] Thêm `Contour { curve: ContourCurve (Linear/Soft/Gauss/Custom points), anti_aliased: bool, range: 0..100 }` vào `effects.rs` (serde default để tương thích PCZ cũ).
-- [ ] Gắn `contour: Option<Contour>` + `gloss` cho: Drop Shadow, Inner Shadow, Outer Glow, Inner Glow, Bevel & Emboss, Gradient Overlay; Stroke fill-type Gradient/Contour.
-- [ ] `compose.rs`: hàm `apply_contour(alpha_buf, contour, range)` tạo bản đồ alpha theo contour; áp trước khi blur/glow/bevel; đảm bảo tile-bounded và pad tính thêm range.
-- [ ] `effects_handlers.rs`: đọc/ghi field contour (`ds_contour_*`…), `painter.effects.preview` cập nhật live; `scale_effects`, `copy/paste style`, `global light` giữ contour; validate schema.
-- **DoD:** Test pixel headless: contour Gauss/Soft làm alpha mềm ở mép, range=0 là no-op, Linear bằng hiện trạng cũ.
+- [x] Thêm `Contour { enabled, kind: ContourKind (Linear|Soft|Gaussian), anti_aliased, range: 0..100 }` vào `effects.rs` (serde default tương thích PCZ cũ; mặc định tắt) trên Drop Shadow, Inner Shadow, Outer Glow, Inner Glow, Bevel & Emboss.
+- [x] `compose.rs`: `apply_contour_alpha` điều tiết alpha mềm theo contour trước khi ghép hiệu ứng; tile-bounded (chỉ sửa buffer cục bộ, không thêm pad).
+- [x] `effects_handlers.rs` + `effects_handlers/contour.rs`: đọc/ghi nested `effect.contour` và flat `<pfx>_contour*`, `painter.effects.preview` live, validate enum (`InvalidParams`), schema `blending.rs`, dialog fields/tabs; `scale_effects`, `copy/paste style`, `global light` giữ contour.
+- **DoD:** [x] Test pixel headless (`effects_contour_tests.rs`): Gauss/Soft làm giảm alpha ở mép, range=0 là no-op, Linear khớp từng bit với hiện trạng cũ; preview/cancel/confirm 1 undo; copy/paste/scale giữ contour.
 
 ## Wave 3 — UI Contour cho Layer Style (L5/L6)
 - [ ] Thêm nút "Contour" + nút preview/dropdown trong mỗi tab style có contour; mở popover (không mở dialog mới) với picker đường cong + checkbox Anti-aliased + slider Range.

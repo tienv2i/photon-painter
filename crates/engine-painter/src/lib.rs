@@ -37,6 +37,8 @@ pub mod dimensions;
 pub mod dirty_tiles;
 pub mod doc;
 pub mod effects;
+#[cfg(test)]
+mod effects_contour_tests;
 pub mod effects_handlers;
 pub mod filter_handlers;
 pub mod filter_pack_handlers;

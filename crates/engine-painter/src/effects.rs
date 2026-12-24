@@ -44,6 +44,8 @@ pub struct DropShadowEffect {
     pub distance: f32,
     pub blur_radius: f32,
     pub blend: BlendMode,
+    #[serde(default)]
+    pub contour: Contour,
 }
 
 impl Default for DropShadowEffect {
@@ -56,6 +58,7 @@ impl Default for DropShadowEffect {
             distance: 6.0,
             blur_radius: 8.0,
             blend: BlendMode::Multiply,
+            contour: Contour::default(),
         }
     }
 }
@@ -105,6 +108,8 @@ pub struct OuterGlowEffect {
     pub blur_radius: f32,
     pub spread: f32,
     pub blend: BlendMode,
+    #[serde(default)]
+    pub contour: Contour,
 }
 
 impl Default for OuterGlowEffect {
@@ -116,6 +121,7 @@ impl Default for OuterGlowEffect {
             blur_radius: 10.0,
             spread: 0.0,
             blend: BlendMode::Screen,
+            contour: Contour::default(),
         }
     }
 }
@@ -129,6 +135,8 @@ pub struct InnerShadowEffect {
     pub distance: f32,
     pub blur_radius: f32,
     pub blend: BlendMode,
+    #[serde(default)]
+    pub contour: Contour,
 }
 
 impl Default for InnerShadowEffect {
@@ -141,6 +149,7 @@ impl Default for InnerShadowEffect {
             distance: 5.0,
             blur_radius: 6.0,
             blend: BlendMode::Multiply,
+            contour: Contour::default(),
         }
     }
 }
@@ -153,6 +162,8 @@ pub struct InnerGlowEffect {
     pub blur_radius: f32,
     pub choke: f32,
     pub blend: BlendMode,
+    #[serde(default)]
+    pub contour: Contour,
 }
 
 impl Default for InnerGlowEffect {
@@ -164,6 +175,7 @@ impl Default for InnerGlowEffect {
             blur_radius: 8.0,
             choke: 0.0,
             blend: BlendMode::Screen,
+            contour: Contour::default(),
         }
     }
 }
@@ -202,6 +214,8 @@ pub struct BevelEmbossEffect {
     pub highlight_opacity: f32,
     pub shadow_color: Rgba8,
     pub shadow_opacity: f32,
+    #[serde(default)]
+    pub contour: Contour,
 }
 
 impl Default for BevelEmbossEffect {
@@ -216,6 +230,7 @@ impl Default for BevelEmbossEffect {
             highlight_opacity: 0.75,
             shadow_color: Rgba8::rgb(0, 0, 0),
             shadow_opacity: 0.75,
+            contour: Contour::default(),
         }
     }
 }
@@ -465,6 +480,75 @@ impl AdvancedBlending {
     }
 }
 
+/// Built-in contour curves for Layer Style effects (Photoshop-style contour), sampled at
+/// `t = 0..1`. `Range` controls how far inward the contour pattern extends.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Contour {
+    pub enabled: bool,
+    pub kind: ContourKind,
+    pub anti_aliased: bool,
+    /// Percentage (`0..=100`) of the effect blur/size the contour pattern spans.
+    pub range: f32,
+}
+
+impl Default for Contour {
+    fn default() -> Self {
+        // Inactive by default so existing documents and PCZ files keep bit-identical
+        // rendering; once enabled, Soft at 50% range gives a visible falloff immediately.
+        Self { enabled: false, kind: ContourKind::Soft, anti_aliased: true, range: 50.0 }
+    }
+}
+
+impl Contour {
+    pub const fn is_active(&self) -> bool {
+        self.enabled && self.range > 0.0
+    }
+
+    /// Samples the contour falloff multiplier at `t` in `0.0..=1.0` (0 = edge/full alpha,
+    /// 1 = outer/transparent limit). `Linear` is the identity contour (no modulation).
+    pub fn sample(&self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        let v = match self.kind {
+            ContourKind::Linear => 1.0,
+            ContourKind::Soft => 1.0 - t * t,
+            ContourKind::Gaussian => (-3.0 * t * t).exp(),
+        };
+        v.clamp(0.0, 1.0)
+    }
+}
+
+/// Built-in contour curve types offered in the Layer Style contour picker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContourKind {
+    #[default]
+    Linear,
+    Soft,
+    Gaussian,
+}
+
+impl ContourKind {
+    pub const ALL: [Self; 3] = [Self::Linear, Self::Soft, Self::Gaussian];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Soft => "soft",
+            Self::Gaussian => "gaussian",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "linear" => Some(Self::Linear),
+            "soft" => Some(Self::Soft),
+            "gaussian" => Some(Self::Gaussian),
+            _ => None,
+        }
+    }
+}
+
 /// Non-destructive layer style stack attached to [`crate::doc::LayerNode`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayerEffects {
@@ -547,6 +631,27 @@ impl LayerEffects {
             pad = pad.max(self.stroke.size.abs().ceil() as i32 + 1);
         }
         pad.min(128)
+    }
+}
+
+/// Applies a Layer Style [`Contour`] falloff to an effect alpha/height buffer in place.
+/// Only pixels with partial alpha and within `range` of the edge are modulated; `Linear`
+/// or a disabled contour leaves the buffer untouched.
+pub(crate) fn apply_contour_alpha(alpha: &mut [u8], contour: &Contour) {
+    if !contour.is_active() || contour.kind == ContourKind::Linear {
+        return;
+    }
+    let r = (contour.range / 100.0).clamp(0.01, 1.0);
+    for a in alpha.iter_mut() {
+        if *a == 0 || *a == 255 {
+            continue;
+        }
+        let t = 1.0 - f32::from(*a) / 255.0;
+        if t >= r {
+            continue;
+        }
+        let level = contour.sample(t / r);
+        *a = (f32::from(*a) * level).round() as u8;
     }
 }
 

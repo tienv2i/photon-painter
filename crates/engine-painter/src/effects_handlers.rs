@@ -1,6 +1,7 @@
 //! Command handlers for non-destructive `LayerKind::Adjustment` and `LayerEffects` (`L2`, zero GUI).
 
 pub(crate) mod blending;
+pub(crate) mod contour;
 pub(crate) mod picker;
 pub(crate) mod style_ops;
 use photon_painter_engine_core::{CommandInvocation, EngineError, Result, Session};
@@ -102,6 +103,7 @@ pub fn handle_layer_set_effects(session: &mut Session, args: &Value) -> Result<V
         (doc.id, lid, matches!(layer.kind, LayerKind::Group { .. }))
     };
     let blending_patch = blending::parse_blending_patch(args, is_group, "painter.layer.setEffects")?;
+    contour::validate_args(args, "painter.layer.setEffects")?;
 
     let preview_snap = session.slot_mut::<PainterState>()?.active_effects_preview.take();
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
@@ -129,6 +131,7 @@ pub fn handle_effects_preview(session: &mut Session, args: &Value) -> Result<Val
     };
     let is_group = snap.pass_through.is_some();
     let blending_patch = blending::parse_blending_patch(args, is_group, "painter.effects.preview")?;
+    contour::validate_args(args, "painter.effects.preview")?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let Some(doc) = slot.active_doc_mut().filter(|d| d.id == snap.doc_id) else {
         return Ok(json!({ "previewed": false }));
@@ -202,6 +205,7 @@ fn patch_effects(fx: &mut LayerEffects, args: &Value) {
     if let Some(en) = args.get("enabled").and_then(Value::as_bool) {
         fx.enabled = en;
     }
+    contour::patch_effects(fx, args);
     patch_drop_shadow(fx, args);
     patch_inner_shadow(fx, args);
     patch_stroke(fx, args);
@@ -668,6 +672,7 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
     initial.insert("adv_blend_clipped".to_string(), json!(fx.advanced.blend_clipped_layers));
     initial.insert("adv_knockout".to_string(), json!(fx.advanced.knockout.key()));
 
+    contour::insert_initial_fields(&mut initial, &fx);
     initial.insert("ds_enabled".to_string(), json!(fx.drop_shadow.enabled));
     initial.insert("ds_color".to_string(), json!(hex_of(fx.drop_shadow.color)));
     initial.insert("ds_opacity".to_string(), json!((fx.drop_shadow.opacity * 100.0).round()));
@@ -753,6 +758,10 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 "ds_angle".into(),
                 "ds_distance".into(),
                 "ds_blur".into(),
+                "ds_contour".into(),
+                "ds_contour_kind".into(),
+                "ds_contour_aa".into(),
+                "ds_contour_range".into(),
             ],
         },
         DialogTabSpec {
@@ -766,6 +775,10 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 "is_angle".into(),
                 "is_distance".into(),
                 "is_blur".into(),
+                "is_contour".into(),
+                "is_contour_kind".into(),
+                "is_contour_aa".into(),
+                "is_contour_range".into(),
             ],
         },
         DialogTabSpec {
@@ -808,6 +821,10 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 "og_opacity".into(),
                 "og_blur".into(),
                 "og_spread".into(),
+                "og_contour".into(),
+                "og_contour_kind".into(),
+                "og_contour_aa".into(),
+                "og_contour_range".into(),
             ],
         },
         DialogTabSpec {
@@ -820,6 +837,10 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 "ig_opacity".into(),
                 "ig_blur".into(),
                 "ig_choke".into(),
+                "ig_contour".into(),
+                "ig_contour_kind".into(),
+                "ig_contour_aa".into(),
+                "ig_contour_range".into(),
             ],
         },
         DialogTabSpec {
@@ -835,6 +856,10 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 "bv_hi_opacity".into(),
                 "bv_sh_color".into(),
                 "bv_sh_opacity".into(),
+                "bv_contour".into(),
+                "bv_contour_kind".into(),
+                "bv_contour_aa".into(),
+                "bv_contour_range".into(),
             ],
         },
     ];
@@ -929,6 +954,8 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
         color_spec("bv_sh_color", "Shadow Color", "painter.fx.shadow_color"),
         num_spec("bv_sh_opacity", "Shadow (%)", "painter.fx.shadow_opacity", 0.0, 100.0, 1.0),
     ];
+    let mut fields = fields;
+    fields.extend(contour::field_specs());
 
     let buttons = vec![
         DialogButton {

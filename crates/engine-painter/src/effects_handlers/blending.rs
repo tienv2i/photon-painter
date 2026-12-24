@@ -439,15 +439,70 @@ pub fn effects_command_schema(include_id: bool) -> Value {
             }
         }),
     );
-    props.insert("drop_shadow".into(), json!({ "type": "object" }));
-    props.insert("inner_shadow".into(), json!({ "type": "object" }));
+    let contour = json!({
+        "type": "object",
+        "properties": {
+            "enabled": { "type": "boolean" },
+            "kind": { "type": "string", "enum": ["linear", "soft", "gaussian"] },
+            "anti_aliased": { "type": "boolean" },
+            "range": { "type": "number", "minimum": 0.0, "maximum": 100.0 }
+        }
+    });
+    let shadow_props = json!({
+        "type": "object",
+        "properties": {
+            "enabled": { "type": "boolean" },
+            "color": { "type": ["string", "array"] },
+            "opacity": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+            "angle_deg": { "type": "number", "minimum": -180.0, "maximum": 180.0 },
+            "distance": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+            "blur_radius": { "type": "number", "minimum": 0.0, "maximum": 64.0 },
+            "blend": { "type": "string" },
+            "contour": contour
+        }
+    });
+    let glow_props = |extra: &str| {
+        let mut properties = json!({
+            "enabled": { "type": "boolean" },
+            "color": { "type": ["string", "array"] },
+            "opacity": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+            "blur_radius": { "type": "number", "minimum": 0.0, "maximum": 64.0 },
+            "blend": { "type": "string" },
+            "contour": contour
+        });
+        if let Some(map) = properties.as_object_mut() {
+            map.insert(extra.to_string(), json!({ "type": "number", "minimum": 0.0, "maximum": 32.0 }));
+        }
+        json!({ "type": "object", "properties": properties })
+    };
+    let bevel_props = json!({
+        "type": "object",
+        "properties": {
+            "enabled": { "type": "boolean" },
+            "depth": { "type": "number", "minimum": 1.0, "maximum": 500.0 },
+            "size": { "type": "number", "minimum": 1.0, "maximum": 32.0 },
+            "angle_deg": { "type": "number", "minimum": -180.0, "maximum": 180.0 },
+            "highlight_opacity": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+            "shadow_opacity": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+            "contour": contour
+        }
+    });
+    props.insert("drop_shadow".into(), shadow_props.clone());
+    props.insert("inner_shadow".into(), shadow_props);
     props.insert("stroke".into(), json!({ "type": "object" }));
     props.insert("color_overlay".into(), json!({ "type": "object" }));
     props.insert("gradient_overlay".into(), json!({ "type": "object" }));
-    props.insert("outer_glow".into(), json!({ "type": "object" }));
-    props.insert("inner_glow".into(), json!({ "type": "object" }));
-    props.insert("bevel_emboss".into(), json!({ "type": "object" }));
+    props.insert("outer_glow".into(), glow_props("spread"));
+    props.insert("inner_glow".into(), glow_props("choke"));
+    props.insert("bevel_emboss".into(), bevel_props);
     props.insert("blend_if".into(), json!({ "type": "object" }));
+    for pfx in ["ds", "is", "og", "ig", "bv"] {
+        props.insert(format!("{pfx}_contour"), json!({ "type": "boolean" }));
+        props
+            .insert(format!("{pfx}_contour_kind"), json!({ "type": "string", "enum": ["linear", "soft", "gaussian"] }));
+        props.insert(format!("{pfx}_contour_aa"), json!({ "type": "boolean" }));
+        props.insert(format!("{pfx}_contour_range"), json!({ "type": "number", "minimum": 0.0, "maximum": 100.0 }));
+    }
     json!({
         "type": "object",
         "properties": Value::Object(props)

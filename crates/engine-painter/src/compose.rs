@@ -966,6 +966,11 @@ fn blur_backdrop_region(ctx: RegionCtx<'_>, backdrop: &[u8], radius: f32) -> Vec
     out
 }
 
+/// Applies a per-effect contour falloff to a blurred alpha buffer (no-op for Linear/disabled).
+fn contour_alpha(alpha: &mut [u8], contour: &crate::effects::Contour) {
+    crate::effects::apply_contour_alpha(alpha, contour);
+}
+
 fn composite_layer_with_effects(layer: &LayerNode, ctx: RegionCtx<'_>, backdrop: &mut [u8]) {
     let fx = &layer.effects;
     let pad = fx.max_pad();
@@ -1010,7 +1015,8 @@ fn composite_layer_with_effects(layer: &LayerNode, ctx: RegionCtx<'_>, backdrop:
                 }
             }
         }
-        let blurred = blur_alpha_u8(&shifted, pw, ph, ds.blur_radius);
+        let mut blurred = blur_alpha_u8(&shifted, pw, ph, ds.blur_radius);
+        contour_alpha(&mut blurred, &ds.contour);
         composite_effect_alpha(
             &blurred,
             padded,
@@ -1030,6 +1036,7 @@ fn composite_layer_with_effects(layer: &LayerNode, ctx: RegionCtx<'_>, backdrop:
         let spread =
             if og.spread > 0.5 { morph_alpha_u8(&shape_alpha, pw, ph, og.spread, true) } else { shape_alpha.clone() };
         let mut glow = blur_alpha_u8(&spread, pw, ph, og.blur_radius);
+        contour_alpha(&mut glow, &og.contour);
         for (g, &sa) in glow.iter_mut().zip(shape_alpha.iter()) {
             *g = ((u16::from(*g) * u16::from(255 - sa) + 127) / 255) as u8;
         }
@@ -1463,6 +1470,7 @@ fn composite_inner_effects(
             }
         }
         let mut blurred = blur_alpha_u8(&inv_shifted, pw, ph, is.blur_radius);
+        contour_alpha(&mut blurred, &is.contour);
         for (b, &sa) in blurred.iter_mut().zip(src_alpha.iter()) {
             *b = scale_u8_u8(*b, sa);
         }
@@ -1484,6 +1492,7 @@ fn composite_inner_effects(
         let inv: Vec<u8> = src_alpha.iter().map(|&a| 255 - a).collect();
         let choked = if ig.choke > 0.5 { morph_alpha_u8(&inv, pw, ph, ig.choke, true) } else { inv };
         let mut glow = blur_alpha_u8(&choked, pw, ph, ig.blur_radius);
+        contour_alpha(&mut glow, &ig.contour);
         for (g, &sa) in glow.iter_mut().zip(src_alpha.iter()) {
             *g = scale_u8_u8(*g, sa);
         }
@@ -1502,7 +1511,8 @@ fn composite_inner_effects(
 
     if fx.bevel_emboss.enabled && (fx.bevel_emboss.highlight_opacity > 0.0 || fx.bevel_emboss.shadow_opacity > 0.0) {
         let bev = fx.bevel_emboss;
-        let height = blur_alpha_u8(src_alpha, pw, ph, bev.size.clamp(1.0, 32.0));
+        let mut height = blur_alpha_u8(src_alpha, pw, ph, bev.size.clamp(1.0, 32.0));
+        contour_alpha(&mut height, &bev.contour);
         let az = bev.angle_deg.to_radians();
         let el = bev.altitude_deg.clamp(5.0, 85.0).to_radians();
         let lx = az.cos() * el.cos();
