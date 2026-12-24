@@ -695,6 +695,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "properties": {
                     "closed": { "type": "boolean" },
                     "curve": { "type": "boolean" },
+                    "curve_mode": { "type": "string", "enum": ["centripetal", "b_spline"] },
                     "points": { "type": "array" },
                     "target_mode": { "type": "string", "enum": ["auto", "vector", "raster_float"], "default": "vector" }
                 }
@@ -711,6 +712,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "type": "object",
                 "properties": {
                     "curve": { "type": "boolean" },
+                    "curve_mode": { "type": "string", "enum": ["centripetal", "b_spline"] },
                     "target_mode": { "type": "string", "enum": ["auto", "vector", "raster_float"], "default": "vector" }
                 }
             }),
@@ -742,10 +744,31 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.pen.setOptions",
             "Pen Options",
-            "Configure Pen rubber-band live curve preview",
-            json!({ "type": "object", "properties": { "rubber_band": { "type": "boolean" } } }),
+            "Configure Pen rubber-band preview and Curvature Pen curve mode",
+            json!({
+                "type": "object",
+                "properties": {
+                    "rubber_band": { "type": "boolean" },
+                    "curve_mode": { "type": "string", "enum": ["centripetal", "b_spline"] }
+                }
+            }),
             always_enabled,
             vector_handlers::handle_pen_set_options,
+            false,
+        ),
+        cmd_schema(
+            "painter.pen.setCurveMode",
+            "Set Curvature Pen Mode",
+            "Switch Curvature Pen between Centripetal Catmull-Rom and Clamped Cubic B-Spline",
+            json!({
+                "type": "object",
+                "required": ["mode"],
+                "properties": {
+                    "mode": { "type": "string", "enum": ["centripetal", "b_spline"] }
+                }
+            }),
+            always_enabled,
+            vector_handlers::handle_pen_set_curve_mode,
             false,
         ),
         cmd_schema(

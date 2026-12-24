@@ -1488,6 +1488,8 @@ pub struct PainterState {
     pub path_select_all_layers: bool,
     #[serde(default = "default_true")]
     pub pen_rubber_band: bool,
+    #[serde(default)]
+    pub curvature_mode: crate::curve_math::CurveMode,
     #[serde(default = "default_vector_brush_tolerance")]
     pub vector_brush_tolerance: f32,
     #[serde(default)]
@@ -1972,6 +1974,7 @@ impl Default for PainterState {
             path_edit_mode: PathEditSubMode::Select,
             path_select_all_layers: true,
             pen_rubber_band: true,
+            curvature_mode: crate::curve_math::CurveMode::Centripetal,
             vector_brush_tolerance: default_vector_brush_tolerance(),
             vector_brush_taper_start: 0.0,
             vector_brush_taper_end: 0.0,

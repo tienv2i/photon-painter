@@ -6,7 +6,9 @@ use photon_painter_engine_ui::{
 };
 use serde_json::{Value, json};
 
-use crate::curve_math::{compute_curvature_knots, nearest_on_subpath, snap_angle_from};
+use crate::curve_math::{
+    CurveMode, compute_bspline_knots, compute_curvature_knots, nearest_on_subpath, snap_angle_from,
+};
 use crate::doc::{LayerKind, LayerNode, PainterDocumentSlot};
 use crate::geom::PixelRect;
 use crate::paint_handlers::parse_rgba;
@@ -724,11 +726,36 @@ pub fn handle_pen_pop_point(session: &mut Session, _args: &Value) -> Result<Valu
 }
 
 pub fn handle_pen_set_options(session: &mut Session, args: &Value) -> Result<Value> {
+    let next_mode = match args.get("curve_mode") {
+        Some(v) => {
+            let raw = v.as_str().ok_or_else(|| invalid("painter.pen.setOptions", "`curve_mode` must be a string"))?;
+            Some(
+                CurveMode::from_id(raw)
+                    .ok_or_else(|| invalid("painter.pen.setOptions", format!("unknown curve_mode `{raw}`")))?,
+            )
+        }
+        None => None,
+    };
     let ws = session.slot_mut::<PainterState>()?;
     if let Some(rubber) = args.get("rubber_band").and_then(Value::as_bool) {
         ws.pen_rubber_band = rubber;
     }
-    Ok(json!({ "rubber_band": ws.pen_rubber_band }))
+    if let Some(mode) = next_mode {
+        ws.curvature_mode = mode;
+    }
+    Ok(json!({ "rubber_band": ws.pen_rubber_band, "curve_mode": ws.curvature_mode.id() }))
+}
+
+pub fn handle_pen_set_curve_mode(session: &mut Session, args: &Value) -> Result<Value> {
+    let raw = args
+        .get("mode")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("painter.pen.setCurveMode", "missing string `mode`"))?;
+    let mode = CurveMode::from_id(raw)
+        .ok_or_else(|| invalid("painter.pen.setCurveMode", format!("unknown curve mode `{raw}`")))?;
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.curvature_mode = mode;
+    Ok(json!({ "mode": mode.id() }))
 }
 
 /// Toggles the live Pen anchor between smooth and corner (Curvature tool double-click).
@@ -857,6 +884,18 @@ pub fn handle_pen_close(session: &mut Session, args: &Value) -> Result<Value> {
     // Open paths are the default; only an explicit close gesture passes `closed: true`.
     let closed = args.get("closed").and_then(Value::as_bool).unwrap_or(false);
     let curve = args.get("curve").and_then(Value::as_bool).unwrap_or(false);
+    let explicit_curve_mode = match args.get("curve_mode") {
+        Some(v) => {
+            let raw = v.as_str().ok_or_else(|| invalid("painter.pen.close", "`curve_mode` must be a string"))?;
+            Some(
+                CurveMode::from_id(raw)
+                    .ok_or_else(|| invalid("painter.pen.close", format!("unknown curve_mode `{raw}`")))?,
+            )
+        }
+        None => None,
+    };
+    let curve_mode = explicit_curve_mode
+        .unwrap_or_else(|| session.slot::<PainterState>().map_or(CurveMode::Centripetal, |ws| ws.curvature_mode));
     let (mut knots, resume) = if let Some(pts) = explicit_pts {
         if pts.len() < 2 {
             return Err(invalid("painter.pen.close", "pen path needs at least 2 anchor points"));
@@ -876,15 +915,22 @@ pub fn handle_pen_close(session: &mut Session, args: &Value) -> Result<Value> {
     };
     if curve && knots.len() >= 2 {
         let anchors: Vec<[f64; 2]> = knots.iter().map(|k| k.anchor).collect();
-        let smoothed = compute_curvature_knots(&anchors, closed);
-        for (knot, smooth) in knots.iter_mut().zip(smoothed) {
-            if knot.smooth {
-                knot.in_ctrl = smooth.in_ctrl;
-                knot.out_ctrl = smooth.out_ctrl;
-            } else {
-                // Double-clicked corners stay sharp; only auto-smooth anchors get Catmull-Rom handles.
-                knot.in_ctrl = knot.anchor;
-                knot.out_ctrl = knot.anchor;
+        match curve_mode {
+            CurveMode::Centripetal => {
+                let smoothed = compute_curvature_knots(&anchors, closed);
+                for (knot, smooth) in knots.iter_mut().zip(smoothed) {
+                    if knot.smooth {
+                        knot.in_ctrl = smooth.in_ctrl;
+                        knot.out_ctrl = smooth.out_ctrl;
+                    } else {
+                        // Double-clicked corners stay sharp; only auto-smooth anchors get Catmull-Rom handles.
+                        knot.in_ctrl = knot.anchor;
+                        knot.out_ctrl = knot.anchor;
+                    }
+                }
+            }
+            CurveMode::BSpline => {
+                knots = compute_bspline_knots(&anchors, closed);
             }
         }
     }

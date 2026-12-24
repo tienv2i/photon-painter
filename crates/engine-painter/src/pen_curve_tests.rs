@@ -376,3 +376,33 @@ fn shape_and_pen_auto_mode_float_on_raster_and_create_vector_on_vector_layer() -
     assert!(s.slot::<crate::tools::PainterState>()?.active_float.is_none());
     Ok(())
 }
+
+#[test]
+fn curvature_pen_curve_mode_command_and_bspline_commit_work() -> Result<()> {
+    let mut s = session();
+    new_doc(&mut s)?;
+    assert_eq!(s.slot::<PainterState>()?.curvature_mode, crate::curve_math::CurveMode::Centripetal);
+
+    let set = s.execute(CommandInvocation::new("painter.pen.setCurveMode", json!({ "mode": "b_spline" })))?;
+    assert_eq!(set.data["mode"], json!("b_spline"));
+    assert_eq!(s.slot::<PainterState>()?.curvature_mode, crate::curve_math::CurveMode::BSpline);
+
+    assert!(s.execute(CommandInvocation::new("painter.pen.setCurveMode", json!({ "mode": "unknown" }))).is_err());
+
+    let out = s.execute(CommandInvocation::new(
+        "painter.pen.close",
+        json!({
+            "points": [[0.0, 0.0], [30.0, 80.0], [70.0, 80.0], [100.0, 0.0], [130.0, 60.0]],
+            "closed": false,
+            "curve": true,
+        }),
+    ))?;
+    let layer_id = out.data["layer_id"].as_u64().ok_or_else(|| failed("missing layer id"))?;
+    let (closed, count, knots) = vector_subpath(&s, layer_id)?;
+    assert!(!closed);
+    // 5 B-spline control points => 2 cubic spans => 3 Bézier knots with clamped endpoints.
+    assert_eq!(count, 3);
+    assert_eq!(knots[0].anchor, [0.0, 0.0]);
+    assert_eq!(knots[2].anchor, [130.0, 60.0]);
+    Ok(())
+}

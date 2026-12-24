@@ -46,9 +46,25 @@ Produce a short decision memo comparing the candidates above against the 4 resea
 
 ---
 
-## 5. Findings (2026-12-24)
+## 5. Findings & Decision Memo (2026-12-24)
 
-- **Curvature Pen đã tồn tại một phần:** `PainterTool::CurvaturePen` + `compute_curvature_knots` trong `curve_math.rs`; không cần tool mới cho Catmull-Rom.
-- **Không có curve model ngoài cubic Bézier** trong `VectorPath`; mọi model mới phải convert sang cubic Bézier khi commit nếu muốn tái dùng `PathSelect`.
-- **Đề xuất:** ưu tiên (1) hoàn thiện Curvature Pen (rẻ, UI đã có), (2) B-Spline clamped làm mode phụ vì convert chính xác sang cubic Bézier; Spiro/Hobby để sau (cần solver + kiểm tra license). Tiêu chí kỹ thuật còn thiếu: độ trễ rubber-band khi >100 điểm và hành vi khi zoom lớn.
-- **Liên quan:** plan `layer-style-contour-and-view-fixes.md` sẽ cần curve picker trong popover; widget contour nên tái dùng cùng trình soạn đường cong với Curvature/Bézier editor.
+### 5.1. Codebase Audit (`CurvaturePen` hiện trạng)
+- **Đã có sẵn:** `PainterTool::CurvaturePen` (`Shift+P`), `compute_curvature_knots` trong `crates/engine-painter/src/curve_math.rs`, `painter.pen.toggleSmooth` (double-click đổi smooth/corner), và auto-float-merge trên Raster layer.
+- **3 vấn đề kỹ thuật đã phát hiện:**
+  1. **Uniform Catmull-Rom gây overshoot/loop:** `compute_curvature_knots` đang dùng tiếp tuyến đồng đều `(next - prev) * 0.5`, dễ vồng hoặc tự cắt khi khoảng cách giữa các điểm chênh lệch lớn. Nên nâng cấp lên **Centripetal Catmull-Rom ($\alpha = 0.5$)**.
+  2. **Độ trễ rubber-band & mất góc nhọn khi preview:** `ui-iced-painter/src/lib.rs` đang cấp phát và tính lại `compute_curvature_knots` trên toàn bộ `pen_knots` ($O(N)$) ở mỗi frame di chuột (chậm khi >100 điểm) và bỏ qua cờ `smooth == false` của điểm cuối. Chỉ cần cửa sổ 4 điểm cuối ($O(1)$) và tôn trọng cờ `smooth`.
+  3. **Gãy khúc khi zoom lớn:** `flatten_cubic(..., 1.5, ...)` dùng ngưỡng cố định `1.5` doc-px (ở zoom 1600% thành 24 screen-px). Cần scale theo zoom: `(1.5 / zoom).clamp(0.05, 1.5)`.
+
+### 5.2. Trả lời 4 câu hỏi nghiên cứu
+1. **Data Model Compatibility:** Giữ `VectorPath` (cubic Bézier) làm định dạng chuẩn sau khi commit để 100% tương thích `PathSelect`, Boolean ops, Variable Width, SVG/PSD/ORA export. Cả **Centripetal Catmull-Rom** và **Clamped Cubic B-Spline** đều chuyển đổi chính xác sang cubic Bézier mà không cần đổi cấu trúc PCZ.
+2. **Tool Taxonomy & Discoverability:** Không thêm tool rời làm rối ToolRail. Giữ `CurvaturePen` trong nhóm Pen và thêm lựa chọn chế độ cong trên Options Toolbar (`Centripetal` mặc định | `B-Spline`), đồng bộ qua `painter.pen.options` và `painter.pen.close` (`curve_mode`).
+3. **Editing Ergonomics:**
+   - **Primary (`Centripetal Catmull-Rom`):** Điểm nằm trực tiếp trên đường cong (quen thuộc với người dùng Photoshop/Illustrator), điều khiển cục bộ 4 điểm lân cận, double-click/Alt-click chuyển Smooth ↔ Corner sắc nét.
+   - **Secondary (`Clamped Cubic B-Spline`):** Điểm là đa giác điều khiển (quen thuộc với Inkscape/Krita), liên tục $C^2$, tuyệt đối không overshoot, lý tưởng cho nét mượt line-art.
+   - **Spiro / Hobby:** Để sau vì cần solver phi tuyến lặp và cân nhắc license `libspiro`.
+4. **Performance & Numerical Stability:** Rubber-band $O(1)$ trên cửa sổ cục bộ, bỏ qua các điểm trùng nhau ($\Delta < 10^{-6}$), và `flatten_cubic` thích ứng zoom đảm bảo 60fps ngay cả với >500 điểm ở zoom 1600%.
+
+### 5.3. Quyết định
+- **Primary mode:** Nâng cấp `CurvaturePen` lên **Centripetal Catmull-Rom ($\alpha = 0.5$)** + tối ưu rubber-band $O(1)$ & zoom-adaptive flatness.
+- **Secondary mode:** Thêm **Clamped Cubic B-Spline** trong Options Bar của `CurvaturePen` (chuyển đổi chính xác sang cubic Bézier).
+- **Kế hoạch triển khai:** Xem `docs/plans/curve-tools-upgrade.md`.

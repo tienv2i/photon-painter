@@ -5,7 +5,39 @@
 
 use std::f64::consts::PI;
 
+use serde::{Deserialize, Serialize};
+
 use crate::shapes::{VectorKnot, VectorSubpath};
+
+/// Curve interpolation paradigm used by `PainterTool::CurvaturePen`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurveMode {
+    /// Centripetal Catmull-Rom ($\alpha = 0.5$): points lie directly on the curve with zero loop/overshoot.
+    #[default]
+    Centripetal,
+    /// Clamped (open) / Periodic (closed) uniform cubic B-Spline: $C^2$-smooth inside the control polygon.
+    BSpline,
+}
+
+impl CurveMode {
+    pub const ALL: &'static [Self] = &[Self::Centripetal, Self::BSpline];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Centripetal => "centripetal",
+            Self::BSpline => "b_spline",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "centripetal" | "catmull_rom" | "catmull-rom" | "curvature" => Some(Self::Centripetal),
+            "b_spline" | "bspline" | "b-spline" => Some(Self::BSpline),
+            _ => None,
+        }
+    }
+}
 
 /// A document-space point (`[x, y]`).
 pub type CurvePoint = [f64; 2];
@@ -212,10 +244,40 @@ pub fn snap_point_to_angle(origin: CurvePoint, target: CurvePoint, step_deg: f64
     snap_angle_from(origin, target, step_deg)
 }
 
-/// Approximates a Catmull-Rom spline through `anchors` as cubic Bézier knots.
+const COINCIDENT_EPS: f64 = 1e-6;
+
+/// Centripetal chord interval $\|b - a\|^{0.5}$ (returns `0.0` for coincident points).
+fn centripetal_dt(a: CurvePoint, b: CurvePoint) -> f64 {
+    let dist = (b[0] - a[0]).hypot(b[1] - a[1]);
+    if dist < COINCIDENT_EPS { 0.0 } else { dist.sqrt() }
+}
+
+/// Exact centripetal Catmull-Rom ($\alpha = 0.5$) derivative $P'(t_i)$ at `curr` given neighbours.
+fn centripetal_derivative(prev: CurvePoint, curr: CurvePoint, next: CurvePoint) -> (CurvePoint, f64, f64) {
+    let d0 = centripetal_dt(prev, curr);
+    let d1 = centripetal_dt(curr, next);
+    if d0 <= 0.0 && d1 <= 0.0 {
+        return ([0.0, 0.0], 0.0, 0.0);
+    }
+    if d0 <= 0.0 {
+        return ([(next[0] - curr[0]) / d1, (next[1] - curr[1]) / d1], 0.0, d1);
+    }
+    if d1 <= 0.0 {
+        return ([(curr[0] - prev[0]) / d0, (curr[1] - prev[1]) / d0], d0, 0.0);
+    }
+    let inv_sum = 1.0 / (d0 + d1);
+    let w_prev = d1 * inv_sum / d0;
+    let w_next = d0 * inv_sum / d1;
+    let dx = w_prev * (curr[0] - prev[0]) + w_next * (next[0] - curr[0]);
+    let dy = w_prev * (curr[1] - prev[1]) + w_next * (next[1] - curr[1]);
+    ([dx, dy], d0, d1)
+}
+
+/// Converts `anchors` into cubic Bézier knots using **Centripetal Catmull-Rom** ($\alpha = 0.5$).
 ///
-/// `closed` wraps the tangent computation and marks the contour closed. Corner anchors
-/// (fewer than two neighbours) keep zero-length handles so single points stay valid.
+/// Unlike uniform Catmull-Rom, centripetal parameterization eliminates loops and overshoot
+/// when consecutive segments have widely different lengths, and guards coincident points
+/// against division by zero.
 pub fn compute_curvature_knots(anchors: &[CurvePoint], closed: bool) -> Vec<VectorKnot> {
     let n = anchors.len();
     if n == 0 {
@@ -224,34 +286,149 @@ pub fn compute_curvature_knots(anchors: &[CurvePoint], closed: bool) -> Vec<Vect
     if n == 1 {
         return vec![VectorKnot::corner(anchors[0][0], anchors[0][1])];
     }
-    let tangent = |i: usize| -> CurvePoint {
-        if closed {
-            let prev = anchors[(i + n - 1) % n];
-            let next = anchors[(i + 1) % n];
-            [(next[0] - prev[0]) * 0.5, (next[1] - prev[1]) * 0.5]
-        } else if i == 0 {
-            [anchors[1][0] - anchors[0][0], anchors[1][1] - anchors[0][1]]
-        } else if i == n - 1 {
-            [anchors[n - 1][0] - anchors[n - 2][0], anchors[n - 1][1] - anchors[n - 2][1]]
-        } else {
-            let prev = anchors[i - 1];
-            let next = anchors[i + 1];
-            [(next[0] - prev[0]) * 0.5, (next[1] - prev[1]) * 0.5]
-        }
-    };
     let mut knots = Vec::with_capacity(n);
     for (i, &anchor) in anchors.iter().enumerate() {
-        let m = tangent(i);
+        let (deriv, d_prev, d_next) = if closed {
+            centripetal_derivative(anchors[(i + n - 1) % n], anchor, anchors[(i + 1) % n])
+        } else if i == 0 {
+            let d1 = centripetal_dt(anchor, anchors[1]);
+            if d1 <= 0.0 {
+                ([0.0, 0.0], 0.0, 0.0)
+            } else {
+                ([(anchors[1][0] - anchor[0]) / d1, (anchors[1][1] - anchor[1]) / d1], d1, d1)
+            }
+        } else if i == n - 1 {
+            let d0 = centripetal_dt(anchors[n - 2], anchor);
+            if d0 <= 0.0 {
+                ([0.0, 0.0], 0.0, 0.0)
+            } else {
+                ([(anchor[0] - anchors[n - 2][0]) / d0, (anchor[1] - anchors[n - 2][1]) / d0], d0, d0)
+            }
+        } else {
+            centripetal_derivative(anchors[i - 1], anchor, anchors[i + 1])
+        };
+        let in_scale = d_prev / 3.0;
+        let out_scale = d_next / 3.0;
         knots.push(VectorKnot {
             anchor,
-            in_ctrl: [anchor[0] - m[0] / 3.0, anchor[1] - m[1] / 3.0],
-            out_ctrl: [anchor[0] + m[0] / 3.0, anchor[1] + m[1] / 3.0],
+            in_ctrl: [anchor[0] - deriv[0] * in_scale, anchor[1] - deriv[1] * in_scale],
+            out_ctrl: [anchor[0] + deriv[0] * out_scale, anchor[1] + deriv[1] * out_scale],
             smooth: true,
-            symmetric: true,
+            symmetric: (d_prev - d_next).abs() <= 1e-6,
             width_scale: 1.0,
         });
     }
     knots
+}
+
+fn lerp_pt(a: CurvePoint, b: CurvePoint, t: f64) -> CurvePoint {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+fn boehm_insert_knot(knots: &mut Vec<f64>, ctrl: &mut Vec<CurvePoint>, u: f64) {
+    const P: usize = 3;
+    let Some(k) = (P..knots.len().saturating_sub(P + 1)).rfind(|&i| knots[i] <= u) else {
+        return;
+    };
+    let mut next_ctrl = Vec::with_capacity(ctrl.len() + 1);
+    for i in 0..=ctrl.len() {
+        if i <= k - P {
+            next_ctrl.push(ctrl[i]);
+        } else if i <= k {
+            let denom = knots[i + P] - knots[i];
+            let alpha = if denom.abs() < 1e-12 { 0.0 } else { (u - knots[i]) / denom };
+            next_ctrl.push(lerp_pt(ctrl[i - 1], ctrl[i], alpha));
+        } else {
+            next_ctrl.push(ctrl[i - 1]);
+        }
+    }
+    knots.insert(k + 1, u);
+    *ctrl = next_ctrl;
+}
+
+/// Converts a control polygon into exact piecewise cubic Bézier knots representing a
+/// **Clamped Uniform Cubic B-Spline** (open) or **Periodic Uniform Cubic B-Spline** (closed).
+///
+/// The resulting curve is $C^2$-continuous at every interior junction and stays strictly
+/// within the convex hull of `anchors` (zero overshoot).
+pub fn compute_bspline_knots(anchors: &[CurvePoint], closed: bool) -> Vec<VectorKnot> {
+    let n = anchors.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![VectorKnot::corner(anchors[0][0], anchors[0][1])];
+    }
+    if n == 2 {
+        return vec![
+            VectorKnot::corner(anchors[0][0], anchors[0][1]),
+            VectorKnot::corner(anchors[1][0], anchors[1][1]),
+        ];
+    }
+    if closed {
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let prev = anchors[(i + n - 1) % n];
+            let curr = anchors[i];
+            let next = anchors[(i + 1) % n];
+            let in_ctrl = lerp_pt(prev, curr, 2.0 / 3.0);
+            let out_ctrl = lerp_pt(curr, next, 1.0 / 3.0);
+            let anchor = lerp_pt(in_ctrl, out_ctrl, 0.5);
+            out.push(VectorKnot { anchor, in_ctrl, out_ctrl, smooth: true, symmetric: false, width_scale: 1.0 });
+        }
+        return out;
+    }
+    if n == 3 {
+        // Exact degree elevation of quadratic Bézier (C0, C1, C2) to cubic Bézier.
+        let b1 = lerp_pt(anchors[0], anchors[1], 2.0 / 3.0);
+        let b2 = lerp_pt(anchors[2], anchors[1], 2.0 / 3.0);
+        return vec![
+            VectorKnot {
+                anchor: anchors[0],
+                in_ctrl: anchors[0],
+                out_ctrl: b1,
+                smooth: true,
+                symmetric: false,
+                width_scale: 1.0,
+            },
+            VectorKnot {
+                anchor: anchors[2],
+                in_ctrl: b2,
+                out_ctrl: anchors[2],
+                smooth: true,
+                symmetric: false,
+                width_scale: 1.0,
+            },
+        ];
+    }
+    let spans = n - 3;
+    let mut kv = Vec::with_capacity(n + 4);
+    kv.extend([0.0; 4]);
+    for u in 1..spans {
+        kv.push(u as f64);
+    }
+    kv.extend([spans as f64; 4]);
+    let mut ctrl = anchors.to_vec();
+    for u in 1..spans {
+        boehm_insert_knot(&mut kv, &mut ctrl, u as f64);
+        boehm_insert_knot(&mut kv, &mut ctrl, u as f64);
+    }
+    let mut out = Vec::with_capacity(spans + 1);
+    for i in 0..=spans {
+        let anchor = ctrl[i * 3];
+        let in_ctrl = if i == 0 { anchor } else { ctrl[i * 3 - 1] };
+        let out_ctrl = if i == spans { anchor } else { ctrl[i * 3 + 1] };
+        out.push(VectorKnot { anchor, in_ctrl, out_ctrl, smooth: true, symmetric: false, width_scale: 1.0 });
+    }
+    out
+}
+
+/// Dispatches curve conversion for `CurvaturePen` according to `mode`.
+pub fn compute_curve_knots(anchors: &[CurvePoint], closed: bool, mode: CurveMode) -> Vec<VectorKnot> {
+    match mode {
+        CurveMode::Centripetal => compute_curvature_knots(anchors, closed),
+        CurveMode::BSpline => compute_bspline_knots(anchors, closed),
+    }
 }
 
 /// Converts degrees to radians (`PI` helper keeps callers free of magic constants).
@@ -377,5 +554,69 @@ mod tests {
         assert!((sub.knots[0].out_ctrl[1] - 26.666_666_666_666_664).abs() < 1e-6);
         assert!((sub.knots[1].in_ctrl[1] - 26.666_666_666_666_664).abs() < 1e-6);
         assert!(!bend_subpath_segment(&mut sub, 5, 0.5, [0.0, 20.0]));
+    }
+
+    #[test]
+    fn centripetal_catmull_rom_avoids_overshoot_and_handles_coincident_points() {
+        // Extreme 200px vs 1px spacing: uniform Catmull-Rom would overshoot >30px; centripetal stays bounded.
+        let anchors = [[0.0, 0.0], [200.0, 0.0], [201.0, 0.0], [201.0, 200.0]];
+        let knots = compute_curvature_knots(&anchors, false);
+        assert_eq!(knots.len(), 4);
+        let mid = cubic_point(knots[1].anchor, knots[1].out_ctrl, knots[2].in_ctrl, knots[2].anchor, 0.5);
+        assert!(mid[0] >= 199.5 && mid[0] <= 202.0, "centripetal short segment x overshot: {}", mid[0]);
+        assert!(mid[1].abs() <= 2.0, "centripetal short segment y overshot: {}", mid[1]);
+
+        // Coincident points must stay finite (no NaN/Inf).
+        let dup = [[10.0, 10.0], [10.0, 10.0], [50.0, 40.0], [50.0, 40.0]];
+        let dup_knots = compute_curvature_knots(&dup, false);
+        for k in &dup_knots {
+            for p in [k.anchor, k.in_ctrl, k.out_ctrl] {
+                assert!(p[0].is_finite() && p[1].is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn bspline_open_and_closed_stay_in_convex_hull_and_preserve_c2_continuity() {
+        let ctrl = [[0.0, 0.0], [20.0, 100.0], [80.0, 100.0], [100.0, 0.0], [140.0, 80.0], [180.0, 10.0]];
+        let open = compute_bspline_knots(&ctrl, false);
+        // 6 control points => 3 cubic spans => 4 knots; clamped endpoints match C0 and C5.
+        assert_eq!(open.len(), 4);
+        assert_eq!(open[0].anchor, ctrl[0]);
+        assert_eq!(open[3].anchor, ctrl[5]);
+        // Every sampled point stays inside the bounding box of control points (convex hull property).
+        for w in open.windows(2) {
+            for step in 0..=8 {
+                let pt = cubic_point(w[0].anchor, w[0].out_ctrl, w[1].in_ctrl, w[1].anchor, step as f64 / 8.0);
+                assert!((-1e-6..=180.0 + 1e-6).contains(&pt[0]), "x out of hull: {}", pt[0]);
+                assert!((-1e-6..=100.0 + 1e-6).contains(&pt[1]), "y out of hull: {}", pt[1]);
+            }
+        }
+        // C2 check at interior junctions: B2_prev - 2*J + B1_next == 0 (for equal parametric span lengths).
+        // More generally, second derivative left == second derivative right:
+        // 6*(B1_L - 2*B2_L + J) == 6*(J - 2*B1_R + B2_R).
+        for i in 1..open.len() - 1 {
+            let b1_l = open[i - 1].out_ctrl;
+            let b2_l = open[i].in_ctrl;
+            let j = open[i].anchor;
+            let b1_r = open[i].out_ctrl;
+            let b2_r = open[i + 1].in_ctrl;
+            for axis in 0..2 {
+                let d2_l = b1_l[axis] - 2.0 * b2_l[axis] + j[axis];
+                let d2_r = j[axis] - 2.0 * b1_r[axis] + b2_r[axis];
+                assert!((d2_l - d2_r).abs() < 1e-6, "C2 mismatch at knot {i} axis {axis}: {d2_l} vs {d2_r}");
+            }
+        }
+
+        // Closed periodic B-spline on a square stays strictly inside [0..100]^2.
+        let square = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let closed = compute_bspline_knots(&square, true);
+        assert_eq!(closed.len(), 4);
+        for i in 0..closed.len() {
+            let a = &closed[i];
+            let b = &closed[(i + 1) % closed.len()];
+            let mid = cubic_point(a.anchor, a.out_ctrl, b.in_ctrl, b.anchor, 0.5);
+            assert!(mid[0] > 0.0 && mid[0] < 100.0 && mid[1] > 0.0 && mid[1] < 100.0);
+        }
     }
 }
