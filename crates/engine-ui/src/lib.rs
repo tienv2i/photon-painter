@@ -437,6 +437,38 @@ impl DialogTabSpec {
     }
 }
 
+/// Presentation kind for a grouped cluster of flat dialog fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialogFieldGroupKind {
+    /// Generic titled group rendering its fields vertically.
+    #[default]
+    Generic,
+    /// Contour curve options: enable toggle, curve picker, anti-aliased toggle, and range slider.
+    Contour,
+}
+
+/// Metadata describing a group of flat dialog fields rendered as one composite control.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogFieldGroupSpec {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub label_key: Option<String>,
+    #[serde(default)]
+    pub kind: DialogFieldGroupKind,
+    /// Ordered field keys belonging to this group (for `Contour`: enable, kind, anti-aliased, range).
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+impl DialogFieldGroupSpec {
+    /// Resolves the group title against `i18n` and `locale`.
+    pub fn resolved_label(&self, i18n: &I18nCatalog, locale: Locale) -> String {
+        self.label_key.as_deref().map_or_else(|| self.label.clone(), |k| i18n.tr(locale, k))
+    }
+}
+
 /// Logical state of one open dialog managed by the engine.
 /// Live progress indicator attached to a non-blocking async dialog (e.g. Remove Background).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +500,8 @@ pub struct DialogState {
     pub field_specs: Vec<DialogFieldSpec>,
     #[serde(default)]
     pub tabs: Vec<DialogTabSpec>,
+    #[serde(default)]
+    pub field_groups: Vec<DialogFieldGroupSpec>,
     #[serde(default)]
     pub tab_placement: DialogTabPlacement,
     #[serde(default)]
@@ -1076,6 +1110,11 @@ fn dialog_and_window_specs() -> Vec<CommandSpec> {
                     "fields": { "type": "object" },
                     "tabs": { "type": "array", "items": {"type":"object","required":["id","label"], "properties":{
                         "id":{"type":"string"},"label":{"type":"string"},"label_key":{"type":"string"},
+                        "fields":{"type":"array","items":{"type":"string"}}
+                    }}},
+                    "field_groups": { "type": "array", "items": {"type":"object","required":["id","label"], "properties":{
+                        "id":{"type":"string"},"label":{"type":"string"},"label_key":{"type":"string"},
+                        "kind":{"type":"string","enum":["generic","contour"],"default":"generic"},
                         "fields":{"type":"array","items":{"type":"string"}}
                     }}},
                     "active_tab":{"type":"string"},

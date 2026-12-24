@@ -1,7 +1,9 @@
 //! Layer Style Contour options: validation, patch parsing, dialog fields, and field specs (`L2`).
 
 use photon_painter_engine_core::{EngineError, Result};
-use photon_painter_engine_ui::{DialogChoice, DialogFieldKind, DialogFieldSpec};
+use photon_painter_engine_ui::{
+    DialogChoice, DialogFieldGroupKind, DialogFieldGroupSpec, DialogFieldKind, DialogFieldSpec,
+};
 use serde_json::{Map, Value, json};
 
 use crate::effects::{Contour, ContourKind, LayerEffects};
@@ -128,4 +130,23 @@ pub(crate) fn field_specs() -> Vec<DialogFieldSpec> {
         specs.push(super::num_spec(&format!("{pfx}_contour_range"), "Range (%)", "painter.fx.range", 0.0, 100.0, 1.0));
     }
     specs
+}
+
+/// Composite Contour group specs for every effect tab (`[enable, kind, anti-aliased, range]`).
+pub(crate) fn group_specs() -> Vec<DialogFieldGroupSpec> {
+    EFFECTS
+        .iter()
+        .map(|(_, pfx)| DialogFieldGroupSpec {
+            id: format!("{pfx}_contour_group"),
+            label: "Contour".to_string(),
+            label_key: Some("painter.fx.contour".to_string()),
+            kind: DialogFieldGroupKind::Contour,
+            fields: vec![
+                format!("{pfx}_contour"),
+                format!("{pfx}_contour_kind"),
+                format!("{pfx}_contour_aa"),
+                format!("{pfx}_contour_range"),
+            ],
+        })
+        .collect()
 }

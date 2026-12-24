@@ -3,7 +3,7 @@
 
 use photon_painter_engine_core::registry::Install;
 use photon_painter_engine_core::{CommandInvocation, EngineError, Result, Session};
-use photon_painter_engine_ui::{DialogFieldKind, UiState};
+use photon_painter_engine_ui::{DialogFieldGroupKind, DialogFieldKind, UiState};
 use serde_json::json;
 
 use crate::compose::flatten_document;
@@ -246,6 +246,32 @@ fn contour_dialog_fields_tabs_live_preview_cancel_and_commit_one_undo() -> Resul
         };
         let values: Vec<&str> = options.iter().map(|o| o.value.as_str()).collect();
         assert_eq!(values, vec!["linear", "soft", "gaussian"]);
+
+        assert_eq!(dlg.field_groups.len(), 5, "one composite contour group per contour-capable effect");
+        for (pfx, id) in [
+            ("ds", "ds_contour_group"),
+            ("is", "is_contour_group"),
+            ("og", "og_contour_group"),
+            ("ig", "ig_contour_group"),
+            ("bv", "bv_contour_group"),
+        ] {
+            let group = dlg
+                .field_groups
+                .iter()
+                .find(|group| group.id == id)
+                .ok_or_else(|| EngineError::Failed(format!("missing group `{id}`")))?;
+            assert_eq!(group.kind, DialogFieldGroupKind::Contour);
+            assert_eq!(group.label_key.as_deref(), Some("painter.fx.contour"));
+            assert_eq!(
+                group.fields,
+                vec![
+                    format!("{pfx}_contour"),
+                    format!("{pfx}_contour_kind"),
+                    format!("{pfx}_contour_aa"),
+                    format!("{pfx}_contour_range")
+                ]
+            );
+        }
     }
 
     // Live preview via dialog fields changes pixels; Cancel restores original effects.

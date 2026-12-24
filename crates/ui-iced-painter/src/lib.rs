@@ -1874,6 +1874,63 @@ mod tests {
     }
 
     #[test]
+    fn layer_style_contour_fields_use_hot_path_live_preview() -> photon_painter_engine::Result<()> {
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [960.0, 640.0]);
+        app.exec("t.doc", CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })));
+        app.exec("t.layer", CommandInvocation::new("painter.layer.add", json!({ "name": "Box" })));
+        app.exec("t.open", CommandInvocation::new("painter.effectsDialog.open", json!({ "tab": "drop_shadow" })));
+        let dlg_id = app
+            .snapshot
+            .ui_dialog
+            .as_ref()
+            .filter(|d| d.field_groups.iter().any(|g| g.fields.iter().any(|f| f.key == "ds_contour_range")))
+            .map(|d| d.id)
+            .ok_or_else(|| photon_painter_engine::EngineError::Failed("expected layer style dialog".into()))?;
+        let model = app
+            .snapshot
+            .ui_dialog
+            .as_ref()
+            .ok_or_else(|| photon_painter_engine::EngineError::Failed("expected layer style dialog".into()))?;
+        assert!(model.field_groups.iter().any(|g| g.fields.iter().any(|f| f.key == "ds_contour_range")));
+        assert!(model.fields.iter().all(|f| !f.key.starts_with("ds_contour")));
+
+        // Sentinel: the hot path must not rebuild MenuBar while contour controls update live.
+        app.snapshot.menu_bar.menus.clear();
+        for (field, value) in [
+            ("ds_enabled", json!(true)),
+            ("ds_contour", json!(true)),
+            ("ds_contour_kind", json!("gaussian")),
+            ("ds_contour_range", json!(100.0)),
+        ] {
+            let _ = app.handle_kit_event(photon_painter_ui_iced_kit::KitEvent::DialogFieldChanged {
+                window_id: 1,
+                dialog_id: dlg_id,
+                field: field.to_string(),
+                value,
+            });
+        }
+        assert!(app.snapshot.menu_bar.menus.is_empty(), "contour edits must stay on the hot path");
+        let range = app
+            .snapshot
+            .ui_dialog
+            .as_ref()
+            .and_then(|d| d.field_groups.iter().flat_map(|g| g.fields.iter()).find(|f| f.key == "ds_contour_range"))
+            .map(|f| f.number_value);
+        assert_eq!(range, Some(100.0), "dialog snapshot must reflect the live contour range");
+        let state_range = session.lock().ok().and_then(|g| {
+            g.slot::<photon_painter_engine::UiState>()
+                .ok()
+                .and_then(|ui| ui.dialogs.last().and_then(|d| d.fields.get("ds_contour_range").cloned()))
+        });
+        assert_eq!(state_range, Some(json!(100.0)));
+
+        app.exec("t.cancel", CommandInvocation::new("ui.dialog.cancel", json!({ "dialog_id": dlg_id })));
+        assert!(app.snapshot.ui_dialog.is_none(), "Cancel must close the Layer Style dialog");
+        Ok(())
+    }
+
+    #[test]
     fn brightness_contrast_uses_zero_mutation_gpu_preview_without_cpu_debounce() -> photon_painter_engine::Result<()> {
         let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
         let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [800.0, 600.0]);

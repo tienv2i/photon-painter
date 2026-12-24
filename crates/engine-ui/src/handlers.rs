@@ -164,6 +164,8 @@ pub(crate) fn cmd_dialog_open(s: &mut Session, params: &Value) -> Result<Value> 
         #[serde(default)]
         tabs: Vec<DialogTabSpec>,
         #[serde(default)]
+        field_groups: Vec<crate::DialogFieldGroupSpec>,
+        #[serde(default)]
         tab_placement: crate::DialogTabPlacement,
         #[serde(default)]
         active_tab: Option<String>,
@@ -198,6 +200,7 @@ pub(crate) fn cmd_dialog_open(s: &mut Session, params: &Value) -> Result<Value> 
         reset_fields,
         field_specs: p.field_specs,
         tabs: p.tabs,
+        field_groups: p.field_groups,
         tab_placement: p.tab_placement,
         active_tab,
         show_live_preview: p.show_live_preview,

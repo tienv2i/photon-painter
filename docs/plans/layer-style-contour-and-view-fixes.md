@@ -53,10 +53,10 @@
 - **DoD:** [x] Test pixel headless (`effects_contour_tests.rs`): Gauss/Soft làm giảm alpha ở mép, range=0 là no-op, Linear khớp từng bit với hiện trạng cũ; preview/cancel/confirm 1 undo; copy/paste/scale giữ contour.
 
 ## Wave 3 — UI Contour cho Layer Style (L5/L6)
-- [ ] Thêm nút "Contour" + nút preview/dropdown trong mỗi tab style có contour; mở popover (không mở dialog mới) với picker đường cong + checkbox Anti-aliased + slider Range.
-- [ ] Tái dùng `curve_math` / widget curves của `ui-iced-kit`; i18n En+Vi.
-- [ ] Refresh hot-path: slider Range gọi preview, không full refresh.
-- **DoD:** Chỉnh contour thấy thay đổi live trên canvas, Cancel khôi phục, OK commit 1 undo.
+- [x] Thêm nút "Contour" + nút preview/dropdown trong mỗi tab style có contour; mở popover (không mở dialog mới) với picker đường cong + checkbox Anti-aliased + slider Range.
+- [x] Tái dùng `curve_math` / widget curves của `ui-iced-kit`; i18n En+Vi.
+- [x] Refresh hot-path: slider Range gọi preview, không full refresh.
+- **DoD:** [x] Chỉnh contour thấy thay đổi live trên canvas, Cancel khôi phục, OK commit 1 undo.
 
 ## Wave 4 — Show Grid + Smart Guides
 - [ ] Grid: tách `pixel_grid` (independent toggle, không ngưỡng 800% hoặc thêm option) và xác nhận `painter.view.grid` rebuild snapshot/stage; thêm test pixel hoặc snapshot.

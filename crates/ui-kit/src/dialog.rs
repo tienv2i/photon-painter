@@ -1,6 +1,8 @@
 //! Shared modal dialog metrics & view-model builder (`L4`, zero GUI).
 
-use photon_painter_engine_ui::{ButtonVariant, DesignTokens, DialogButtonSlot, DialogFieldKind, DialogState, UiState};
+use photon_painter_engine_ui::{
+    ButtonVariant, DesignTokens, DialogButtonSlot, DialogFieldGroupKind, DialogFieldKind, DialogState, UiState,
+};
 use serde_json::Value;
 
 pub const ANCHOR_CELL_SIZE: f32 = 24.0;
@@ -187,6 +189,16 @@ impl AboutModel {
     }
 }
 
+/// Resolved grouped field cluster rendered as one composite control (e.g. Contour card).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DialogFieldGroupModel {
+    pub id: String,
+    pub label: String,
+    pub kind: DialogFieldGroupKind,
+    /// Ordered field models belonging to the group (`Contour`: enable, kind, anti-aliased, range).
+    pub fields: Vec<DialogFieldModel>,
+}
+
 /// Complete domain-agnostic modal dialog model consumed identically by `ui-iced` and `ui-egui`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DialogViewModel {
@@ -197,6 +209,7 @@ pub struct DialogViewModel {
     pub tab_placement: photon_painter_engine_ui::DialogTabPlacement,
     pub active_tab: Option<String>,
     pub fields: Vec<DialogFieldModel>,
+    pub field_groups: Vec<DialogFieldGroupModel>,
     pub error: Option<String>,
     pub progress: Option<(u8, String)>,
     pub show_live_preview: bool,
@@ -289,7 +302,7 @@ impl DialogViewModel {
         let active_tab_fields: Option<&[String]> =
             active_tab.as_deref().and_then(|id| dialog.tabs.iter().find(|t| t.id == id)).map(|t| t.fields.as_slice());
         let specs = dialog.resolved_fields(&ui.i18n, ui.locale);
-        let fields = specs
+        let fields: Vec<DialogFieldModel> = specs
             .into_iter()
             .filter(|spec| active_tab_fields.is_none_or(|allowed| allowed.iter().any(|k| k == &spec.key)))
             .map(|spec| {
@@ -322,6 +335,29 @@ impl DialogViewModel {
             })
             .collect();
 
+        let mut field_groups = Vec::new();
+        let mut grouped_keys: Vec<String> = Vec::new();
+        for group in &dialog.field_groups {
+            let allowed = active_tab_fields
+                .is_none_or(|keys| group.fields.iter().all(|key| keys.iter().any(|allowed| allowed == key)));
+            if !allowed || group.fields.is_empty() {
+                continue;
+            }
+            let members: Option<Vec<DialogFieldModel>> =
+                group.fields.iter().map(|key| fields.iter().find(|f| &f.key == key).cloned()).collect();
+            let Some(members) = members else {
+                continue;
+            };
+            grouped_keys.extend(group.fields.iter().cloned());
+            field_groups.push(DialogFieldGroupModel {
+                id: group.id.clone(),
+                label: group.resolved_label(&ui.i18n, ui.locale),
+                kind: group.kind,
+                fields: members,
+            });
+        }
+        let fields: Vec<DialogFieldModel> = fields.into_iter().filter(|f| !grouped_keys.contains(&f.key)).collect();
+
         let error = dialog.error.as_ref().map(|e| format!("{}: {e}", ui.tr("ui.error.prefix")));
         let progress = dialog.progress.as_ref().map(|p| (p.percent.min(100), ui.tr(&p.label_key)));
         let mut left_buttons = Vec::new();
@@ -347,6 +383,7 @@ impl DialogViewModel {
             tab_placement: dialog.tab_placement,
             active_tab,
             fields,
+            field_groups,
             error,
             progress,
             show_live_preview: dialog.show_live_preview,
@@ -584,6 +621,112 @@ mod tests {
         assert!(model.compact_form_height(metrics).is_some_and(|height| height < h));
         model.fields[0].label = "A long label that needs its own row".into();
         assert_eq!(model.compact_label_width(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn contour_field_groups_filter_by_tab_localize_and_strip_flat_fields() -> Result<(), Box<dyn std::error::Error>> {
+        use photon_painter_engine_ui::Locale;
+
+        let dialog: DialogState = serde_json::from_value(serde_json::json!({
+            "id": 7, "kind": "painter.layer_style", "title": "Layer Style", "confirm_command": "test.confirm", "buttons": [],
+            "fields": {
+                "ds_enabled": true,
+                "ds_contour": true, "ds_contour_kind": "soft", "ds_contour_aa": true, "ds_contour_range": 50.0,
+                "is_contour": false
+            },
+            "field_specs": [
+                {"key": "ds_enabled", "label": "Enabled", "kind": {"kind": "toggle"}},
+                {"key": "ds_contour", "label": "Contour", "label_key": "painter.fx.contour", "kind": {"kind": "toggle"}},
+                {"key": "ds_contour_kind", "label": "Contour", "label_key": "painter.fx.contour", "kind": {"kind": "localized_select",
+                    "options": [
+                        {"value": "linear", "label": "painter.fx.contour.linear"},
+                        {"value": "soft", "label": "painter.fx.contour.soft"},
+                        {"value": "gaussian", "label": "painter.fx.contour.gaussian"}
+                    ]}},
+                {"key": "ds_contour_aa", "label": "Anti-aliased", "label_key": "painter.fx.anti_aliased", "kind": {"kind": "toggle"}},
+                {"key": "ds_contour_range", "label": "Range (%)", "label_key": "painter.fx.range",
+                    "kind": {"kind": "number", "min": 0.0, "max": 100.0, "step": 1.0}},
+                {"key": "is_contour", "label": "Contour", "label_key": "painter.fx.contour", "kind": {"kind": "toggle"}}
+            ],
+            "tabs": [
+                {"id": "drop_shadow", "label": "Drop Shadow", "fields": ["ds_enabled", "ds_contour", "ds_contour_kind", "ds_contour_aa", "ds_contour_range"]},
+                {"id": "inner_shadow", "label": "Inner Shadow", "fields": ["is_contour"]}
+            ],
+            "field_groups": [{
+                "id": "ds_contour_group", "label": "Contour", "label_key": "painter.fx.contour", "kind": "contour",
+                "fields": ["ds_contour", "ds_contour_kind", "ds_contour_aa", "ds_contour_range"]
+            }],
+            "active_tab": "drop_shadow"
+        }))?;
+        assert_eq!(serde_json::from_value::<DialogState>(serde_json::to_value(&dialog)?)?, dialog);
+
+        let mut ui = UiState::default();
+        ui.locale = Locale::Vi;
+        ui.i18n.insert_batch(&[
+            ("painter.fx.contour", "Contour", "Đường viền (Contour)"),
+            ("painter.fx.contour.linear", "Linear", "Tuyến tính"),
+            ("painter.fx.contour.soft", "Soft", "Mềm"),
+            ("painter.fx.contour.gaussian", "Gaussian", "Gauss"),
+            ("painter.fx.anti_aliased", "Anti-aliased", "Khử răng cưa"),
+            ("painter.fx.range", "Range (%)", "Phạm vi (%)"),
+        ]);
+
+        let model = DialogViewModel::from_dialog(&ui, &dialog);
+        assert_eq!(model.field_groups.len(), 1);
+        let group = &model.field_groups[0];
+        assert_eq!(group.id, "ds_contour_group");
+        assert_eq!(group.label, "Đường viền (Contour)");
+        assert_eq!(group.kind, DialogFieldGroupKind::Contour);
+        let keys: Vec<&str> = group.fields.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, vec!["ds_contour", "ds_contour_kind", "ds_contour_aa", "ds_contour_range"]);
+        assert_eq!(group.fields[0].label, "Đường viền (Contour)");
+        assert!(group.fields[0].bool_value);
+        assert_eq!(group.fields[1].label, "Đường viền (Contour)");
+        assert_eq!(group.fields[1].text_value, "soft");
+        let DialogFieldKind::LocalizedSelect { options } = &group.fields[1].kind else {
+            return Err("contour kind must stay LocalizedSelect".into());
+        };
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, vec!["Tuyến tính", "Mềm", "Gauss"]);
+        assert_eq!(group.fields[2].label, "Khử răng cưa");
+        assert!(group.fields[2].bool_value);
+        assert_eq!(group.fields[3].label, "Phạm vi (%)");
+        assert_eq!(group.fields[3].number_value, 50.0);
+        let flat_keys: Vec<&str> = model.fields.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(flat_keys, vec!["ds_enabled"], "grouped keys must be stripped from flat `dialog.fields`");
+        assert_eq!(dialog.fields.get("ds_contour"), Some(&serde_json::json!(true)), "engine field state stays flat");
+
+        ui.locale = Locale::En;
+        let en = DialogViewModel::from_dialog(&ui, &dialog);
+        let group = &en.field_groups[0];
+        assert_eq!(group.label, "Contour");
+        let DialogFieldKind::LocalizedSelect { options } = &group.fields[1].kind else {
+            return Err("contour kind must stay LocalizedSelect".into());
+        };
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, vec!["Linear", "Soft", "Gaussian"]);
+        assert_eq!(group.fields[2].label, "Anti-aliased");
+        assert_eq!(group.fields[3].label, "Range (%)");
+
+        // Another tab without the contour fields omits the group and keeps flat fields only.
+        let mut inner = dialog.clone();
+        inner.active_tab = Some("inner_shadow".into());
+        let model = DialogViewModel::from_dialog(&ui, &inner);
+        assert!(model.field_groups.is_empty());
+        assert_eq!(model.fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), vec!["is_contour"]);
+
+        // A group that references a field no active tab spec can resolve is skipped without hiding the flat fields.
+        let mut partial = dialog.clone();
+        if let Some(group) = partial.field_groups.first_mut() {
+            group.fields.push("ds_missing_contour".into());
+        }
+        let model = DialogViewModel::from_dialog(&ui, &partial);
+        assert!(model.field_groups.is_empty());
+        assert_eq!(
+            model.fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
+            vec!["ds_enabled", "ds_contour", "ds_contour_kind", "ds_contour_aa", "ds_contour_range"]
+        );
         Ok(())
     }
 

@@ -25,6 +25,7 @@ use crate::{ControlLookup, KitEvent};
 
 mod about;
 mod anchor_grid;
+mod contour_group;
 mod dialog_color;
 mod dialog_navigation;
 pub use anchor_grid::anchor_grid;
@@ -1142,6 +1143,117 @@ pub fn dialog_model_panel<'a, Message: 'a>(
     stack![base, overlay].into()
 }
 
+struct DialogBodyLayout<'a> {
+    metrics: DialogMetrics,
+    label_width: f32,
+    compact_label_width: Option<f32>,
+    tools: &'a [(&'a str, IconId)],
+    toggle_labels: [&'a str; 2],
+    vertical: bool,
+}
+
+fn dialog_progress_widget<'a>(
+    tokens: ThemeTokens,
+    metrics: DialogMetrics,
+    pct: u8,
+    label: String,
+) -> Element<'a, KitEvent> {
+    let filled = u16::from(pct.clamp(1, 100));
+    let empty = 100u16.saturating_sub(filled);
+    let mut track =
+        row![container(space::horizontal()).width(Length::FillPortion(filled)).height(Length::Fixed(4.0)).style(
+            move |_| container::Style {
+                background: Some(tokens.accent.into()),
+                border: Border { radius: tokens.raw.radius_sm.into(), ..Border::default() },
+                ..container::Style::default()
+            },
+        ),]
+        .width(Length::Fill);
+    if empty > 0 {
+        track = track.push(container(space::horizontal()).width(Length::FillPortion(empty)).height(Length::Fixed(4.0)));
+    }
+    let bar = container(track).width(Length::Fill).height(Length::Fixed(4.0)).style(move |_| container::Style {
+        background: Some(tokens.surface_alt.into()),
+        border: Border { radius: tokens.raw.radius_sm.into(), ..Border::default() },
+        ..container::Style::default()
+    });
+    column![
+        row![
+            text(label).size(metrics.label_font_size).color(tokens.text_muted),
+            space::horizontal(),
+            text(format!("{pct}%")).size(metrics.label_font_size).color(tokens.text_muted),
+        ]
+        .align_y(Alignment::Center),
+        bar,
+    ]
+    .spacing(4)
+    .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dialog_body<'a>(
+    tokens: ThemeTokens,
+    window_id: u64,
+    dialog_id: u64,
+    mut body: iced::widget::Column<'a, KitEvent>,
+    fields: Vec<photon_painter_ui_kit::DialogFieldModel>,
+    groups: Vec<photon_painter_ui_kit::DialogFieldGroupModel>,
+    progress: Option<(u8, String)>,
+    error: Option<String>,
+    layout: DialogBodyLayout<'_>,
+) -> Element<'a, KitEvent> {
+    let DialogBodyLayout { metrics, label_width, compact_label_width, tools, toggle_labels, vertical } = layout;
+    body = body.spacing(if vertical { metrics.footer_spacing } else { metrics.section_spacing });
+    for field in fields {
+        if field.key == "tool"
+            && !tools.is_empty()
+            && let DialogFieldKind::LocalizedSelect { options } = &field.kind
+        {
+            body = body.push(dialog_tools(tokens, options, tools, &field.text_value, [window_id, dialog_id]));
+            continue;
+        }
+        let numeric = vertical && matches!(field.kind, DialogFieldKind::Number { .. });
+        let label = if numeric { format!("{}:", field.label) } else { field.label.clone() };
+        let inline = numeric || field.is_inline_row() || compact_label_width.is_some();
+        let is_toggle = matches!(field.kind, DialogFieldKind::Toggle);
+        let control = typed_field(tokens, window_id, dialog_id, field, metrics, toggle_labels, numeric);
+        if inline {
+            let mut r = row![
+                container(
+                    text(label).size(metrics.label_font_size).color(tokens.text_muted).wrapping(text::Wrapping::None)
+                )
+                .width(Length::Fixed(label_width)),
+            ]
+            .spacing(10)
+            .width(Length::Fill)
+            .align_y(Alignment::Center);
+            if is_toggle {
+                r = r.push(space::horizontal());
+            }
+            body = body.push(r.push(control));
+        } else if label.trim().is_empty() {
+            body = body.push(control);
+        } else {
+            body = body.push(
+                column![text(label).size(metrics.label_font_size).color(tokens.text_muted), control]
+                    .spacing(metrics.field_spacing),
+            );
+        }
+    }
+    for group in groups {
+        if let Some(widget) = contour_group::render_group(tokens, window_id, dialog_id, group, metrics, toggle_labels) {
+            body = body.push(widget);
+        }
+    }
+    if let Some((pct, label)) = progress {
+        body = body.push(dialog_progress_widget(tokens, metrics, pct, label));
+    }
+    if let Some(err) = error {
+        body = body.push(text(err).size(metrics.label_font_size).color(tokens.danger));
+    }
+    body.into()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dialog_model_card<'a>(
     tokens: ThemeTokens,
@@ -1170,83 +1282,26 @@ fn dialog_model_card<'a>(
         KitEvent::DialogButtonPressed { window_id, dialog_id: model.id, button_id: "cancel".to_string() },
     );
 
-    let (mut body, fields) = about::start_body(tokens, model.about, model.fields);
-    body = body.spacing(if vertical { metrics.footer_spacing } else { metrics.section_spacing });
+    let (body, fields) = about::start_body(tokens, model.about, model.fields);
+    let body = build_dialog_body(
+        tokens,
+        window_id,
+        model.id,
+        body,
+        fields,
+        model.field_groups,
+        model.progress,
+        model.error,
+        DialogBodyLayout {
+            metrics,
+            label_width,
+            compact_label_width,
+            tools,
+            toggle_labels: [model.toggle_on_label.as_str(), model.toggle_off_label.as_str()],
+            vertical,
+        },
+    );
     let pinned_preview_h = if preview.is_some() { 116.0 } else { 0.0 };
-    for field in fields {
-        if field.key == "tool"
-            && !tools.is_empty()
-            && let DialogFieldKind::LocalizedSelect { options } = &field.kind
-        {
-            body = body.push(dialog_tools(tokens, options, tools, &field.text_value, [window_id, model.id]));
-            continue;
-        }
-        let numeric = vertical && matches!(field.kind, DialogFieldKind::Number { .. });
-        let label = if numeric { format!("{}:", field.label) } else { field.label.clone() };
-        let inline = numeric || field.is_inline_row() || compact_label_width.is_some();
-        let is_toggle = matches!(field.kind, DialogFieldKind::Toggle);
-        let toggle_labels = [model.toggle_on_label.as_str(), model.toggle_off_label.as_str()];
-        let control = typed_field(tokens, window_id, model.id, field, metrics, toggle_labels, numeric);
-        if inline {
-            let mut r = row![
-                container(
-                    text(label).size(metrics.label_font_size).color(tokens.text_muted).wrapping(text::Wrapping::None)
-                )
-                .width(Length::Fixed(label_width)),
-            ]
-            .spacing(10)
-            .width(Length::Fill)
-            .align_y(Alignment::Center);
-            if is_toggle {
-                r = r.push(space::horizontal());
-            }
-            body = body.push(r.push(control));
-        } else if label.trim().is_empty() {
-            body = body.push(control);
-        } else {
-            body = body.push(
-                column![text(label).size(metrics.label_font_size).color(tokens.text_muted), control]
-                    .spacing(metrics.field_spacing),
-            );
-        }
-    }
-    if let Some((pct, label)) = model.progress {
-        let filled = u16::from(pct.clamp(1, 100));
-        let empty = 100u16.saturating_sub(filled);
-        let mut track =
-            row![container(space::horizontal()).width(Length::FillPortion(filled)).height(Length::Fixed(4.0)).style(
-                move |_| container::Style {
-                    background: Some(tokens.accent.into()),
-                    border: Border { radius: tokens.raw.radius_sm.into(), ..Border::default() },
-                    ..container::Style::default()
-                },
-            ),]
-            .width(Length::Fill);
-        if empty > 0 {
-            track =
-                track.push(container(space::horizontal()).width(Length::FillPortion(empty)).height(Length::Fixed(4.0)));
-        }
-        let bar = container(track).width(Length::Fill).height(Length::Fixed(4.0)).style(move |_| container::Style {
-            background: Some(tokens.surface_alt.into()),
-            border: Border { radius: tokens.raw.radius_sm.into(), ..Border::default() },
-            ..container::Style::default()
-        });
-        body = body.push(
-            column![
-                row![
-                    text(label).size(metrics.label_font_size).color(tokens.text_muted),
-                    space::horizontal(),
-                    text(format!("{pct}%")).size(metrics.label_font_size).color(tokens.text_muted),
-                ]
-                .align_y(Alignment::Center),
-                bar,
-            ]
-            .spacing(4),
-        );
-    }
-    if let Some(err) = model.error {
-        body = body.push(text(err).size(metrics.label_font_size).color(tokens.danger));
-    }
 
     let body_height = if resizable_height { Length::Fill } else { Length::Shrink };
     let mut body_scroll = container(scrollable(

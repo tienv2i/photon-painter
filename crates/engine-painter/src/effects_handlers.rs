@@ -995,6 +995,7 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
             "live_preview": true,
             "fields": Value::Object(initial),
             "field_specs": fields,
+            "field_groups": contour::group_specs(),
             "tabs": tabs,
             "tab_placement": "left",
             "active_tab": active_tab,

@@ -7,6 +7,7 @@ pub mod brush_overlay;
 pub mod button;
 pub mod canvas_scrollbar;
 pub mod color_wheel;
+pub mod contour_curve;
 pub mod crop_overlay;
 pub mod desktop;
 pub mod dialog;
@@ -32,6 +33,7 @@ pub use canvas_scrollbar::{
     CANVAS_SCROLLBAR_INSET, CANVAS_SCROLLBAR_THICKNESS, CanvasScrollbarAxis, CanvasScrollbarsLayout,
 };
 pub use color_wheel::{ColorSelectorMode, GamutMaskPreset, angular_distance_deg};
+pub use contour_curve::{CONTOUR_CURVE_SAMPLES, contour_curve_level, contour_curve_points};
 pub use crop_overlay::{
     CropAspectMode, CropConstraints, CropCursor, CropHandle, CropRect, apply_crop_handle_drag,
     apply_crop_handle_drag_constrained, cursor_for_crop_handle, hit_test_crop_handle,
@@ -43,7 +45,9 @@ pub use desktop::{
     effective_ui_scale_multiplier, is_wayland_session, parse_kcmfonts_dpi_scale, resolve_ui_scale,
     spawn_wayland_font_scale_watcher,
 };
-pub use dialog::{DialogButtonModel, DialogFieldModel, DialogMetrics, DialogTabModel, DialogViewModel};
+pub use dialog::{
+    DialogButtonModel, DialogFieldGroupModel, DialogFieldModel, DialogMetrics, DialogTabModel, DialogViewModel,
+};
 pub use icons::{ALL_ICONS, IconPrimitive, icon_primitives, rasterize_icon_rgba};
 pub use inline_text_overlay::{FullTextEditorSpec, InlineTextHitRegion, InlineTextOverlayMode, InlineTextOverlaySpec};
 pub use menu::{ContextMenuEntry, ContextMenuMetrics, build_canvas_context_menu, compute_context_entries_width};
