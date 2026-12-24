@@ -3,8 +3,12 @@
 mod benchmark;
 mod layers;
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 struct InstallTarget {
     key: &'static str,
@@ -43,12 +47,13 @@ fn main() -> ExitCode {
     let res = match cmd {
         "layers" => run_layers(),
         "ci" => run_ci(),
+        "prune" => run_prune(),
         "install" => run_install(&args[1..], false),
         "install-dev" => run_install(&args[1..], true),
         "uninstall" => run_uninstall(&args[1..]),
         "benchmark" | "benmark" => benchmark::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask <layers|ci|install|install-dev|uninstall|benchmark> [args...]");
+            eprintln!("usage: cargo xtask <layers|ci|prune|install|install-dev|uninstall|benchmark> [args...]");
             return ExitCode::from(2);
         }
     };
@@ -144,10 +149,26 @@ fn contains_raw_widget(line: &str, pat: &str) -> bool {
 }
 
 fn run_ci() -> Result<(), String> {
+    let started = Instant::now();
     run_cmd("cargo", &["fmt", "--all", "--", "--check"])?;
     run_layers()?;
     run_cmd("cargo", &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])?;
     run_cmd("cargo", &["test", "--workspace"])?;
+    println!("[xtask] ci passed in {:.1}s", started.elapsed().as_secs_f64());
+    let _ = std::io::stdout().flush();
+    Ok(())
+}
+
+/// Removes bloated `target/debug/incremental` caches without wiping third-party `deps`/`build`.
+fn run_prune() -> Result<(), String> {
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("target"));
+    let inc = target_dir.join("debug").join("incremental");
+    if !inc.exists() {
+        println!("[xtask] nothing to prune ({} does not exist)", inc.display());
+        return Ok(());
+    }
+    std::fs::remove_dir_all(&inc).map_err(|e| format!("failed to remove {}: {e}", inc.display()))?;
+    println!("[xtask] pruned {}", inc.display());
     Ok(())
 }
 
@@ -319,14 +340,58 @@ fn refresh_desktop_db() {
 }
 
 fn run_cmd(bin: &str, args: &[&str]) -> Result<(), String> {
-    println!("+ {bin} {}", args.join(" "));
-    let status = Command::new(bin)
+    let label = format!("{bin} {}", args.join(" "));
+    println!("+ {label}");
+    let _ = std::io::stdout().flush();
+
+    let started = Instant::now();
+    let timeout_secs =
+        std::env::var("XTASK_STEP_TIMEOUT_SECS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|&s| s > 0);
+    let mut child = Command::new(bin)
         .args(args)
         .env_remove("RUSTUP_TOOLCHAIN")
-        .status()
+        .spawn()
         .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
+
+    let done = Arc::new(AtomicBool::new(false));
+    let done_hb = Arc::clone(&done);
+    let label_hb = label.clone();
+    let hb = std::thread::spawn(move || {
+        let mut secs = 0_u64;
+        while !done_hb.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(1));
+            secs += 1;
+            if !done_hb.load(Ordering::Relaxed) && secs.is_multiple_of(30) {
+                eprintln!("[xtask] still running: {label_hb} ({secs}s)...");
+                let _ = std::io::stderr().flush();
+            }
+        }
+    });
+
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("failed waiting for {label}: {e}"))? {
+            Some(status) => break status,
+            None => {
+                if let Some(limit) = timeout_secs
+                    && started.elapsed().as_secs() >= limit
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    done.store(true, Ordering::Relaxed);
+                    let _ = hb.join();
+                    return Err(format!("{label} timed out after {limit}s (XTASK_STEP_TIMEOUT_SECS)"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+
+    done.store(true, Ordering::Relaxed);
+    let _ = hb.join();
     if !status.success() {
-        return Err(format!("{bin} {} exited with {status}", args.join(" ")));
+        return Err(format!("{label} exited with {status} after {:.1}s", started.elapsed().as_secs_f64()));
     }
+    println!("[xtask] ok: {label} ({:.1}s)", started.elapsed().as_secs_f64());
+    let _ = std::io::stdout().flush();
     Ok(())
 }
