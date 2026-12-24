@@ -9,7 +9,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.view.grid",
             "Canvas grids",
-            "Toggle automatic pixel grid at 800% zoom and isometric grid overlays",
+            "Toggle adaptive pixel grid and isometric grid overlays",
             json!({"type":"object","properties":{"pixel":{"type":"boolean"},"isometric":{"type":"boolean"}}}),
             always_enabled,
             crate::canvas_options::grid,
@@ -1222,6 +1222,15 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             json!({ "type": "object", "properties": { "enabled": { "type": "boolean" } } }),
             always_enabled,
             sidebar_ops_handlers::handle_view_toggle_snap,
+            false,
+        ),
+        cmd_schema(
+            "painter.view.toggleSmartGuides",
+            "Toggle Smart Guides",
+            "Enable or disable smart guides that snap moved or transformed layers to other layers",
+            json!({ "type": "object", "properties": { "enabled": { "type": "boolean" } } }),
+            always_enabled,
+            sidebar_ops_handlers::handle_view_toggle_smart_guides,
             false,
         ),
         cmd(

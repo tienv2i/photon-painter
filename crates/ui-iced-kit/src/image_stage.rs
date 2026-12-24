@@ -499,6 +499,8 @@ pub struct StageGuide {
     pub pos_px: f32,
     pub locked: bool,
     pub snapped: bool,
+    /// Temporary smart guide line emitted when snapping a moved/transformed layer to another layer.
+    pub smart: bool,
 }
 
 /// Anchor or Bézier control handle marker in normalized image UV coordinates `[0..1]`.
@@ -1393,7 +1395,7 @@ fn draw_stage_overlay<Renderer>(
         if let Some(uv) = overlay.clone_source_uv {
             draw_clone_reticle(renderer, &m, uv);
         }
-        if overlay.show_guides && !overlay.guides.is_empty() {
+        if !overlay.guides.is_empty() && (overlay.show_guides || overlay.guides.iter().any(|g| g.smart)) {
             draw_guides(renderer, &m, overlay, bounds, clip);
         }
         draw_symmetry_and_stabilizer_overlays(renderer, &m, overlay, stage);
@@ -1439,7 +1441,12 @@ fn draw_guides<Renderer: CoreRenderer>(
     let doc_w = overlay.doc_width.max(1) as f32;
     let doc_h = overlay.doc_height.max(1) as f32;
     for g in &overlay.guides {
-        let color = if g.snapped {
+        if !g.smart && !overlay.show_guides {
+            continue;
+        }
+        let color = if g.smart {
+            Color::from_rgba8(255, 56, 184, 0.95)
+        } else if g.snapped {
             overlay.accent.unwrap_or(Color::WHITE)
         } else if g.locked {
             Color::from_rgba8(140, 200, 220, 0.75)

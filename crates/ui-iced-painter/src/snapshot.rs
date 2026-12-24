@@ -276,6 +276,7 @@ pub struct PainterSnapshot {
     pub inline_text_body: Option<String>,
     pub show_rulers: bool,
     pub show_guides: bool,
+    pub smart_guides: bool,
     pub canvas_control_scheme: photon_painter_engine::CanvasControlScheme,
     pub shortcut_overrides: std::collections::BTreeMap<String, String>,
     pub krita_canvas_mode: bool,
@@ -481,7 +482,7 @@ impl Default for PainterSnapshot {
             symmetry_visible: true,
             assistant_polylines_uv: Vec::new(),
             assistant_handles_uv: Vec::new(),
-            pixel_grid: true,
+            pixel_grid: false,
             iso_grid: false,
             split_view: SplitViewSnapshot::default(),
             wrap_around: false,
@@ -492,6 +493,7 @@ impl Default for PainterSnapshot {
             inline_text_body: None,
             show_rulers: false,
             show_guides: true,
+            smart_guides: false,
             canvas_control_scheme: photon_painter_engine::CanvasControlScheme::Krita,
             shortcut_overrides: std::collections::BTreeMap::new(),
             krita_canvas_mode: true,
@@ -552,6 +554,49 @@ fn deferred_move_offsets(
         .as_ref()
         .filter(|f| f.deferred && !f.mask_only && Some(f.doc_id) == active_id)
         .map(|f| (f.offset_x, f.offset_y, f.start_bbox))
+}
+
+fn build_stage_guides(
+    doc_visible: bool,
+    active_doc: Option<&photon_painter_engine::PainterDocument>,
+    ws: &PainterState,
+    snap_active: bool,
+    snapped_bounds: Option<PixelRect>,
+) -> Vec<StageGuide> {
+    if !doc_visible {
+        return Vec::new();
+    }
+    let mut guides: Vec<StageGuide> = active_doc
+        .map(|d| {
+            d.guides
+                .iter()
+                .map(|g| StageGuide {
+                    horizontal: g.horizontal,
+                    pos_px: g.pos_px,
+                    locked: d.guides_locked,
+                    snapped: snap_active
+                        && snapped_bounds.is_some_and(|bounds| {
+                            let (start, end) =
+                                if g.horizontal { (bounds.y0, bounds.y1) } else { (bounds.x0, bounds.x1) };
+                            let guide_pos = f64::from(g.pos_px);
+                            let edges = [f64::from(start), (f64::from(start) + f64::from(end)) * 0.5, f64::from(end)];
+                            edges.into_iter().any(|edge| (edge - guide_pos).abs() <= 0.5)
+                        }),
+                    smart: false,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for g in &ws.active_smart_guides {
+        guides.push(StageGuide {
+            horizontal: g.horizontal,
+            pos_px: g.pos_px,
+            locked: false,
+            snapped: true,
+            smart: true,
+        });
+    }
+    guides
 }
 
 /// Optional cached GPU/analysis data passed from `sync_snapshot_with_cache` to avoid redundant work.
@@ -774,6 +819,7 @@ impl PainterSnapshot {
                 show_rulers: ws.show_rulers,
                 canvas_only: ws.canvas_only,
                 show_guides: ws.show_guides,
+                smart_guides: ws.smart_guides,
                 show_selection_edges: ws.show_selection_edges,
                 selection_op: ws.selection_op,
                 selection_anti_alias: ws.selection_anti_alias,
@@ -1062,31 +1108,7 @@ impl PainterSnapshot {
         });
         let snapped_bounds = deferred_offsets.and_then(|(ix, iy, bbox)| bbox.map(|b| b.translate(ix, iy)));
         let snap_active = deferred_offsets.is_some() && ws.snap_enabled && ws.show_guides;
-        let guides: Vec<StageGuide> = if doc_visible {
-            docs.active_doc()
-                .map(|d| {
-                    d.guides
-                        .iter()
-                        .map(|g| StageGuide {
-                            horizontal: g.horizontal,
-                            pos_px: g.pos_px,
-                            locked: d.guides_locked,
-                            snapped: snap_active
-                                && snapped_bounds.is_some_and(|bounds| {
-                                    let (start, end) =
-                                        if g.horizontal { (bounds.y0, bounds.y1) } else { (bounds.x0, bounds.x1) };
-                                    let guide_pos = f64::from(g.pos_px);
-                                    let edges =
-                                        [f64::from(start), (f64::from(start) + f64::from(end)) * 0.5, f64::from(end)];
-                                    edges.into_iter().any(|edge| (edge - guide_pos).abs() <= 0.5)
-                                }),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let guides = build_stage_guides(doc_visible, docs.active_doc(), ws, snap_active, snapped_bounds);
         let tool_rail = build_tool_rail(ws, retouch, ui.canvas_control_scheme, &tr);
         let brushes_spec = crate::sidebar_snapshot::build_brushes_spec(ws, &tr);
         let right_sidebar =
@@ -1252,6 +1274,7 @@ impl PainterSnapshot {
             inline_text_body,
             show_rulers: ws.show_rulers,
             show_guides: ws.show_guides,
+            smart_guides: ws.smart_guides,
             canvas_control_scheme: ui.canvas_control_scheme,
             shortcut_overrides: ui.shortcut_overrides.clone(),
             krita_canvas_mode: ui.krita_canvas_mode,

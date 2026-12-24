@@ -113,7 +113,10 @@ fn drop_filter_and_grid_commands() -> Result<()> {
     assert_eq!(run(&mut s, "painter.layer.filterLabel", json!({"color":"red"}))?["ids"], json!([id]));
     assert!(run(&mut s, "painter.layer.filterLabel", json!({"color":"unknown"})).is_err());
     let grid = run(&mut s, "painter.view.grid", json!({"isometric":true}))?;
-    assert_eq!(grid["pixel"], true);
+    assert_eq!(grid["pixel"], false);
     assert_eq!(grid["isometric"], true);
+    let grid2 = run(&mut s, "painter.view.grid", json!({"pixel":true}))?;
+    assert_eq!(grid2["pixel"], true);
+    assert_eq!(grid2["isometric"], true);
     Ok(())
 }

@@ -59,6 +59,6 @@
 - **DoD:** [x] Chỉnh contour thấy thay đổi live trên canvas, Cancel khôi phục, OK commit 1 undo.
 
 ## Wave 4 — Show Grid + Smart Guides
-- [ ] Grid: tách `pixel_grid` (independent toggle, không ngưỡng 800% hoặc thêm option) và xác nhận `painter.view.grid` rebuild snapshot/stage; thêm test pixel hoặc snapshot.
-- [ ] Smart Guides: thêm `ws.smart_guides: bool` + menu View + command `painter.view.toggleSmartGuides`; snap bbox/tâm layer khi Move/Transform dựa trên layer khác; vẽ guide tạm trong `StageOverlay`; predicate theo `CanvasControlScheme`.
-- **DoD:** Bật Show Grid ở 100% thấy lưới; Smart Guides bật → kéo layer bắt vào mép/tâm layer khác và hiện đường dóng; tắt → không dính.
+- [x] Grid: tách `pixel_grid` (independent toggle, adaptive step hội tụ về 1px ở 800%, mặc định tắt, hiển thị ở 100%) và xác nhận `painter.view.grid` rebuild snapshot/stage; đã thêm test `canvas_grid` + `wave1_tests` + `grid_and_smart_guides_sync_snapshot_and_overlay_guides`.
+- [x] Smart Guides: thêm `ws.smart_guides: bool` + `ws.active_smart_guides` + menu View (`painter.menu.view.smart_guides` En+Vi) + command `painter.view.toggleSmartGuides`; snap bbox/tâm layer khi Move/Float/Transform dựa trên các layer visible khác; vẽ guide tạm màu hồng trong `StageOverlay`; predicate `CanvasControlScheme::smart_guides_snapping`.
+- **DoD:** [x] Bật Show Grid ở 100% thấy lưới; Smart Guides bật → kéo layer bắt vào mép/tâm layer khác và hiện đường dóng; tắt → không dính.

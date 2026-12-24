@@ -57,6 +57,7 @@ pub struct MenuEnableFlags {
     pub show_rulers: bool,
     pub canvas_only: bool,
     pub show_guides: bool,
+    pub smart_guides: bool,
     pub show_selection_edges: bool,
     pub selection_op: photon_painter_engine::SelectOp,
     pub selection_anti_alias: bool,
@@ -1638,6 +1639,15 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                         json!({}),
                         true,
                         flags.show_guides,
+                    ),
+                    MenuBarModel::check(
+                        "view.smart_guides",
+                        tr("painter.menu.view.smart_guides"),
+                        "",
+                        "painter.view.toggleSmartGuides",
+                        json!({}),
+                        true,
+                        flags.smart_guides,
                     ),
                     MenuBarModel::check(
                         "view.selection_edges",

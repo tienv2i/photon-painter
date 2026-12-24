@@ -19,7 +19,7 @@ pub(crate) fn grid(session: &mut Session, args: &Value) -> Result<Value> {
     let iso = read("isometric", ws.show_grid)?;
     ws.pixel_grid = pixel;
     ws.show_grid = iso;
-    Ok(json!({"pixel":pixel,"isometric":iso,"pixel_threshold":8}))
+    Ok(json!({"pixel":pixel,"isometric":iso}))
 }
 
 pub(crate) fn filter(session: &mut Session, args: &Value) -> Result<Value> {

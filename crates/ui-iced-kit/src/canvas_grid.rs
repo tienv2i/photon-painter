@@ -4,6 +4,16 @@ use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _};
 use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::{Point, Rectangle, Vector};
 
+/// Chooses a power-of-two document-pixel stride so grid lines stay legible on screen
+/// (about `8` logical px apart) at any zoom, converging to a true 1px pixel grid at 800%.
+fn pixel_grid_step(zoom: f32) -> i32 {
+    let mut step = 1_u32;
+    while (step as f32) * zoom < 8.0 && step < 4096 {
+        step *= 2;
+    }
+    step as i32
+}
+
 fn lines(
     [left, top, right, bottom]: [f32; 4],
     zoom: f32,
@@ -14,12 +24,19 @@ fn lines(
     if right <= left || bottom <= top || zoom <= 0.0 {
         return;
     }
-    if pixel && zoom >= 8.0 {
-        for x in left.ceil() as i32..=right.floor() as i32 {
-            line([x as f32, top], [x as f32, bottom]);
+    if pixel {
+        let step = f32::from(pixel_grid_step(zoom) as u16);
+        let x_start = (left / step).ceil() as i32;
+        let x_end = (right / step).floor() as i32;
+        for i in x_start..=x_end {
+            let x = i as f32 * step;
+            line([x, top], [x, bottom]);
         }
-        for y in top.ceil() as i32..=bottom.floor() as i32 {
-            line([left, y as f32], [right, y as f32]);
+        let y_start = (top / step).ceil() as i32;
+        let y_end = (bottom / step).floor() as i32;
+        for i in y_start..=y_end {
+            let y = i as f32 * step;
+            line([left, y], [right, y]);
         }
     }
     if !iso {
@@ -59,7 +76,7 @@ pub(crate) fn draw(
     let w = overlay.doc_width.max(1) as f32;
     let h = overlay.doc_height.max(1) as f32;
     let zoom = stage.draw_w / w;
-    if !overlay.iso_grid && (!overlay.pixel_grid || zoom < 8.0) {
+    if !overlay.iso_grid && !overlay.pixel_grid {
         return;
     }
     let m = UvMap::new(stage, bounds);
@@ -96,19 +113,28 @@ pub(crate) fn draw(
 mod tests {
     use super::lines;
     #[test]
-    fn pixel_threshold_and_iso_clipping() {
+    fn pixel_grid_independent_of_zoom_and_iso_clipping() {
         let mut count = 0;
-        let rect = [20000.0, 40.0, 20064.0, 104.0];
-        lines(rect, 7.99, true, false, |_, _| count += 1);
-        assert_eq!(count, 0);
+        let rect = [0.0, 0.0, 64.0, 64.0];
+        lines(rect, 1.0, true, false, |_, _| count += 1);
+        assert!(count > 0, "pixel grid must be visible at 100% zoom");
+        assert_eq!(count, 18, "adaptive 8px grid at 100%: 9 vertical + 9 horizontal lines");
+        count = 0;
         lines(rect, 8.0, true, false, |_, _| count += 1);
-        assert_eq!(count, 130);
-        lines(rect, 1.0, false, true, |a, b| {
+        assert_eq!(count, 130, "true 1px pixel grid at 800%");
+        count = 0;
+        lines(rect, 0.25, true, false, |_, _| count += 1);
+        assert!(count > 0 && count < 18, "low zoom coarsens grid density instead of flooding lines");
+        count = 0;
+        lines(rect, 1.0, false, false, |_, _| count += 1);
+        assert_eq!(count, 0);
+        let clip_rect = [20000.0, 40.0, 20064.0, 104.0];
+        lines(clip_rect, 1.0, false, true, |a, b| {
             count += 1;
             for [x, y] in [a, b] {
                 assert!((20000.0..=20064.0).contains(&x) && (39.99..=104.01).contains(&y));
             }
         });
-        assert!(count > 132);
+        assert!(count > 0);
     }
 }

@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use crate::doc::{LayerKind, LayerNode, PainterDocumentSlot};
 use crate::geom::PixelRect;
 use crate::mask::{LayerEditTarget, LayerMask};
-use crate::sidebar_ops::{DEFAULT_SNAP_THRESHOLD_PX, snap_bbox_delta_to_guides, snap_coord_to_guides};
+use crate::sidebar_ops::{DEFAULT_SNAP_THRESHOLD_PX, snap_coord_to_guides};
+use crate::smart_guides::{SnapMode, guides_json, rect_bounds, snap_doc_bounds};
 use crate::tools::{ActiveMoveSession, MoveLayerBase, PainterState};
 
 pub(crate) fn any_descendant_locked(layer: &LayerNode) -> bool {
@@ -171,21 +172,25 @@ fn effects_inflate_px(layer: &LayerNode) -> i32 {
 pub fn handle_layer_move(session: &mut Session, args: &Value) -> Result<Value> {
     let mut dx = args.get("dx").and_then(Value::as_f64).unwrap_or(0.0);
     let mut dy = args.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
-    let snap_active = session.slot::<PainterState>().is_ok_and(|ws| ws.snap_enabled && ws.show_guides);
+    let snap_mode = SnapMode::from_session(session);
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let fonts_loaded = slot.fonts.system_loaded;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-    let guides = doc.guides.clone();
     let layer_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".into()))?;
     let layers = collect_move_bases(doc)?;
+    let moving_ids: Vec<u64> = layers.iter().map(|b| b.id).collect();
     let bounds = PixelRect::from_size(doc.size);
     let dpi = doc.dpi;
-    if snap_active && !guides.is_empty() {
+    let mut smart_guides = Vec::new();
+    if snap_mode.any() {
         if let Some(bbox) = move_bounds(doc, &layers) {
-            (dx, dy) = snap_bbox_delta_to_guides(bbox, dx, dy, &guides, DEFAULT_SNAP_THRESHOLD_PX);
-        } else {
-            dx = snap_coord_to_guides(dx, false, &guides, DEFAULT_SNAP_THRESHOLD_PX);
-            dy = snap_coord_to_guides(dy, true, &guides, DEFAULT_SNAP_THRESHOLD_PX);
+            let snapped = snap_doc_bounds(doc, &moving_ids, rect_bounds(bbox), (dx, dy), snap_mode);
+            dx = snapped.dx;
+            dy = snapped.dy;
+            smart_guides = snapped.guides;
+        } else if snap_mode.user_guides && !doc.guides.is_empty() {
+            dx = snap_coord_to_guides(dx, false, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
+            dy = snap_coord_to_guides(dy, true, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
         }
     }
     for base in &layers {
@@ -205,12 +210,18 @@ pub fn handle_layer_move(session: &mut Session, args: &Value) -> Result<Value> {
     }
     doc.touch();
     let op = crate::transform::TransformOperation::from_translation(dx, dy, false);
-    if !op.is_identity()
-        && let Ok(ws) = session.slot_mut::<PainterState>()
-    {
-        ws.last_transform_op = Some(op);
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.active_smart_guides.clear();
+        if !op.is_identity() {
+            ws.last_transform_op = Some(op);
+        }
     }
-    Ok(json!({ "layer_id": layer_id, "dx": dx.round() as i32, "dy": dy.round() as i32 }))
+    Ok(json!({
+        "layer_id": layer_id,
+        "dx": dx.round() as i32,
+        "dy": dy.round() as i32,
+        "smart_guides": guides_json(&smart_guides),
+    }))
 }
 
 fn collect_move_bases(doc: &crate::PainterDocument) -> Result<Vec<MoveLayerBase>> {
@@ -329,12 +340,12 @@ pub fn handle_layer_move_step(session: &mut Session, args: &Value) -> Result<Val
     let dy = args.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
     let absolute = args.get("absolute").and_then(Value::as_bool).unwrap_or(false);
     let preview = args.get("preview").and_then(Value::as_bool).unwrap_or(false);
-    let (snap_active, mut mv) = {
-        let ws = session.slot_mut::<PainterState>()?;
-        let snap_active = ws.snap_enabled && ws.show_guides;
-        let mv = ws.active_move.take().ok_or_else(|| EngineError::Failed("no active layer move".to_string()))?;
-        (snap_active, mv)
-    };
+    let snap_mode = SnapMode::from_session(session);
+    let mut mv = session
+        .slot_mut::<PainterState>()?
+        .active_move
+        .take()
+        .ok_or_else(|| EngineError::Failed("no active layer move".to_string()))?;
     if absolute {
         mv.total_dx = dx;
         mv.total_dy = dy;
@@ -345,6 +356,7 @@ pub fn handle_layer_move_step(session: &mut Session, args: &Value) -> Result<Val
     let mut eff_dx = mv.total_dx;
     let mut eff_dy = mv.total_dy;
     let mut dirty_info: Option<(u64, u64, Option<PixelRect>)> = None;
+    let mut smart_guides = Vec::new();
 
     let res = (|| {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
@@ -353,11 +365,14 @@ pub fn handle_layer_move_step(session: &mut Session, args: &Value) -> Result<Val
             .active_doc_mut()
             .filter(|d| d.id == mv.doc_id)
             .ok_or_else(|| EngineError::Failed("move document is not active".to_string()))?;
-        if snap_active && !doc.guides.is_empty() {
+        if snap_mode.any() {
+            let moving_ids: Vec<u64> = mv.layers.iter().map(|b| b.id).collect();
             if let Some(bbox) = mv.start_bbox {
-                (eff_dx, eff_dy) =
-                    snap_bbox_delta_to_guides(bbox, eff_dx, eff_dy, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
-            } else {
+                let snapped = snap_doc_bounds(doc, &moving_ids, rect_bounds(bbox), (eff_dx, eff_dy), snap_mode);
+                eff_dx = snapped.dx;
+                eff_dy = snapped.dy;
+                smart_guides = snapped.guides;
+            } else if snap_mode.user_guides && !doc.guides.is_empty() {
                 eff_dx = snap_coord_to_guides(eff_dx, false, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
                 eff_dy = snap_coord_to_guides(eff_dy, true, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
             }
@@ -394,9 +409,11 @@ pub fn handle_layer_move_step(session: &mut Session, args: &Value) -> Result<Val
     })();
     let ix = mv.last_ix;
     let iy = mv.last_iy;
+    let smart_guides_out = guides_json(&smart_guides);
     {
         let ws = session.slot_mut::<PainterState>()?;
         ws.active_move = Some(mv);
+        ws.active_smart_guides = smart_guides;
         if let Some((doc_id, rev, rect)) = dirty_info {
             ws.last_dirty_doc_id = doc_id;
             ws.last_dirty_revision = rev;
@@ -404,7 +421,7 @@ pub fn handle_layer_move_step(session: &mut Session, args: &Value) -> Result<Val
         }
     }
     res?;
-    Ok(json!({ "dx": ix, "dy": iy }))
+    Ok(json!({ "dx": ix, "dy": iy, "smart_guides": smart_guides_out }))
 }
 
 pub fn handle_layer_move_end(session: &mut Session, _args: &Value) -> Result<Value> {
@@ -448,16 +465,19 @@ pub fn handle_layer_move_end(session: &mut Session, _args: &Value) -> Result<Val
     }
     let with_copy = mv.layers.iter().any(|b| b.duplicated_from.is_some());
     let op = crate::transform::TransformOperation::from_translation(mv.last_eff_dx, mv.last_eff_dy, with_copy);
-    if !op.is_identity()
-        && let Ok(ws) = session.slot_mut::<PainterState>()
-    {
-        ws.last_transform_op = Some(op);
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.active_smart_guides.clear();
+        if !op.is_identity() {
+            ws.last_transform_op = Some(op);
+        }
     }
     Ok(json!({ "layer_id": mv.layer_id, "dx": mv.last_ix, "dy": mv.last_iy }))
 }
 
 pub fn handle_layer_move_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some(mv) = session.slot_mut::<PainterState>()?.active_move.take() else {
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.active_smart_guides.clear();
+    let Some(mv) = ws.active_move.take() else {
         return Ok(json!({ "cancelled": false }));
     };
     if let Ok(slot) = session.slot_mut::<PainterDocumentSlot>()

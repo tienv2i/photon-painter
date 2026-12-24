@@ -1,0 +1,316 @@
+//! Smart Guides snapping: align moved layers, floating selections and transforms to the
+//! edges and centers of other visible layers, emitting temporary guide lines (`L2`, zero GUI).
+
+use photon_painter_engine_core::Session;
+use photon_painter_engine_ui::{CanvasControlScheme, UiState};
+
+use crate::doc::{LayerKind, LayerNode, PainterDocument};
+use crate::geom::PixelRect;
+use crate::selection_handlers::layer_content_bounds;
+use crate::sidebar_ops::Guide;
+use crate::tools::PainterState;
+
+/// Result of snapping a moving bounding box against user guides and smart-guide layer targets.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SmartSnapOutcome {
+    pub dx: f64,
+    pub dy: f64,
+    /// Temporary smart guides aligned by this snap (at most one vertical and one horizontal).
+    pub guides: Vec<Guide>,
+}
+
+/// Returns whether smart-guide snapping is enabled for the active canvas control scheme.
+pub fn smart_guides_snapping(session: &Session, ws: &PainterState) -> bool {
+    let scheme =
+        session.slot::<UiState>().map_or_else(|_| CanvasControlScheme::default(), |ui| ui.canvas_control_scheme);
+    scheme.smart_guides_snapping(ws.smart_guides, ws.snap_enabled)
+}
+
+/// Collects visible layer content bounding boxes that can act as smart-guide targets while moving
+/// `moving_ids` (moving layers, their ancestors, and their descendants are excluded).
+pub fn collect_smart_guide_targets(doc: &PainterDocument, moving_ids: &[u64]) -> Vec<PixelRect> {
+    let mut out = Vec::new();
+    for layer in &doc.layers {
+        collect_node_targets(layer, moving_ids, &mut out);
+    }
+    out
+}
+
+fn subtree_contains_moving(layer: &LayerNode, moving_ids: &[u64]) -> bool {
+    if moving_ids.contains(&layer.id) {
+        return true;
+    }
+    match &layer.kind {
+        LayerKind::Group { children, .. } => children.iter().any(|child| subtree_contains_moving(child, moving_ids)),
+        _ => false,
+    }
+}
+
+fn collect_node_targets(layer: &LayerNode, moving_ids: &[u64], out: &mut Vec<PixelRect>) {
+    if moving_ids.contains(&layer.id) {
+        return;
+    }
+    if subtree_contains_moving(layer, moving_ids) {
+        // Ancestor group: its own bounds include the moving layer, so only descend to siblings.
+        if let LayerKind::Group { children, .. } = &layer.kind {
+            for child in children {
+                collect_node_targets(child, moving_ids, out);
+            }
+        }
+        return;
+    }
+    if !layer.visible {
+        return;
+    }
+    if let LayerKind::Group { children, .. } = &layer.kind {
+        for child in children {
+            collect_node_targets(child, moving_ids, out);
+        }
+        return;
+    }
+    if let Some(bounds) = layer_content_bounds(layer, false)
+        && !bounds.is_empty()
+    {
+        out.push(bounds);
+    }
+}
+
+/// Snaps translation delta `(dx, dy)` so `bounds`' left/center/right and top/middle/bottom align
+/// with user guides and smart-guide layer targets within `threshold_px`.
+pub fn snap_bounds_to_guides_and_targets(
+    bounds: [f64; 4],
+    dx: f64,
+    dy: f64,
+    user_guides: &[Guide],
+    smart_targets: &[PixelRect],
+    threshold_px: f64,
+) -> SmartSnapOutcome {
+    if threshold_px <= 0.0 || bounds[2] <= bounds[0] || bounds[3] <= bounds[1] {
+        return SmartSnapOutcome { dx, dy, guides: Vec::new() };
+    }
+    let x_edges = [bounds[0], (bounds[0] + bounds[2]) * 0.5, bounds[2]];
+    let y_edges = [bounds[1], (bounds[1] + bounds[3]) * 0.5, bounds[3]];
+    let mut guides = Vec::new();
+    let mut out_dx = dx;
+    if let Some(hit) = best_axis_snap(x_edges, dx, false, user_guides, smart_targets, threshold_px) {
+        out_dx = dx + hit.correction;
+        if let Some(pos_px) = hit.smart_guide_pos {
+            guides.push(Guide { id: 0, horizontal: false, pos_px });
+        }
+    }
+    let mut out_dy = dy;
+    if let Some(hit) = best_axis_snap(y_edges, dy, true, user_guides, smart_targets, threshold_px) {
+        out_dy = dy + hit.correction;
+        if let Some(pos_px) = hit.smart_guide_pos {
+            guides.push(Guide { id: 0, horizontal: true, pos_px });
+        }
+    }
+    SmartSnapOutcome { dx: out_dx, dy: out_dy, guides }
+}
+
+struct AxisSnap {
+    correction: f64,
+    smart_guide_pos: Option<f32>,
+}
+
+fn best_axis_snap(
+    edges: [f64; 3],
+    delta: f64,
+    horizontal: bool,
+    user_guides: &[Guide],
+    smart_targets: &[PixelRect],
+    threshold_px: f64,
+) -> Option<AxisSnap> {
+    let mut best: Option<AxisSnap> = None;
+    let mut best_dist = f64::INFINITY;
+    let mut consider = |target: f64, smart: bool| {
+        for edge in edges {
+            let corr = target - (edge + delta);
+            let dist = corr.abs();
+            if dist <= threshold_px && dist < best_dist {
+                best_dist = dist;
+                best = Some(AxisSnap { correction: corr, smart_guide_pos: smart.then_some(target as f32) });
+            }
+        }
+    };
+    for guide in user_guides {
+        if guide.horizontal == horizontal {
+            consider(f64::from(guide.pos_px), false);
+        }
+    }
+    for rect in smart_targets {
+        let [start, mid, end] = if horizontal {
+            let (a, b) = (f64::from(rect.y0), f64::from(rect.y1));
+            [a, (a + b) * 0.5, b]
+        } else {
+            let (a, b) = (f64::from(rect.x0), f64::from(rect.x1));
+            [a, (a + b) * 0.5, b]
+        };
+        for target in [start, mid, end] {
+            consider(target, true);
+        }
+    }
+    best
+}
+
+/// Snapping flags computed from workspace state and active control scheme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapMode {
+    pub user_guides: bool,
+    pub smart_guides: bool,
+}
+
+impl SnapMode {
+    pub fn from_session(session: &Session) -> Self {
+        let Ok(ws) = session.slot::<PainterState>() else {
+            return Self::default();
+        };
+        Self { user_guides: ws.snap_enabled && ws.show_guides, smart_guides: smart_guides_snapping(session, ws) }
+    }
+
+    pub const fn any(self) -> bool {
+        self.user_guides || self.smart_guides
+    }
+}
+
+/// Converts a [`PixelRect`] into `[x0, y0, x1, y1]` floating-point bounds.
+pub const fn rect_bounds(rect: PixelRect) -> [f64; 4] {
+    [rect.x0 as f64, rect.y0 as f64, rect.x1 as f64, rect.y1 as f64]
+}
+
+/// Snaps a bounding-box translation `(dx, dy)` against user guides and/or other visible layers.
+pub fn snap_doc_bounds(
+    doc: &PainterDocument,
+    moving_ids: &[u64],
+    bounds: [f64; 4],
+    delta: (f64, f64),
+    mode: SnapMode,
+) -> SmartSnapOutcome {
+    if !mode.any() {
+        return SmartSnapOutcome { dx: delta.0, dy: delta.1, guides: Vec::new() };
+    }
+    let user_guides: &[Guide] = if mode.user_guides { &doc.guides } else { &[] };
+    let smart_targets = if mode.smart_guides { collect_smart_guide_targets(doc, moving_ids) } else { Vec::new() };
+    if user_guides.is_empty() && smart_targets.is_empty() {
+        return SmartSnapOutcome { dx: delta.0, dy: delta.1, guides: Vec::new() };
+    }
+    snap_bounds_to_guides_and_targets(
+        bounds,
+        delta.0,
+        delta.1,
+        user_guides,
+        &smart_targets,
+        crate::sidebar_ops::DEFAULT_SNAP_THRESHOLD_PX,
+    )
+}
+
+/// Serializes active temporary smart guides for command responses (`CLI`/`MCP` parity).
+pub fn guides_json(guides: &[Guide]) -> Vec<serde_json::Value> {
+    guides.iter().map(|g| serde_json::json!({ "horizontal": g.horizontal, "pos_px": g.pos_px })).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use photon_painter_engine_core::{CommandInvocation, Install, Result, Session};
+    use photon_painter_engine_ui::{CanvasControlScheme, UiState};
+    use serde_json::json;
+
+    use crate::doc::PainterDocumentSlot;
+    use crate::tools::PainterState;
+
+    fn setup_two_layers() -> Result<Session> {
+        let mut install = Install::default();
+        photon_painter_engine_ui::register(&mut install);
+        crate::register(&mut install);
+        let mut s = Session::from_install(install);
+        s.execute(CommandInvocation::new(
+            "painter.doc.new",
+            json!({ "width": 200, "height": 200, "transparent": true }),
+        ))?;
+        // Layer A: 40x40 square at (20, 20)..(60, 60) (center x=40, y=40)
+        s.execute(CommandInvocation::new("painter.layer.add", json!({ "name": "Target" })))?;
+        s.execute(CommandInvocation::new(
+            "painter.select.rect",
+            json!({ "x": 20, "y": 20, "width": 40, "height": 40 }),
+        ))?;
+        s.execute(CommandInvocation::new("painter.edit.fill", json!({ "color": "#ff0000" })))?;
+        s.execute(CommandInvocation::new("painter.select.deselect", json!({})))?;
+        // Layer B: 40x40 square at (100, 100)..(140, 140)
+        s.execute(CommandInvocation::new("painter.layer.add", json!({ "name": "Mover" })))?;
+        s.execute(CommandInvocation::new(
+            "painter.select.rect",
+            json!({ "x": 100, "y": 100, "width": 40, "height": 40 }),
+        ))?;
+        s.execute(CommandInvocation::new("painter.edit.fill", json!({ "color": "#0000ff" })))?;
+        s.execute(CommandInvocation::new("painter.select.deselect", json!({})))?;
+        Ok(s)
+    }
+
+    #[test]
+    fn toggle_smart_guides_validates_and_updates_state() -> Result<()> {
+        let mut s = setup_two_layers()?;
+        assert!(!s.slot::<PainterState>()?.smart_guides);
+        let on = s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({})))?;
+        assert_eq!(on.data["smart_guides"], json!(true));
+        assert!(s.slot::<PainterState>()?.smart_guides);
+        let off = s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": false })))?;
+        assert_eq!(off.data["smart_guides"], json!(false));
+        let bad = s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": "yes" })));
+        assert!(bad.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn smart_guides_snap_layer_move_and_clear_on_end_across_schemes() -> Result<()> {
+        for &scheme in CanvasControlScheme::ALL {
+            let mut s = setup_two_layers()?;
+            s.slot_mut::<UiState>()?.canvas_control_scheme = scheme;
+            // Disabled by default: moving dx=-77 (left=23, 3px from Target left=20) does NOT snap.
+            s.execute(CommandInvocation::new("painter.layer.moveBegin", json!({})))?;
+            let step_off = s.execute(CommandInvocation::new(
+                "painter.layer.moveStep",
+                json!({ "dx": -77, "dy": -77, "absolute": true, "preview": true }),
+            ))?;
+            assert_eq!(step_off.data["dx"], json!(-77));
+            assert_eq!(step_off.data["dy"], json!(-77));
+            assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
+            s.execute(CommandInvocation::new("painter.layer.moveCancel", json!({})))?;
+
+            // Enable Smart Guides: moving dx=-77, dy=-77 snaps to Target left=20, top=20 (dx=-80, dy=-80).
+            s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": true })))?;
+            s.execute(CommandInvocation::new("painter.layer.moveBegin", json!({})))?;
+            let step_on = s.execute(CommandInvocation::new(
+                "painter.layer.moveStep",
+                json!({ "dx": -77, "dy": -77, "absolute": true, "preview": true }),
+            ))?;
+            assert_eq!(step_on.data["dx"], json!(-80));
+            assert_eq!(step_on.data["dy"], json!(-80));
+            assert_eq!(s.slot::<PainterState>()?.active_smart_guides.len(), 2);
+
+            // Committing clears temporary smart guides.
+            s.execute(CommandInvocation::new("painter.layer.moveEnd", json!({})))?;
+            assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn smart_guides_snap_free_transform_translation_and_clear_on_commit() -> Result<()> {
+        let mut s = setup_two_layers()?;
+        s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": true })))?;
+        let doc = s.slot::<PainterDocumentSlot>()?.active_doc().map(|d| d.id);
+        assert!(doc.is_some());
+        s.execute(CommandInvocation::new("painter.transform.begin", json!({})))?;
+        // Mover starts at (100..140, 100..140). Shifting by (-78, -78) lands near Target (20..60, 20..60).
+        let upd = s.execute(CommandInvocation::new(
+            "painter.transform.update",
+            json!({ "tx": -78.0, "ty": -78.0, "preview": true }),
+        ))?;
+        assert_eq!(upd.data["params"]["tx"], json!(-80.0));
+        assert_eq!(upd.data["params"]["ty"], json!(-80.0));
+        assert_eq!(s.slot::<PainterState>()?.active_smart_guides.len(), 2);
+        s.execute(CommandInvocation::new("painter.transform.commit", json!({})))?;
+        assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
+        Ok(())
+    }
+}

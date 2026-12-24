@@ -1426,7 +1426,7 @@ pub struct PainterState {
     pub group_tabs: BTreeMap<String, usize>,
     pub show_rulers: bool,
     pub show_grid: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub pixel_grid: bool,
     #[serde(default)]
     pub split_view: bool,
@@ -1441,6 +1441,10 @@ pub struct PainterState {
     #[serde(default)]
     pub layer_label_filter: Option<crate::doc::LayerLabelColor>,
     pub show_guides: bool,
+    #[serde(default)]
+    pub smart_guides: bool,
+    #[serde(skip)]
+    pub active_smart_guides: Vec<crate::sidebar_ops::Guide>,
     pub snap_enabled: bool,
     pub zoom: f32,
     pub pan: [f32; 2],
@@ -1934,7 +1938,7 @@ impl Default for PainterState {
             group_tabs,
             show_rulers: false,
             show_grid: false,
-            pixel_grid: true,
+            pixel_grid: false,
             split_view: false,
             split_view_horizontal: false,
             split_view_zoom: None,
@@ -1942,6 +1946,8 @@ impl Default for PainterState {
             split_view_rotation_deg: 0.0,
             layer_label_filter: None,
             show_guides: true,
+            smart_guides: false,
+            active_smart_guides: Vec::new(),
             snap_enabled: true,
             zoom: 1.0,
             pan: [0.0, 0.0],

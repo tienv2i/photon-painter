@@ -792,6 +792,13 @@ impl CanvasControlScheme {
         let _ = self;
         true
     }
+
+    /// Smart Guides snap moved/transformed layers to other visible layers when both Smart Guides
+    /// and global Snap are enabled, consistently across Photoshop, Krita, and Hybrid schemes.
+    pub const fn smart_guides_snapping(self, smart_guides: bool, snap_enabled: bool) -> bool {
+        let _ = self;
+        smart_guides && snap_enabled
+    }
 }
 
 const fn default_true_flag() -> bool {
@@ -1336,5 +1343,15 @@ mod pen_scheme_tests {
         assert!(CanvasControlScheme::Krita.e_key_toggles_eraser_mode());
         assert!(!CanvasControlScheme::Photoshop.e_key_toggles_eraser_mode());
         assert!(!CanvasControlScheme::Hybrid.e_key_toggles_eraser_mode());
+    }
+
+    #[test]
+    fn smart_guides_snapping_respects_all_three_schemes() {
+        for scheme in CanvasControlScheme::ALL {
+            assert!(scheme.smart_guides_snapping(true, true));
+            assert!(!scheme.smart_guides_snapping(true, false));
+            assert!(!scheme.smart_guides_snapping(false, true));
+            assert!(!scheme.smart_guides_snapping(false, false));
+        }
     }
 }

@@ -473,6 +473,40 @@ pub(crate) fn sync_brush_resize_snapshot(session: &SharedSession, snap: &mut Pai
     refresh_options_bar_from_session(&guard, docs, ws, snap);
 }
 
+fn sync_smart_guides(snap: &mut PainterSnapshot, ws: Option<&PainterState>) {
+    snap.guides.retain(|g| !g.smart);
+    if let Some(ws) = ws {
+        for g in &ws.active_smart_guides {
+            snap.guides.push(photon_painter_ui_iced_kit::StageGuide {
+                horizontal: g.horizontal,
+                pos_px: g.pos_px,
+                locked: false,
+                snapped: true,
+                smart: true,
+            });
+        }
+    }
+}
+
+fn update_move_guides_snapped(
+    snap: &mut PainterSnapshot,
+    ws: &PainterState,
+    mv: &photon_painter_engine::painter::tools::ActiveMoveSession,
+) {
+    for guide in &mut snap.guides {
+        if guide.smart {
+            continue;
+        }
+        guide.snapped = ws.snap_enabled
+            && mv.last_bounds.is_some_and(|bounds| {
+                let (start, end) = if guide.horizontal { (bounds.y0, bounds.y1) } else { (bounds.x0, bounds.x1) };
+                let guide_pos = f64::from(guide.pos_px);
+                let edges = [f64::from(start), (f64::from(start) + f64::from(end)) * 0.5, f64::from(end)];
+                edges.into_iter().any(|edge| (edge - guide_pos).abs() <= 0.5)
+            });
+    }
+}
+
 /// Fast-path GPU canvas patch during an active brush/retouch stroke: skips rebuilding menus,
 /// sidebar panels, layer thumbnails, and histogram until `stroke.end`.
 pub(crate) fn sync_stroke_canvas_only(
@@ -498,6 +532,7 @@ pub(crate) fn sync_stroke_canvas_only(
     let active_move = ws_state.and_then(|ws| ws.active_move.as_ref().filter(|mv| mv.doc_id == doc.id));
     let active_float = ws_state.and_then(|ws| ws.active_float.as_ref().filter(|fl| fl.doc_id == doc.id));
     let active_transform = ws_state.and_then(|ws| ws.active_transform.as_ref().filter(|t| t.doc_id == doc.id));
+    sync_smart_guides(snap, ws_state);
     if active_transform.is_some()
         && let Some(ws) = ws_state
     {
@@ -514,15 +549,7 @@ pub(crate) fn sync_stroke_canvas_only(
                 snap.move_show_transform_box_uv = box_uv;
             }
         }
-        for guide in &mut snap.guides {
-            guide.snapped = ws.snap_enabled
-                && mv.last_bounds.is_some_and(|bounds| {
-                    let (start, end) = if guide.horizontal { (bounds.y0, bounds.y1) } else { (bounds.x0, bounds.x1) };
-                    let guide_pos = f64::from(guide.pos_px);
-                    let edges = [f64::from(start), (f64::from(start) + f64::from(end)) * 0.5, f64::from(end)];
-                    edges.into_iter().any(|edge| (edge - guide_pos).abs() <= 0.5)
-                });
-        }
+        update_move_guides_snapped(snap, ws, mv);
     }
 
     if let Some(mv) = active_move
@@ -1722,6 +1749,9 @@ fn sync_float_gpu_preview(
         }
     }
     for guide in &mut snap.guides {
+        if guide.smart {
+            continue;
+        }
         guide.snapped = snap_active
             && bounds.is_some_and(|bounds| {
                 let (start, end) = if guide.horizontal { (bounds.y0, bounds.y1) } else { (bounds.x0, bounds.x1) };

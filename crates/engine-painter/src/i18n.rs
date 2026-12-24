@@ -836,6 +836,7 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     ("painter.outline_fill.enclose", "Enclose & Fill", "Khoanh và tô kín"),
     ("painter.grid.pixel", "Pixel Grid", "Lưới điểm ảnh"),
     ("painter.grid.iso", "Isometric Grid", "Lưới đẳng phối"),
+    ("painter.menu.view.smart_guides", "Smart Guides", "Đường dóng thông minh"),
     ("painter.menu.view.split_view", "Split View", "Chia đôi khung nhìn"),
     ("painter.menu.view.split_view_enable", "Enable Split View", "Bật chia đôi khung nhìn"),
     ("painter.menu.view.split_view_vertical", "Side by Side", "Song song trái–phải"),

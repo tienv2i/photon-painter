@@ -12,6 +12,7 @@ use crate::geom::PixelRect;
 use crate::mask::{LayerEditTarget, LayerMask};
 use crate::selection::SelectionMask;
 use crate::sidebar_ops::{DEFAULT_SNAP_THRESHOLD_PX, snap_bbox_delta_to_guides};
+use crate::smart_guides::{SnapMode, guides_json, rect_bounds, snap_doc_bounds};
 use crate::surface::{TILE_SIZE, TiledSurface};
 use crate::tools::PainterState;
 
@@ -457,12 +458,10 @@ pub fn handle_select_float(session: &mut Session, args: &Value) -> Result<Value>
     let absolute = args.get("absolute").and_then(Value::as_bool).unwrap_or(false);
     let preview = args.get("preview").and_then(Value::as_bool).unwrap_or(false);
 
-    let (snap_active, existing_float) = {
-        let ws = session.slot_mut::<PainterState>()?;
-        (ws.snap_enabled && ws.show_guides, ws.active_float.take())
-    };
+    let snap_mode = SnapMode::from_session(session);
+    let existing_float = session.slot_mut::<PainterState>()?.active_float.take();
 
-    let (mut float_st, dirty, doc_id, rev) = {
+    let (mut float_st, dirty, doc_id, rev, smart_guides) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
         let layer_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
@@ -482,28 +481,32 @@ pub fn handle_select_float(session: &mut Session, args: &Value) -> Result<Value>
 
         let mut target_dx = if absolute { dx } else { f64::from(fl.offset_x) + dx };
         let mut target_dy = if absolute { dy } else { f64::from(fl.offset_y) + dy };
-        if snap_active
-            && !doc.guides.is_empty()
+        let mut smart_guides = Vec::new();
+        if snap_mode.any()
             && let Some(bbox) = fl.start_bbox
         {
-            (target_dx, target_dy) =
-                snap_bbox_delta_to_guides(bbox, target_dx, target_dy, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
+            let snapped = snap_doc_bounds(doc, &[layer_id], rect_bounds(bbox), (target_dx, target_dy), snap_mode);
+            target_dx = snapped.dx;
+            target_dy = snapped.dy;
+            smart_guides = snapped.guides;
         }
         let ix = target_dx.round() as i32;
         let iy = target_dy.round() as i32;
         let dirty = fl.place_at(doc, ix, iy)?;
-        (fl, dirty, doc.id, doc.revision)
+        (fl, dirty, doc.id, doc.revision, smart_guides)
     };
 
     let out = json!({
         "layer_id": float_st.layer_id,
         "dx": float_st.offset_x,
         "dy": float_st.offset_y,
+        "smart_guides": guides_json(&smart_guides),
     });
     let ws = session.slot_mut::<PainterState>()?;
     ws.last_dirty_doc_id = doc_id;
     ws.last_dirty_revision = rev;
     ws.last_dirty_rect = dirty;
+    ws.active_smart_guides = smart_guides;
     if float_st.last_bounds.is_none() {
         float_st.last_bounds = float_st.start_bbox;
     }
@@ -512,7 +515,9 @@ pub fn handle_select_float(session: &mut Session, args: &Value) -> Result<Value>
 }
 
 pub fn handle_select_drop(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some(fl) = session.slot_mut::<PainterState>()?.active_float.take() else {
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.active_smart_guides.clear();
+    let Some(fl) = ws.active_float.take() else {
         return Ok(json!({ "dropped": false }));
     };
     if fl.deferred {
@@ -546,7 +551,9 @@ pub fn handle_select_drop(session: &mut Session, _args: &Value) -> Result<Value>
 }
 
 pub fn handle_select_float_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some(fl) = session.slot_mut::<PainterState>()?.active_float.take() else {
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.active_smart_guides.clear();
+    let Some(fl) = ws.active_float.take() else {
         return Ok(json!({ "cancelled": false }));
     };
     if let Ok(slot) = session.slot_mut::<PainterDocumentSlot>()

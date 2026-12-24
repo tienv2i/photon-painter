@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::doc::{LayerKind, PainterDocumentSlot, normalize_deg};
 use crate::geom::PixelRect;
+use crate::smart_guides::{SnapMode, guides_json, snap_doc_bounds};
 use crate::surface::TiledSurface;
 use crate::tools::PainterState;
 use crate::transform::{
@@ -395,6 +396,41 @@ pub fn handle_transform_begin(session: &mut Session, args: &Value) -> Result<Val
     Ok(summary)
 }
 
+fn snap_transform_translation(
+    session: &Session,
+    candidate: &mut ActiveTransformSession,
+    args: &Value,
+) -> Vec<crate::sidebar_ops::Guide> {
+    let translating = args.get("reset").and_then(Value::as_bool) != Some(true)
+        && ["tx", "ty", "delta_tx", "delta_ty"].iter().any(|k| args.get(*k).is_some());
+    let snap_mode = SnapMode::from_session(session);
+    if !translating || !snap_mode.any() {
+        return Vec::new();
+    }
+    let Ok(slot) = session.slot::<PainterDocumentSlot>() else {
+        return Vec::new();
+    };
+    let Some(doc) = slot.documents.iter().find(|d| d.id == candidate.doc_id) else {
+        return Vec::new();
+    };
+    let corners = candidate.transformed_corners();
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for [x, y] in corners {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    let moving_ids: Vec<u64> = candidate.target.layer_id().into_iter().collect();
+    let snapped = snap_doc_bounds(doc, &moving_ids, [min_x, min_y, max_x, max_y], (0.0, 0.0), snap_mode);
+    candidate.params.tx += snapped.dx;
+    candidate.params.ty += snapped.dy;
+    snapped.guides
+}
+
 /// Updates live Free Transform parameters (`tx`, `ty`, `scale_x`, `scale_y`, `rotation_deg`,
 /// `skew_x_deg`, `skew_y_deg`, `pivot`, `anchor`, `mode`, `link_scale`, `corner_offsets`, `resample`, `preview`).
 pub fn handle_transform_update(session: &mut Session, args: &Value) -> Result<Value> {
@@ -411,6 +447,7 @@ pub fn handle_transform_update(session: &mut Session, args: &Value) -> Result<Va
         session.slot_mut::<PainterState>()?.active_transform = Some(sess);
         return Err(err);
     }
+    let smart_guides = snap_transform_translation(session, &mut candidate, args);
 
     let res = if preview {
         candidate.deferred = true;
@@ -423,8 +460,15 @@ pub fn handle_transform_update(session: &mut Session, args: &Value) -> Result<Va
         }
         r
     };
-    let summary = transform_summary(&candidate);
-    session.slot_mut::<PainterState>()?.active_transform = Some(candidate);
+    let mut summary = transform_summary(&candidate);
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("smart_guides".to_string(), json!(guides_json(&smart_guides)));
+    }
+    {
+        let ws = session.slot_mut::<PainterState>()?;
+        ws.active_transform = Some(candidate);
+        ws.active_smart_guides = smart_guides;
+    }
     res?;
     Ok(summary)
 }
@@ -758,10 +802,11 @@ pub fn handle_transform_commit(session: &mut Session, args: &Value) -> Result<Va
         sess.deferred = false;
     }
     let op = crate::transform::TransformOperation::from_transform_params(&sess.params, false);
-    if !op.is_identity()
-        && let Ok(ws) = session.slot_mut::<PainterState>()
-    {
-        ws.last_transform_op = Some(op);
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.active_smart_guides.clear();
+        if !op.is_identity() {
+            ws.last_transform_op = Some(op);
+        }
     }
     let mut summary = transform_summary(&sess);
     if let Some(obj) = summary.as_object_mut() {
@@ -772,7 +817,9 @@ pub fn handle_transform_commit(session: &mut Session, args: &Value) -> Result<Va
 
 /// Cancels the active Free Transform session and restores the pristine pre-transform pixels/vector/text/selection.
 pub fn handle_transform_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some(sess) = session.slot_mut::<PainterState>()?.active_transform.take() else {
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.active_smart_guides.clear();
+    let Some(sess) = ws.active_transform.take() else {
         return Ok(json!({ "cancelled": false }));
     };
     let doc_id = sess.doc_id;

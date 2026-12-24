@@ -434,5 +434,24 @@ pub fn handle_view_toggle_snap(session: &mut Session, args: &Value) -> Result<Va
     let explicit = args.get("enabled").and_then(Value::as_bool);
     let ws = session.slot_mut::<PainterState>()?;
     ws.snap_enabled = explicit.unwrap_or(!ws.snap_enabled);
+    if !ws.snap_enabled {
+        ws.active_smart_guides.clear();
+    }
     Ok(json!({ "snap_enabled": ws.snap_enabled }))
+}
+
+pub fn handle_view_toggle_smart_guides(session: &mut Session, args: &Value) -> Result<Value> {
+    let explicit = match args.get("enabled") {
+        Some(v) => Some(v.as_bool().ok_or_else(|| EngineError::InvalidParams {
+            command: "painter.view.toggleSmartGuides".into(),
+            message: "`enabled` must be a boolean".into(),
+        })?),
+        None => None,
+    };
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.smart_guides = explicit.unwrap_or(!ws.smart_guides);
+    if !ws.smart_guides {
+        ws.active_smart_guides.clear();
+    }
+    Ok(json!({ "smart_guides": ws.smart_guides }))
 }

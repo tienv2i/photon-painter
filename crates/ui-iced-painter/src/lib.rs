@@ -945,6 +945,7 @@ impl PainterApp {
                     pos_px: pos_px as f32,
                     locked: false,
                     snapped: true,
+                    smart: false,
                 }
             }),
             brush_resize_anchor_stage,
@@ -6330,5 +6331,59 @@ mod tests {
         // 6. Switching to another tool via shortcut/command clears crop_draft cleanly.
         app.exec("t.brush", CommandInvocation::new("painter.tool.select", json!({ "tool": "brush" })));
         assert!(app.crop_draft.is_none());
+    }
+
+    #[test]
+    fn grid_and_smart_guides_sync_snapshot_and_overlay_guides() {
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1440.0, 900.0]);
+        app.exec(
+            "doc.new",
+            CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200, "transparent": true })),
+        );
+        assert!(!app.snapshot.pixel_grid);
+        assert!(!app.snapshot.iso_grid);
+        assert!(!app.snapshot.smart_guides);
+
+        app.exec("grid.pixel", CommandInvocation::new("painter.view.grid", json!({ "pixel": true })));
+        assert!(app.snapshot.pixel_grid);
+        assert!(!app.snapshot.iso_grid);
+
+        app.exec("grid.iso", CommandInvocation::new("painter.view.grid", json!({ "isometric": true })));
+        assert!(app.snapshot.pixel_grid);
+        assert!(app.snapshot.iso_grid);
+
+        // Create two layers so Smart Guides can snap Mover to Target and expose temporary StageGuide lines.
+        app.exec("l.a", CommandInvocation::new("painter.layer.add", json!({ "name": "Target" })));
+        app.exec(
+            "sel.a",
+            CommandInvocation::new("painter.select.rect", json!({ "x": 20, "y": 20, "width": 40, "height": 40 })),
+        );
+        app.exec("fill.a", CommandInvocation::new("painter.edit.fill", json!({ "color": "#ff0000" })));
+        app.exec("sel.clear.a", CommandInvocation::new("painter.select.deselect", json!({})));
+        app.exec("l.b", CommandInvocation::new("painter.layer.add", json!({ "name": "Mover" })));
+        app.exec(
+            "sel.b",
+            CommandInvocation::new("painter.select.rect", json!({ "x": 100, "y": 100, "width": 40, "height": 40 })),
+        );
+        app.exec("fill.b", CommandInvocation::new("painter.edit.fill", json!({ "color": "#0000ff" })));
+        app.exec("sel.clear.b", CommandInvocation::new("painter.select.deselect", json!({})));
+
+        app.exec("sg.on", CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": true })));
+        assert!(app.snapshot.smart_guides);
+
+        app.exec("mv.begin", CommandInvocation::new("painter.layer.moveBegin", json!({})));
+        app.exec(
+            "mv.step",
+            CommandInvocation::new(
+                "painter.layer.moveStep",
+                json!({ "dx": -78, "dy": -78, "absolute": true, "preview": true }),
+            ),
+        );
+        let smart_count = app.snapshot.guides.iter().filter(|g| g.smart).count();
+        assert_eq!(smart_count, 2, "snapped move must surface vertical + horizontal smart guides in snapshot");
+
+        app.exec("mv.end", CommandInvocation::new("painter.layer.moveEnd", json!({})));
+        assert_eq!(app.snapshot.guides.iter().filter(|g| g.smart).count(), 0);
     }
 }
