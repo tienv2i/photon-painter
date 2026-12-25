@@ -114,14 +114,24 @@ impl<'a> RegionCtx<'a> {
 }
 
 /// Flattens an arbitrary slice of layers bottom-to-top into straight-alpha `size` RGBA8 bytes.
-pub fn flatten_slice(size: crate::geom::PixelSize, layers: &[LayerNode]) -> Vec<u8> {
+/// Flattens `layers` bottom-to-top over `background_rgba` (when `alpha > 0`) into straight-RGBA8 bytes.
+pub fn flatten_slice_over_bg(size: crate::geom::PixelSize, layers: &[LayerNode], background_rgba: [u8; 4]) -> Vec<u8> {
     let w = size.width;
     let h = size.height;
     let mut canvas = vec![0u8; (w as usize).saturating_mul(h as usize).saturating_mul(4)];
+    if background_rgba[3] > 0 {
+        for px in canvas.as_chunks_mut::<4>().0 {
+            *px = background_rgba;
+        }
+    }
     let full = PixelRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 };
     let ctx = RegionCtx::full_backdrop(w, h, full, layers);
     composite_stack_region(layers, ctx, &mut canvas);
     canvas
+}
+
+pub fn flatten_slice(size: crate::geom::PixelSize, layers: &[LayerNode]) -> Vec<u8> {
+    flatten_slice_over_bg(size, layers, [0, 0, 0, 0])
 }
 
 /// Flattens `layers` over ONLY `region` into a tight `region.width() x region.height()` straight-RGBA8 buffer.

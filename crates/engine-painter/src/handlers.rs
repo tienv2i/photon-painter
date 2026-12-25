@@ -793,9 +793,16 @@ pub fn handle_layer_delete(session: &mut Session, args: &Value) -> Result<Value>
         }
         let deleted = doc.remove_layer(id);
         doc.move_layer_selection.clear();
-        return Ok(
-            json!({ "deleted": deleted, "layer_count": doc.layers.len(), "active_layer_id": doc.active_layer_id }),
-        );
+        let active_id = doc.active_layer_id;
+        let layer_count = doc.layers.len();
+        if deleted
+            && let Ok(ws) = session.slot_mut::<PainterState>()
+            && ws.selected_path_node.is_some_and(|n| n.layer_id == id)
+        {
+            ws.selected_path_node = None;
+            ws.selected_path_nodes.retain(|n| n.layer_id != id);
+        }
+        return Ok(json!({ "deleted": deleted, "layer_count": layer_count, "active_layer_id": active_id }));
     }
     let mut deleted_count = 0usize;
     for &id in &ids {

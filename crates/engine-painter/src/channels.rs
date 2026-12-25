@@ -248,6 +248,7 @@ pub fn alpha_display_signature(doc: &PainterDocument) -> u64 {
         | (u64::from(doc.channel_mask.b) << 2)
         | (u64::from(doc.channel_mask.a) << 3);
     mix(bits);
+    mix(u64::from(u32::from_le_bytes(doc.background_rgba)));
     mix(doc.alpha_channels.len() as u64);
     for ch in &doc.alpha_channels {
         mix(ch.id);

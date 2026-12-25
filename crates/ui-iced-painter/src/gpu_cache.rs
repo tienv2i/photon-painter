@@ -1638,7 +1638,8 @@ fn build_below_above_preview_for_ids(
     if !seen_target {
         return None;
     }
-    let below_rgba = flatten_slice(doc.size, &below_layers);
+    let below_rgba =
+        photon_painter_engine::painter::compose::flatten_slice_over_bg(doc.size, &below_layers, doc.background_rgba);
     let (below_ds, bw, bh) = downsample_rgba_to_max_edge(below_rgba.clone(), w, h, MAX_LIVE_PREVIEW_EDGE);
     let mut below_checker_ds = vec![0u8; below_ds.len()];
     blend_checker_channel_region(

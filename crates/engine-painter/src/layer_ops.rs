@@ -162,7 +162,7 @@ pub fn merge_visible(doc: &mut PainterDocument) -> Result<u64, String> {
         return Err("no visible layers to merge".to_string());
     };
     let hidden_below = doc.layers[..top_vis_idx].iter().filter(|l| !l.visible).count();
-    let rgba = flatten_slice(doc.size, &doc.layers);
+    let rgba = crate::compose::flatten_slice_over_bg(doc.size, &doc.layers, doc.background_rgba);
     let surface = TiledSurface::from_rgba8(doc.size.width, doc.size.height, &rgba);
     let new_id = doc.alloc_layer_id();
     let merged = LayerNode::new(new_id, "Merged", LayerKind::Raster(surface));

@@ -515,7 +515,29 @@ impl PainterApp {
             }
         } else if self.snapshot.active_doc.as_ref().is_some_and(|d| d.has_selection) {
             self.exec("key.delete", CommandInvocation::new("painter.select.delete", serde_json::json!({})));
+        } else if matches!(
+            self.snapshot.active_tool,
+            PainterTool::PathSelect | PainterTool::DirectSelect | PainterTool::Move
+        ) && self.active_vector_layer_deletable()
+        {
+            self.exec("key.delete.vector_layer", CommandInvocation::new("painter.layer.delete", serde_json::json!({})));
         }
+    }
+
+    fn active_vector_layer_deletable(&self) -> bool {
+        let Ok(guard) = self.session.lock() else {
+            return false;
+        };
+        let Ok(docs) = guard.slot::<photon_painter_engine::PainterDocumentSlot>() else {
+            return false;
+        };
+        let Some(doc) = docs.active_doc() else {
+            return false;
+        };
+        doc.layers.len() > 1
+            && doc
+                .active_layer()
+                .is_some_and(|l| !l.locked && matches!(l.kind, photon_painter_engine::LayerKind::Vector(_)))
     }
 
     fn handle_escape_shortcut(&mut self) {
