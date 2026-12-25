@@ -1139,29 +1139,32 @@ impl PainterSnapshot {
             } else {
                 (Vec::new(), None, None)
             };
-        let move_selection_box_uv =
-            if doc_visible && ws.active_tool == PainterTool::Move && ws.active_transform.is_none() {
-                docs.active_doc().and_then(|d| {
-                    if let Some(mv) = ws.active_move.as_ref().filter(|m| m.doc_id == d.id)
-                        && let Some(bounds) = mv.last_bounds
-                    {
-                        return Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(d, bounds));
+        let move_selection_box_uv = if doc_visible && ws.active_transform.is_none() {
+            docs.active_doc().and_then(|d| {
+                if let Some(fl) = ws.active_float.as_ref().filter(|f| f.doc_id == d.id) {
+                    let bounds = fl.start_bbox.map(|b| b.translate(fl.offset_x, fl.offset_y)).or(fl.last_bounds);
+                    if let Some(b) = bounds {
+                        return Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(d, b));
                     }
-                    if let Some(fl) = ws.active_float.as_ref().filter(|f| f.doc_id == d.id && f.deferred)
-                        && let Some(bounds) = fl.start_bbox.map(|b| b.translate(fl.offset_x, fl.offset_y))
-                    {
-                        return Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(d, bounds));
-                    }
-                    let is_raster = d.active_layer().is_some_and(|l| matches!(l.kind, LayerKind::Raster(_)));
-                    if is_raster && let Some(sel_bounds) = d.selection.as_ref().and_then(|s| s.bounds()) {
-                        Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(d, sel_bounds))
-                    } else {
-                        photon_painter_engine::painter::move_ops::active_layer_bounds_uv(d)
-                    }
-                })
-            } else {
-                None
-            };
+                }
+                if ws.active_tool != PainterTool::Move {
+                    return None;
+                }
+                if let Some(mv) = ws.active_move.as_ref().filter(|m| m.doc_id == d.id)
+                    && let Some(bounds) = mv.last_bounds
+                {
+                    return Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(d, bounds));
+                }
+                let is_raster = d.active_layer().is_some_and(|l| matches!(l.kind, LayerKind::Raster(_)));
+                if is_raster && let Some(sel_bounds) = d.selection.as_ref().and_then(|s| s.bounds()) {
+                    Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(d, sel_bounds))
+                } else {
+                    photon_painter_engine::painter::move_ops::active_layer_bounds_uv(d)
+                }
+            })
+        } else {
+            None
+        };
         let move_show_transform_box_uv = ws.move_show_transform.then_some(move_selection_box_uv).flatten();
         // Deferred outline/float drags only record the integer delta, so expose it as a
         // document-UV offset for the GPU marching ants (and keep guide snap flags live across

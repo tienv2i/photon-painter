@@ -85,7 +85,7 @@ pub(crate) fn cleanup_sessions_on_tool_switch(session: &mut Session, next_tool: 
         ws.crop_rect = None;
         ws.crop_rect_doc_id = None;
     }
-    if prev_tool != next_tool {
+    if prev_tool != next_tool && next_tool != PainterTool::Move {
         commit_active_float(session)?;
     }
     if has_move {

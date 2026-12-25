@@ -78,6 +78,7 @@ pub fn handle_select_deselect(session: &mut Session, _args: &Value) -> Result<Va
 }
 
 pub fn handle_select_invert(session: &mut Session, _args: &Value) -> Result<Value> {
+    crate::float_selection::commit_active_float(session)?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
     let inverted = match &doc.selection {

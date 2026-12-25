@@ -75,6 +75,15 @@ impl PainterApp {
             return;
         }
         if self.active_doc_has_selection_float() {
+            let has_live_float = self.snapshot.has_floating_selection;
+            if has_live_float && !self.point_inside_active_float_or_selection(ev.doc_pos, ev.stage_size) {
+                self.exec("move.float.commit", CommandInvocation::new("painter.select.drop", serde_json::json!({})));
+                self.exec(
+                    "move.float.deselect",
+                    CommandInvocation::new("painter.select.deselect", serde_json::json!({})),
+                );
+                return;
+            }
             self.move_start_doc_pos = Some(ev.doc_pos);
             self.capture_float_origin();
             return;

@@ -1856,7 +1856,7 @@ fn sync_float_gpu_preview(
     snap.quick_mask_tiles = c.quick_mask_tiles.clone();
     snap.has_floating_selection = true;
     let bounds = fl.start_bbox.map(|b| b.translate(fl.offset_x, fl.offset_y));
-    if snap.active_tool == photon_painter_engine::PainterTool::Move {
+    if snap.active_tool == photon_painter_engine::PainterTool::Move || snap.has_floating_selection {
         let box_uv = bounds.map(|b| photon_painter_engine::painter::move_ops::layer_bounds_uv(doc, b));
         snap.move_selection_box_uv = box_uv;
         if snap.move_show_transform_box_uv.is_some() {
