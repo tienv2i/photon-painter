@@ -327,6 +327,65 @@ fn map_crop_cursor(c: photon_painter_ui_kit::CropCursor) -> mouse::Interaction {
     }
 }
 
+fn cursor_for_transform_handle(
+    handle: photon_painter_ui_kit::TransformHandle,
+    mode: photon_painter_engine::TransformMode,
+    total_rot_deg: f64,
+    dragging: bool,
+) -> mouse::Interaction {
+    use photon_painter_engine::TransformMode;
+    use photon_painter_ui_kit::TransformHandle;
+    match handle {
+        TransformHandle::Rotate => {
+            if dragging {
+                mouse::Interaction::Grabbing
+            } else {
+                mouse::Interaction::Grab
+            }
+        }
+        TransformHandle::Body | TransformHandle::Pivot => {
+            if dragging {
+                mouse::Interaction::Grabbing
+            } else {
+                mouse::Interaction::Move
+            }
+        }
+        TransformHandle::WarpPoint(_) => {
+            if dragging {
+                mouse::Interaction::Grabbing
+            } else {
+                mouse::Interaction::Pointer
+            }
+        }
+        _ if mode == TransformMode::Rotate => {
+            if dragging {
+                mouse::Interaction::Grabbing
+            } else {
+                mouse::Interaction::Grab
+            }
+        }
+        _ => {
+            let base_deg = match handle {
+                TransformHandle::Right | TransformHandle::Left => 0.0,
+                TransformHandle::BottomRight | TransformHandle::TopLeft => 45.0,
+                TransformHandle::Bottom | TransformHandle::Top => 90.0,
+                TransformHandle::BottomLeft | TransformHandle::TopRight => 135.0,
+                _ => return mouse::Interaction::Move,
+            };
+            let angle = (base_deg + total_rot_deg).rem_euclid(180.0);
+            if angle < 22.5 || angle >= 157.5 {
+                mouse::Interaction::ResizingHorizontally
+            } else if angle < 67.5 {
+                mouse::Interaction::ResizingDiagonallyDown
+            } else if angle < 112.5 {
+                mouse::Interaction::ResizingVertically
+            } else {
+                mouse::Interaction::ResizingDiagonallyUp
+            }
+        }
+    }
+}
+
 impl PainterApp {
     #[cfg_attr(not(test), allow(dead_code))]
     fn boot(session: SharedSession, control_port: u16, init_dims: [f32; 2]) -> (Self, Task<PainterMsg>) {
@@ -637,11 +696,87 @@ impl PainterApp {
         ])
     }
 
+    fn transform_cursor_override(&self) -> Option<mouse::Interaction> {
+        let view_rot = self.snapshot.active_doc.as_ref().map_or(0.0, |d| f64::from(d.view_rotation_deg));
+        if let Some(drag) = self.transform_drag {
+            let (rot_deg, mode) = self
+                .snapshot
+                .transform_overlay
+                .map_or((drag.start_params.rotation_deg, drag.start_params.mode), |ov| {
+                    (ov.params.rotation_deg, ov.params.mode)
+                });
+            return Some(cursor_for_transform_handle(drag.handle, mode, rot_deg + view_rot, true));
+        }
+        if self.space_held {
+            return None;
+        }
+        let ov = self.snapshot.transform_overlay?;
+        let doc_pos = self.last_doc_pointer?;
+        let doc = self.snapshot.active_doc.as_ref()?;
+        let stage_sz = self.last_stage_size.unwrap_or(self.window_size);
+        let zoom = f64::from(doc.zoom_override.unwrap_or_else(|| self.compute_fit_zoom(stage_sz)).max(0.05));
+        let tol = (12.0 / zoom).clamp(6.0, 48.0);
+        let handle = if let Some(warp_pts) = ov.warp_points_doc {
+            photon_painter_ui_kit::transform_overlay::hit_test_warp_handle(warp_pts, ov.corners_doc, doc_pos, tol)
+        } else {
+            photon_painter_ui_kit::hit_test_transform_handle(
+                ov.corners_doc,
+                ov.handles_doc,
+                ov.rotate_doc,
+                ov.pivot_doc,
+                doc_pos,
+                tol,
+            )
+        }?;
+        if ov.params.mode == photon_painter_engine::TransformMode::Scale
+            && handle == photon_painter_ui_kit::TransformHandle::Rotate
+        {
+            return None;
+        }
+        Some(cursor_for_transform_handle(handle, ov.params.mode, ov.params.rotation_deg + view_rot, false))
+    }
+
+    fn modifier_hover_cursor_override(&self) -> Option<mouse::Interaction> {
+        let tool = self.snapshot.active_tool;
+        if tool == PainterTool::Zoom && self.modifiers.alt() {
+            return Some(mouse::Interaction::ZoomOut);
+        }
+        if tool == PainterTool::Move && self.modifiers.alt() {
+            return Some(mouse::Interaction::Copy);
+        }
+        let dragging = self.painting
+            || self.vector_erasing
+            || !self.vector_brush_draft.is_empty()
+            || self.drag_box.is_some()
+            || self.gradient_canvas_drag.is_some();
+        if !dragging {
+            let alt_eyedrop = self.modifiers.alt()
+                && matches!(
+                    tool,
+                    PainterTool::Brush
+                        | PainterTool::VectorBrush
+                        | PainterTool::Eraser
+                        | PainterTool::Shape
+                        | PainterTool::FillBucket
+                        | PainterTool::Gradient
+                );
+            let ctrl_eyedrop = self.snapshot.canvas_control_scheme.ctrl_picks_color_on_brush()
+                && self.modifiers.command()
+                && matches!(tool, PainterTool::Brush | PainterTool::VectorBrush | PainterTool::Eraser);
+            if alt_eyedrop || ctrl_eyedrop {
+                return Some(mouse::Interaction::Crosshair);
+            }
+        }
+        None
+    }
+
     fn compute_cursor_override(&self) -> Option<mouse::Interaction> {
         if self.panning {
             Some(mouse::Interaction::Grabbing)
         } else if let Some(inline_cursor) = self.inline_text_cursor_override() {
             Some(inline_cursor)
+        } else if let Some(transform_cursor) = self.transform_cursor_override() {
+            Some(transform_cursor)
         } else if let Some((handle, _, _)) = self.crop_drag {
             let rot = self.snapshot.active_doc.as_ref().map_or(0.0, |d| f64::from(d.view_rotation_deg));
             Some(map_crop_cursor(photon_painter_ui_kit::cursor_for_crop_handle(handle, rot)))
@@ -687,6 +822,8 @@ impl PainterApp {
             Some(mouse::Interaction::Crosshair)
         } else if self.space_held {
             Some(mouse::Interaction::Grab)
+        } else if let Some(hover_cursor) = self.modifier_hover_cursor_override() {
+            Some(hover_cursor)
         } else if let Some(doc) = self.snapshot.active_doc.as_ref() {
             let paint_blocked = match self.snapshot.active_tool {
                 PainterTool::Brush
@@ -6535,5 +6672,121 @@ mod tests {
 
         app.exec("mode.bs", CommandInvocation::new("painter.pen.setCurveMode", json!({ "mode": "b_spline" })));
         assert_eq!(app.snapshot.curvature_mode, CurveMode::BSpline);
+    }
+
+    #[test]
+    fn cursor_override_transform_handles_and_drag_respect_rotation() {
+        use super::input::TransformDragState;
+        use iced::mouse;
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1200.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "sel.rect",
+            CommandInvocation::new("painter.select.rect", json!({ "x": 40, "y": 40, "width": 120, "height": 120 })),
+        );
+        app.exec("fill", CommandInvocation::new("painter.edit.fill", json!({ "color": "#ff0000" })));
+        app.exec("sel.clear", CommandInvocation::new("painter.select.deselect", json!({})));
+        app.exec("tr.begin", CommandInvocation::new("painter.transform.begin", json!({})));
+
+        assert!(app.snapshot.transform_overlay.is_some(), "expected active transform overlay");
+        let Some(ov) = app.snapshot.transform_overlay else {
+            return;
+        };
+
+        // TopLeft corner -> NW-SE diagonal
+        app.last_doc_pointer = Some(ov.handles_doc[0]);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::ResizingDiagonallyDown));
+        // Top edge -> Vertical
+        app.last_doc_pointer = Some(ov.handles_doc[1]);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::ResizingVertically));
+        // TopRight corner -> NE-SW diagonal
+        app.last_doc_pointer = Some(ov.handles_doc[2]);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::ResizingDiagonallyUp));
+        // Right edge -> Horizontal
+        app.last_doc_pointer = Some(ov.handles_doc[3]);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::ResizingHorizontally));
+        // Rotate handle -> Grab
+        app.last_doc_pointer = Some(ov.rotate_doc);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::Grab));
+        // Pivot & interior body -> Move
+        app.last_doc_pointer = Some(ov.pivot_doc);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::Move));
+        app.last_doc_pointer = Some([ov.handles_doc[0][0] + 25.0, ov.handles_doc[0][1] + 25.0]);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::Move));
+
+        // Rotating view by 90 deg rotates horizontal edge handle to vertical resize cursor.
+        if let Some(doc) = app.snapshot.active_doc.as_mut() {
+            doc.view_rotation_deg = 90.0;
+        }
+        app.last_doc_pointer = Some(ov.handles_doc[3]);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::ResizingVertically));
+        app.last_doc_pointer = Some(ov.handles_doc[0]);
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::ResizingDiagonallyUp));
+
+        // Active transform drag shows Grabbing on Rotate/Body and resize cursor on scale handle.
+        app.transform_drag =
+            Some(TransformDragState::from_overlay(ov, photon_painter_ui_kit::TransformHandle::Rotate, ov.rotate_doc));
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::Grabbing));
+        app.transform_drag = Some(TransformDragState::from_overlay(
+            ov,
+            photon_painter_ui_kit::TransformHandle::Right,
+            ov.handles_doc[3],
+        ));
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::ResizingVertically));
+    }
+
+    #[test]
+    fn cursor_override_zoom_alt_move_alt_and_eyedropper_hover_across_schemes() {
+        use iced::mouse;
+        use photon_painter_engine::CanvasControlScheme;
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1200.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 128, "height": 128 })));
+
+        // Zoom + Alt -> ZoomOut
+        app.snapshot.active_tool = PainterTool::Zoom;
+        app.modifiers = keyboard::Modifiers::empty();
+        assert_eq!(app.compute_cursor_override(), None);
+        app.modifiers = keyboard::Modifiers::ALT;
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::ZoomOut));
+
+        // Move + Alt -> Copy
+        app.snapshot.active_tool = PainterTool::Move;
+        app.modifiers = keyboard::Modifiers::empty();
+        assert_eq!(app.compute_cursor_override(), None);
+        app.modifiers = keyboard::Modifiers::ALT;
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::Copy));
+
+        // Alt Eyedropper hover on paint/fill/shape tools when idle, suppressed while painting.
+        for tool in [
+            PainterTool::Brush,
+            PainterTool::VectorBrush,
+            PainterTool::Eraser,
+            PainterTool::Shape,
+            PainterTool::FillBucket,
+            PainterTool::Gradient,
+        ] {
+            app.snapshot.active_tool = tool;
+            app.modifiers = keyboard::Modifiers::ALT;
+            assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::Crosshair), "tool={tool:?}");
+        }
+        app.snapshot.active_tool = PainterTool::Brush;
+        app.painting = true;
+        assert_eq!(app.compute_cursor_override(), None);
+        app.painting = false;
+
+        // Ctrl Eyedropper hover on Brush/Eraser respects CanvasControlScheme::ctrl_picks_color_on_brush.
+        app.modifiers = keyboard::Modifiers::COMMAND;
+        for scheme in [CanvasControlScheme::Krita, CanvasControlScheme::Photoshop, CanvasControlScheme::Hybrid] {
+            app.snapshot.canvas_control_scheme = scheme;
+            let expected = scheme.ctrl_picks_color_on_brush().then_some(mouse::Interaction::Crosshair);
+            app.snapshot.active_tool = PainterTool::Brush;
+            assert_eq!(app.compute_cursor_override(), expected, "scheme={scheme:?}");
+            app.snapshot.active_tool = PainterTool::Eraser;
+            assert_eq!(app.compute_cursor_override(), expected, "scheme={scheme:?}");
+        }
     }
 }
