@@ -6,7 +6,7 @@ use photon_painter_engine_ui::{DialogFieldSpec, StudioSectionSpec};
 use serde_json::{Value, json};
 
 use super::types::{num_spec, opt, select_spec, toggle_spec};
-use crate::gemini_dewatermark::{GeminiDewatermarkParams, GeminiWatermarkSize};
+use crate::gemini_dewatermark::{GeminiAlphaMode, GeminiDewatermarkParams, GeminiWatermarkSize};
 
 fn size_choices() -> Vec<photon_painter_engine_ui::DialogChoice> {
     vec![
@@ -14,6 +14,14 @@ fn size_choices() -> Vec<photon_painter_engine_ui::DialogChoice> {
         opt("banana3", "painter.ai_studio.gemini.size_banana3"),
         opt("small", "painter.ai_studio.gemini.size_small"),
         opt("large", "painter.ai_studio.gemini.size_large"),
+    ]
+}
+
+fn alpha_mode_choices() -> Vec<photon_painter_engine_ui::DialogChoice> {
+    vec![
+        opt("uncomposite", "painter.ai_studio.gemini.alpha_uncomposite"),
+        opt("rgb_only", "painter.ai_studio.gemini.alpha_rgb_only"),
+        opt("skip_transparent", "painter.ai_studio.gemini.alpha_skip_transparent"),
     ]
 }
 
@@ -46,6 +54,12 @@ pub(crate) fn apply_field(gemini: &mut GeminiDewatermarkParams, key: &str, val: 
         "gemini_alpha_scale" => {
             if let Some(v) = val.as_f64() {
                 gemini.alpha_scale = (v as f32 / 100.0).clamp(0.5, 1.5);
+                return true;
+            }
+        }
+        "gemini_alpha_mode" => {
+            if let Some(mode) = val.as_str().and_then(GeminiAlphaMode::from_id) {
+                gemini.alpha_mode = mode;
                 return true;
             }
         }
@@ -88,6 +102,7 @@ pub(crate) fn section() -> StudioSectionSpec {
         expanded: true,
         fields: vec![
             select_spec("gemini_size", "painter.ai_studio.gemini.size", size_choices()),
+            select_spec("gemini_alpha_mode", "painter.ai_studio.gemini.alpha_mode", alpha_mode_choices()),
             toggle_spec("gemini_auto_detect", "painter.ai_studio.gemini.auto_detect"),
             toggle_spec("gemini_force", "painter.ai_studio.gemini.force"),
             num_spec("gemini_logo_value", "painter.ai_studio.gemini.logo_value", 128.0, 255.0, 1.0),
@@ -105,6 +120,7 @@ pub(crate) fn insert_fields(gemini: &GeminiDewatermarkParams, fields: &mut BTree
     fields.insert("gemini_force".to_string(), Value::Bool(gemini.force));
     fields.insert("gemini_logo_value".to_string(), json!(f64::from(gemini.logo_value)));
     fields.insert("gemini_alpha_scale".to_string(), json!((gemini.alpha_scale * 100.0).round()));
+    fields.insert("gemini_alpha_mode".to_string(), json!(gemini.alpha_mode.id()));
     fields.insert("gemini_offset_x".to_string(), json!(gemini.offset_x as f64));
     fields.insert("gemini_offset_y".to_string(), json!(gemini.offset_y as f64));
     fields.insert("gemini_passes".to_string(), json!(gemini.passes as f64));

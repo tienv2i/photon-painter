@@ -755,13 +755,19 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.ai.geminiDewatermark",
             "Gemini Dewatermark",
-            "Losslessly remove Google Gemini / Imagen watermark via reverse alpha blending",
+            "Losslessly remove Google Gemini / Imagen / Banana 3 watermark via alpha-aware reverse alpha blending",
             json!({
                 "type": "object",
                 "properties": {
-                    "size": { "type": "string", "enum": ["auto", "small", "large"] },
-                    "strength": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
-                    "output_new_layer": { "type": "boolean" }
+                    "size": { "type": "string", "enum": ["auto", "banana3", "small", "large"] },
+                    "alpha_mode": { "type": "string", "enum": ["uncomposite", "rgb_only", "skip_transparent"] },
+                    "auto_detect": { "type": "boolean" },
+                    "force": { "type": "boolean" },
+                    "logo_value": { "type": "number", "minimum": 128.0, "maximum": 255.0 },
+                    "alpha_scale": { "type": "number", "minimum": 0.5, "maximum": 1.5 },
+                    "offset_x": { "type": "integer", "minimum": -64, "maximum": 64 },
+                    "offset_y": { "type": "integer", "minimum": -64, "maximum": 64 },
+                    "passes": { "type": "integer", "minimum": 1, "maximum": 3 }
                 }
             }),
             has_active_doc,

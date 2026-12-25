@@ -4,6 +4,7 @@
 //! document `gpu_cache` and `Mutex<Session>` so interactive brush/warp/slider hot-paths run at
 //! 60 fps without full `refresh_snapshot()` rebuilds, and Cancel is zero-cost (`clear()`).
 
+use crate::gpu_cache::{CheckerboardConfig, active_checkerboard, blend_checker_rgba8};
 use iced::Size;
 use iced::widget::image::Handle;
 use photon_painter_engine::StudioViewMode;
@@ -44,17 +45,19 @@ impl StudioDialogGpuCache {
         let w = doc_width.max(1);
         let h = doc_height.max(1);
         let expected = w as usize * h as usize * 4;
-        let overview = if rgba.len() >= expected {
-            Handle::from_rgba(w, h, rgba[..expected].to_vec())
+        let checker = active_checkerboard();
+        let display_rgba = (rgba.len() >= expected).then(|| blend_checker_rgba8(rgba, w, h, checker));
+        let overview = if let Some(disp) = display_rgba.as_ref() {
+            Handle::from_rgba(w, h, disp.clone())
         } else {
             Handle::from_rgba(1, 1, vec![0, 0, 0, 0])
         };
         let mut before_tiles = TilePyramid::new(w, h, STUDIO_GPU_TILE_SIZE, STUDIO_GPU_MAX_TILES);
         let mut after_tiles = TilePyramid::new(w, h, STUDIO_GPU_TILE_SIZE, STUDIO_GPU_MAX_TILES);
         let full_rect = RectPx::new(0, 0, w as i32, h as i32);
-        if rgba.len() >= expected {
-            let _ = before_tiles.patch_dirty_rect_rgba8(rgba, full_rect);
-            let _ = after_tiles.patch_dirty_rect_rgba8(rgba, full_rect);
+        if let Some(disp) = display_rgba.as_deref() {
+            let _ = before_tiles.patch_dirty_rect_rgba8(disp, full_rect);
+            let _ = after_tiles.patch_dirty_rect_rgba8(disp, full_rect);
         }
         Self {
             doc_width: w,
@@ -95,12 +98,29 @@ impl StudioDialogGpuCache {
         self.mask_overlay.len()
     }
 
-    /// Re-uploads ONLY the `after_tiles` intersecting `dirty` from `rgba` (`O(dirty)`).
+    /// Re-uploads ONLY the `after_tiles` intersecting `dirty` from `rgba` (`O(dirty)`),
+    /// compositing transparent pixels over the active studio checkerboard.
     ///
     /// Leaves `before_tiles` untouched so Before/After split comparisons stay exact.
     pub fn patch_after_dirty_rect(&mut self, rgba: &[u8], dirty: RectPx) -> usize {
-        let patched = self.after_tiles.patch_dirty_rect_rgba8(rgba, dirty);
+        let checker = active_checkerboard();
+        let patched = patch_pyramid_checker_dirty_rect(
+            &mut self.after_tiles,
+            rgba,
+            self.doc_width,
+            self.doc_height,
+            self.tile_size,
+            dirty,
+            checker,
+        );
         if patched > 0 {
+            if dirty.x0 <= 0 && dirty.y0 <= 0 && dirty.x1 >= self.doc_width as i32 && dirty.y1 >= self.doc_height as i32
+            {
+                let disp = blend_checker_rgba8(rgba, self.doc_width, self.doc_height, checker);
+                if !disp.is_empty() {
+                    self.after_overview = Handle::from_rgba(self.doc_width, self.doc_height, disp);
+                }
+            }
             self.revision = self.revision.saturating_add(1);
         }
         patched
@@ -200,6 +220,52 @@ impl StudioDialogGpuCache {
     }
 }
 
+fn patch_pyramid_checker_dirty_rect(
+    pyramid: &mut TilePyramid,
+    rgba: &[u8],
+    doc_w: u32,
+    doc_h: u32,
+    tile_size: u32,
+    dirty: RectPx,
+    checker: CheckerboardConfig,
+) -> usize {
+    let expected = (doc_w as usize).saturating_mul(doc_h as usize).saturating_mul(4);
+    if doc_w == 0 || doc_h == 0 || rgba.len() < expected {
+        return 0;
+    }
+    let clipped = dirty.intersect(RectPx::new(0, 0, doc_w as i32, doc_h as i32));
+    if clipped.is_empty() {
+        return 0;
+    }
+    let tx0 = (clipped.x0 as u32) / tile_size;
+    let ty0 = (clipped.y0 as u32) / tile_size;
+    let tx1 = (clipped.x1 as u32).saturating_sub(1) / tile_size;
+    let ty1 = (clipped.y1 as u32).saturating_sub(1) / tile_size;
+
+    let mut patched = 0usize;
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let x0 = tx * tile_size;
+            let y0 = ty * tile_size;
+            let tw = (doc_w - x0).min(tile_size);
+            let th = (doc_h - y0).min(tile_size);
+            let mut buf = Vec::with_capacity((tw as usize) * (th as usize) * 4);
+            for ry in 0..th {
+                let y = (y0 + ry) as i32;
+                let row_off = (y0 + ry) as usize * doc_w as usize * 4;
+                for rx in 0..tw {
+                    let x = (x0 + rx) as i32;
+                    let i = row_off + (x0 + rx) as usize * 4;
+                    buf.extend_from_slice(&checker.blend_pixel(x, y, [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]));
+                }
+            }
+            pyramid.insert(0, tx, ty, tw, th, Handle::from_rgba(tw, th, buf));
+            patched += 1;
+        }
+    }
+    patched
+}
+
 fn project_pyramid_tiles(pyramid: &TilePyramid, tile_size: u32, zoom: f32, img_x: f32, img_y: f32) -> Vec<TileQuad> {
     let ts = tile_size as f32 * zoom;
     pyramid
@@ -259,5 +325,20 @@ mod tests {
         assert_eq!(cache.before_tile_count(), 0);
         assert_eq!(cache.after_tile_count(), 0);
         assert_eq!(cache.mask_tile_count(), 0);
+    }
+
+    #[test]
+    fn checkerboard_blend_composites_transparent_pixels_over_active_grid() {
+        let cfg = CheckerboardConfig::from_settings(
+            photon_painter_engine::CheckerboardStyle::Light,
+            photon_painter_engine::CheckerboardSize::Small,
+        );
+        let rgba = [0, 0, 0, 0, 255, 0, 0, 255];
+        let even = cfg.blend_pixel(0, 0, [rgba[0], rgba[1], rgba[2], rgba[3]]);
+        let odd = cfg.blend_pixel(8, 0, [rgba[0], rgba[1], rgba[2], rgba[3]]);
+        let opaque = cfg.blend_pixel(0, 0, [rgba[4], rgba[5], rgba[6], rgba[7]]);
+        assert_eq!(even, [204, 204, 204, 255]);
+        assert_eq!(odd, [236, 236, 236, 255]);
+        assert_eq!(opaque, [255, 0, 0, 255]);
     }
 }

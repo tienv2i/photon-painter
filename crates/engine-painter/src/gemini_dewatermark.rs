@@ -94,6 +94,41 @@ impl GeminiWatermarkSize {
     }
 }
 
+/// How Gemini reverse alpha blending handles pixels with alpha `< 255` (transparent PNGs / logos).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeminiAlphaMode {
+    /// Exact Porter-Duff reverse alpha un-compositing: restores both source alpha and straight RGB
+    /// when a watermark was `source-over` composited onto opaque or transparent pixels.
+    #[default]
+    Uncomposite,
+    /// Legacy RGB-only reverse alpha blending; preserves the input alpha channel untouched.
+    RgbOnly,
+    /// Reverse-blends RGB only on pixels with non-zero alpha, leaving fully transparent pixels untouched.
+    SkipTransparent,
+}
+
+impl GeminiAlphaMode {
+    pub const ALL: &'static [Self] = &[Self::Uncomposite, Self::RgbOnly, Self::SkipTransparent];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Uncomposite => "uncomposite",
+            Self::RgbOnly => "rgb_only",
+            Self::SkipTransparent => "skip_transparent",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "uncomposite" | "reverse_alpha" | "transparent" | "auto" => Some(Self::Uncomposite),
+            "rgb_only" | "rgb" | "legacy" | "preserve_alpha" => Some(Self::RgbOnly),
+            "skip_transparent" | "skip" => Some(Self::SkipTransparent),
+            _ => None,
+        }
+    }
+}
+
 /// Configurable parameters for Gemini Dewatermark.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GeminiDewatermarkParams {
@@ -104,6 +139,9 @@ pub struct GeminiDewatermarkParams {
     /// Multiplier applied to the resolved preset's alpha map (`0.5..=1.5`, default `1.0`).
     #[serde(default = "default_one")]
     pub alpha_scale: f32,
+    /// Alpha handling mode for images with transparent or semi-transparent pixels.
+    #[serde(default)]
+    pub alpha_mode: GeminiAlphaMode,
     pub offset_x: i32,
     pub offset_y: i32,
     pub passes: u8,
@@ -121,6 +159,7 @@ impl Default for GeminiDewatermarkParams {
             force: false,
             logo_value: 255.0,
             alpha_scale: 1.0,
+            alpha_mode: GeminiAlphaMode::Uncomposite,
             offset_x: 0,
             offset_y: 0,
             passes: 1,
@@ -165,6 +204,58 @@ fn reverse_blend_pixel(channel: u8, alpha: f32, logo_value: f32) -> u8 {
     orig.clamp(0.0, 255.0).round() as u8
 }
 
+/// Reverses watermark compositing on one straight RGBA8 pixel according to `mode`.
+fn reverse_blend_rgba_pixel(px: [u8; 4], alpha_wm: f32, logo_value: f32, mode: GeminiAlphaMode) -> [u8; 4] {
+    if alpha_wm < ALPHA_THRESHOLD {
+        return px;
+    }
+    let a_wm = alpha_wm.min(MAX_ALPHA);
+    match mode {
+        GeminiAlphaMode::RgbOnly => [
+            reverse_blend_pixel(px[0], a_wm, logo_value),
+            reverse_blend_pixel(px[1], a_wm, logo_value),
+            reverse_blend_pixel(px[2], a_wm, logo_value),
+            px[3],
+        ],
+        GeminiAlphaMode::SkipTransparent => {
+            if px[3] == 0 {
+                px
+            } else {
+                [
+                    reverse_blend_pixel(px[0], a_wm, logo_value),
+                    reverse_blend_pixel(px[1], a_wm, logo_value),
+                    reverse_blend_pixel(px[2], a_wm, logo_value),
+                    px[3],
+                ]
+            }
+        }
+        GeminiAlphaMode::Uncomposite => {
+            if px[3] == 255 {
+                return [
+                    reverse_blend_pixel(px[0], a_wm, logo_value),
+                    reverse_blend_pixel(px[1], a_wm, logo_value),
+                    reverse_blend_pixel(px[2], a_wm, logo_value),
+                    255,
+                ];
+            }
+            let a_out = f32::from(px[3]) / 255.0;
+            let denom = 1.0 - a_wm;
+            let a_src = ((a_out - a_wm) / denom).clamp(0.0, 1.0);
+            if a_src <= ALPHA_THRESHOLD {
+                return [0, 0, 0, 0];
+            }
+            let scale = a_src * denom;
+            let logo_n = logo_value / 255.0;
+            let unblend = |c: u8| -> u8 {
+                let premul_out = (f32::from(c) / 255.0) * a_out;
+                let premul_src = premul_out - a_wm * logo_n;
+                ((premul_src / scale).clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            [unblend(px[0]), unblend(px[1]), unblend(px[2]), (a_src * 255.0).round().clamp(0.0, 255.0) as u8]
+        }
+    }
+}
+
 fn pearson_corr(xs: &[f32], ys: &[f32]) -> f32 {
     if xs.len() != ys.len() || xs.is_empty() {
         return 0.0;
@@ -197,6 +288,33 @@ fn central_gradients(buf: &[f32], dim: usize) -> (Vec<f32>, Vec<f32>) {
     (gx, gy)
 }
 
+fn score_signal_pair(obs: &[f32], rec: &[f32], alpha_f: &[f32], dim: usize) -> (f32, f32, f32, f32) {
+    let ncc = pearson_corr(obs, alpha_f);
+    let (gx, gy) = central_gradients(obs, dim);
+    let (rgx, rgy) = central_gradients(rec, dim);
+    let (agx, agy) = central_gradients(alpha_f, dim);
+    let gncc = 0.5 * (pearson_corr(&gx, &agx) + pearson_corr(&gy, &agy));
+
+    let amag_max = agx.iter().zip(agy.iter()).map(|(&x, &y)| x.hypot(y)).fold(0.0f32, f32::max);
+    let edge_thr = amag_max * 0.25;
+    let (mut e_before_sum, mut e_after_sum, mut e_n) = (0.0f32, 0.0f32, 0usize);
+    for i in 0..gx.len() {
+        if agx[i].hypot(agy[i]) > edge_thr {
+            e_before_sum += gx[i].hypot(gy[i]);
+            e_after_sum += rgx[i].hypot(rgy[i]);
+            e_n += 1;
+        }
+    }
+    let e_before = if e_n > 0 { e_before_sum / (e_n as f32) } else { 0.0 };
+    let e_after = if e_n > 0 { e_after_sum / (e_n as f32) } else { 0.0 };
+    let edge_drop = if e_before > 0.5 { ((e_before - e_after) / e_before).clamp(-4.0, 1.0) } else { 0.0 };
+    let mut raw_score = (0.35 * ncc.max(0.0) + 0.45 * gncc.max(0.0) + 0.20 * edge_drop.max(0.0)) * 100.0;
+    if edge_drop < 0.0 {
+        raw_score += edge_drop * 40.0;
+    }
+    (raw_score, ncc, gncc, edge_drop)
+}
+
 fn evaluate_candidate(
     rgba: &[u8],
     width: u32,
@@ -227,48 +345,46 @@ fn evaluate_candidate(
 
     let mut gray = Vec::with_capacity(count);
     let mut rec_gray = Vec::with_capacity(count);
+    let mut obs_alpha = Vec::with_capacity(count);
+    let mut rec_alpha = Vec::with_capacity(count);
     let mut alpha_f = Vec::with_capacity(count);
+    let mut transparent_pixels = 0usize;
+    let mut non_opaque_pixels = 0usize;
 
     for ry in 0..dim {
         let y = (rect.y0 as usize) + ry;
         for rx in 0..dim {
             let x = (rect.x0 as usize) + rx;
             let idx = (y * (width as usize) + x) * 4;
-            let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+            let px = [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
+            if px[3] == 0 {
+                transparent_pixels += 1;
+            }
+            if px[3] < 255 {
+                non_opaque_pixels += 1;
+            }
             let a = (f32::from(alpha_u8[ry * dim + rx]) / 255.0 * eff_scale).clamp(0.0, MAX_ALPHA);
-            gray.push(0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b));
+            let rec = reverse_blend_rgba_pixel(px, a, logo_val, params.alpha_mode);
+            gray.push(0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2]));
+            rec_gray.push(0.299 * f32::from(rec[0]) + 0.587 * f32::from(rec[1]) + 0.114 * f32::from(rec[2]));
+            obs_alpha.push(f32::from(px[3]));
+            rec_alpha.push(f32::from(rec[3]));
             alpha_f.push(a);
-            let rr = reverse_blend_pixel(r, a, logo_val);
-            let gg = reverse_blend_pixel(g, a, logo_val);
-            let bb = reverse_blend_pixel(b, a, logo_val);
-            rec_gray.push(0.299 * f32::from(rr) + 0.587 * f32::from(gg) + 0.114 * f32::from(bb));
         }
     }
 
-    let ncc = pearson_corr(&gray, &alpha_f);
-    let (gx, gy) = central_gradients(&gray, dim);
-    let (rgx, rgy) = central_gradients(&rec_gray, dim);
-    let (agx, agy) = central_gradients(&alpha_f, dim);
-    let gncc = 0.5 * (pearson_corr(&gx, &agx) + pearson_corr(&gy, &agy));
-
-    let amag_max = agx.iter().zip(agy.iter()).map(|(&x, &y)| x.hypot(y)).fold(0.0f32, f32::max);
-    let edge_thr = amag_max * 0.25;
-    let (mut e_before_sum, mut e_after_sum, mut e_n) = (0.0f32, 0.0f32, 0usize);
-    for i in 0..gx.len() {
-        if agx[i].hypot(agy[i]) > edge_thr {
-            e_before_sum += gx[i].hypot(gy[i]);
-            e_after_sum += rgx[i].hypot(rgy[i]);
-            e_n += 1;
-        }
+    if transparent_pixels == count {
+        return (0.0, empty);
     }
-    let e_before = if e_n > 0 { e_before_sum / (e_n as f32) } else { 0.0 };
-    let e_after = if e_n > 0 { e_after_sum / (e_n as f32) } else { 0.0 };
-    let edge_drop = if e_before > 0.5 { ((e_before - e_after) / e_before).clamp(-4.0, 1.0) } else { 0.0 };
 
-    let mut raw_score = (0.35 * ncc.max(0.0) + 0.45 * gncc.max(0.0) + 0.20 * edge_drop.max(0.0)) * 100.0;
-    if edge_drop < 0.0 {
-        raw_score += edge_drop * 40.0;
-    }
+    let (rgb_raw, rgb_ncc, rgb_gncc, rgb_drop) = score_signal_pair(&gray, &rec_gray, &alpha_f, dim);
+    let (raw_score, ncc, gncc, edge_drop) =
+        if non_opaque_pixels > 0 && params.alpha_mode == GeminiAlphaMode::Uncomposite {
+            let (a_raw, a_ncc, a_gncc, a_drop) = score_signal_pair(&obs_alpha, &rec_alpha, &alpha_f, dim);
+            if a_raw > rgb_raw { (a_raw, a_ncc, a_gncc, a_drop) } else { (rgb_raw, rgb_ncc, rgb_gncc, rgb_drop) }
+        } else {
+            (rgb_raw, rgb_ncc, rgb_gncc, rgb_drop)
+        };
     let score = raw_score.clamp(0.0, 100.0);
     let detected =
         score >= DETECT_SCORE_THRESHOLD && gncc >= DETECT_GNCC_THRESHOLD && edge_drop >= DETECT_EDGE_DROP_THRESHOLD;
@@ -348,9 +464,9 @@ pub fn apply_gemini_dewatermark_rgba8(
                     continue;
                 }
                 let idx = (y * (width as usize) + x) * 4;
-                rgba[idx] = reverse_blend_pixel(rgba[idx], a, logo_val);
-                rgba[idx + 1] = reverse_blend_pixel(rgba[idx + 1], a, logo_val);
-                rgba[idx + 2] = reverse_blend_pixel(rgba[idx + 2], a, logo_val);
+                let px = [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
+                let out = reverse_blend_rgba_pixel(px, a, logo_val, params.alpha_mode);
+                rgba[idx..idx + 4].copy_from_slice(&out);
             }
         }
     }
@@ -382,10 +498,16 @@ pub(crate) fn add_synthetic_gemini_watermark_rgba8(
             let x = (rect.x0 as usize) + rx;
             let a = (f32::from(alpha_u8[ry * dim + rx]) / 255.0 * eff_scale).clamp(0.0, MAX_ALPHA);
             let idx = (y * (width as usize) + x) * 4;
-            for c in 0..3 {
-                let blended = a * logo_value + (1.0 - a) * f32::from(rgba[idx + c]);
-                rgba[idx + c] = blended.clamp(0.0, 255.0).round() as u8;
+            let a_src = f32::from(rgba[idx + 3]) / 255.0;
+            let a_out = a + a_src * (1.0 - a);
+            if a_out <= 1e-6 {
+                continue;
             }
+            for c in 0..3 {
+                let premul = a * (logo_value / 255.0) + (f32::from(rgba[idx + c]) / 255.0) * a_src * (1.0 - a);
+                rgba[idx + c] = ((premul / a_out).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            rgba[idx + 3] = (a_out.clamp(0.0, 1.0) * 255.0).round() as u8;
         }
     }
     rect
@@ -468,5 +590,94 @@ mod tests {
         assert_eq!(GeminiWatermarkSize::Auto.resolve(1024, 1024), GeminiWatermarkSize::Small);
         assert_eq!(GeminiWatermarkSize::Auto.resolve(1025, 1024), GeminiWatermarkSize::Small);
         assert_eq!(GeminiWatermarkSize::Auto.resolve(1025, 1025), GeminiWatermarkSize::Large);
+    }
+
+    #[test]
+    fn gemini_transparent_background_uncomposites_cleanly() {
+        let (w, h) = (256u32, 256u32);
+        let original = vec![0u8; (w * h * 4) as usize];
+        let mut wm = original.clone();
+        let rect = add_synthetic_gemini_watermark_rgba8(&mut wm, w, h, GeminiWatermarkSize::Small, 255.0);
+        // Watermark sparkle must have non-zero alpha before removal.
+        assert!(wm.as_chunks::<4>().0.iter().any(|px| px[3] > 20));
+
+        let (report, dirty) = apply_gemini_dewatermark_rgba8(&mut wm, w, h, GeminiDewatermarkParams::default());
+        assert!(report.detected, "expected detection on transparent background, score={}", report.score);
+        assert!(report.applied);
+        assert_eq!(dirty, rect);
+        assert!(wm.iter().all(|&b| b == 0), "expected fully restored transparent (0,0,0,0) canvas");
+    }
+
+    #[test]
+    fn gemini_semitransparent_edges_recover_and_modes_respect_alpha() {
+        let (w, h) = (256u32, 256u32);
+        let mut original = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) as usize) * 4;
+                if x % 2 == 0 {
+                    original[idx] = 200;
+                    original[idx + 1] = 100;
+                    original[idx + 2] = 60;
+                    original[idx + 3] = 128;
+                }
+            }
+        }
+        let mut wm = original.clone();
+        let _ = add_synthetic_gemini_watermark_rgba8(&mut wm, w, h, GeminiWatermarkSize::Small, 255.0);
+
+        let mut rgb_only = wm.clone();
+        let before_alpha: Vec<u8> = rgb_only.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        let _ = apply_gemini_dewatermark_rgba8(
+            &mut rgb_only,
+            w,
+            h,
+            GeminiDewatermarkParams { alpha_mode: GeminiAlphaMode::RgbOnly, force: true, ..Default::default() },
+        );
+        let after_alpha: Vec<u8> = rgb_only.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        assert_eq!(before_alpha, after_alpha, "RgbOnly must preserve input alpha untouched");
+
+        let mut uncomp = wm;
+        let (rep, _) = apply_gemini_dewatermark_rgba8(&mut uncomp, w, h, GeminiDewatermarkParams::default());
+        assert!(rep.applied);
+        let max_alpha_err = original
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(uncomp.as_chunks::<4>().0.iter())
+            .map(|(a, b)| a[3].abs_diff(b[3]))
+            .max()
+            .unwrap_or(255);
+        assert!(max_alpha_err <= 2, "expected near-lossless alpha recovery, max_alpha_err={max_alpha_err}");
+        let max_rgb_err = original
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(uncomp.as_chunks::<4>().0.iter())
+            .filter(|(a, _)| a[3] > 0)
+            .flat_map(|(a, b)| [a[0].abs_diff(b[0]), a[1].abs_diff(b[1]), a[2].abs_diff(b[2])])
+            .max()
+            .unwrap_or(255);
+        assert!(max_rgb_err <= 4, "expected clean straight RGB recovery on semi-transparent edge, err={max_rgb_err}");
+    }
+
+    #[test]
+    fn gemini_skip_transparent_and_empty_transparent_canvas() {
+        let (w, h) = (256u32, 256u32);
+        let empty = vec![0u8; (w * h * 4) as usize];
+        let mut buf = empty.clone();
+        let (rep, dirty) = apply_gemini_dewatermark_rgba8(&mut buf, w, h, GeminiDewatermarkParams::default());
+        assert!(!rep.detected);
+        assert!(!rep.applied);
+        assert!(dirty.is_empty());
+
+        let mut forced = empty;
+        let _ = apply_gemini_dewatermark_rgba8(
+            &mut forced,
+            w,
+            h,
+            GeminiDewatermarkParams { alpha_mode: GeminiAlphaMode::SkipTransparent, force: true, ..Default::default() },
+        );
+        assert!(forced.iter().all(|&b| b == 0));
     }
 }

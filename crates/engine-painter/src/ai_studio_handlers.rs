@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 use crate::ai_runtime_slot::AiRuntimeSlot;
 use crate::ai_studio_session::{AiOutputMode, AiStudioMode, AiStudioSession, AiStudioTool};
 use crate::doc::{LayerKind, PainterDocumentSlot};
-use crate::gemini_dewatermark::{GeminiDewatermarkParams, GeminiWatermarkSize, apply_gemini_dewatermark_rgba8};
+use crate::gemini_dewatermark::{
+    GeminiAlphaMode, GeminiDewatermarkParams, GeminiWatermarkSize, apply_gemini_dewatermark_rgba8,
+};
 use crate::mask::LayerMask;
 use crate::surface::TiledSurface;
 use crate::tools::PainterState;
@@ -248,8 +250,17 @@ pub fn handle_ai_studio_cancel(session: &mut Session, _params: &Value) -> Result
 /// Direct one-shot Gemini Dewatermark command (`painter.ai.geminiDewatermark`) for CLI/MCP/batch parity.
 pub fn handle_gemini_dewatermark_direct(session: &mut Session, params: &Value) -> Result<Value> {
     let mut cfg = GeminiDewatermarkParams::default();
-    if let Some(sz) = params.get("size").and_then(Value::as_str).and_then(GeminiWatermarkSize::from_id) {
-        cfg.size = sz;
+    if let Some(raw) = params.get("size").and_then(Value::as_str) {
+        cfg.size = GeminiWatermarkSize::from_id(raw).ok_or_else(|| EngineError::InvalidParams {
+            command: "painter.ai.geminiDewatermark".into(),
+            message: format!("unknown size `{raw}`"),
+        })?;
+    }
+    if let Some(raw) = params.get("alpha_mode").and_then(Value::as_str) {
+        cfg.alpha_mode = GeminiAlphaMode::from_id(raw).ok_or_else(|| EngineError::InvalidParams {
+            command: "painter.ai.geminiDewatermark".into(),
+            message: format!("unknown alpha_mode `{raw}`"),
+        })?;
     }
     if let Some(b) = params.get("auto_detect").and_then(Value::as_bool) {
         cfg.auto_detect = b;
@@ -307,6 +318,7 @@ pub fn handle_gemini_dewatermark_direct(session: &mut Session, params: &Value) -
         "applied": report.applied,
         "score": report.score,
         "size": report.resolved_size.id(),
+        "alpha_mode": cfg.alpha_mode.id(),
         "rect": [report.rect.x0, report.rect.y0, report.rect.x1, report.rect.y1],
     }))
 }
