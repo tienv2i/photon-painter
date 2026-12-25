@@ -491,4 +491,54 @@ mod tests {
         assert!(app.lasso_draft.points.is_empty());
         assert_eq!(app.snapshot.active_tool, photon_painter_engine::PainterTool::Crop);
     }
+
+    #[test]
+    fn direct_select_double_click_on_segment_inserts_anchor_and_options_expose_edit_shapes_controls() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "test",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100, "target_mode": "vector" }),
+            ),
+        );
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "direct_select" })));
+        assert_eq!(app.snapshot.vector_knots.len(), 4);
+
+        // Verify Edit Shapes toolbar controls (segmentToLine, segmentToCurve, mergeNodes, convertToPath) are present.
+        let ids: Vec<&str> = app
+            .snapshot
+            .options_bar
+            .controls
+            .iter()
+            .filter_map(|c| match c {
+                photon_painter_ui_kit::OptionControlSpec::IconAction { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["path.seg.line", "path.seg.curve", "path.merge_nodes", "path.convert_to_path"] {
+            assert!(ids.contains(&expected), "DirectSelect options bar missing `{expected}`");
+        }
+
+        // Double-click directly on top edge segment (midpoint x=80, y=20) inserts a 5th anchor.
+        let click = |app: &mut PainterApp, pos: [f64; 2]| {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Pressed(mouse::Button::Left),
+                doc_pos: pos,
+                stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+                stage_size: Size::new(800.0, 600.0),
+            });
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Released(mouse::Button::Left),
+                doc_pos: pos,
+                stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+                stage_size: Size::new(800.0, 600.0),
+            });
+        };
+        click(&mut app, [80.0, 20.0]);
+        click(&mut app, [80.0, 20.0]);
+        assert_eq!(app.snapshot.vector_knots.len(), 5);
+    }
 }

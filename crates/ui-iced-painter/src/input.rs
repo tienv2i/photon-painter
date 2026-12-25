@@ -1978,7 +1978,7 @@ impl PainterApp {
                 self.move_start_doc_pos = Some(ev.doc_pos);
             }
         } else if kind == "segment" {
-            if self.modifiers.shift() {
+            if is_double || self.modifiers.shift() {
                 self.exec(
                     "canvas.path.insert_anchor",
                     CommandInvocation::new(

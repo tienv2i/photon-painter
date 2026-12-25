@@ -582,7 +582,9 @@ pub(crate) fn build_options_bar(
         }
         PainterTool::DirectSelect => {
             let has_node = has_doc && has_vector && ws.selected_path_node.is_some();
+            let has_two_nodes = has_doc && has_vector && ws.selected_path_nodes.len() == 2;
             let vec_ready = has_doc && has_vector;
+            let can_convert_to_path = has_doc && doc.is_some_and(|d| d.has_live_shape || d.active_text.is_some());
             vec![
                 path_select_scope_dropdown("direct.select_scope", ws.path_select_all_layers, tr),
                 OptionControlSpec::Divider,
@@ -619,6 +621,25 @@ pub(crate) fn build_options_bar(
                     tooltip: tr("painter.path.mode.symmetric"),
                     command_id: "painter.path.setNodeMode".to_string(),
                     params: json!({ "mode": "symmetric" }),
+                    active: false,
+                    enabled: has_node,
+                },
+                OptionControlSpec::Divider,
+                OptionControlSpec::IconAction {
+                    id: "path.seg.line".to_string(),
+                    icon: IconId::Paths,
+                    tooltip: tr("painter.path.segment_to_line"),
+                    command_id: "painter.path.segmentToLine".to_string(),
+                    params: json!({}),
+                    active: false,
+                    enabled: has_node,
+                },
+                OptionControlSpec::IconAction {
+                    id: "path.seg.curve".to_string(),
+                    icon: IconId::CurvaturePen,
+                    tooltip: tr("painter.path.segment_to_curve"),
+                    command_id: "painter.path.segmentToCurve".to_string(),
+                    params: json!({}),
                     active: false,
                     enabled: has_node,
                 },
@@ -678,6 +699,24 @@ pub(crate) fn build_options_bar(
                     params: json!({}),
                     active: false,
                     enabled: vec_ready,
+                },
+                OptionControlSpec::IconAction {
+                    id: "path.merge_nodes".to_string(),
+                    icon: IconId::SelectIntersect,
+                    tooltip: tr("painter.path.merge_nodes"),
+                    command_id: "painter.path.mergeNodes".to_string(),
+                    params: json!({}),
+                    active: false,
+                    enabled: has_two_nodes,
+                },
+                OptionControlSpec::IconAction {
+                    id: "path.convert_to_path".to_string(),
+                    icon: IconId::ConvertPoint,
+                    tooltip: tr("painter.path.convert_to_path"),
+                    command_id: "painter.path.convertToPath".to_string(),
+                    params: json!({}),
+                    active: false,
+                    enabled: can_convert_to_path,
                 },
                 OptionControlSpec::IconAction {
                     id: "path.reverse".to_string(),
