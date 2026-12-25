@@ -160,7 +160,8 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
     if ws.active_float.is_none() && ws.active_move.is_none() {
         return Ok(());
     }
-    // Live vector style edits must keep a floating vector object alive so toolbar tweaks apply in place.
+    // Live vector style edits keep a floating vector object alive so toolbar tweaks apply in place;
+    // `painter.select.delete` handles deleting the floating piece itself without erasing the layer below.
     if ws.active_move.is_none()
         && matches!(
             id,
@@ -169,6 +170,7 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
                 | "painter.shape.swapFillStroke"
                 | "painter.shape.recolor"
                 | "painter.shape.setGradient"
+                | "painter.select.delete"
         )
     {
         return Ok(());

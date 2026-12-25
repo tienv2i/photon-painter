@@ -616,6 +616,59 @@ pub(crate) fn apply_source_vector_edit(
     Ok(changed)
 }
 
+/// Deletes the active floating selection instead of punching a hole through the layer below.
+/// - Inserted pieces (Shape, Grid, Pen, Paste) restore the untouched layer underneath.
+/// - Cut/copied selections discard the floating piece while preserving `rest_surface`/`rest_mask`.
+pub(crate) fn delete_active_float(session: &mut Session) -> Result<Option<Value>> {
+    let active_doc_id = session.slot::<PainterDocumentSlot>()?.active_id;
+    let matches_doc =
+        session.slot::<PainterState>()?.active_float.as_ref().is_some_and(|fl| Some(fl.doc_id) == active_doc_id);
+    if !matches_doc {
+        return Ok(None);
+    }
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.active_smart_guides.clear();
+    let Some(fl) = ws.active_float.take() else {
+        return Ok(None);
+    };
+    let (doc_id, dirty, revision) = {
+        let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let doc = slot
+            .active_doc_mut()
+            .filter(|d| d.id == fl.doc_id)
+            .ok_or_else(|| EngineError::Failed("floating selection document closed".to_string()))?;
+        let canvas = PixelRect::from_size(doc.size);
+        let dirty = match (fl.start_bbox, fl.last_bounds) {
+            (Some(a), Some(b)) => a.union(&b).inflate(2).intersect(&canvas),
+            (Some(a), None) | (None, Some(a)) => a.inflate(2).intersect(&canvas),
+            (None, None) => canvas,
+        };
+        if fl.base_selection.is_empty() {
+            // Inserted piece (Shape, Grid, Pen, Paste): restore the untouched layer beneath.
+            if let Some(layer) = doc.layer_mut(fl.layer_id)
+                && let Some(orig) = fl.original_surface
+            {
+                layer.kind = LayerKind::Raster(orig);
+            }
+        } else if let Some(layer) = doc.layer_mut(fl.layer_id) {
+            // Cut/copied float: drop the floating piece and keep the remaining layer pixels/mask.
+            if fl.mask_only {
+                if let Some(rest) = fl.rest_mask {
+                    layer.mask = Some(rest);
+                }
+            } else if let Some(rest) = fl.rest_surface {
+                layer.kind = LayerKind::Raster(rest);
+            }
+        }
+        doc.set_selection(None, false);
+        doc.touch();
+        (doc.id, dirty, doc.revision)
+    };
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.record_dirty(doc_id, revision, (!dirty.is_empty()).then_some(dirty));
+    Ok(Some(json!({ "cleared": true, "deleted_float": true })))
+}
+
 pub fn handle_select_drop(session: &mut Session, _args: &Value) -> Result<Value> {
     let ws = session.slot_mut::<PainterState>()?;
     ws.active_smart_guides.clear();

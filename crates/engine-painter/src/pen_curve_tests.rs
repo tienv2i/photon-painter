@@ -439,6 +439,47 @@ fn floating_shape_toolbar_edits_apply_live_even_after_moving() -> Result<()> {
 }
 
 #[test]
+fn delete_while_floating_shape_restores_layer_below_without_punching_hole() -> Result<()> {
+    let mut s = session();
+    new_doc(&mut s)?;
+    let raster_id = s
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| d.active_layer_id)
+        .ok_or_else(|| failed("no layer"))?;
+
+    // Draw red rectangle on top of opaque white Background -> floating object.
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({
+            "kind": "rectangle",
+            "x0": 20.0,
+            "y0": 20.0,
+            "x1": 60.0,
+            "y1": 60.0,
+            "fill_enabled": true,
+            "fill_color": [255, 0, 0, 255],
+            "stroke_enabled": false,
+            "target_mode": "auto",
+        }),
+    ))?;
+    assert!(s.slot::<PainterState>()?.active_float.is_some());
+
+    // Pressing Delete while floating must remove ONLY the floating shape and restore white background!
+    let del = s.execute(CommandInvocation::new("painter.select.delete", json!({})))?;
+    assert_eq!(del.data["deleted_float"], json!(true));
+    assert!(s.slot::<PainterState>()?.active_float.is_none());
+
+    let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| failed("no doc"))?;
+    assert!(doc.selection.is_none());
+    let crate::LayerKind::Raster(ref surf) = doc.layer(raster_id).ok_or_else(|| failed("no layer"))?.kind else {
+        return Err(failed("expected raster layer"));
+    };
+    assert_eq!(surf.read_pixel(40, 40), [255, 255, 255, 255], "Delete must restore untouched layer below");
+    Ok(())
+}
+
+#[test]
 fn curvature_pen_curve_mode_command_and_bspline_commit_work() -> Result<()> {
     let mut s = session();
     new_doc(&mut s)?;

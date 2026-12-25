@@ -513,6 +513,12 @@ impl PainterApp {
                 self.pen_options_dirty = false;
                 self.refresh_snapshot();
             }
+        } else if self.moving_selection_float || self.snapshot.has_floating_selection {
+            self.moving_selection_float = false;
+            self.move_start_doc_pos = None;
+            self.move_float_copy = false;
+            self.temp_move_cmd = false;
+            self.exec("key.delete.float", CommandInvocation::new("painter.select.delete", serde_json::json!({})));
         } else if self.snapshot.active_doc.as_ref().is_some_and(|d| d.has_selection) {
             self.exec("key.delete", CommandInvocation::new("painter.select.delete", serde_json::json!({})));
         } else if matches!(
