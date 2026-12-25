@@ -24,7 +24,7 @@ pub mod transform_overlay;
 
 use photon_painter_engine_ui::{DesignTokens, Rgba8};
 
-pub use brush_overlay::BrushCursorSpec;
+pub use brush_overlay::{BrushCursorSign, BrushCursorSpec};
 pub use button::{
     ButtonInteractState, ButtonModel, ButtonSize, ButtonStyle, SegmentEdge, ToggleSwitchMetrics, resolve_button_style,
     segment_edge,

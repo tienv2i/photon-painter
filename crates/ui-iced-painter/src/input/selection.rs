@@ -388,4 +388,59 @@ mod tests {
             app.lasso_draft.points.len()
         );
     }
+
+    #[test]
+    fn polygonal_lasso_ctrl_click_closes_or_cancels_outline() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 120, "height": 120 })));
+        app.exec(
+            "test",
+            CommandInvocation::new("painter.tool.select", json!({ "tool": "lasso", "sub_mode": "polygonal" })),
+        );
+        let click = |app: &mut PainterApp, doc_pos: [f64; 2]| {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Pressed(mouse::Button::Left),
+                doc_pos,
+                stage_pos: Point::new(doc_pos[0] as f32, doc_pos[1] as f32),
+                stage_size: Size::new(800.0, 600.0),
+            });
+        };
+        // Single vertex + Ctrl-click cancels the unfinished outline cleanly.
+        click(&mut app, [10.0, 10.0]);
+        assert_eq!(app.lasso_draft.points.len(), 1);
+        app.modifiers = keyboard::Modifiers::COMMAND;
+        click(&mut app, [20.0, 20.0]);
+        assert!(app.lasso_draft.points.is_empty());
+
+        // 3 vertices + Ctrl-click closes and commits the polygon selection.
+        app.modifiers = keyboard::Modifiers::empty();
+        click(&mut app, [10.0, 10.0]);
+        click(&mut app, [60.0, 10.0]);
+        click(&mut app, [60.0, 60.0]);
+        app.modifiers = keyboard::Modifiers::COMMAND;
+        click(&mut app, [30.0, 40.0]);
+        assert!(app.lasso_draft.points.is_empty());
+        let last = session.lock().ok().and_then(|g| g.journal().last().map(|e| e.invocation.id.clone()));
+        assert_eq!(last.as_deref(), Some("painter.select.lasso"));
+    }
+
+    #[test]
+    fn painting_tools_show_not_allowed_cursor_on_locked_or_type_layer() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 120, "height": 120 })));
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "brush" })));
+        assert_eq!(app.compute_cursor_override(), None);
+
+        // Lock active raster layer -> NotAllowed for Brush.
+        app.exec("test", CommandInvocation::new("painter.layer.toggleLock", json!({})));
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::NotAllowed));
+
+        // Add a Type layer -> NotAllowed for Brush and Eraser.
+        app.exec("test", CommandInvocation::new("painter.text.add", json!({ "text": "Hi", "x": 10, "y": 20 })));
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::NotAllowed));
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "eraser" })));
+        assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::NotAllowed));
+    }
 }

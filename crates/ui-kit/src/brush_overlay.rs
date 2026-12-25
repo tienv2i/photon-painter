@@ -1,5 +1,14 @@
 //! Pure-data brush cursor preview specification (`L4`, zero GUI).
 
+/// Optional center sign rendered inside a brush ring (e.g. Quick Selection `+` / `-`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrushCursorSign {
+    #[default]
+    None,
+    Plus,
+    Minus,
+}
+
 /// Real-time brush/eraser tip preview outline rendered over `InteractiveImageStage`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrushCursorSpec {
@@ -11,9 +20,17 @@ pub struct BrushCursorSpec {
     pub roundness: f32,
     /// `true` when the active tip is a rotated rectangle (`BrushTipShape::Square`).
     pub is_square: bool,
+    /// Optional center `+` / `-` sign rendered inside the ring.
+    pub center_sign: BrushCursorSign,
 }
 
 impl BrushCursorSpec {
+    /// Returns a copy with `center_sign` updated.
+    pub const fn with_sign(mut self, sign: BrushCursorSign) -> Self {
+        self.center_sign = sign;
+        self
+    }
+
     /// Returns screen-space `(rx, ry)` radii scaled by `px_per_doc_px`, clamped to a visible minimum.
     pub fn screen_radii(self, px_per_doc_px: f32) -> (f32, f32) {
         let scale = if px_per_doc_px.is_finite() { px_per_doc_px.max(0.01) } else { 1.0 };
@@ -27,13 +44,20 @@ impl BrushCursorSpec {
 
 #[cfg(test)]
 mod tests {
-    use super::BrushCursorSpec;
+    use super::{BrushCursorSign, BrushCursorSpec};
 
     #[test]
     fn screen_radii_scale_with_zoom_and_roundness() {
-        let spec = BrushCursorSpec { diameter_px: 40.0, angle_deg: 30.0, roundness: 0.5, is_square: false };
+        let spec = BrushCursorSpec {
+            diameter_px: 40.0,
+            angle_deg: 30.0,
+            roundness: 0.5,
+            is_square: false,
+            center_sign: BrushCursorSign::None,
+        };
         let (rx, ry) = spec.screen_radii(2.0);
         assert!((rx - 40.0).abs() < 1e-4);
         assert!((ry - 20.0).abs() < 1e-4);
+        assert_eq!(spec.with_sign(BrushCursorSign::Plus).center_sign, BrushCursorSign::Plus);
     }
 }

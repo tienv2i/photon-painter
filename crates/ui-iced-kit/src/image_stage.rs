@@ -2140,11 +2140,51 @@ fn draw_brush_cursor<Renderer: CoreRenderer>(
         draw_ellipse_outline(renderer, center, rx, ry, rot, dark, light, clip);
     }
     if rx.max(ry) >= 2.0 {
-        let (r_dark, r_light) = if rx >= 8.0 { (2.2, 1.1) } else { (1.7, 0.85) };
-        dot(renderer, center.x, center.y, r_dark, dark);
-        dot(renderer, center.x, center.y, r_light, light);
+        if spec.center_sign != photon_painter_ui_kit::BrushCursorSign::None && rx.min(ry) >= 5.0 {
+            draw_brush_center_sign(renderer, center, spec.center_sign, rx.min(ry), dark, light);
+        } else {
+            let (r_dark, r_light) = if rx >= 8.0 { (2.2, 1.1) } else { (1.7, 0.85) };
+            dot(renderer, center.x, center.y, r_dark, dark);
+            dot(renderer, center.x, center.y, r_light, light);
+        }
     } else {
         draw_tiny_brush_crosshair(renderer, center, rx, dark, light, clip);
+    }
+}
+
+/// Renders a crisp `+` or `−` sign at the center of a brush ring (e.g. Quick Selection mode).
+fn draw_brush_center_sign<Renderer: CoreRenderer>(
+    renderer: &mut Renderer,
+    center: Point,
+    sign: photon_painter_ui_kit::BrushCursorSign,
+    min_radius: f32,
+    dark: Color,
+    light: Color,
+) {
+    let half_len = (min_radius * 0.45).clamp(2.5, 5.5);
+    let draw_bar = |renderer: &mut Renderer, x: f32, y: f32, w: f32, h: f32| {
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle::new(Point::new(x - 0.75, y - 0.75), Size::new(w + 1.5, h + 1.5)),
+                border: Border::default(),
+                shadow: Shadow::default(),
+                snap: false,
+            },
+            dark,
+        );
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle::new(Point::new(x, y), Size::new(w, h)),
+                border: Border::default(),
+                shadow: Shadow::default(),
+                snap: false,
+            },
+            light,
+        );
+    };
+    draw_bar(renderer, center.x - half_len, center.y - 0.5, half_len * 2.0, 1.0);
+    if sign == photon_painter_ui_kit::BrushCursorSign::Plus {
+        draw_bar(renderer, center.x - 0.5, center.y - half_len, 1.0, half_len * 2.0);
     }
 }
 
@@ -3490,6 +3530,7 @@ mod tests {
                 angle_deg: 0.0,
                 roundness: 1.0,
                 is_square: false,
+                center_sign: photon_painter_ui_kit::BrushCursorSign::None,
             }),
             ..StageOverlay::default()
         };

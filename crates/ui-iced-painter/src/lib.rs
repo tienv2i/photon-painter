@@ -687,6 +687,19 @@ impl PainterApp {
             Some(mouse::Interaction::Crosshair)
         } else if self.space_held {
             Some(mouse::Interaction::Grab)
+        } else if let Some(doc) = self.snapshot.active_doc.as_ref() {
+            let paint_blocked = match self.snapshot.active_tool {
+                PainterTool::Brush
+                | PainterTool::CloneStamp
+                | PainterTool::SpotHealing
+                | PainterTool::Blur
+                | PainterTool::Dodge
+                | PainterTool::FillBucket
+                | PainterTool::Gradient => doc.active_layer_paint_blocked,
+                PainterTool::Eraser => doc.active_layer_eraser_blocked,
+                _ => false,
+            };
+            paint_blocked.then_some(mouse::Interaction::NotAllowed)
         } else {
             None
         }
@@ -881,6 +894,17 @@ impl PainterApp {
                 (Some(c), None) => (Some(&c.tile_handles), Vec::new(), Vec::new(), None),
                 (None, _) => (None, Vec::new(), Vec::new(), None),
             };
+        let brush_cursor_sign = if self.snapshot.active_tool == PainterTool::QuickSelect
+            && self.snapshot.wand_mode == photon_painter_engine::WandToolMode::QuickSelect
+        {
+            if self.selection_gesture_op() == photon_painter_engine::SelectOp::Subtract {
+                photon_painter_ui_kit::BrushCursorSign::Minus
+            } else {
+                photon_painter_ui_kit::BrushCursorSign::Plus
+            }
+        } else {
+            photon_painter_ui_kit::BrushCursorSign::None
+        };
         let (brush_resize_anchor_stage, brush_resize_label) = self.brush_resize_overlay();
         let gpu = CanvasGpuView {
             scratch: self
@@ -922,6 +946,7 @@ impl PainterApp {
             full_text_editor_open: self.full_text_editor_open,
             full_text_editor_spec: self.build_full_text_editor_spec(),
             cursor_override,
+            brush_cursor_sign,
             preview_guide: self.dragging_guide.filter(|g| !g.over_ruler).map(|g| {
                 let horizontal = g.horizontal ^ self.modifiers.alt();
                 let pos_px =

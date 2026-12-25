@@ -27,10 +27,15 @@ pub fn smart_guides_snapping(session: &Session, ws: &PainterState) -> bool {
 }
 
 /// Collects visible layer content bounding boxes that can act as smart-guide targets while moving
-/// `moving_ids` (moving layers, their ancestors, and their descendants are excluded).
+/// `moving_ids` (moving layers, their ancestors, their descendants, and a locked `"Background"`
+/// base layer are excluded).
 pub fn collect_smart_guide_targets(doc: &PainterDocument, moving_ids: &[u64]) -> Vec<PixelRect> {
     let mut out = Vec::new();
-    for layer in &doc.layers {
+    for (idx, layer) in doc.layers.iter().enumerate() {
+        // Locked bottom `"Background"` layer spans the whole canvas and is not a layer snap target.
+        if idx == 0 && layer.locked && layer.name.eq_ignore_ascii_case("Background") {
+            continue;
+        }
         collect_node_targets(layer, moving_ids, &mut out);
     }
     out
@@ -310,6 +315,50 @@ mod tests {
         assert_eq!(upd.data["params"]["ty"], json!(-80.0));
         assert_eq!(s.slot::<PainterState>()?.active_smart_guides.len(), 2);
         s.execute(CommandInvocation::new("painter.transform.commit", json!({})))?;
+        assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn smart_guides_exclude_locked_background_and_selected_pixel_float() -> Result<()> {
+        let mut s = setup_two_layers()?;
+        // Lock the bottom "Background" layer and fill it so it would otherwise produce full-canvas bounds.
+        {
+            let doc = s
+                .slot_mut::<PainterDocumentSlot>()?
+                .active_doc_mut()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("missing active doc".into()))?;
+            doc.layers[0].locked = true;
+            if let crate::doc::LayerKind::Raster(surf) = &mut doc.layers[0].kind {
+                surf.write_pixel(0, 0, [255, 255, 255, 255]);
+                surf.write_pixel(199, 199, [255, 255, 255, 255]);
+            }
+        }
+        let doc = s
+            .slot::<PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("missing active doc".into()))?;
+        let mover_id = doc
+            .active_layer_id
+            .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("missing active layer".into()))?;
+        let targets = super::collect_smart_guide_targets(doc, &[mover_id]);
+        // Only "Target" (20..60) is collected; locked "Background" (0..200) is excluded.
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].x0, 20);
+        assert_eq!(targets[0].x1, 60);
+
+        // Moving selected pixels (float) does NOT snap to other layers' smart-guide edges.
+        s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": true })))?;
+        s.execute(CommandInvocation::new(
+            "painter.select.rect",
+            json!({ "x": 100, "y": 100, "width": 40, "height": 40 }),
+        ))?;
+        let floated = s.execute(CommandInvocation::new(
+            "painter.select.float",
+            json!({ "dx": -77, "dy": -77, "absolute": true, "preview": true }),
+        ))?;
+        assert_eq!(floated.data["dx"], json!(-77));
+        assert_eq!(floated.data["dy"], json!(-77));
         assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
         Ok(())
     }

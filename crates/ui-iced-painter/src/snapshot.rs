@@ -57,6 +57,11 @@ pub struct ActiveDocSummary {
     pub dirty: bool,
     pub has_selection: bool,
     pub editing_mask: bool,
+    /// `true` when raster painting/retouching tools cannot draw on the active target
+    /// (e.g. locked, Type, Group, Adjustment, Fill, or Vector layer while not editing a mask).
+    pub active_layer_paint_blocked: bool,
+    /// `true` when the Eraser tool cannot draw on the active target (locked or non-Raster/Vector).
+    pub active_layer_eraser_blocked: bool,
     pub has_vector_layer: bool,
     pub has_blend_layer: bool,
     pub has_live_shape: bool,
@@ -703,6 +708,14 @@ impl PainterSnapshot {
                 dirty: doc.dirty,
                 has_selection: doc.selection.as_ref().is_some_and(|s| !s.is_empty()),
                 editing_mask: doc.is_editing_mask(),
+                active_layer_paint_blocked: !doc.is_editing_mask()
+                    && !ws.quick_mask
+                    && doc.active_layer().is_none_or(|l| l.locked || !matches!(l.kind, LayerKind::Raster(_))),
+                active_layer_eraser_blocked: !doc.is_editing_mask()
+                    && !ws.quick_mask
+                    && doc
+                        .active_layer()
+                        .is_none_or(|l| l.locked || !matches!(l.kind, LayerKind::Raster(_) | LayerKind::Vector(_))),
                 has_vector_layer: matches!(active_kind, Some(LayerKind::Vector(_))),
                 has_blend_layer: matches!(active_kind, Some(LayerKind::Blend(_))),
                 has_live_shape: matches!(active_kind, Some(LayerKind::Vector(d)) if d.live_shape.is_some()),
@@ -1562,6 +1575,7 @@ fn build_brush_cursor_spec(ws: &PainterState, doc_visible: bool, has_transform: 
         angle_deg: if is_paint { ws.brush_angle_deg } else { 0.0 },
         roundness: if is_paint { ws.brush_roundness } else { 1.0 },
         is_square: is_paint && ws.brush_tip_shape == photon_painter_engine::painter::BrushTipShape::Square,
+        center_sign: photon_painter_ui_kit::BrushCursorSign::None,
     })
 }
 

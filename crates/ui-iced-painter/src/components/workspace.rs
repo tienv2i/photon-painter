@@ -142,6 +142,7 @@ pub struct CanvasGpuView<'a> {
     pub full_text_editor_open: bool,
     pub full_text_editor_spec: Option<photon_painter_ui_kit::FullTextEditorSpec>,
     pub cursor_override: Option<mouse::Interaction>,
+    pub brush_cursor_sign: photon_painter_ui_kit::BrushCursorSign,
     pub preview_guide: Option<photon_painter_ui_iced_kit::StageGuide>,
     pub brush_resize_anchor_stage: Option<[f32; 2]>,
     pub brush_resize_label: Option<String>,
@@ -671,12 +672,13 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
                         angle_deg: 0.0,
                         roundness: 1.0,
                         is_square: false,
+                        center_sign: photon_painter_ui_kit::BrushCursorSign::None,
                     },
                 )
             } else if gpu.cursor_override.is_some() && brush_resize_anchor_stage.is_none() {
                 None
             } else {
-                snap.brush_cursor
+                snap.brush_cursor.map(|c| c.with_sign(gpu.brush_cursor_sign))
             };
             let symmetry_lines_uv = snap.symmetry_lines_uv.clone();
             let symmetry_center_uv = snap.symmetry_center_uv;

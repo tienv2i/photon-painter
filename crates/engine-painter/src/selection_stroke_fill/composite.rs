@@ -1,7 +1,8 @@
 use photon_painter_engine_ui::Rgba8;
 
 use crate::channels::ChannelWriteMask;
-use crate::compose::composite_u8;
+use crate::color::{BlendMode, fill_is_special};
+use crate::compose::{composite_u8, composite_u8_fill};
 use crate::mask::LayerMask;
 use crate::paint::{BrushBlendMode, composite_behind_u8};
 use crate::surface::TiledSurface;
@@ -28,12 +29,30 @@ impl Composite {
             BrushBlendMode::Clear => return self.channels.erase_pixel(dst, 1.0 - opacity),
             BrushBlendMode::Behind if self.lock_alpha => return dst,
             BrushBlendMode::Behind => composite_behind_u8(dst, rgb, k),
-            mode => composite_u8(mode.to_layer_blend(), dst, rgb, k, pos[0] as u32, pos[1] as u32),
+            mode => composite_layer_blend(mode.to_layer_blend(), dst, rgb, k, self.lock_alpha, pos),
         };
         if self.lock_alpha {
             output[3] = dst[3];
         }
         self.channels.mask_pixel(dst, output)
+    }
+}
+
+fn composite_layer_blend(
+    layer_blend: BlendMode,
+    dst: [u8; 4],
+    rgb: [u8; 4],
+    k: f32,
+    lock_alpha: bool,
+    pos: [i32; 2],
+) -> [u8; 4] {
+    if k < 1.0 && fill_is_special(layer_blend) {
+        // Photoshop special-eight blend modes fold opacity * coverage into Fill
+        // inside the blend formula rather than lerping the finished blend.
+        let backdrop = if lock_alpha { [dst[0], dst[1], dst[2], 255] } else { dst };
+        composite_u8_fill(layer_blend, backdrop, rgb, 1.0, k, pos[0] as u32, pos[1] as u32)
+    } else {
+        composite_u8(layer_blend, dst, rgb, k, pos[0] as u32, pos[1] as u32)
     }
 }
 
@@ -76,5 +95,23 @@ impl Target<'_> {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::composite_layer_blend;
+    use crate::color::BlendMode;
+    use crate::compose::{composite_u8, composite_u8_fill};
+
+    #[test]
+    fn special_eight_fill_folds_opacity_and_coverage_into_fill_blend() {
+        let dst = [180, 120, 60, 255];
+        let rgb = [200, 90, 30, 255];
+        let out = composite_layer_blend(BlendMode::Difference, dst, rgb, 0.25, false, [0, 0]);
+        let expected_fill = composite_u8_fill(BlendMode::Difference, dst, rgb, 1.0, 0.25, 0, 0);
+        let regular_lerp = composite_u8(BlendMode::Difference, dst, rgb, 0.25, 0, 0);
+        assert_eq!(out, expected_fill);
+        assert_ne!(out, regular_lerp);
     }
 }

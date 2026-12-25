@@ -673,8 +673,12 @@ impl PainterApp {
         }
         let ctrl_color_pick = scheme.ctrl_picks_color_on_brush()
             && matches!(self.snapshot.active_tool, PainterTool::Brush | PainterTool::VectorBrush | PainterTool::Eraser);
+        let polygonal_lasso_active = self.snapshot.active_tool == PainterTool::Lasso
+            && self.snapshot.lasso_mode == LassoMode::Polygonal
+            && !self.lasso_draft.points.is_empty();
         if self.modifiers.command()
             && !ctrl_color_pick
+            && !polygonal_lasso_active
             && !matches!(
                 self.snapshot.active_tool,
                 PainterTool::Move | PainterTool::Zoom | PainterTool::Hand | PainterTool::RotateView
@@ -2193,9 +2197,11 @@ impl PainterApp {
             let close_snap = self.lasso_draft.points.first().filter(|&&[fx, fy]| {
                 self.lasso_draft.points.len() >= 3 && (doc_pos[0] - fx).hypot(doc_pos[1] - fy) <= 10.0
             });
-            if close_snap.is_some() {
+            if close_snap.is_some() || (self.modifiers.command() && !self.lasso_draft.points.is_empty()) {
                 let draft = std::mem::take(&mut self.lasso_draft);
-                self.exec("canvas.lasso", self.lasso_invocation(draft.points, draft.op));
+                if draft.points.len() >= 3 {
+                    self.exec("canvas.lasso", self.lasso_invocation(draft.points, draft.op));
+                }
             } else {
                 if self.lasso_draft.points.is_empty() {
                     self.lasso_draft.op = self.selection_gesture_op();

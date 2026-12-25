@@ -143,7 +143,13 @@ pub(crate) fn view_camera_raw_overlay<'a>(
     let brush_cursor =
         matches!(raw.active_tool, CameraRawTool::MaskBrushAdd | CameraRawTool::MaskBrushSub).then(|| {
             let diameter_px = ((raw.brush_size as f32) * raw.gpu_cache.zoom).clamp(4.0, 4000.0);
-            BrushCursorSpec { diameter_px, roundness: 1.0, angle_deg: 0.0, is_square: false }
+            BrushCursorSpec {
+                diameter_px,
+                roundness: 1.0,
+                angle_deg: 0.0,
+                is_square: false,
+                center_sign: photon_painter_ui_kit::BrushCursorSign::None,
+            }
         });
     let overlay = brush_cursor.map(|bc| StageOverlay { brush_cursor: Some(bc), ..StageOverlay::default() });
 

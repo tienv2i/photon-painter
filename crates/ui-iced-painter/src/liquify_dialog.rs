@@ -110,7 +110,13 @@ pub(crate) fn view_liquify_overlay<'a>(
 
     let brush_cursor = (!liq.active_tool.is_navigation() && !liq.active_tool.is_global()).then(|| {
         let diameter_px = ((liq.brush_size as f32) * liq.gpu_cache.zoom).clamp(4.0, 4000.0);
-        BrushCursorSpec { diameter_px, roundness: 1.0, angle_deg: 0.0, is_square: false }
+        BrushCursorSpec {
+            diameter_px,
+            roundness: 1.0,
+            angle_deg: 0.0,
+            is_square: false,
+            center_sign: photon_painter_ui_kit::BrushCursorSign::None,
+        }
     });
 
     let overlay = brush_cursor.map(|bc| StageOverlay { brush_cursor: Some(bc), ..StageOverlay::default() });
