@@ -45,6 +45,27 @@ Every UI surface must conform to one of 4 patterns:
 
 ---
 
+## 2.4. WidgetCard
+
+Use **WidgetCard** for a related group of controls in a settings panel, drawer, dialog or popover. Keep the title entirely inside the card. Avoid fieldsets, legends that interrupt the outline, and repeated parent titles.
+
+```text
+┌───────────────────────────────────┐
+│  Title   Badge             Action │
+├───────────────────────────────────┤
+│       Label:  [ Value           ] │
+│  Long label:  [ Value           ] │
+└───────────────────────────────────┘
+```
+
+- Draw one continuous rounded outer border. Give the header and body separate padding. Put a single full-width 1 px divider between them, outside both padded areas. Keep the body free of a second frame.
+- Left-align the bold title and optional vector icon. Keep optional scope or status badges beside the title and compact actions at the trailing edge. Reserve consistent header height across siblings so adding a badge keeps all dividers aligned.
+- Right-align localized labels, including their colons, in a shared column. Align input starts and row baselines. Use an 8–12 px label gap, 8 px row spacing, 10–12 px body padding and 8–12 px between cards at the default scale.
+- Measure the available container and translated minimum sizes. For three peer groups, fit three columns, then two with the last card spanning the row, then one. Preserve order, focus and pending edits. Allow vertical scrolling when constrained.
+- Check English and Vietnamese, light and dark themes, narrow and wide containers, and enabled and disabled states. Verify uninterrupted outlines, equal divider positions across a row, readable labels and no horizontal clipping.
+
+Apply this grouping inside the existing layout patterns. Use `DesignTokens` for scaled geometry and colors and the control sizes from §1.5. Check HighContrast as well. Keep shared layout metrics in L4 and reusable rendering in L5. Compose the header, `kit::divider(tokens)` and body in a zero-spacing column. Keep L6 limited to wiring content and actions.
+
 ## 2.5. Dialog, Menu & Popover Verification Checklist
 
 Every new or modified modal dialog, menu, context menu, or popover MUST pass all 7 checks before shipping:

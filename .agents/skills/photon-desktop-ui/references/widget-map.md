@@ -32,6 +32,7 @@ Check this table before instantiating any raw `iced::widget::*` in `L6` (`ui-ice
 | :--- | :--- |
 | Modal Form / Vertical-Tab Dialog (Pattern B) | `kit::dialog_model_overlay` (`DialogTabPlacement::Left` + `preferred_width`) |
 | Floating non-modal panel (`Refine Edge`, `Color Range`) | `kit::dialog_model_panel` |
+| [WidgetCard settings group](../../../../docs/UI_GUIDELINES.md#24-widgetcard) | L5 composition pattern. Use a padded header, `kit::divider(tokens)` and a padded form body inside one token-styled container. |
 | Low-level modal / floating card frame | `kit::modal_overlay`, `kit::centered_modal_overlay`, `kit::floating_card_layer` |
 | Vertical tab rail / compact dropdown | `kit::dialog_navigation` (internal to `kit.rs`) |
 | New Document dialog (Pattern D) | `new_document::new_document_dialog_overlay`, `new_document::new_document_dialog_card` |

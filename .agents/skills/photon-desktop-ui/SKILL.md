@@ -3,7 +3,7 @@ name: photon-desktop-ui
 description: >-
   Standardized desktop UI architecture and component rules for photon-painter
   (iced + wgpu). Activate when designing, implementing, refactoring, or auditing
-  dialogs, toolbars, sidebars, menus, popovers, panels, icons, theme tokens, or
+  dialogs, toolbars, sidebars, menus, popovers, panels, WidgetCard forms, icons, theme tokens, or
   i18n strings across L1 (engine-ui), L4 (ui-kit), L5 (ui-iced-kit), and L6
   (ui-iced-painter).
 ---
@@ -27,6 +27,8 @@ and [references/widget-map.md](./references/widget-map.md).
    - **C — 2-Col Editor Dialog**: live preview strip on top, fixed `210–230 px` visual picker left, parameter rows right.
    - **D — Master–Detail Manager**: left searchable list (`Built-in` with `IconId::Lock` / `Custom`), right fixed `190–220 px` preview + full-width vertical actions.
    - **E — 5-Region Canvas Studio Dialog**: `canvas_studio_dialog_overlay` (Titlebar, optional top toolbar, Left ToolRail/Panel, Center GPU Stage, Right Accordion Sidebar, Footer).
+
+   - **[WidgetCard](../../../docs/UI_GUIDELINES.md#24-widgetcard)** for grouped settings within these layouts. Use one continuous outline, a dedicated inset title row with optional badge/actions, a full-width 1 px divider and a padded body. Avoid fieldset legends and duplicate frames. Right-align labels beside inputs. Reflow peer cards by available width (3 → 2 → 1) and check aligned dividers in both locales and all themes.
 
 3. **Enforce the 6-tier Button & Control Taxonomy**:
    - **Standard (`28–32 px`, `radius_md`)**: modal footers (`OK`/`Cancel`/`Reset`), Home cards, Manager detail actions only.
