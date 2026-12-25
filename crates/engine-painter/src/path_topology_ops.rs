@@ -18,7 +18,7 @@ fn invalid(command: &str, msg: impl Into<String>) -> EngineError {
     EngineError::InvalidParams { command: command.to_string(), message: msg.into() }
 }
 
-fn commit_vector_mutation(
+pub(crate) fn commit_vector_mutation(
     session: &mut Session,
     layer_id: u64,
     mut data: VectorLayerData,
@@ -332,7 +332,7 @@ pub fn handle_path_break_segment(session: &mut Session, _args: &Value) -> Result
     Ok(json!({ "broken": true, "subpaths": subpaths }))
 }
 
-fn reverse_knots(knots: &mut [VectorKnot]) {
+pub(crate) fn reverse_knots(knots: &mut [VectorKnot]) {
     knots.reverse();
     for k in knots {
         std::mem::swap(&mut k.in_ctrl, &mut k.out_ctrl);
