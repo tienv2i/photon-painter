@@ -733,4 +733,43 @@ mod tests {
         let bent = app.snapshot.vector_knots.first().is_some_and(|k| (k.out_ctrl[1] - 20.0).abs() > 1.0);
         assert!(bent, "dragging segment with ConvertPoint must bend segment handles");
     }
+
+    #[test]
+    fn add_layer_menu_closes_on_backdrop_click_command_run_toggle_and_top_menu() {
+        use photon_painter_ui_iced_kit::StudioEvent;
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1200.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 120, "height": 120 })));
+
+        // 1. Open -> backdrop CloseMenu closes cleanly.
+        let _ = app.handle_studio_event(StudioEvent::OpenAddLayerMenu);
+        assert!(app.snapshot.add_layer_menu.is_some());
+        let _ = app.handle_studio_event(StudioEvent::CloseMenu);
+        assert!(app.add_layer_menu.is_none());
+        assert!(app.snapshot.add_layer_menu.is_none());
+
+        // 2. Open -> selecting a command closes the popup even after refresh_snapshot.
+        let _ = app.handle_studio_event(StudioEvent::OpenAddLayerMenu);
+        assert!(app.snapshot.add_layer_menu.is_some());
+        let _ = app.handle_studio_event(StudioEvent::RunCommand {
+            command_id: "painter.layer.addAdjustment".to_string(),
+            params: json!({ "kind": "clarity_dehaze" }),
+        });
+        assert!(app.add_layer_menu.is_none());
+        assert!(app.snapshot.add_layer_menu.is_none());
+
+        // 3. Open -> clicking OpenAddLayerMenu again toggles closed.
+        let _ = app.handle_studio_event(StudioEvent::OpenAddLayerMenu);
+        assert!(app.snapshot.add_layer_menu.is_some());
+        let _ = app.handle_studio_event(StudioEvent::OpenAddLayerMenu);
+        assert!(app.add_layer_menu.is_none());
+        assert!(app.snapshot.add_layer_menu.is_none());
+
+        // 4. Open -> opening a top menu closes add_layer_menu.
+        let _ = app.handle_studio_event(StudioEvent::OpenAddLayerMenu);
+        assert!(app.snapshot.add_layer_menu.is_some());
+        let _ = app.handle_studio_event(StudioEvent::ToggleMenu("file".to_string()));
+        assert!(app.add_layer_menu.is_none());
+        assert!(app.snapshot.add_layer_menu.is_none());
+    }
 }
