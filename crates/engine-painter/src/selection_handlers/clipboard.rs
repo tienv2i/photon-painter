@@ -193,13 +193,17 @@ fn paste_impl(session: &mut Session, in_place: bool) -> Result<Value> {
         doc.selection = None;
     }
     doc.touch();
+    let layer_count = doc.layers.len();
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.quick_mask = false;
+    }
     Ok(json!({
         "layer_id": id,
         "width": clip.width,
         "height": clip.height,
         "x": ox,
         "y": oy,
-        "layer_count": doc.layers.len()
+        "layer_count": layer_count
     }))
 }
 
@@ -259,10 +263,14 @@ pub fn handle_edit_paste_svg(session: &mut Session, args: &Value) -> Result<Valu
         doc.channel_target = ChannelTarget::Composite;
     }
     doc.touch();
+    let layer_count = doc.layers.len();
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.quick_mask = false;
+    }
     Ok(json!({
         "layer_id": inserted_id,
         "imported_count": imported_count,
-        "layer_count": doc.layers.len(),
+        "layer_count": layer_count,
         "warnings": warnings,
     }))
 }
@@ -388,6 +396,50 @@ mod tests {
         let layer = doc.layer(layer_id).ok_or_else(|| EngineError::Failed("missing pasted layer".into()))?;
         assert_eq!(layer.name, "Red Box");
         assert!(matches!(layer.kind, LayerKind::Vector(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn paste_and_paste_svg_clear_stale_move_selection_and_exit_quick_mask() -> Result<()> {
+        let mut session = test_session()?;
+        let rgba = vec![255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+        session.slot_mut::<PainterState>()?.clipboard = Some(ClipboardBuffer::new(2, 2, 0, 0, rgba, false));
+        {
+            let doc = session
+                .slot_mut::<PainterDocumentSlot>()?
+                .active_doc_mut()
+                .ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+            let l2 = doc.add_raster_layer(Some("Other".into()));
+            doc.move_layer_selection = vec![l2, 1];
+        }
+        session.slot_mut::<PainterState>()?.quick_mask = true;
+
+        handle_edit_paste(&mut session, &json!({}))?;
+        assert!(!session.slot::<PainterState>()?.quick_mask);
+        {
+            let doc = session
+                .slot::<PainterDocumentSlot>()?
+                .active_doc()
+                .ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+            assert!(doc.move_layer_selection.is_empty());
+        }
+
+        {
+            let doc = session
+                .slot_mut::<PainterDocumentSlot>()?
+                .active_doc_mut()
+                .ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+            doc.move_layer_selection = vec![1];
+        }
+        session.slot_mut::<PainterState>()?.quick_mask = true;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect x="0" y="0" width="8" height="8" fill="#00ff00"/></svg>"##;
+        handle_edit_paste_svg(&mut session, &json!({ "svg": svg }))?;
+        assert!(!session.slot::<PainterState>()?.quick_mask);
+        let doc = session
+            .slot::<PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+        assert!(doc.move_layer_selection.is_empty());
         Ok(())
     }
 }

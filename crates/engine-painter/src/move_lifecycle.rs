@@ -105,6 +105,9 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
             | "painter.doc.closeSaved"
             | "painter.doc.closeAll"
             | "painter.doc.open"
+            | "painter.doc.new"
+            | "painter.doc.newFromClipboard"
+            | "painter.newDocDialog.confirm"
             | "painter.doc.select"
             | "painter.doc.openSplash"
     );
@@ -267,6 +270,30 @@ mod tests {
         let d2 = s.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })))?;
         let d2_id = d2.data["id"].as_u64().or_else(|| d2.data["doc_id"].as_u64()).unwrap_or(2);
         s.execute(CommandInvocation::new("painter.doc.select", json!({ "id": d2_id })))?;
+        assert!(s.slot::<PainterState>()?.active_transform.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn doc_new_and_new_from_clipboard_commit_active_float_and_transform() -> Result<()> {
+        let mut s = setup_session()?;
+        s.execute(CommandInvocation::new(
+            "painter.select.rect",
+            json!({ "x": 10, "y": 10, "width": 20, "height": 20 }),
+        ))?;
+        s.execute(CommandInvocation::new("painter.select.float", json!({ "dx": 5, "dy": 5 })))?;
+        assert!(s.slot::<PainterState>()?.active_float.is_some());
+
+        // Creating a blank new doc must drop/clear active_float from the previous doc.
+        s.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 48, "height": 48 })))?;
+        assert!(s.slot::<PainterState>()?.active_float.is_none());
+
+        // Prepare clipboard and float again, then create doc from clipboard.
+        let rgba = vec![255u8; 4 * 4 * 4];
+        s.execute(CommandInvocation::new("painter.clipboard.set", json!({ "width": 4, "height": 4, "rgba": rgba })))?;
+        s.execute(CommandInvocation::new("painter.transform.begin", json!({ "mode": "free_transform" })))?;
+        assert!(s.slot::<PainterState>()?.active_transform.is_some());
+        s.execute(CommandInvocation::new("painter.doc.newFromClipboard", json!({})))?;
         assert!(s.slot::<PainterState>()?.active_transform.is_none());
         Ok(())
     }
