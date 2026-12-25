@@ -1846,11 +1846,12 @@ pub(crate) fn project_live_corner_handles(doc: &PainterDocument, ws: &PainterSta
     let LayerKind::Vector(ref vec_data) = layer.kind else {
         return (Vec::new(), None, None);
     };
-    let Some(live) = vec_data.live_shape.filter(|l| photon_painter_engine::painter::supports_live_corners(l.kind))
+    let Some(live) =
+        vec_data.live_shape.as_ref().filter(|l| photon_painter_engine::painter::supports_live_corners(l.kind))
     else {
         return (Vec::new(), None, None);
     };
-    let handles = photon_painter_engine::painter::live_shape_corner_handles(&live, zoom);
+    let handles = photon_painter_engine::painter::live_shape_corner_handles(live, zoom);
     let active_sess = ws.active_live_corner.as_ref().filter(|s| s.doc_id == doc.id && s.layer_id == lid);
     let active_idx = active_sess.map(|s| s.handle.corner_idx);
     let label = active_sess.map(|s| {

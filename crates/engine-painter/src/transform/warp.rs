@@ -933,6 +933,8 @@ pub fn transform_vector_data_warped(
         return transform_vector_data_matrix(base, matrix, doc_bounds);
     };
     let mut next = base.clone();
+    // Non-linear warp cannot be represented parametrically; keep crisp Bézier knots only.
+    next.live_shape = None;
     for (sub_idx, sub) in next.path.subpaths.iter_mut().enumerate() {
         let orig = &base.path.subpaths[sub_idx].knots;
         let n = orig.len();

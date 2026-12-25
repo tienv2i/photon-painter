@@ -582,6 +582,15 @@ pub(crate) fn build_options_bar(
                 ),
             ];
             if has_doc && doc.is_some_and(|d| d.has_live_shape) {
+                controls.push(OptionControlSpec::IconAction {
+                    id: "path.corners_linked".to_string(),
+                    icon: IconId::LinkChain,
+                    tooltip: tr("painter.shape.corners_linked"),
+                    command_id: live_cmd.to_string(),
+                    params: json!({ "corners_linked": !ws.shape_corners_linked }),
+                    active: ws.shape_corners_linked,
+                    enabled: true,
+                });
                 controls.push(sized_scrubber(
                     "path.corner_radius",
                     tr("painter.shape.radius"),

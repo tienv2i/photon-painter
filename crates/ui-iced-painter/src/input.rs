@@ -1510,12 +1510,13 @@ impl PainterApp {
                             "layer_id": hit_lid,
                             "corner_idx": corner_idx,
                             "radius": 0.0,
-                            "single_corner": self.modifiers.alt(),
+                            "single_corner": self.modifiers.alt() || !self.snapshot.shape_corners_linked,
                         }),
                     ),
                 );
                 return;
             }
+            let single_corner = self.modifiers.alt() || !self.snapshot.shape_corners_linked;
             self.exec(
                 "canvas.shape.corner_begin",
                 CommandInvocation::new(
@@ -1523,7 +1524,7 @@ impl PainterApp {
                     serde_json::json!({
                         "corner_idx": corner_idx,
                         "zoom": zoom,
-                        "single_corner": self.modifiers.alt(),
+                        "single_corner": single_corner,
                     }),
                 ),
             );
@@ -2120,7 +2121,6 @@ impl PainterApp {
                         serde_json::json!({
                             "x": ev.doc_pos[0],
                             "y": ev.doc_pos[1],
-                            "single_corner": self.modifiers.alt(),
                             "snap": self.modifiers.shift(),
                             "preview": true,
                         }),
@@ -2176,13 +2176,10 @@ impl PainterApp {
         if self.dragging_live_corner {
             self.dragging_live_corner = false;
             self.last_path_step_at = None;
-            let single_corner = self.modifiers.alt();
             let snap = self.modifiers.shift();
             let params = match self.last_path_step_pos.take() {
-                Some([x, y]) => {
-                    serde_json::json!({ "x": x, "y": y, "single_corner": single_corner, "snap": snap })
-                }
-                None => serde_json::json!({ "single_corner": single_corner, "snap": snap }),
+                Some([x, y]) => serde_json::json!({ "x": x, "y": y, "snap": snap }),
+                None => serde_json::json!({ "snap": snap }),
             };
             self.exec("canvas.shape.corner_end", CommandInvocation::new("painter.shape.cornerDragEnd", params));
         }

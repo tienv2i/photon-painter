@@ -49,10 +49,10 @@ pub fn handle_shape_corner_drag_begin(session: &mut Session, args: &Value) -> Re
         let LayerKind::Vector(ref data) = layer.kind else {
             return Err(EngineError::Failed("active layer is not a Vector layer".to_string()));
         };
-        let Some(live) = data.live_shape.filter(|l| supports_live_corners(l.kind)) else {
+        let Some(live) = data.live_shape.as_ref().filter(|l| supports_live_corners(l.kind)) else {
             return Err(EngineError::Failed("active vector layer is not a roundable live shape".to_string()));
         };
-        let handles = live_shape_corner_handles(&live, zoom);
+        let handles = live_shape_corner_handles(live, zoom);
         let handle = handles
             .into_iter()
             .find(|h| h.corner_idx == corner_idx)
@@ -197,7 +197,7 @@ pub fn handle_shape_commit_corner_edit(session: &mut Session, args: &Value) -> R
         .ok_or_else(|| invalid("painter.shape.commitCornerEdit", "missing non-negative finite `radius`"))?;
     let single_corner = args.get("single_corner").and_then(Value::as_bool).unwrap_or(false);
 
-    let (doc_id, rev, dirty, lid, final_radius, final_radii, is_rect) = {
+    let (doc_id, rev, dirty, lid, final_radius, final_radii, final_vertex_radii, is_rect) = {
         let docs = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = docs.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
         let lid = args
@@ -222,6 +222,7 @@ pub fn handle_shape_commit_corner_edit(session: &mut Session, args: &Value) -> R
         let is_rect = matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect);
         let final_radius = live.corner_radius;
         let final_radii = live.corner_radii;
+        let final_vertex_radii = live.vertex_radii.clone();
         let sub = live.to_subpath();
         if data.path.subpaths.is_empty() {
             data.path.subpaths.push(sub);
@@ -233,7 +234,7 @@ pub fn handle_shape_commit_corner_edit(session: &mut Session, args: &Value) -> R
         let dirty = union_opt_rects(old_dirty, new_dirty);
         let dirty = if doc.rebuild_ancestor_blends(lid) { Some(bounds) } else { dirty };
         doc.touch();
-        (doc.id, doc.revision, dirty, lid, final_radius, final_radii, is_rect)
+        (doc.id, doc.revision, dirty, lid, final_radius, final_radii, final_vertex_radii, is_rect)
     };
 
     let ws = session.slot_mut::<PainterState>()?;
@@ -255,6 +256,7 @@ pub fn handle_shape_commit_corner_edit(session: &mut Session, args: &Value) -> R
         "corner_idx": corner_idx,
         "radius": final_radius,
         "corner_radii": final_radii,
+        "vertex_radii": final_vertex_radii,
         "single_corner": single_corner,
     }))
 }
@@ -337,7 +339,7 @@ mod tests {
             let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or("doc")?;
             let lid = doc.active_layer_id.ok_or("lid")?;
             match &doc.layer(lid).ok_or("layer")?.kind {
-                LayerKind::Vector(d) => d.live_shape.map_or(-1.0, |l| l.corner_radius),
+                LayerKind::Vector(d) => d.live_shape.as_ref().map_or(-1.0, |l| l.corner_radius),
                 _ => -1.0,
             }
         };
@@ -358,7 +360,7 @@ mod tests {
             let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or("doc")?;
             let lid = doc.active_layer_id.ok_or("lid")?;
             match &doc.layer(lid).ok_or("layer")?.kind {
-                LayerKind::Vector(d) => d.live_shape.map_or(-1.0, |l| l.corner_radius),
+                LayerKind::Vector(d) => d.live_shape.as_ref().map_or(-1.0, |l| l.corner_radius),
                 _ => -1.0,
             }
         };

@@ -503,6 +503,7 @@ pub fn classify_quick_shape(samples: &[RawStrokeSample]) -> Option<QuickShapeRes
                 y1,
                 corner_radius: 0.0,
                 corner_radii: None,
+                vertex_radii: None,
                 sides: 4,
                 star_ratio: 0.5,
                 op: PathOp::Combine,

@@ -184,11 +184,11 @@ pub fn handle_path_hit_test(session: &mut Session, args: &Value) -> Result<Value
         && let Some(layer) = doc.layer(active_id)
         && !layer.locked
         && let LayerKind::Vector(data) = &layer.kind
-        && let Some(live) = data.live_shape.filter(|l| crate::live_corners::supports_live_corners(l.kind))
+        && let Some(live) = data.live_shape.as_ref().filter(|l| crate::live_corners::supports_live_corners(l.kind))
     {
         let corner_tol = (9.0 / zoom).min(handle_tol);
         let mut best_corner: Option<(f64, crate::live_corners::LiveCornerHandle)> = None;
-        for h in crate::live_corners::live_shape_corner_handles(&live, zoom) {
+        for h in crate::live_corners::live_shape_corner_handles(live, zoom) {
             let d = (x - h.handle_pos[0]).hypot(y - h.handle_pos[1]);
             if d <= corner_tol && best_corner.is_none_or(|(bd, _)| d < bd) {
                 best_corner = Some((d, h));

@@ -377,6 +377,7 @@ pub fn transform_vector_data_matrix(
             }
         }
     }
+    crate::live_corners::transform_live_shape_with_matrix(&mut next.live_shape, matrix);
     next.rebuild_cache(doc_bounds);
     next
 }

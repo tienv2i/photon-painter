@@ -2052,6 +2052,7 @@ fn push_shape_preview_lines(
             y1: b[1],
             corner_radius: f64::from(snapshot.shape_corner_radius),
             corner_radii,
+            vertex_radii: None,
             sides: snapshot.shape_sides,
             star_ratio: f64::from(snapshot.shape_star_inner_ratio),
             op: photon_painter_engine::painter::vector::PathOp::Combine,

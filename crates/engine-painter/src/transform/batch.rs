@@ -362,27 +362,10 @@ pub fn apply_affine_to_layer_node(
                     knot.out_ctrl = apply_affine(affine, knot.out_ctrl);
                 }
             }
-            let axis_aligned = params.rotation_deg.abs() < 1e-4
-                && params.skew_x_deg.abs() < 1e-4
-                && params.skew_y_deg.abs() < 1e-4
-                && !params.flip_h
-                && !params.flip_v;
-            if let Some(live) = vec_data.live_shape.as_mut() {
-                if axis_aligned {
-                    let p0 = apply_affine(affine, [live.bounds[0], live.bounds[1]]);
-                    let p1 = apply_affine(affine, [live.bounds[2], live.bounds[3]]);
-                    live.bounds = [p0[0].min(p1[0]), p0[1].min(p1[1]), p0[0].max(p1[0]), p0[1].max(p1[1])];
-                    let s_avg = (params.scale_x * params.scale_y).abs().sqrt();
-                    live.corner_radius *= s_avg;
-                    if let Some(radii) = live.corner_radii.as_mut() {
-                        for r in radii.iter_mut() {
-                            *r *= s_avg;
-                        }
-                    }
-                } else {
-                    vec_data.live_shape = None;
-                }
-            }
+            crate::live_corners::transform_live_shape_with_matrix(
+                &mut vec_data.live_shape,
+                TransformMatrix::Affine(affine),
+            );
             vec_data.rebuild_cache(doc_bounds);
         }
         LayerKind::Text(text_data) => {

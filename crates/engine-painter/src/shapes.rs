@@ -365,13 +365,15 @@ impl Default for ShapeStroke {
 }
 
 /// Parametric live-shape parameters stored on a [`VectorLayerData`] until converted to a free path.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiveShapeSpec {
     pub kind: ShapeKind,
     pub bounds: [f64; 4],
     pub corner_radius: f64,
     #[serde(default)]
     pub corner_radii: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex_radii: Option<Vec<f64>>,
     pub sides: u32,
     pub star_inner_ratio: f64,
     #[serde(default)]
@@ -379,7 +381,7 @@ pub struct LiveShapeSpec {
 }
 
 impl LiveShapeSpec {
-    pub fn to_subpath(self) -> VectorSubpath {
+    pub fn to_subpath(&self) -> VectorSubpath {
         build_shape_subpath(ShapeBuildSpec {
             kind: self.kind,
             x0: self.bounds[0],
@@ -388,6 +390,7 @@ impl LiveShapeSpec {
             y1: self.bounds[3],
             corner_radius: self.corner_radius,
             corner_radii: self.corner_radii,
+            vertex_radii: self.vertex_radii.clone(),
             sides: self.sides,
             star_ratio: self.star_inner_ratio,
             op: self.op,
@@ -410,6 +413,11 @@ impl LiveShapeSpec {
         self.corner_radius *= s_avg;
         if let Some(radii) = self.corner_radii.as_mut() {
             for r in radii.iter_mut() {
+                *r *= s_avg;
+            }
+        }
+        if let Some(vr) = self.vertex_radii.as_mut() {
+            for r in vr.iter_mut() {
                 *r *= s_avg;
             }
         }
@@ -442,7 +450,7 @@ pub struct VectorLayerData {
     #[serde(default)]
     pub brush_stroke: Option<LiveBrushStroke>,
     #[serde(default)]
-    pub live_shape: Option<LiveShapeSpec>,
+    pub live_shape: Option<Box<LiveShapeSpec>>,
     #[serde(default)]
     pub cache: TiledSurface,
 }
@@ -497,7 +505,7 @@ impl VectorLayerData {
             stroke,
             stroke_gradient: None,
             brush_stroke: None,
-            live_shape,
+            live_shape: live_shape.map(Box::new),
             cache: TiledSurface::empty(),
         };
         data.rebuild_cache(doc_bounds);
@@ -770,7 +778,7 @@ impl VectorLayerData {
 }
 
 /// Parameters controlling parametric shape generation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ShapeBuildSpec {
     pub kind: ShapeKind,
     pub x0: f64,
@@ -779,6 +787,7 @@ pub struct ShapeBuildSpec {
     pub y1: f64,
     pub corner_radius: f64,
     pub corner_radii: Option<[f64; 4]>,
+    pub vertex_radii: Option<Vec<f64>>,
     pub sides: u32,
     pub star_ratio: f64,
     pub op: PathOp,
@@ -811,15 +820,24 @@ pub fn build_shape_subpath(spec: ShapeBuildSpec) -> VectorSubpath {
         ShapeKind::Ellipse => build_ellipse(min_x, min_y, w, h, spec.op),
         ShapeKind::Polygon => {
             let pts = polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), 1.0);
-            crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op)
+            match spec.vertex_radii.as_deref() {
+                Some(vr) => crate::live_corners::build_rounded_polygon_radii(&pts, vr, spec.op),
+                None => crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op),
+            }
         }
         ShapeKind::Star => {
             let pts = polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), spec.star_ratio.clamp(0.15, 0.9));
-            crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op)
+            match spec.vertex_radii.as_deref() {
+                Some(vr) => crate::live_corners::build_rounded_polygon_radii(&pts, vr, spec.op),
+                None => crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op),
+            }
         }
         ShapeKind::Triangle => {
             let pts = [(min_x + w * 0.5, min_y), (min_x + w, min_y + h), (min_x, min_y + h)];
-            crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op)
+            match spec.vertex_radii.as_deref() {
+                Some(vr) => crate::live_corners::build_rounded_polygon_radii(&pts, vr, spec.op),
+                None => crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op),
+            }
         }
         ShapeKind::Line => VectorSubpath {
             knots: vec![VectorKnot::corner(spec.x0, spec.y0), VectorKnot::corner(spec.x1, spec.y1)],
@@ -1002,6 +1020,7 @@ mod per_corner_tests {
             y1: 60.0,
             corner_radius: 0.0,
             corner_radii: Some([20.0, 0.0, 15.0, 0.0]),
+            vertex_radii: None,
             sides: 5,
             star_ratio: 0.45,
             op: PathOp::Combine,
@@ -1021,6 +1040,7 @@ mod per_corner_tests {
             y1: 60.0,
             corner_radius: 10.0,
             corner_radii: Some([80.0, 80.0, 80.0, 80.0]),
+            vertex_radii: None,
             sides: 5,
             star_ratio: 0.45,
             op: PathOp::Combine,

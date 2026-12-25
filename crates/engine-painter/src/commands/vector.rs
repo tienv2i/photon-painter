@@ -126,7 +126,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "type": "object",
                 "required": ["corner_idx"],
                 "properties": {
-                    "corner_idx": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "corner_idx": { "type": "integer", "minimum": 0, "maximum": 63 },
                     "zoom": { "type": "number", "minimum": 0.05 },
                     "single_corner": { "type": "boolean" }
                 }
@@ -185,7 +185,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "required": ["radius"],
                 "properties": {
                     "layer_id": { "type": "integer" },
-                    "corner_idx": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "corner_idx": { "type": "integer", "minimum": 0, "maximum": 63 },
                     "radius": { "type": "number", "minimum": 0.0 },
                     "single_corner": { "type": "boolean" }
                 }
