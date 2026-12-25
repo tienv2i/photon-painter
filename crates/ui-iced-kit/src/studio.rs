@@ -15,6 +15,7 @@ use photon_painter_ui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::arrange_panel::arrange_panel_body;
 use crate::brush_popover::brush_tip_preview_widget;
 use crate::brush_settings::brush_settings_panel_body;
 use crate::color_picker::{color_panel_body, swatches_panel_body};
@@ -2143,6 +2144,8 @@ fn tab_panel_body<'a>(
         paths_panel_body(tokens, paths)
     } else if let Some(navigator) = &tab.navigator_panel {
         navigator_panel_body(tokens, navigator)
+    } else if let Some(arrange) = &tab.arrange_panel {
+        arrange_panel_body(tokens, arrange)
     } else if !tab.controls.is_empty() {
         properties_controls_body(tokens, tab, pad)
     } else {

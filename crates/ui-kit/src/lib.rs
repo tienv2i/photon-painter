@@ -57,11 +57,11 @@ pub use menu_bar::{
 };
 pub use shortcuts::{ShortcutAction, ShortcutKey, ShortcutModifiers, resolve_viewer_shortcut};
 pub use studio::{
-    BRUSH_SETTINGS_FLYOUT_ID, BRUSHES_FLYOUT_ID, BrushDynamicsUiSpec, BrushMaterialSpec, BrushPanelTab,
-    BrushPopoverSpec, BrushPresetEntrySpec, BrushSettingsSection, BrushTipPreviewSpec, BrushWorkflowSpec,
-    BrushesPanelSpec, ChannelRowKind, ChannelRowSpec, ChannelsPanelSpec, ColorPanelSpec, ColorPickerChannel,
-    ColorPickerLabels, ColorPickerModelChoice, ColorPickerSpec, DocumentTabBarSpec, DocumentTabSpec,
-    GradientEditorAlphaStopSpec, GradientEditorSpec, GradientPopoverSpec, GradientPresetItemSpec,
+    ArrangeActionSpec, ArrangePanelSpec, BRUSH_SETTINGS_FLYOUT_ID, BRUSHES_FLYOUT_ID, BrushDynamicsUiSpec,
+    BrushMaterialSpec, BrushPanelTab, BrushPopoverSpec, BrushPresetEntrySpec, BrushSettingsSection,
+    BrushTipPreviewSpec, BrushWorkflowSpec, BrushesPanelSpec, ChannelRowKind, ChannelRowSpec, ChannelsPanelSpec,
+    ColorPanelSpec, ColorPickerChannel, ColorPickerLabels, ColorPickerModelChoice, ColorPickerSpec, DocumentTabBarSpec,
+    DocumentTabSpec, GradientEditorAlphaStopSpec, GradientEditorSpec, GradientPopoverSpec, GradientPresetItemSpec,
     GradientSwatchStopSpec, HistoryEntrySpec, HistoryPanelSpec, LayerContextLabels, LayerRowSpec, LayersPanelSpec,
     NavigatorPanelSpec, NewDocumentDialogSpec, OptionControlSpec, OptionsBarSpec, PathRowSpec, PathsPanelSpec,
     PopupPaletteSlotSpec, PopupPaletteSpec, PresetCardSpec, PresetCategoryChipSpec, RecentFileItem, RightSidebarSpec,

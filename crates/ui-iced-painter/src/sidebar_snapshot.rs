@@ -7,11 +7,11 @@ use photon_painter_engine::{
     PainterTool, RgbHistogram256, Rgba8, ScreenMode, TOOL_SECTIONS, flatten_document,
 };
 use photon_painter_ui_kit::{
-    BrushDynamicsUiSpec, BrushPresetEntrySpec, BrushesPanelSpec, ChannelRowKind, ChannelRowSpec, ChannelsPanelSpec,
-    ColorPanelSpec, HistoryEntrySpec, HistoryPanelSpec, LayerRowSpec, LayersPanelSpec, NavigatorPanelSpec,
-    OptionControlSpec, PathRowSpec, PathsPanelSpec, RightSidebarSpec, SidebarGroupSpec, SidebarPanelTab,
-    SwatchEntrySpec, SwatchesPanelSpec, ToolItemSpec, ToolRailSpec, ToolSectionSpec, ToolSlotSpec, format_hex_rgb,
-    rgb_to_hsv,
+    ArrangeActionSpec, ArrangePanelSpec, BrushDynamicsUiSpec, BrushPresetEntrySpec, BrushesPanelSpec, ChannelRowKind,
+    ChannelRowSpec, ChannelsPanelSpec, ColorPanelSpec, HistoryEntrySpec, HistoryPanelSpec, LayerRowSpec,
+    LayersPanelSpec, NavigatorPanelSpec, OptionControlSpec, PathRowSpec, PathsPanelSpec, RightSidebarSpec,
+    SidebarGroupSpec, SidebarPanelTab, SwatchEntrySpec, SwatchesPanelSpec, ToolItemSpec, ToolRailSpec, ToolSectionSpec,
+    ToolSlotSpec, format_hex_rgb, rgb_to_hsv,
 };
 use serde_json::json;
 
@@ -661,7 +661,262 @@ pub(crate) fn summary_tab(id: &str, label: String, icon: IconId, summary_lines: 
         channels_panel: None,
         paths_panel: None,
         navigator_panel: None,
+        arrange_panel: None,
         controls: Vec::new(),
+    }
+}
+
+fn build_arrange_panel_spec(
+    doc: Option<&PainterDocument>,
+    ws: &PainterState,
+    tr: &dyn Fn(&str) -> String,
+) -> ArrangePanelSpec {
+    let has_doc = doc.is_some();
+    let node_count = if !ws.selected_path_nodes.is_empty() {
+        ws.selected_path_nodes.len()
+    } else {
+        usize::from(ws.selected_path_node.is_some())
+    };
+    let node_mode = ws.active_tool == PainterTool::DirectSelect && node_count >= 1;
+    let can_align_nodes = has_doc && node_count >= 2;
+    let can_dist_nodes = has_doc && node_count >= 3;
+    let selected_layers = doc.map_or(0, |d| d.move_layer_ids().len());
+    let can_align_layers = has_doc && doc.is_some_and(|d| d.active_layer_id.is_some());
+    let can_dist_layers = has_doc && selected_layers >= 3;
+    let align_cmd = if node_mode { "painter.path.alignNodes" } else { "painter.layer.align" };
+
+    let align_specs = [
+        ("left", IconId::AlignLeft, "painter.move.align.left", false),
+        ("center_x", IconId::AlignCenterH, "painter.move.align.center_x", false),
+        ("right", IconId::AlignRight, "painter.move.align.right", false),
+        ("top", IconId::AlignTop, "painter.move.align.top", false),
+        ("center_y", IconId::AlignCenterV, "painter.move.align.center_y", false),
+        ("bottom", IconId::AlignBottom, "painter.move.align.bottom", false),
+        ("distribute_x", IconId::DistributeH, "painter.move.align.distribute_x", true),
+        ("distribute_y", IconId::DistributeV, "painter.move.align.distribute_y", true),
+    ];
+    let align_actions: Vec<ArrangeActionSpec> = align_specs
+        .into_iter()
+        .map(|(mode, icon, tip_key, is_dist)| {
+            let enabled = if node_mode {
+                if is_dist { can_dist_nodes } else { can_align_nodes }
+            } else if is_dist {
+                can_dist_layers
+            } else {
+                can_align_layers
+            };
+            ArrangeActionSpec {
+                id: format!("arrange.align.{mode}"),
+                icon,
+                tooltip: tr(tip_key),
+                command_id: align_cmd.to_string(),
+                params: json!({ "mode": mode }),
+                active: false,
+                enabled,
+            }
+        })
+        .collect();
+
+    let active_vector = doc.and_then(|d| {
+        let lid = d.active_layer_id?;
+        matches!(d.layer(lid)?.kind, LayerKind::Vector(_)).then_some(lid)
+    });
+    let pf_enabled = has_doc && active_vector.is_some();
+    let pf_scope = if node_mode { "selected_subpaths" } else { "all" };
+    let pathfinder_actions = vec![
+        ArrangeActionSpec {
+            id: "arrange.pf.combine".to_string(),
+            icon: IconId::SelectAdd,
+            tooltip: tr("painter.arrange.pathfinder.unite"),
+            command_id: "painter.path.boolean".to_string(),
+            params: json!({ "op": "combine", "scope": pf_scope }),
+            active: false,
+            enabled: pf_enabled,
+        },
+        ArrangeActionSpec {
+            id: "arrange.pf.subtract".to_string(),
+            icon: IconId::SelectSubtract,
+            tooltip: tr("painter.arrange.pathfinder.subtract"),
+            command_id: "painter.path.boolean".to_string(),
+            params: json!({ "op": "subtract", "scope": pf_scope }),
+            active: false,
+            enabled: pf_enabled,
+        },
+        ArrangeActionSpec {
+            id: "arrange.pf.intersect".to_string(),
+            icon: IconId::SelectIntersect,
+            tooltip: tr("painter.arrange.pathfinder.intersect"),
+            command_id: "painter.path.boolean".to_string(),
+            params: json!({ "op": "intersect", "scope": pf_scope }),
+            active: false,
+            enabled: pf_enabled,
+        },
+        ArrangeActionSpec {
+            id: "arrange.pf.exclude".to_string(),
+            icon: IconId::SelectReplace,
+            tooltip: tr("painter.arrange.pathfinder.exclude"),
+            command_id: "painter.path.boolean".to_string(),
+            params: json!({ "op": "exclude", "scope": pf_scope }),
+            active: false,
+            enabled: pf_enabled,
+        },
+        ArrangeActionSpec {
+            id: "arrange.pf.divide".to_string(),
+            icon: IconId::AnchorGrid,
+            tooltip: tr("painter.arrange.pathfinder.divide"),
+            command_id: "painter.path.boolean".to_string(),
+            params: json!({ "op": "divide", "scope": pf_scope }),
+            active: false,
+            enabled: pf_enabled,
+        },
+    ];
+
+    let can_tf_nodes = has_doc && node_count >= 2;
+    let tf_actions = if node_mode {
+        vec![
+            ArrangeActionSpec {
+                id: "arrange.tf.flip_h".to_string(),
+                icon: IconId::MirrorHorizontal,
+                tooltip: tr("painter.arrange.flip_h"),
+                command_id: "painter.path.transformNodes".to_string(),
+                params: json!({ "flip_h": true }),
+                active: false,
+                enabled: can_tf_nodes,
+            },
+            ArrangeActionSpec {
+                id: "arrange.tf.flip_v".to_string(),
+                icon: IconId::FlipV,
+                tooltip: tr("painter.arrange.flip_v"),
+                command_id: "painter.path.transformNodes".to_string(),
+                params: json!({ "flip_v": true }),
+                active: false,
+                enabled: can_tf_nodes,
+            },
+            ArrangeActionSpec {
+                id: "arrange.tf.rot_ccw".to_string(),
+                icon: IconId::RotateLeft,
+                tooltip: tr("painter.arrange.rotate_ccw"),
+                command_id: "painter.path.transformNodes".to_string(),
+                params: json!({ "rotation_deg": -90.0 }),
+                active: false,
+                enabled: can_tf_nodes,
+            },
+            ArrangeActionSpec {
+                id: "arrange.tf.rot_cw".to_string(),
+                icon: IconId::RotateRight,
+                tooltip: tr("painter.arrange.rotate_cw"),
+                command_id: "painter.path.transformNodes".to_string(),
+                params: json!({ "rotation_deg": 90.0 }),
+                active: false,
+                enabled: can_tf_nodes,
+            },
+            ArrangeActionSpec {
+                id: "arrange.tf.scale_down".to_string(),
+                icon: IconId::Minus,
+                tooltip: tr("painter.arrange.scale_down"),
+                command_id: "painter.path.transformNodes".to_string(),
+                params: json!({ "scale_x": 0.9, "scale_y": 0.9 }),
+                active: false,
+                enabled: can_tf_nodes,
+            },
+            ArrangeActionSpec {
+                id: "arrange.tf.scale_up".to_string(),
+                icon: IconId::Plus,
+                tooltip: tr("painter.arrange.scale_up"),
+                command_id: "painter.path.transformNodes".to_string(),
+                params: json!({ "scale_x": 1.1, "scale_y": 1.1 }),
+                active: false,
+                enabled: can_tf_nodes,
+            },
+        ]
+    } else {
+        vec![
+            ArrangeActionSpec {
+                id: "arrange.tf.flip_h".to_string(),
+                icon: IconId::MirrorHorizontal,
+                tooltip: tr("painter.arrange.flip_h"),
+                command_id: "painter.transform.flip".to_string(),
+                params: json!({ "axis": "horizontal" }),
+                active: false,
+                enabled: can_align_layers,
+            },
+            ArrangeActionSpec {
+                id: "arrange.tf.flip_v".to_string(),
+                icon: IconId::FlipV,
+                tooltip: tr("painter.arrange.flip_v"),
+                command_id: "painter.transform.flip".to_string(),
+                params: json!({ "axis": "vertical" }),
+                active: false,
+                enabled: can_align_layers,
+            },
+            ArrangeActionSpec {
+                id: "arrange.tf.rot_ccw".to_string(),
+                icon: IconId::RotateLeft,
+                tooltip: tr("painter.arrange.rotate_ccw"),
+                command_id: "painter.transform.rotate90".to_string(),
+                params: json!({ "direction": "ccw" }),
+                active: false,
+                enabled: can_align_layers,
+            },
+            ArrangeActionSpec {
+                id: "arrange.tf.rot_cw".to_string(),
+                icon: IconId::RotateRight,
+                tooltip: tr("painter.arrange.rotate_cw"),
+                command_id: "painter.transform.rotate90".to_string(),
+                params: json!({ "direction": "cw" }),
+                active: false,
+                enabled: can_align_layers,
+            },
+        ]
+    };
+
+    let grid_mode = if ws.custom_grid {
+        "custom"
+    } else if ws.show_grid {
+        "iso"
+    } else if ws.pixel_grid {
+        "pixel"
+    } else {
+        "custom"
+    };
+
+    ArrangePanelSpec {
+        align_title: tr("painter.arrange.align"),
+        scope_badge: if node_mode {
+            format!("{} ({node_count})", tr("painter.arrange.scope.nodes"))
+        } else {
+            tr("painter.arrange.scope.layers")
+        },
+        align_actions,
+        pathfinder_title: tr("painter.arrange.pathfinder"),
+        pathfinder_actions,
+        transform_title: tr("painter.arrange.transform"),
+        transform_box_label: tr("painter.arrange.transform_box"),
+        transform_box_checked: ws.direct_select_transform_box,
+        transform_box_enabled: true,
+        transform_actions: tf_actions,
+        grid_title: tr("painter.arrange.grid"),
+        grid_show: ws.custom_grid,
+        grid_snap: ws.grid_snap,
+        grid_draw_active: ws.active_tool == PainterTool::Shape
+            && ws.shape_kind == photon_painter_engine::painter::ShapeKind::Grid,
+        grid_show_tip: tr("painter.grid.show"),
+        grid_snap_tip: tr("painter.grid.snap"),
+        grid_draw_tip: tr("painter.grid.draw"),
+        grid_mode: grid_mode.to_string(),
+        grid_mode_labels: [tr("painter.grid.custom"), tr("painter.grid.iso"), tr("painter.grid.pixel")],
+        grid_cols: ws.grid_cols,
+        grid_rows: ws.grid_rows,
+        grid_link: ws.grid_link,
+        grid_cols_label: tr("painter.grid.cols"),
+        grid_rows_label: tr("painter.grid.rows"),
+        grid_dec_tip: tr("painter.grid.decrease"),
+        grid_inc_tip: tr("painter.grid.increase"),
+        grid_link_tip: tr("painter.grid.link"),
+        grid_style: ws.grid_style.id().to_string(),
+        grid_style_labels: [tr("painter.grid.style.lines"), tr("painter.grid.style.cells")],
+        grid_create_label: tr("painter.grid.create_vector"),
+        has_doc,
     }
 }
 
@@ -1470,6 +1725,11 @@ pub(crate) fn build_right_sidebar(
         summary_tab("histogram", tr("painter.sidebar.histogram"), IconId::Histogram, vec![tr("painter.hist.empty")])
     };
 
+    let arrange_tab = SidebarPanelTab {
+        arrange_panel: Some(build_arrange_panel_spec(doc, ws, tr)),
+        ..summary_tab("arrange", tr("painter.panel.arrange"), IconId::AnchorGrid, Vec::new())
+    };
+
     let expanded_groups = vec![
         SidebarGroupSpec {
             group_id: "top".to_string(),
@@ -1487,8 +1747,8 @@ pub(crate) fn build_right_sidebar(
         },
         SidebarGroupSpec {
             group_id: "bottom".to_string(),
-            active_tab: docs.right_active_group_tab[1].min(2),
-            tabs: vec![layers_tab.clone(), channels_tab, paths_tab],
+            active_tab: docs.right_active_group_tab[1].min(3),
+            tabs: vec![layers_tab.clone(), channels_tab, paths_tab, arrange_tab.clone()],
         },
     ];
 
@@ -1497,8 +1757,16 @@ pub(crate) fn build_right_sidebar(
         ..summary_tab("properties", tr("painter.panel.properties"), IconId::Properties, props_lines)
     };
 
-    let collapsed_icons =
-        vec![navigator_tab, history_tab, histogram_tab, props_tab, brushes_tab, brush_settings_tab, layers_tab];
+    let collapsed_icons = vec![
+        navigator_tab,
+        history_tab,
+        histogram_tab,
+        props_tab,
+        arrange_tab,
+        brushes_tab,
+        brush_settings_tab,
+        layers_tab,
+    ];
 
     RightSidebarSpec {
         visible: docs.right_sidebar_open,

@@ -1567,6 +1567,55 @@ pub struct NavigatorPanelSpec {
     pub center_tooltip: String,
 }
 
+/// Compact icon action button specification inside [`ArrangePanelSpec`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArrangeActionSpec {
+    pub id: String,
+    pub icon: IconId,
+    pub tooltip: String,
+    pub command_id: String,
+    pub params: serde_json::Value,
+    pub active: bool,
+    pub enabled: bool,
+}
+
+/// Pure view-model for the docked & floating **Arrange & Grid** panel (`Align`, `Pathfinder`,
+/// `Multi-Node Transform`, `Custom Grid` & `Vector Grid`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArrangePanelSpec {
+    pub align_title: String,
+    pub scope_badge: String,
+    pub align_actions: Vec<ArrangeActionSpec>,
+    pub pathfinder_title: String,
+    pub pathfinder_actions: Vec<ArrangeActionSpec>,
+    pub transform_title: String,
+    pub transform_box_label: String,
+    pub transform_box_checked: bool,
+    pub transform_box_enabled: bool,
+    pub transform_actions: Vec<ArrangeActionSpec>,
+    pub grid_title: String,
+    pub grid_show: bool,
+    pub grid_snap: bool,
+    pub grid_draw_active: bool,
+    pub grid_show_tip: String,
+    pub grid_snap_tip: String,
+    pub grid_draw_tip: String,
+    pub grid_mode: String,
+    pub grid_mode_labels: [String; 3],
+    pub grid_cols: u16,
+    pub grid_rows: u16,
+    pub grid_link: bool,
+    pub grid_cols_label: String,
+    pub grid_rows_label: String,
+    pub grid_dec_tip: String,
+    pub grid_inc_tip: String,
+    pub grid_link_tip: String,
+    pub grid_style: String,
+    pub grid_style_labels: [String; 2],
+    pub grid_create_label: String,
+    pub has_doc: bool,
+}
+
 /// One dock panel entry inside the Right Sidebar (`Layers`, `Color`, `Properties`, ...).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SidebarPanelTab {
@@ -1594,6 +1643,8 @@ pub struct SidebarPanelTab {
     pub paths_panel: Option<PathsPanelSpec>,
     #[serde(default)]
     pub navigator_panel: Option<NavigatorPanelSpec>,
+    #[serde(default)]
+    pub arrange_panel: Option<ArrangePanelSpec>,
     #[serde(default)]
     pub controls: Vec<OptionControlSpec>,
 }
