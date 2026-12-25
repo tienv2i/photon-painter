@@ -106,7 +106,7 @@ pub struct VectorOverlayKnot {
 }
 
 /// Projected Free Transform overlay geometry & parameters for canvas interaction.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct TransformOverlaySnapshot {
     pub src_bounds: [f64; 4],
     pub corners_doc: [[f64; 2]; 4],
@@ -115,7 +115,7 @@ pub struct TransformOverlaySnapshot {
     pub pivot_doc: [f64; 2],
     pub params: TransformParams,
     pub overlay_uv: TransformOverlaySpec,
-    pub warp_points_doc: Option<[[f64; 2]; 16]>,
+    pub warp_points_doc: Option<Vec<[f64; 2]>>,
 }
 
 /// Lightweight view of the live picker preview shown on the canvas (`L6`).
@@ -267,6 +267,7 @@ pub struct PainterSnapshot {
     pub selected_nodes_count: usize,
     pub selected_nodes_bounds_doc: Option<[f64; 4]>,
     pub warp_overlay: Option<WarpOverlaySpec>,
+    pub warp_split_mode: photon_painter_engine::painter::tools::WarpSplitMode,
     pub brush_cursor: Option<BrushCursorSpec>,
     pub symmetry_lines_uv: Vec<([f32; 2], [f32; 2])>,
     pub symmetry_center_uv: Option<[f32; 2]>,
@@ -493,6 +494,7 @@ impl Default for PainterSnapshot {
             selected_nodes_count: 0,
             selected_nodes_bounds_doc: None,
             warp_overlay: None,
+            warp_split_mode: photon_painter_engine::painter::tools::WarpSplitMode::Off,
             brush_cursor: None,
             symmetry_lines_uv: Vec::new(),
             symmetry_center_uv: None,
@@ -1199,7 +1201,7 @@ impl PainterSnapshot {
                 };
                 let zoom = doc.zoom_override.unwrap_or(1.0).max(0.1);
                 let overlay = build_multi_node_transform_overlay(doc, ws, zoom);
-                let bounds = overlay.map(|o| o.src_bounds);
+                let bounds = overlay.as_ref().map(|o| o.src_bounds);
                 (count, bounds, overlay)
             } else {
                 (0, None, None)
@@ -1330,6 +1332,7 @@ impl PainterSnapshot {
             selected_nodes_count,
             selected_nodes_bounds_doc,
             warp_overlay,
+            warp_split_mode: ws.warp_split_mode,
             brush_cursor,
             symmetry_lines_uv,
             symmetry_center_uv,
@@ -1668,7 +1671,7 @@ pub(crate) fn build_multi_node_transform_overlay(
     let (src_bounds, params) = if let Some(sess) =
         ws.active_multi_node_transform.as_ref().filter(|s| s.doc_id == doc.id)
     {
-        (sess.src_bounds, sess.params)
+        (sess.src_bounds, sess.params.clone())
     } else {
         if ws.selected_path_nodes.len() < 2 {
             return None;
@@ -1756,7 +1759,7 @@ pub(crate) fn build_transform_overlay_snapshot(
         handles_doc,
         rotate_doc,
         pivot_doc,
-        params: sess.params,
+        params: sess.params.clone(),
         overlay_uv,
         warp_points_doc,
     }
@@ -1773,10 +1776,19 @@ pub(crate) fn build_warp_overlay_spec(
     let dw = f64::from(doc_width.max(1));
     let dh = f64::from(doc_height.max(1));
     let to_uv = |p: [f64; 2]| [(p[0] / dw) as f32, (p[1] / dh) as f32];
-    let points_uv = sess.warp_world_points().map(to_uv);
+    let mesh = sess.params.warp_mesh.as_ref().cloned().unwrap_or_else(photon_painter_engine::WarpMesh::identity);
+    let points_uv: Vec<[f32; 2]> = sess.warp_world_points().into_iter().map(to_uv).collect();
     let grid_curves_uv =
         sess.warp_display_mesh_grid(16).into_iter().map(|curve| curve.into_iter().map(to_uv).collect()).collect();
-    Some(WarpOverlaySpec { points_uv, grid_curves_uv })
+    Some(WarpOverlaySpec {
+        points_uv,
+        anchor_indices: mesh.anchor_indices(),
+        selected_anchors: Vec::new(),
+        tangent_arms: mesh.tangent_arm_pairs(),
+        grid_curves_uv,
+        split_preview_curves_uv: Vec::new(),
+        split_preview_dots_uv: Vec::new(),
+    })
 }
 
 /// A single polyline segment (`start`, `end`) in document coordinates for vector wireframe overlays.

@@ -184,8 +184,8 @@ pub fn handle_path_transform_nodes_step(session: &mut Session, args: &Value) -> 
             .active_multi_node_transform
             .as_mut()
             .ok_or_else(|| EngineError::Failed("no active multi-node transform".to_string()))?;
-        let next = parse_transform_params(sess.params, sess.src_bounds, args, CMD)?;
-        sess.params = next;
+        let next = parse_transform_params(sess.params.clone(), sess.src_bounds, args, CMD)?;
+        sess.params = next.clone();
         (sess.clone(), next, args.get("preview").and_then(Value::as_bool).unwrap_or(true))
     };
     if preview {

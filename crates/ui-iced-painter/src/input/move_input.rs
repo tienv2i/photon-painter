@@ -141,7 +141,7 @@ impl PainterApp {
             return false;
         };
         self.exec("canvas.move.transform", CommandInvocation::new("painter.transform.begin", serde_json::json!({})));
-        if let Some(ov) = self.snapshot.transform_overlay {
+        if let Some(ov) = self.snapshot.transform_overlay.as_ref() {
             self.transform_drag = Some(TransformDragState::from_overlay(ov, handle, ev.doc_pos));
         }
         true

@@ -8,7 +8,7 @@ use photon_painter_ui_kit::transform_overlay::{handle_src_pos, opposite_handle_s
 
 use crate::snapshot::TransformOverlaySnapshot;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct TransformDragState {
     pub handle: TransformHandle,
     pub start_doc_pos: [f64; 2],
@@ -19,19 +19,29 @@ pub(crate) struct TransformDragState {
 }
 
 impl TransformDragState {
-    pub(crate) fn from_overlay(ov: TransformOverlaySnapshot, handle: TransformHandle, press_doc_pos: [f64; 2]) -> Self {
+    pub(crate) fn from_overlay(
+        ov: &TransformOverlaySnapshot,
+        handle: TransformHandle,
+        press_doc_pos: [f64; 2],
+    ) -> Self {
         let grab_offset = if matches!(handle, TransformHandle::Body | TransformHandle::Rotate) {
             [0.0, 0.0]
         } else if let TransformHandle::WarpPoint(idx) = handle {
             let grabbed =
-                ov.warp_points_doc.and_then(|pts| pts.get(usize::from(idx)).copied()).unwrap_or(press_doc_pos);
+                ov.warp_points_doc.as_ref().and_then(|pts| pts.get(usize::from(idx)).copied()).unwrap_or(press_doc_pos);
             [grabbed[0] - press_doc_pos[0], grabbed[1] - press_doc_pos[1]]
         } else {
             let grabbed = transform_handle_doc_pos(ov.corners_doc, ov.handles_doc, ov.rotate_doc, ov.pivot_doc, handle)
                 .unwrap_or(press_doc_pos);
             [grabbed[0] - press_doc_pos[0], grabbed[1] - press_doc_pos[1]]
         };
-        Self { handle, start_doc_pos: press_doc_pos, grab_offset, start_params: ov.params, src_bounds: ov.src_bounds }
+        Self {
+            handle,
+            start_doc_pos: press_doc_pos,
+            grab_offset,
+            start_params: ov.params.clone(),
+            src_bounds: ov.src_bounds,
+        }
     }
 }
 
@@ -46,7 +56,7 @@ enum TransformDragKind {
     PerspectiveCorner,
     MoveEdge,
     SlideEdge,
-    WarpPoint(u8),
+    WarpPoint(u16),
 }
 
 const fn resolve_drag_kind(
@@ -104,13 +114,13 @@ const fn resolve_drag_kind(
 }
 
 pub(crate) fn compute_transform_drag_params(
-    drag: TransformDragState,
+    drag: &TransformDragState,
     cur_doc_pos: [f64; 2],
     shift: bool,
     alt: bool,
     cmd: bool,
 ) -> Option<serde_json::Value> {
-    let sp = drag.start_params;
+    let sp = &drag.start_params;
     // PhotoCraft #21650: Transform -> Scale mode locks out outside-box rotation.
     if sp.mode == TransformMode::Scale && drag.handle == TransformHandle::Rotate {
         return None;
@@ -205,7 +215,7 @@ fn opposite_handle_src_with_offsets(
     handle_src_with_offsets(bounds, offsets, opp)
 }
 
-fn rot_skew_matrix(sp: TransformParams) -> Affine {
+fn rot_skew_matrix(sp: &TransformParams) -> Affine {
     let kx = sp.skew_x_deg.clamp(-85.0, 85.0).to_radians().tan();
     let ky = sp.skew_y_deg.clamp(-85.0, 85.0).to_radians().tan();
     let rad = sp.rotation_deg.to_radians();
@@ -237,8 +247,8 @@ fn clamp_signed_scale(val: f64) -> f64 {
     val.abs().clamp(0.01, 100.0) * sign
 }
 
-fn compute_scale_params(drag: TransformDragState, eff_doc: [f64; 2], shift: bool, alt: bool) -> serde_json::Value {
-    let sp = drag.start_params;
+fn compute_scale_params(drag: &TransformDragState, eff_doc: [f64; 2], shift: bool, alt: bool) -> serde_json::Value {
+    let sp = &drag.start_params;
     let Some(h_src) = handle_src_with_offsets(drag.src_bounds, sp.corner_offsets, drag.handle) else {
         return serde_json::json!({});
     };
@@ -303,13 +313,13 @@ fn compute_scale_params(drag: TransformDragState, eff_doc: [f64; 2], shift: bool
 }
 
 fn compute_distort_params(
-    drag: TransformDragState,
+    drag: &TransformDragState,
     kind: TransformDragKind,
     start_doc: [f64; 2],
     eff_doc: [f64; 2],
     symmetric: bool,
 ) -> Option<serde_json::Value> {
-    let sp = drag.start_params;
+    let sp = &drag.start_params;
     let m = sp.to_affine();
     if m.determinant().abs() < 1e-8 {
         return None;
@@ -387,7 +397,7 @@ fn compute_distort_params(
     }
 
     let start_w = quad_winding(sp.transformed_corners(drag.src_bounds));
-    let mut cand = sp;
+    let mut cand = sp.clone();
     cand.corner_offsets = offsets;
     let cand_corners = cand.transformed_corners(drag.src_bounds);
     let cand_w = quad_winding(cand_corners);
@@ -422,11 +432,11 @@ mod tests {
         let sess = make_session(params);
         let ov = build_transform_overlay_snapshot(&sess, 400, 400, 1.0);
         // Right handle is at [200.0, 150.0]; user clicks 8px away at [208.0, 154.0].
-        let drag = TransformDragState::from_overlay(ov, TransformHandle::Right, [208.0, 154.0]);
+        let drag = TransformDragState::from_overlay(&ov, TransformHandle::Right, [208.0, 154.0]);
         assert!((drag.grab_offset[0] - (-8.0)).abs() < 1e-6);
         assert!((drag.grab_offset[1] - (-4.0)).abs() < 1e-6);
 
-        let out = compute_transform_drag_params(drag, [208.0, 154.0], false, false, false);
+        let out = compute_transform_drag_params(&drag, [208.0, 154.0], false, false, false);
         assert!(out.is_some());
         if let Some(v) = out {
             assert!((v["scale_x"].as_f64().unwrap_or(0.0) - 1.0).abs() < 1e-6);
@@ -438,7 +448,7 @@ mod tests {
     fn scale_drag_pins_opposite_edge_when_alt_is_up_and_rotates_cleanly() {
         let mut params = TransformParams::identity([150.0, 150.0]);
         params.rotation_deg = 90.0;
-        let sess = make_session(params);
+        let sess = make_session(params.clone());
         let ov = build_transform_overlay_snapshot(&sess, 400, 400, 1.0);
         // At 90 deg CW around [150, 150], Right handle ([200, 150]) is at [150, 200],
         // and Left handle ([100, 150]) is at [150, 100].
@@ -446,9 +456,9 @@ mod tests {
         let left_doc = ov.handles_doc[7];
         assert!((right_doc[0] - 150.0).abs() < 1e-6 && (right_doc[1] - 200.0).abs() < 1e-6);
 
-        let drag = TransformDragState::from_overlay(ov, TransformHandle::Right, right_doc);
+        let drag = TransformDragState::from_overlay(&ov, TransformHandle::Right, right_doc);
         // Drag Right handle down by +50px -> width doubles from 100 to 150 (1.5x), Left stays at [150, 100].
-        let out = compute_transform_drag_params(drag, [150.0, 250.0], false, false, false);
+        let out = compute_transform_drag_params(&drag, [150.0, 250.0], false, false, false);
         assert!(out.is_some());
         if let Some(v) = out {
             let mut next = params;
@@ -471,9 +481,9 @@ mod tests {
         params.mode = TransformMode::Distort;
         let sess = make_session(params);
         let ov = build_transform_overlay_snapshot(&sess, 400, 400, 1.0);
-        let drag = TransformDragState::from_overlay(ov, TransformHandle::TopLeft, ov.handles_doc[0]);
+        let drag = TransformDragState::from_overlay(&ov, TransformHandle::TopLeft, ov.handles_doc[0]);
         // Drag TL past the BR diagonal -> concave/crossed quad must be rejected!
-        assert!(compute_transform_drag_params(drag, [250.0, 250.0], false, false, false).is_none());
+        assert!(compute_transform_drag_params(&drag, [250.0, 250.0], false, false, false).is_none());
     }
 
     #[test]
@@ -482,12 +492,12 @@ mod tests {
         params.mode = TransformMode::Warp;
         let sess = make_session(params);
         let ov = build_transform_overlay_snapshot(&sess, 400, 400, 1.0);
-        let p5 = ov.warp_points_doc.map_or([0.0, 0.0], |pts| pts[5]);
-        let drag = TransformDragState::from_overlay(ov, TransformHandle::WarpPoint(5), [p5[0] + 4.0, p5[1] - 3.0]);
+        let p5 = ov.warp_points_doc.as_ref().map_or([0.0, 0.0], |pts| pts[5]);
+        let drag = TransformDragState::from_overlay(&ov, TransformHandle::WarpPoint(5), [p5[0] + 4.0, p5[1] - 3.0]);
         assert!((drag.grab_offset[0] - (-4.0)).abs() < 1e-6);
         assert!((drag.grab_offset[1] - 3.0).abs() < 1e-6);
 
-        let same = compute_transform_drag_params(drag, [p5[0] + 4.0, p5[1] - 3.0], false, false, false);
+        let same = compute_transform_drag_params(&drag, [p5[0] + 4.0, p5[1] - 3.0], false, false, false);
         assert!(same.as_ref().is_some_and(|v| {
             v["warp_point_idx"].as_u64() == Some(5)
                 && (v["warp_point_doc"][0].as_f64().unwrap_or(0.0) - p5[0]).abs() < 1e-6
@@ -495,7 +505,7 @@ mod tests {
         }));
 
         // Dragging (+24, +6) with Shift constrains to horizontal axis only.
-        let shifted = compute_transform_drag_params(drag, [p5[0] + 28.0, p5[1] + 3.0], true, false, false);
+        let shifted = compute_transform_drag_params(&drag, [p5[0] + 28.0, p5[1] + 3.0], true, false, false);
         assert!(shifted.as_ref().is_some_and(|v| {
             (v["warp_point_doc"][0].as_f64().unwrap_or(0.0) - (p5[0] + 24.0)).abs() < 1e-6
                 && (v["warp_point_doc"][1].as_f64().unwrap_or(0.0) - p5[1]).abs() < 1e-6
@@ -508,8 +518,8 @@ mod tests {
         params.mode = TransformMode::Scale;
         let sess = make_session(params);
         let ov = build_transform_overlay_snapshot(&sess, 400, 400, 1.0);
-        let drag = TransformDragState::from_overlay(ov, TransformHandle::Rotate, [300.0, 50.0]);
-        assert!(compute_transform_drag_params(drag, [320.0, 120.0], false, false, false).is_none());
+        let drag = TransformDragState::from_overlay(&ov, TransformHandle::Rotate, [300.0, 50.0]);
+        assert!(compute_transform_drag_params(&drag, [320.0, 120.0], false, false, false).is_none());
 
         assert_eq!(crate::input::scrubby_zoom_deadzone_delta(0.0), 0.0);
         assert_eq!(crate::input::scrubby_zoom_deadzone_delta(12.0), 0.0);

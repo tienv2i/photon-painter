@@ -181,7 +181,7 @@ impl TransformAnchor {
 }
 
 /// Interactive Free Transform parameters evaluated around `pivot` in document pixel space.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TransformParams {
     pub tx: f64,
     pub ty: f64,
@@ -233,7 +233,7 @@ impl TransformParams {
 
     /// Returns `true` when a non-identity bicubic warp mesh is active.
     pub fn has_warp(&self) -> bool {
-        self.warp_mesh.is_some_and(|w| !w.is_identity())
+        self.warp_mesh.as_ref().is_some_and(|w| !w.is_identity())
     }
 
     /// Returns `true` when the geometric transform is effectively a no-op.

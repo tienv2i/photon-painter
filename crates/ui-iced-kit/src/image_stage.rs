@@ -1809,30 +1809,72 @@ fn draw_warp_overlay<Renderer: CoreRenderer>(
     accent: Color,
 ) {
     let curve_col = Color::from_rgba(accent.r, accent.g, accent.b, 0.92);
-    let arm_col = Color::from_rgba(accent.r, accent.g, accent.b, 0.55);
+    let arm_col = Color::from_rgba(accent.r, accent.g, accent.b, 0.50);
     for curve in &warp.grid_curves_uv {
         for pair in curve.windows(2) {
             draw_uv_segment(renderer, m, pair[0], pair[1], curve_col);
         }
     }
-    const TANGENT_ARMS: [(usize, usize); 8] = [(0, 1), (0, 4), (3, 2), (3, 7), (12, 8), (12, 13), (15, 11), (15, 14)];
-    for (a, b) in TANGENT_ARMS {
-        draw_uv_segment(renderer, m, warp.points_uv[a], warp.points_uv[b], arm_col);
+    let show_all_handles = warp.points_uv.len() <= 16;
+    let mut visible_handles = std::collections::HashSet::new();
+    for &(a, b) in &warp.tangent_arms {
+        let show = show_all_handles || warp.selected_anchors.contains(&a);
+        if show && a < warp.points_uv.len() && b < warp.points_uv.len() {
+            draw_uv_segment(renderer, m, warp.points_uv[a], warp.points_uv[b], arm_col);
+            visible_handles.insert(b);
+        }
     }
     for (idx, &uv) in warp.points_uv.iter().enumerate() {
-        let is_corner = matches!(idx, 0 | 3 | 12 | 15);
+        let is_anchor = warp.anchor_indices.contains(&idx);
+        if !is_anchor && !show_all_handles && !visible_handles.contains(&idx) {
+            continue;
+        }
+        let is_selected = warp.selected_anchors.contains(&idx);
         let (px, py) = m.map(uv);
-        let size = if is_corner { 8.0_f32 } else { 7.0_f32 };
+        let size = if is_anchor { 8.5_f32 } else { 6.5_f32 };
         let half = size * 0.5;
+        let fill = if is_selected {
+            accent
+        } else if is_anchor {
+            Color::WHITE
+        } else {
+            Color::from_rgba(0.95, 0.97, 1.0, 0.90)
+        };
+        let border_col = if is_selected { Color::WHITE } else { accent };
         renderer.fill_quad(
             Quad {
                 bounds: Rectangle::new(Point::new(px - half, py - half), Size::new(size, size)),
-                border: Border { color: accent, width: 1.5, radius: if is_corner { 1.0.into() } else { half.into() } },
+                border: Border {
+                    color: border_col,
+                    width: 1.5,
+                    radius: if is_anchor { 1.5.into() } else { half.into() },
+                },
                 shadow: Shadow::default(),
-                snap: !is_corner,
+                snap: !is_anchor,
             },
-            if is_corner { Color::WHITE } else { Color::from_rgba(0.95, 0.97, 1.0, 0.92) },
+            fill,
         );
+    }
+    if !warp.split_preview_curves_uv.is_empty() || !warp.split_preview_dots_uv.is_empty() {
+        let split_col = Color::from_rgba8(255, 56, 184, 0.95);
+        for curve in &warp.split_preview_curves_uv {
+            for pair in curve.windows(2) {
+                draw_uv_segment(renderer, m, pair[0], pair[1], split_col);
+            }
+        }
+        for &uv in &warp.split_preview_dots_uv {
+            let (px, py) = m.map(uv);
+            let r = 4.5_f32;
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle::new(Point::new(px - r, py - r), Size::new(r * 2.0, r * 2.0)),
+                    border: Border { color: Color::WHITE, width: 1.5, radius: r.into() },
+                    shadow: Shadow::default(),
+                    snap: false,
+                },
+                split_col,
+            );
+        }
     }
 }
 

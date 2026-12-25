@@ -1888,22 +1888,22 @@ fn build_warp_grid(doc: &PainterDocument, sess: &ActiveTransformSession) -> Opti
     if !sess.params.has_warp() {
         return None;
     }
-    const COLS: u32 = 24;
-    const ROWS: u32 = 24;
-    let mesh = sess.params.warp_mesh.unwrap_or_default();
+    let mesh = sess.params.warp_mesh.as_ref().cloned().unwrap_or_default();
+    let cols = (mesh.cols() as u32 * 16).clamp(24, 64);
+    let rows = (mesh.rows() as u32 * 16).clamp(24, 64);
     let matrix = sess.effective_matrix().unwrap_or_else(|| TransformMatrix::Affine(sess.params.to_affine()));
     let [sx0, sy0, sx1, sy1] = sess.src_bounds;
     let sw = sx1 - sx0;
     let sh = sy1 - sy0;
     let dw = f64::from(doc.size.width.max(1));
     let dh = f64::from(doc.size.height.max(1));
-    let count = ((COLS + 1) * (ROWS + 1)) as usize;
+    let count = ((cols + 1) * (rows + 1)) as usize;
     let mut pos_doc_uv = Vec::with_capacity(count);
     let mut src_uv = Vec::with_capacity(count);
-    for r in 0..=ROWS {
-        let v = f64::from(r) / f64::from(ROWS);
-        for c in 0..=COLS {
-            let u = f64::from(c) / f64::from(COLS);
+    for r in 0..=rows {
+        let v = f64::from(r) / f64::from(rows);
+        for c in 0..=cols {
+            let u = f64::from(c) / f64::from(cols);
             let wuv = mesh.eval_uv(u, v);
             let src_pt = [sx0 + sw * wuv[0], sy0 + sh * wuv[1]];
             let doc_pt = matrix.apply_point(src_pt).unwrap_or(src_pt);
@@ -1911,7 +1911,7 @@ fn build_warp_grid(doc: &PainterDocument, sess: &ActiveTransformSession) -> Opti
             src_uv.push([u as f32, v as f32]);
         }
     }
-    Some(StageWarpGrid { cols: COLS, rows: ROWS, pos_doc_uv, src_uv })
+    Some(StageWarpGrid { cols, rows, pos_doc_uv, src_uv })
 }
 
 fn transform_corners_uv(doc: &PainterDocument, sess: &ActiveTransformSession) -> [[f32; 2]; 4] {

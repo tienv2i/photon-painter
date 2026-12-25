@@ -214,28 +214,33 @@ impl ActiveTransformSession {
         self.params.effective_matrix(self.src_bounds)
     }
 
-    /// Evaluates the 16 control points of the active warp mesh (or uniform identity grid) in document space.
-    pub fn warp_world_points(&self) -> [[f64; 2]; 16] {
-        let mesh = self.params.warp_mesh.unwrap_or_else(WarpMesh::identity);
+    /// Evaluates all control points of the active warp mesh (or uniform identity grid) in document space.
+    pub fn warp_world_points(&self) -> Vec<[f64; 2]> {
+        let mesh = self.params.warp_mesh.as_ref().cloned().unwrap_or_else(WarpMesh::identity);
         let matrix = self.effective_matrix().unwrap_or_else(|| TransformMatrix::Affine(self.params.to_affine()));
-        let mut out = [[0.0; 2]; 16];
-        for (dst, &uv) in out.iter_mut().zip(mesh.points_uv.iter()) {
-            let src = uv_to_src(self.src_bounds, uv);
-            *dst = matrix.apply_point(src).unwrap_or(src);
-        }
-        out
+        mesh.points_uv
+            .iter()
+            .map(|&uv| {
+                let src = uv_to_src(self.src_bounds, uv);
+                matrix.apply_point(src).unwrap_or(src)
+            })
+            .collect()
     }
 
-    /// Samples the 4 horizontal and 4 vertical Bézier grid curves (`v = 0, 1/3, 2/3, 1` and
-    /// `u = 0, 1/3, 2/3, 1`) in document space for overlay rendering (`subdiv` segments per curve).
+    /// Samples the horizontal and vertical Bézier grid curves in document space for overlay rendering
+    /// (`subdiv` segments per curve). Uses classic `0, 1/3, 2/3, 1` guide lines for `1×1` meshes,
+    /// and exact `u_splits`/`v_splits` curves for subdivided `cols × rows` meshes.
     pub fn warp_display_mesh_grid(&self, subdiv: usize) -> Vec<Vec<[f64; 2]>> {
-        let steps = subdiv.max(1);
-        let mesh = self.params.warp_mesh.unwrap_or_else(WarpMesh::identity);
+        let mesh = self.params.warp_mesh.as_ref().cloned().unwrap_or_else(WarpMesh::identity);
+        let steps = (subdiv.max(1) * mesh.cols().max(mesh.rows())).clamp(16, 64);
         let matrix = self.effective_matrix().unwrap_or_else(|| TransformMatrix::Affine(self.params.to_affine()));
-        let mut lines = Vec::with_capacity(8);
+        let u_vals: Vec<f64> =
+            if mesh.cols() == 1 { vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0] } else { mesh.u_splits.clone() };
+        let v_vals: Vec<f64> =
+            if mesh.rows() == 1 { vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0] } else { mesh.v_splits.clone() };
+        let mut lines = Vec::with_capacity(u_vals.len() + v_vals.len());
 
-        for row in 0..4 {
-            let v = (row as f64) / 3.0;
+        for v in v_vals {
             let mut curve = Vec::with_capacity(steps + 1);
             for i in 0..=steps {
                 let u = (i as f64) / (steps as f64);
@@ -244,8 +249,7 @@ impl ActiveTransformSession {
             }
             lines.push(curve);
         }
-        for col in 0..4 {
-            let u = (col as f64) / 3.0;
+        for u in u_vals {
             let mut curve = Vec::with_capacity(steps + 1);
             for i in 0..=steps {
                 let v = (i as f64) / (steps as f64);

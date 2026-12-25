@@ -266,6 +266,7 @@ struct PainterApp {
     last_path_step_pos: Option<[f64; 2]>,
     transform_drag: Option<input::TransformDragState>,
     multi_node_transform_drag: Option<input::TransformDragState>,
+    warp_selected_anchors: Vec<usize>,
     transform_interactive_cpu: bool,
     dragging_guide: Option<GuideDragState>,
     dragging_symmetry_center: bool,
@@ -506,6 +507,7 @@ impl PainterApp {
             last_path_step_pos: None,
             transform_drag: None,
             multi_node_transform_drag: None,
+            warp_selected_anchors: Vec::new(),
             transform_interactive_cpu: false,
             dragging_guide: None,
             dragging_symmetry_center: false,
@@ -700,10 +702,11 @@ impl PainterApp {
 
     fn transform_cursor_override(&self) -> Option<mouse::Interaction> {
         let view_rot = self.snapshot.active_doc.as_ref().map_or(0.0, |d| f64::from(d.view_rotation_deg));
-        if let Some(drag) = self.transform_drag {
+        if let Some(drag) = self.transform_drag.as_ref() {
             let (rot_deg, mode) = self
                 .snapshot
                 .transform_overlay
+                .as_ref()
                 .map_or((drag.start_params.rotation_deg, drag.start_params.mode), |ov| {
                     (ov.params.rotation_deg, ov.params.mode)
                 });
@@ -712,13 +715,13 @@ impl PainterApp {
         if self.space_held {
             return None;
         }
-        let ov = self.snapshot.transform_overlay?;
+        let ov = self.snapshot.transform_overlay.as_ref()?;
         let doc_pos = self.last_doc_pointer?;
         let doc = self.snapshot.active_doc.as_ref()?;
         let stage_sz = self.last_stage_size.unwrap_or(self.window_size);
         let zoom = f64::from(doc.zoom_override.unwrap_or_else(|| self.compute_fit_zoom(stage_sz)).max(0.05));
         let tol = (12.0 / zoom).clamp(6.0, 48.0);
-        let handle = if let Some(warp_pts) = ov.warp_points_doc {
+        let handle = if let Some(warp_pts) = ov.warp_points_doc.as_deref() {
             photon_painter_ui_kit::transform_overlay::hit_test_warp_handle(warp_pts, ov.corners_doc, doc_pos, tol)
         } else {
             photon_painter_ui_kit::hit_test_transform_handle(
@@ -3948,7 +3951,7 @@ mod tests {
                 });
             }
         }
-        assert!(app.snapshot.transform_overlay.is_some_and(|overlay| overlay.params.scale_x > 1.0));
+        assert!(app.snapshot.transform_overlay.as_ref().is_some_and(|overlay| overlay.params.scale_x > 1.0));
         assert!(!app.moving_layer);
     }
 
@@ -4278,10 +4281,10 @@ mod tests {
             ),
         );
         app.exec("tx.begin", CommandInvocation::new("painter.transform.begin", json!({})));
-        let ov = app.snapshot.transform_overlay;
+        let ov = app.snapshot.transform_overlay.clone();
         assert!(ov.is_some());
-        let right_handle = ov.map(|o| o.handles_doc[3]).unwrap_or([0.0, 0.0]);
-        let left_handle = ov.map(|o| o.handles_doc[7]).unwrap_or([0.0, 0.0]);
+        let right_handle = ov.as_ref().map(|o| o.handles_doc[3]).unwrap_or([0.0, 0.0]);
+        let left_handle = ov.as_ref().map(|o| o.handles_doc[7]).unwrap_or([0.0, 0.0]);
 
         // Press slightly offset from Right handle (within hit tolerance) -> zero jump on press/drag start.
         let _ = app.handle_stage_pointer(StagePointerEvent {
@@ -4305,7 +4308,7 @@ mod tests {
             .unwrap_or(false);
         assert!(is_deferred);
         assert!(app.gpu_cache.as_ref().is_some_and(|c| c.transform_preview.is_some()));
-        let dragged_ov = app.snapshot.transform_overlay;
+        let dragged_ov = app.snapshot.transform_overlay.clone();
         assert!(dragged_ov.is_some_and(|o| {
             (o.handles_doc[3][0] - (right_handle[0] + 20.0)).abs() < 1e-4
                 && (o.handles_doc[7][0] - left_handle[0]).abs() < 1e-4
@@ -4376,8 +4379,12 @@ mod tests {
         )));
 
         // Drag warp control point #5 slightly off-center -> deferred GPU StageWarpGrid + immediate overlay update.
-        let p5 =
-            app.snapshot.transform_overlay.and_then(|ov| ov.warp_points_doc.map(|pts| pts[5])).unwrap_or([0.0, 0.0]);
+        let p5 = app
+            .snapshot
+            .transform_overlay
+            .as_ref()
+            .and_then(|ov| ov.warp_points_doc.as_ref().map(|pts| pts[5]))
+            .unwrap_or([0.0, 0.0]);
         let _ = app.handle_stage_pointer(StagePointerEvent {
             kind: StagePointerKind::Pressed(mouse::Button::Left),
             doc_pos: [p5[0] + 2.0, p5[1] + 2.0],
@@ -4401,8 +4408,12 @@ mod tests {
                 tp.warp_grid.as_ref().is_some_and(|g| g.pos_doc_uv.len() == 25 * 25 && g.src_uv.len() == 25 * 25)
             })
         }));
-        let p5_after =
-            app.snapshot.transform_overlay.and_then(|ov| ov.warp_points_doc.map(|pts| pts[5])).unwrap_or([0.0, 0.0]);
+        let p5_after = app
+            .snapshot
+            .transform_overlay
+            .as_ref()
+            .and_then(|ov| ov.warp_points_doc.as_ref().map(|pts| pts[5]))
+            .unwrap_or([0.0, 0.0]);
         assert!((p5_after[0] - (p5[0] + 10.0)).abs() < 1e-4);
         assert!((p5_after[1] - (p5[1] - 6.0)).abs() < 1e-4);
 
@@ -4515,7 +4526,7 @@ mod tests {
             CommandInvocation::new("painter.select.rect", json!({ "x0": 200, "y0": 200, "x1": 800, "y1": 1000 })),
         );
         app.exec("tx.begin", CommandInvocation::new("painter.transform.begin", json!({})));
-        let top_handle = app.snapshot.transform_overlay.map(|o| o.handles_doc[1]).unwrap_or([0.0, 0.0]);
+        let top_handle = app.snapshot.transform_overlay.as_ref().map(|o| o.handles_doc[1]).unwrap_or([0.0, 0.0]);
         assert!((top_handle[1] - 200.0).abs() < 1e-4);
 
         // Drag top edge down by +200px (800px -> 600px height = 75%).
@@ -4600,7 +4611,7 @@ mod tests {
             .unwrap_or(false);
         assert!(can_gpu);
 
-        let right_handle = app.snapshot.transform_overlay.map(|o| o.handles_doc[3]).unwrap_or([0.0, 0.0]);
+        let right_handle = app.snapshot.transform_overlay.as_ref().map(|o| o.handles_doc[3]).unwrap_or([0.0, 0.0]);
         let _ = app.handle_stage_pointer(StagePointerEvent {
             kind: StagePointerKind::Pressed(mouse::Button::Left),
             doc_pos: right_handle,
@@ -4740,7 +4751,7 @@ mod tests {
         app.exec("sel.clear", CommandInvocation::new("painter.select.deselect", json!({})));
 
         app.exec("tx.begin", CommandInvocation::new("painter.transform.begin", json!({})));
-        let right_handle = app.snapshot.transform_overlay.map(|o| o.handles_doc[3]).unwrap_or([0.0, 0.0]);
+        let right_handle = app.snapshot.transform_overlay.as_ref().map(|o| o.handles_doc[3]).unwrap_or([0.0, 0.0]);
         let _ = app.handle_stage_pointer(StagePointerEvent {
             kind: StagePointerKind::Pressed(mouse::Button::Left),
             doc_pos: right_handle,
@@ -4794,7 +4805,7 @@ mod tests {
             command_id: "painter.transform.setLive".to_string(),
             params: json!({ "enabled": false }),
         });
-        let right_handle = app.snapshot.transform_overlay.map(|o| o.handles_doc[3]).unwrap_or([0.0, 0.0]);
+        let right_handle = app.snapshot.transform_overlay.as_ref().map(|o| o.handles_doc[3]).unwrap_or([0.0, 0.0]);
         let _ = app.handle_stage_pointer(StagePointerEvent {
             kind: StagePointerKind::Pressed(mouse::Button::Left),
             doc_pos: right_handle,
@@ -6860,7 +6871,7 @@ mod tests {
         app.exec("tr.begin", CommandInvocation::new("painter.transform.begin", json!({})));
 
         assert!(app.snapshot.transform_overlay.is_some(), "expected active transform overlay");
-        let Some(ov) = app.snapshot.transform_overlay else {
+        let Some(ov) = app.snapshot.transform_overlay.clone() else {
             return;
         };
 
@@ -6896,10 +6907,10 @@ mod tests {
 
         // Active transform drag shows Grabbing on Rotate/Body and resize cursor on scale handle.
         app.transform_drag =
-            Some(TransformDragState::from_overlay(ov, photon_painter_ui_kit::TransformHandle::Rotate, ov.rotate_doc));
+            Some(TransformDragState::from_overlay(&ov, photon_painter_ui_kit::TransformHandle::Rotate, ov.rotate_doc));
         assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::Grabbing));
         app.transform_drag = Some(TransformDragState::from_overlay(
-            ov,
+            &ov,
             photon_painter_ui_kit::TransformHandle::Right,
             ov.handles_doc[3],
         ));

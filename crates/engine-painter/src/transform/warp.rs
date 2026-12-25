@@ -134,12 +134,21 @@ impl WarpStyle {
     }
 }
 
-/// 4x4 bicubic Bézier warp patch in normalized `[0, 1]^2` source-quad coordinates.
+fn default_unit_splits() -> Vec<f64> {
+    vec![0.0, 1.0]
+}
+
+/// Composite `cols × rows` bicubic Bézier warp mesh in normalized `[0, 1]^2` source-quad coordinates.
 ///
-/// Control points are row-major (`row * 4 + col`, top-to-bottom `v`, left-to-right `u`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Control points are stored row-major with `(3 * cols + 1) * (3 * rows + 1)` entries.
+/// Anchor intersection nodes live at `(3 * c, 3 * r)`; adjacent entries are cubic tangent handles.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WarpMesh {
-    pub points_uv: [[f64; 2]; 16],
+    #[serde(default = "default_unit_splits")]
+    pub u_splits: Vec<f64>,
+    #[serde(default = "default_unit_splits")]
+    pub v_splits: Vec<f64>,
+    pub points_uv: Vec<[f64; 2]>,
     pub style: WarpStyle,
     pub bend: f64,
 }
@@ -151,29 +160,113 @@ impl Default for WarpMesh {
 }
 
 impl WarpMesh {
-    /// Uniform 4x4 identity grid `[(col / 3.0, row / 3.0)]`.
-    pub const fn identity() -> Self {
-        let mut pts = [[0.0; 2]; 16];
-        let mut row = 0usize;
-        while row < 4 {
-            let v = (row as f64) / 3.0;
-            let mut col = 0usize;
-            while col < 4 {
-                pts[row * 4 + col] = [(col as f64) / 3.0, v];
-                col += 1;
+    /// Uniform `1×1` (4×4 control-point) identity grid `[(col / 3.0, row / 3.0)]`.
+    pub fn identity() -> Self {
+        Self::grid(1, 1)
+    }
+
+    /// Uniform `cols × rows` composite bicubic Bézier identity grid (`cols`, `rows` clamped to `1..=12`).
+    pub fn grid(cols: usize, rows: usize) -> Self {
+        let cols = cols.clamp(1, 12);
+        let rows = rows.clamp(1, 12);
+        let u_splits: Vec<f64> = (0..=cols).map(|i| (i as f64) / (cols as f64)).collect();
+        let v_splits: Vec<f64> = (0..=rows).map(|j| (j as f64) / (rows as f64)).collect();
+        let u_cnt = cols * 3 + 1;
+        let v_cnt = rows * 3 + 1;
+        let mut pts = Vec::with_capacity(u_cnt * v_cnt);
+        for r in 0..v_cnt {
+            let v = (r as f64) / ((v_cnt - 1) as f64);
+            for c in 0..u_cnt {
+                let u = (c as f64) / ((u_cnt - 1) as f64);
+                pts.push([u, v]);
             }
-            row += 1;
         }
-        Self { points_uv: pts, style: WarpStyle::Custom, bend: 0.0 }
+        Self { u_splits, v_splits, points_uv: pts, style: WarpStyle::Custom, bend: 0.0 }
+    }
+
+    pub fn cols(&self) -> usize {
+        self.u_splits.len().saturating_sub(1).max(1)
+    }
+
+    pub fn rows(&self) -> usize {
+        self.v_splits.len().saturating_sub(1).max(1)
+    }
+
+    pub fn u_stride(&self) -> usize {
+        self.cols() * 3 + 1
+    }
+
+    pub fn v_stride(&self) -> usize {
+        self.rows() * 3 + 1
+    }
+
+    /// Returns `true` when `idx` is an intersection anchor node `(3*c, 3*r)`.
+    pub fn is_anchor(&self, idx: usize) -> bool {
+        let us = self.u_stride();
+        if idx >= self.points_uv.len() || us == 0 {
+            return false;
+        }
+        (idx % us).is_multiple_of(3) && (idx / us).is_multiple_of(3)
+    }
+
+    /// Returns indices of all `(cols + 1) * (rows + 1)` intersection anchor nodes.
+    pub fn anchor_indices(&self) -> Vec<usize> {
+        let us = self.u_stride();
+        let mut out = Vec::with_capacity((self.cols() + 1) * (self.rows() + 1));
+        for r in 0..=self.rows() {
+            for c in 0..=self.cols() {
+                let idx = (r * 3) * us + (c * 3);
+                if idx < self.points_uv.len() {
+                    out.push(idx);
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns `(anchor_idx, handle_idx)` pairs for drawing tangent arms around intersection anchors.
+    pub fn tangent_arm_pairs(&self) -> Vec<(usize, usize)> {
+        let us = self.u_stride();
+        let vs = self.v_stride();
+        let mut pairs = Vec::new();
+        for r in 0..=self.rows() {
+            let rr = r * 3;
+            for c in 0..=self.cols() {
+                let cc = c * 3;
+                let a = rr * us + cc;
+                if cc > 0 {
+                    pairs.push((a, rr * us + (cc - 1)));
+                }
+                if cc + 1 < us {
+                    pairs.push((a, rr * us + (cc + 1)));
+                }
+                if rr > 0 {
+                    pairs.push((a, (rr - 1) * us + cc));
+                }
+                if rr + 1 < vs {
+                    pairs.push((a, (rr + 1) * us + cc));
+                }
+            }
+        }
+        pairs
     }
 
     /// Returns `true` when every control point matches the uniform identity grid within `1e-6`.
     pub fn is_identity(&self) -> bool {
-        for row in 0..4 {
-            let ev = (row as f64) / 3.0;
-            for col in 0..4 {
-                let eu = (col as f64) / 3.0;
-                let [u, v] = self.points_uv[row * 4 + col];
+        let us = self.u_stride();
+        let vs = self.v_stride();
+        if self.points_uv.len() != us * vs {
+            return false;
+        }
+        for r in 0..vs {
+            let ri = (r / 3).min(self.rows() - 1);
+            let rf = (r - ri * 3) as f64 / 3.0;
+            let ev = self.v_splits[ri] + (self.v_splits[ri + 1] - self.v_splits[ri]) * rf;
+            for c in 0..us {
+                let ci = (c / 3).min(self.cols() - 1);
+                let cf = (c - ci * 3) as f64 / 3.0;
+                let eu = self.u_splits[ci] + (self.u_splits[ci + 1] - self.u_splits[ci]) * cf;
+                let [u, v] = self.points_uv[r * us + c];
                 if (u - eu).abs() >= 1e-6 || (v - ev).abs() >= 1e-6 {
                     return false;
                 }
@@ -182,23 +275,257 @@ impl WarpMesh {
         true
     }
 
-    /// Evaluates the bicubic 4x4 Bézier patch at `(u, v)` in normalized `[0, 1]^2` space.
+    fn locate_span(splits: &[f64], t: f64) -> (usize, f64) {
+        let n = splits.len().saturating_sub(1).max(1);
+        let tc = t.clamp(0.0, 1.0);
+        let mut idx = n - 1;
+        for i in 0..n {
+            if tc <= splits[i + 1] || i + 1 == n {
+                idx = i;
+                break;
+            }
+        }
+        let a = splits[idx];
+        let b = splits[idx + 1];
+        let span = (b - a).max(1e-9);
+        (idx, ((tc - a) / span).clamp(0.0, 1.0))
+    }
+
+    /// Evaluates the composite bicubic Bézier warp mesh at `(u, v)` in normalized `[0, 1]^2` space.
     #[inline]
     pub fn eval_uv(&self, u: f64, v: f64) -> [f64; 2] {
-        let wu = bernstein_cubic(u);
-        let wv = bernstein_cubic(v);
+        let us = self.u_stride();
+        let (ci, lu) = Self::locate_span(&self.u_splits, u);
+        let (ri, lv) = Self::locate_span(&self.v_splits, v);
+        let wu = bernstein_cubic(lu);
+        let wv = bernstein_cubic(lv);
         let mut rx = 0.0;
         let mut ry = 0.0;
-        for (row, &wr) in wv.iter().enumerate() {
-            let base = row * 4;
-            for (col, &wc) in wu.iter().enumerate() {
-                let w = wc * wr;
-                let p = self.points_uv[base + col];
-                rx += w * p[0];
-                ry += w * p[1];
+        for (dr, &wr) in wv.iter().enumerate() {
+            let base = (ri * 3 + dr) * us + ci * 3;
+            for (dc, &wc) in wu.iter().enumerate() {
+                if let Some(&p) = self.points_uv.get(base + dc) {
+                    let w = wc * wr;
+                    rx += w * p[0];
+                    ry += w * p[1];
+                }
             }
         }
         [rx, ry]
+    }
+
+    /// Inserts a vertical split line at normalized `u ∈ (0, 1)` via exact cubic De Casteljau
+    /// subdivision, preserving the warped surface identically while adding intersection anchors.
+    pub fn subdivide_u(&mut self, u: f64) -> bool {
+        if !u.is_finite() || u <= 1e-3 || u >= 1.0 - 1e-3 || self.cols() >= 12 {
+            return false;
+        }
+        if self.u_splits.iter().any(|&s| (s - u).abs() < 1e-3) {
+            return false;
+        }
+        let (ci, t) = Self::locate_span(&self.u_splits, u);
+        let old_us = self.u_stride();
+        let vs = self.v_stride();
+        let new_us = old_us + 3;
+        let mut next_pts = Vec::with_capacity(new_us * vs);
+        for row in 0..vs {
+            let row_start = row * old_us;
+            let seg = ci * 3;
+            next_pts.extend_from_slice(&self.points_uv[row_start..row_start + seg]);
+            let p0 = self.points_uv[row_start + seg];
+            let p1 = self.points_uv[row_start + seg + 1];
+            let p2 = self.points_uv[row_start + seg + 2];
+            let p3 = self.points_uv[row_start + seg + 3];
+            let [q0, q1, q2, q3, r1, r2, r3] = split_cubic(p0, p1, p2, p3, t);
+            next_pts.extend_from_slice(&[q0, q1, q2, q3, r1, r2, r3]);
+            next_pts.extend_from_slice(&self.points_uv[row_start + seg + 4..row_start + old_us]);
+        }
+        self.u_splits.insert(ci + 1, u);
+        self.points_uv = next_pts;
+        self.style = WarpStyle::Custom;
+        true
+    }
+
+    /// Inserts a horizontal split line at normalized `v ∈ (0, 1)` via exact cubic De Casteljau
+    /// subdivision, preserving the warped surface identically while adding intersection anchors.
+    pub fn subdivide_v(&mut self, v: f64) -> bool {
+        if !v.is_finite() || v <= 1e-3 || v >= 1.0 - 1e-3 || self.rows() >= 12 {
+            return false;
+        }
+        if self.v_splits.iter().any(|&s| (s - v).abs() < 1e-3) {
+            return false;
+        }
+        let (ri, t) = Self::locate_span(&self.v_splits, v);
+        let us = self.u_stride();
+        let old_vs = self.v_stride();
+        let new_vs = old_vs + 3;
+        let mut next_pts = vec![[0.0; 2]; us * new_vs];
+        let seg = ri * 3;
+        for row in 0..seg {
+            next_pts[row * us..(row + 1) * us].copy_from_slice(&self.points_uv[row * us..(row + 1) * us]);
+        }
+        for col in 0..us {
+            let p0 = self.points_uv[seg * us + col];
+            let p1 = self.points_uv[(seg + 1) * us + col];
+            let p2 = self.points_uv[(seg + 2) * us + col];
+            let p3 = self.points_uv[(seg + 3) * us + col];
+            let split = split_cubic(p0, p1, p2, p3, t);
+            for (dr, pt) in split.into_iter().enumerate() {
+                next_pts[(seg + dr) * us + col] = pt;
+            }
+        }
+        for row in (seg + 4)..old_vs {
+            let dst_row = row + 3;
+            next_pts[dst_row * us..(dst_row + 1) * us].copy_from_slice(&self.points_uv[row * us..(row + 1) * us]);
+        }
+        self.v_splits.insert(ri + 1, v);
+        self.points_uv = next_pts;
+        self.style = WarpStyle::Custom;
+        true
+    }
+
+    /// Reshapes the warp mesh to a `cols × rows` grid (`1..=12`). When called on a `1×1` warped
+    /// mesh (e.g. a preset or custom bend), subdivides it cleanly to preserve the current warp shape.
+    pub fn set_grid(&mut self, cols: usize, rows: usize) {
+        let cols = cols.clamp(1, 12);
+        let rows = rows.clamp(1, 12);
+        if self.cols() == 1 && self.rows() == 1 && !self.is_identity() {
+            for i in 1..cols {
+                self.subdivide_u((i as f64) / (cols as f64));
+            }
+            for j in 1..rows {
+                self.subdivide_v((j as f64) / (rows as f64));
+            }
+            return;
+        }
+        *self = Self::grid(cols, rows);
+    }
+
+    /// Moves control point `idx` to `next_uv`. When `idx` is an intersection anchor `(3*c, 3*r)`,
+    /// its adjacent tangent handles and corner interior controls translate together to keep smoothness.
+    pub fn move_point(&mut self, idx: usize, next_uv: [f64; 2]) {
+        let Some(&old_uv) = self.points_uv.get(idx) else {
+            return;
+        };
+        let du = next_uv[0] - old_uv[0];
+        let dv = next_uv[1] - old_uv[1];
+        if self.is_anchor(idx) && (self.cols() > 1 || self.rows() > 1) {
+            self.move_anchors_delta(&[idx], [du, dv]);
+        } else {
+            self.points_uv[idx] = next_uv;
+            self.style = WarpStyle::Custom;
+        }
+    }
+
+    /// Translates one or more anchor indices (plus their adjacent tangent/interior points,
+    /// deduplicated so shared interior points are never double-shifted) by `duv`.
+    pub fn move_anchors_delta(&mut self, anchor_indices: &[usize], duv: [f64; 2]) {
+        let us = self.u_stride() as isize;
+        let vs = self.v_stride() as isize;
+        let mut moved = std::collections::HashSet::new();
+        for &idx in anchor_indices {
+            if idx >= self.points_uv.len() {
+                continue;
+            }
+            if !self.is_anchor(idx) {
+                moved.insert(idx);
+                continue;
+            }
+            let r0 = (idx as isize) / us;
+            let c0 = (idx as isize) % us;
+            for dr in -1..=1 {
+                for dc in -1..=1 {
+                    let r = r0 + dr;
+                    let c = c0 + dc;
+                    if r >= 0 && r < vs && c >= 0 && c < us {
+                        moved.insert((r * us + c) as usize);
+                    }
+                }
+            }
+        }
+        for idx in moved {
+            if let Some(p) = self.points_uv.get_mut(idx) {
+                p[0] += duv[0];
+                p[1] += duv[1];
+            }
+        }
+        self.style = WarpStyle::Custom;
+    }
+
+    /// Projects a normalized point `target_uv` back onto parametric mesh coordinates `(u, v) ∈ [0, 1]^2`
+    /// using coarse sampling + damped Newton-Raphson refinement (used by Split Warp hover/click).
+    pub fn inverse_uv(&self, target_uv: [f64; 2]) -> [f64; 2] {
+        let n = (self.cols().max(self.rows()) * 8).clamp(16, 48);
+        let mut best_u = 0.5;
+        let mut best_v = 0.5;
+        let mut best_d2 = f64::INFINITY;
+        for j in 0..=n {
+            let v = (j as f64) / (n as f64);
+            for i in 0..=n {
+                let u = (i as f64) / (n as f64);
+                let p = self.eval_uv(u, v);
+                let dx = p[0] - target_uv[0];
+                let dy = p[1] - target_uv[1];
+                let d2 = dx * dx + dy * dy;
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_u = u;
+                    best_v = v;
+                }
+            }
+        }
+        let eps = 1e-4;
+        let (mut u, mut v) = (best_u, best_v);
+        for _ in 0..4 {
+            let p = self.eval_uv(u, v);
+            let rx = target_uv[0] - p[0];
+            let ry = target_uv[1] - p[1];
+            if rx * rx + ry * ry < 1e-10 {
+                break;
+            }
+            let pu = self.eval_uv((u + eps).min(1.0), v);
+            let pv = self.eval_uv(u, (v + eps).min(1.0));
+            let du_step = ((u + eps).min(1.0) - u).max(1e-6);
+            let dv_step = ((v + eps).min(1.0) - v).max(1e-6);
+            let j00 = (pu[0] - p[0]) / du_step;
+            let j10 = (pu[1] - p[1]) / du_step;
+            let j01 = (pv[0] - p[0]) / dv_step;
+            let j11 = (pv[1] - p[1]) / dv_step;
+            let det = j00 * j11 - j01 * j10;
+            if det.abs() < 1e-8 {
+                break;
+            }
+            let du = (rx * j11 - ry * j01) / det;
+            let dv = (j00 * ry - j10 * rx) / det;
+            u = (u + du.clamp(-0.15, 0.15)).clamp(0.0, 1.0);
+            v = (v + dv.clamp(-0.15, 0.15)).clamp(0.0, 1.0);
+        }
+        [u, v]
+    }
+
+    /// Auto-snaps split coordinates `(u, v)` to existing `u_splits`/`v_splits` (intersections)
+    /// within `tol`, and optionally to clean fractions (`1/2`, `1/3`, `2/3`) of the containing cell.
+    pub fn snap_split_uv(&self, u: f64, v: f64, tol: f64, snap_fractions: bool) -> (f64, f64, bool, bool) {
+        let snap_axis = |splits: &[f64], val: f64| -> (f64, bool) {
+            for &s in splits {
+                if (val - s).abs() <= tol {
+                    return (s, true);
+                }
+            }
+            if snap_fractions {
+                let (idx, local) = Self::locate_span(splits, val);
+                for frac in [1.0 / 3.0, 0.5, 2.0 / 3.0] {
+                    if (local - frac).abs() <= tol * 2.0 {
+                        let snapped = splits[idx] + (splits[idx + 1] - splits[idx]) * frac;
+                        return (snapped, false);
+                    }
+                }
+            }
+            (val.clamp(0.02, 0.98), false)
+        };
+        let (su, snapped_u) = snap_axis(&self.u_splits, u);
+        let (sv, snapped_v) = snap_axis(&self.v_splits, v);
+        (su, sv, snapped_u, snapped_v)
     }
 
     /// Generates a preset 4x4 warp mesh for `style` and `bend` percentage clamped to `[-100, 100]`.
@@ -208,17 +535,17 @@ impl WarpMesh {
             return Self { style, bend, ..Self::identity() };
         }
         let raw = generate_raw_preset(style, bend);
-        let points_uv = raw.elevate_to_4x4();
-        Self { points_uv, style, bend }
+        let points_uv = raw.elevate_to_4x4().to_vec();
+        Self { u_splits: vec![0.0, 1.0], v_splits: vec![0.0, 1.0], points_uv, style, bend }
     }
 
-    /// Returns the `[u_min, v_min, u_max, v_max]` AABB of the 16 control points.
+    /// Returns the `[u_min, v_min, u_max, v_max]` AABB of all control points.
     pub fn bounding_uv_rect(&self) -> [f64; 4] {
         let mut min_u = f64::INFINITY;
         let mut min_v = f64::INFINITY;
         let mut max_u = f64::NEG_INFINITY;
         let mut max_v = f64::NEG_INFINITY;
-        for [u, v] in self.points_uv {
+        for &[u, v] in &self.points_uv {
             min_u = min_u.min(u);
             min_v = min_v.min(v);
             max_u = max_u.max(u);
@@ -226,6 +553,23 @@ impl WarpMesh {
         }
         [min_u, min_v, max_u, max_v]
     }
+}
+
+#[inline]
+fn lerp_pt(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+/// Exact cubic De Casteljau split at `t ∈ (0, 1)`, returning `[P0, L1, L2, M, R1, R2, P3]`.
+#[inline]
+fn split_cubic(p0: [f64; 2], p1: [f64; 2], p2: [f64; 2], p3: [f64; 2], t: f64) -> [[f64; 2]; 7] {
+    let p01 = lerp_pt(p0, p1, t);
+    let p12 = lerp_pt(p1, p2, t);
+    let p23 = lerp_pt(p2, p3, t);
+    let p012 = lerp_pt(p01, p12, t);
+    let p123 = lerp_pt(p12, p23, t);
+    let mid = lerp_pt(p012, p123, t);
+    [p0, p01, p012, mid, p123, p23, p3]
 }
 
 #[inline]
@@ -314,7 +658,7 @@ impl RawMesh {
         while self.v_order < 4 {
             self = self.transpose().elevate_u().transpose();
         }
-        let mut out = WarpMesh::identity().points_uv;
+        let mut out = [[0.0; 2]; 16];
         for (dst, &src) in out.iter_mut().zip(self.pts.iter()) {
             *dst = src;
         }
@@ -549,7 +893,7 @@ pub fn warp_src_point(
 }
 
 /// Evaluates the 16 control points of `sess` in document space.
-pub fn to_world_mesh_points(sess: &super::ActiveTransformSession) -> [[f64; 2]; 16] {
+pub fn to_world_mesh_points(sess: &super::ActiveTransformSession) -> Vec<[f64; 2]> {
     sess.warp_world_points()
 }
 
@@ -1003,4 +1347,53 @@ pub fn transform_selection_mask_warped(
     let tiles = dst.into_tiles();
     let bounds = (min_x < max_x && min_y < max_y).then(|| PixelRect::new(min_x, min_y, max_x, max_y));
     SelectionMask { tiles, bounds, ..Default::default() }
+}
+
+#[cfg(test)]
+mod custom_grid_tests {
+    use super::{WarpMesh, WarpStyle};
+
+    #[test]
+    fn de_casteljau_split_u_and_v_preserve_warped_surface_exactly() {
+        let orig = WarpMesh::preset(WarpStyle::Arc, 50.0);
+        let mut split = orig.clone();
+        assert!(split.subdivide_u(0.35));
+        assert!(split.subdivide_v(0.60));
+        assert!(split.subdivide_u(0.75));
+        assert_eq!(split.cols(), 3);
+        assert_eq!(split.rows(), 2);
+        // 4 * 3 = 12 intersection anchor nodes automatically created!
+        assert_eq!(split.anchor_indices().len(), 12);
+
+        for j in 0..=10 {
+            let v = j as f64 / 10.0;
+            for i in 0..=10 {
+                let u = i as f64 / 10.0;
+                let a = orig.eval_uv(u, v);
+                let b = split.eval_uv(u, v);
+                assert!((a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_uv_and_snap_split_uv_find_intersections() {
+        let mut mesh = WarpMesh::grid(2, 2);
+        let p = mesh.eval_uv(0.25, 0.75);
+        let inv = mesh.inverse_uv(p);
+        assert!((inv[0] - 0.25).abs() < 1e-3 && (inv[1] - 0.75).abs() < 1e-3);
+
+        // Near existing intersection (0.5, 0.5) -> snaps both axes!
+        let (su, sv, snap_u, snap_v) = mesh.snap_split_uv(0.51, 0.49, 0.03, false);
+        assert!(snap_u && snap_v);
+        assert!((su - 0.5).abs() < 1e-6 && (sv - 0.5).abs() < 1e-6);
+
+        // Moving center anchor translates it cleanly.
+        let center_anchor = mesh.anchor_indices()[4];
+        let before = mesh.eval_uv(0.5, 0.5);
+        mesh.move_anchors_delta(&[center_anchor], [0.05, -0.05]);
+        let after = mesh.eval_uv(0.5, 0.5);
+        assert!((after[0] - (before[0] + 0.05)).abs() < 1e-6);
+        assert!((after[1] - (before[1] - 0.05)).abs() < 1e-6);
+    }
 }

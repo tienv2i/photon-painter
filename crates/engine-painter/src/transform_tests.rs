@@ -150,7 +150,7 @@ fn transform_flip_horizontal_and_vertical_and_pivot() {
 
     // Flip vertical toggles flip_v cleanly
     assert!(s.execute(CommandInvocation::new("painter.transform.flip", json!({ "axis": "vertical" }))).is_ok());
-    let params = s.slot::<PainterState>().ok().and_then(|ws| ws.active_transform.as_ref().map(|t| t.params));
+    let params = s.slot::<PainterState>().ok().and_then(|ws| ws.active_transform.as_ref().map(|t| t.params.clone()));
     assert!(params.is_some_and(|p| p.flip_h && p.flip_v));
 
     // Move pivot and rotate 90 deg

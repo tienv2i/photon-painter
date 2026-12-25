@@ -92,7 +92,7 @@ fn unclipped_transform_clip(
     if let Some(mesh) = warp {
         let sw = (src_bounds[2] - src_bounds[0]).max(1.0);
         let sh = (src_bounds[3] - src_bounds[1]).max(1.0);
-        for [u, v] in mesh.points_uv {
+        for &[u, v] in &mesh.points_uv {
             let p = [src_bounds[0] + u * sw, src_bounds[1] + v * sh];
             if let Some([wx, wy]) = matrix.apply_point(p) {
                 min_x = min_x.min(wx);
@@ -196,7 +196,7 @@ fn apply_transform_to_doc(session: &mut Session, sess: &mut ActiveTransformSessi
                 let next = if sess.params.is_identity() {
                     base.clone()
                 } else {
-                    let mut text_params = sess.params;
+                    let mut text_params = sess.params.clone();
                     text_params.resample = resample;
                     transform_text_data(base, &text_params, sess.src_bounds, doc_bounds, dpi, fonts_loaded)
                 };
@@ -494,6 +494,15 @@ pub fn handle_transform_update(session: &mut Session, args: &Value) -> Result<Va
     if let Some(obj) = summary.as_object_mut() {
         obj.insert("smart_guides".to_string(), json!(guides_json(&smart_guides)));
     }
+    if let Some(sm_raw) = args.get("warp_split_mode") {
+        let s =
+            sm_raw.as_str().ok_or_else(|| invalid("painter.transform.update", "`warp_split_mode` must be a string"))?;
+        let mode = crate::tools::WarpSplitMode::from_id(s)
+            .ok_or_else(|| invalid("painter.transform.update", format!("unknown warp_split_mode `{s}`")))?;
+        if let Ok(ws) = session.slot_mut::<PainterState>() {
+            ws.warp_split_mode = mode;
+        }
+    }
     {
         let ws = session.slot_mut::<PainterState>()?;
         ws.active_transform = Some(candidate);
@@ -620,9 +629,9 @@ fn apply_warp_style_args(sess: &mut ActiveTransformSession, args: &Value, comman
     if let Some(style_raw) = args.get("warp_style").and_then(Value::as_str) {
         let style = WarpStyle::from_id(style_raw)
             .ok_or_else(|| invalid(command, format!("unknown warp style `{style_raw}`")))?;
-        let bend = num_arg(args, "warp_bend").unwrap_or_else(|| sess.params.warp_mesh.map_or(0.0, |m| m.bend));
+        let bend = num_arg(args, "warp_bend").unwrap_or_else(|| sess.params.warp_mesh.as_ref().map_or(0.0, |m| m.bend));
         if style == WarpStyle::Custom {
-            let mut m = sess.params.warp_mesh.unwrap_or_else(WarpMesh::identity);
+            let mut m = sess.params.warp_mesh.take().unwrap_or_else(WarpMesh::identity);
             m.style = WarpStyle::Custom;
             m.bend = bend.clamp(-100.0, 100.0);
             sess.params.warp_mesh = Some(m);
@@ -631,7 +640,7 @@ fn apply_warp_style_args(sess: &mut ActiveTransformSession, args: &Value, comman
         }
     } else if let Some(bend_raw) = num_arg(args, "warp_bend") {
         let bend = bend_raw.clamp(-100.0, 100.0);
-        let mut m = sess.params.warp_mesh.unwrap_or_else(WarpMesh::identity);
+        let mut m = sess.params.warp_mesh.take().unwrap_or_else(WarpMesh::identity);
         if m.style != WarpStyle::Custom {
             m = WarpMesh::preset(m.style, bend);
         } else {
@@ -646,30 +655,112 @@ fn apply_warp_updates(sess: &mut ActiveTransformSession, args: &Value) -> Result
     const CMD: &str = "painter.transform.update";
     apply_warp_style_args(sess, args, CMD)?;
 
+    if let Some(cols_val) = args.get("warp_cols") {
+        let cols = cols_val
+            .as_u64()
+            .filter(|&v| (1..=12).contains(&v))
+            .ok_or_else(|| invalid(CMD, "`warp_cols` must be an integer in 1..=12"))? as usize;
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
+        let rows = m.rows();
+        m.set_grid(cols, rows);
+        sess.params.warp_mesh = Some(m);
+    }
+    if let Some(rows_val) = args.get("warp_rows") {
+        let rows = rows_val
+            .as_u64()
+            .filter(|&v| (1..=12).contains(&v))
+            .ok_or_else(|| invalid(CMD, "`warp_rows` must be an integer in 1..=12"))? as usize;
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
+        let cols = m.cols();
+        m.set_grid(cols, rows);
+        sess.params.warp_mesh = Some(m);
+    }
+    if let Some(grid_val) = args.get("warp_grid") {
+        let pair = grid_val
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| invalid(CMD, "`warp_grid` must be `[cols, rows]`"))?;
+        let cols = pair[0]
+            .as_u64()
+            .filter(|&v| (1..=12).contains(&v))
+            .ok_or_else(|| invalid(CMD, "`warp_grid` cols must be an integer in 1..=12"))? as usize;
+        let rows = pair[1]
+            .as_u64()
+            .filter(|&v| (1..=12).contains(&v))
+            .ok_or_else(|| invalid(CMD, "`warp_grid` rows must be an integer in 1..=12"))? as usize;
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
+        m.set_grid(cols, rows);
+        sess.params.warp_mesh = Some(m);
+    }
+    if let Some(su) = args.get("warp_split_u") {
+        let u = su
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0 && *v < 1.0)
+            .ok_or_else(|| invalid(CMD, "`warp_split_u` must be a number in (0, 1)"))?;
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
+        m.subdivide_u(u);
+        sess.params.warp_mesh = Some(m);
+    }
+    if let Some(sv) = args.get("warp_split_v") {
+        let v = sv
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0 && *v < 1.0)
+            .ok_or_else(|| invalid(CMD, "`warp_split_v` must be a number in (0, 1)"))?;
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
+        m.subdivide_v(v);
+        sess.params.warp_mesh = Some(m);
+    }
     if let Some(pts_val) = args.get("warp_points") {
         let pts = parse_warp_points(pts_val, CMD)?;
-        let mut m = sess.params.warp_mesh.unwrap_or_else(WarpMesh::identity);
-        m.points_uv = pts;
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
+        m.points_uv = pts.to_vec();
+        m.u_splits = vec![0.0, 1.0];
+        m.v_splits = vec![0.0, 1.0];
         m.style = WarpStyle::Custom;
         sess.params.warp_mesh = Some(m);
     }
     if let Some(pts_doc_val) = args.get("warp_points_doc") {
         let doc_pts = parse_warp_points(pts_doc_val, CMD)?;
-        let mut uv_pts = [[0.0; 2]; 16];
-        for (dst, &doc_pt) in uv_pts.iter_mut().zip(doc_pts.iter()) {
-            *dst = doc_to_warp_uv(sess, doc_pt, CMD)?;
+        let mut uv_pts = Vec::with_capacity(16);
+        for &doc_pt in &doc_pts {
+            uv_pts.push(doc_to_warp_uv(sess, doc_pt, CMD)?);
         }
-        let mut m = sess.params.warp_mesh.unwrap_or_else(WarpMesh::identity);
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
         m.points_uv = uv_pts;
+        m.u_splits = vec![0.0, 1.0];
+        m.v_splits = vec![0.0, 1.0];
         m.style = WarpStyle::Custom;
         sess.params.warp_mesh = Some(m);
     }
+    if let Some(indices_val) = args.get("warp_anchor_indices") {
+        let arr =
+            indices_val.as_array().ok_or_else(|| invalid(CMD, "`warp_anchor_indices` must be an array of integers"))?;
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
+        let indices: Vec<usize> = arr
+            .iter()
+            .filter_map(|v| v.as_u64().and_then(|u| usize::try_from(u).ok()))
+            .filter(|&i| i < m.points_uv.len())
+            .collect();
+        let duv = if let Some(d_doc) = args.get("warp_delta_doc") {
+            let [dx, dy] = parse_point_pair(d_doc, CMD, "`warp_delta_doc`")?;
+            let origin = doc_to_warp_uv(sess, [0.0, 0.0], CMD)?;
+            let shifted = doc_to_warp_uv(sess, [dx, dy], CMD)?;
+            [shifted[0] - origin[0], shifted[1] - origin[1]]
+        } else if let Some(d_uv) = args.get("warp_delta_uv") {
+            parse_point_pair(d_uv, CMD, "`warp_delta_uv`")?
+        } else {
+            return Err(invalid(CMD, "`warp_anchor_indices` requires `warp_delta_doc` or `warp_delta_uv`"));
+        };
+        m.move_anchors_delta(&indices, duv);
+        sess.params.warp_mesh = Some(m);
+    }
     if let Some(idx_val) = args.get("warp_point_idx") {
+        let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
         let idx = idx_val
             .as_u64()
             .and_then(|v| usize::try_from(v).ok())
-            .filter(|&i| i < 16)
-            .ok_or_else(|| invalid(CMD, "`warp_point_idx` must be an integer in 0..16"))?;
+            .filter(|&i| i < m.points_uv.len())
+            .ok_or_else(|| invalid(CMD, "`warp_point_idx` out of range for warp mesh"))?;
         let uv = if let Some(doc_val) = args.get("warp_point_doc") {
             let doc_pt = parse_point_pair(doc_val, CMD, "`warp_point_doc`")?;
             doc_to_warp_uv(sess, doc_pt, CMD)?
@@ -678,9 +769,7 @@ fn apply_warp_updates(sess: &mut ActiveTransformSession, args: &Value) -> Result
         } else {
             return Err(invalid(CMD, "`warp_point_idx` requires `warp_point_doc` or `warp_point_uv`"));
         };
-        let mut m = sess.params.warp_mesh.unwrap_or_else(WarpMesh::identity);
-        m.points_uv[idx] = uv;
-        m.style = WarpStyle::Custom;
+        m.move_point(idx, uv);
         sess.params.warp_mesh = Some(m);
     }
     Ok(())

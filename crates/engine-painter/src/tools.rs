@@ -1237,6 +1237,38 @@ pub struct ActivePathBendSession {
     pub start_pos: [f64; 2],
 }
 
+/// Interactive Split Warp sub-mode active during `TransformMode::Warp`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarpSplitMode {
+    #[default]
+    Off,
+    Vertical,
+    Horizontal,
+    Cross,
+}
+
+impl WarpSplitMode {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Vertical => "vertical",
+            Self::Horizontal => "horizontal",
+            Self::Cross => "cross",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Some(Self::Off),
+            "vertical" | "v" => Some(Self::Vertical),
+            "horizontal" | "h" => Some(Self::Horizontal),
+            "cross" | "both" => Some(Self::Cross),
+            _ => None,
+        }
+    }
+}
+
 /// Vector grid geometry style for `ShapeKind::Grid` and `painter.shape.createGrid`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1676,6 +1708,8 @@ pub struct PainterState {
     #[serde(default = "default_true")]
     pub transform_live_preview: bool,
     #[serde(skip)]
+    pub warp_split_mode: WarpSplitMode,
+    #[serde(skip)]
     pub preview_viewport: Option<PixelRect>,
     #[serde(skip)]
     pub selected_path_node: Option<SelectedPathNode>,
@@ -2108,6 +2142,7 @@ impl Default for PainterState {
             move_auto_target: MoveAutoTarget::Layer,
             move_show_transform: false,
             transform_live_preview: true,
+            warp_split_mode: WarpSplitMode::Off,
             preview_viewport: None,
             selected_path_node: None,
             selected_path_nodes: Vec::new(),

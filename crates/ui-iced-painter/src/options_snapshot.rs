@@ -1416,10 +1416,11 @@ fn transform_scrubber(
 
 fn append_warp_transform_controls(
     controls: &mut Vec<OptionControlSpec>,
-    p: TransformParams,
+    p: &TransformParams,
+    split_mode: photon_painter_engine::painter::tools::WarpSplitMode,
     tr: &dyn Fn(&str) -> String,
 ) {
-    let mesh = p.warp_mesh.unwrap_or_default();
+    let mesh = p.warp_mesh.as_ref().cloned().unwrap_or_default();
     let warp_style = mesh.style;
     let warp_bend = mesh.bend;
     let style_opts: Vec<(String, String)> = WarpStyle::ALL
@@ -1430,7 +1431,7 @@ fn append_warp_transform_controls(
         id: "transform.warp_style".to_string(),
         selected: warp_style.id().to_string(),
         options: style_opts,
-        width: 144.0,
+        width: 136.0,
         command_id: "painter.transform.update".to_string(),
         param_key: "warp_style".to_string(),
         tooltip: tr("painter.transform.warp_style"),
@@ -1446,12 +1447,78 @@ fn append_warp_transform_controls(
         min: -100.0,
         max: 100.0,
         step: 1.0,
-        width: 118.0,
+        width: 108.0,
         command_id: "painter.transform.update".to_string(),
         param_key: "warp_bend".to_string(),
         preview_on_drag: true,
         enabled: warp_style != WarpStyle::Custom,
     });
+    controls.push(OptionControlSpec::Divider);
+    let cols = mesh.cols();
+    let rows = mesh.rows();
+    let cols_label = tr("painter.transform.warp_cols");
+    controls.push(OptionControlSpec::Scrubber {
+        id: "transform.warp_cols".to_string(),
+        tooltip: cols_label.clone(),
+        label: cols_label,
+        value_text: cols.to_string(),
+        value: cols as f32,
+        min: 1.0,
+        max: 12.0,
+        step: 1.0,
+        width: 78.0,
+        command_id: "painter.transform.update".to_string(),
+        param_key: "warp_cols".to_string(),
+        preview_on_drag: false,
+        enabled: true,
+    });
+    let rows_label = tr("painter.transform.warp_rows");
+    controls.push(OptionControlSpec::Scrubber {
+        id: "transform.warp_rows".to_string(),
+        tooltip: rows_label.clone(),
+        label: rows_label,
+        value_text: rows.to_string(),
+        value: rows as f32,
+        min: 1.0,
+        max: 12.0,
+        step: 1.0,
+        width: 78.0,
+        command_id: "painter.transform.update".to_string(),
+        param_key: "warp_rows".to_string(),
+        preview_on_drag: false,
+        enabled: true,
+    });
+    controls.push(OptionControlSpec::Divider);
+    let split_buttons = [
+        (
+            photon_painter_engine::painter::tools::WarpSplitMode::Vertical,
+            IconId::AlignCenterH,
+            "painter.transform.warp_split_v",
+        ),
+        (
+            photon_painter_engine::painter::tools::WarpSplitMode::Horizontal,
+            IconId::AlignCenterV,
+            "painter.transform.warp_split_h",
+        ),
+        (
+            photon_painter_engine::painter::tools::WarpSplitMode::Cross,
+            IconId::AnchorGrid,
+            "painter.transform.warp_split_cross",
+        ),
+    ];
+    for (mode, icon, tip_key) in split_buttons {
+        let active = split_mode == mode;
+        let next = if active { photon_painter_engine::painter::tools::WarpSplitMode::Off } else { mode };
+        controls.push(OptionControlSpec::IconAction {
+            id: format!("transform.warp_split.{}", mode.id()),
+            icon,
+            tooltip: tr(tip_key),
+            command_id: "painter.transform.update".to_string(),
+            params: json!({ "warp_split_mode": next.id() }),
+            active,
+            enabled: true,
+        });
+    }
 }
 
 fn append_affine_transform_controls(
@@ -1556,7 +1623,7 @@ fn build_transform_options_bar(
     sess: &ActiveTransformSession,
     tr: &dyn Fn(&str) -> String,
 ) -> OptionsBarSpec {
-    let p = sess.params;
+    let p = &sess.params;
     let mode_buttons = [
         (TransformMode::FreeTransform, IconId::FreeTransform, "painter.transform.mode.free_transform"),
         (TransformMode::Skew, IconId::TransformSkew, "painter.transform.mode.skew"),
@@ -1587,9 +1654,9 @@ fn build_transform_options_bar(
     }
     controls.push(OptionControlSpec::Divider);
     if p.mode == TransformMode::Warp {
-        append_warp_transform_controls(&mut controls, p, tr);
+        append_warp_transform_controls(&mut controls, p, ws.warp_split_mode, tr);
     } else {
-        append_affine_transform_controls(&mut controls, p, tr);
+        append_affine_transform_controls(&mut controls, p.clone(), tr);
     }
     controls.push(OptionControlSpec::Divider);
     controls.push(OptionControlSpec::Dropdown {

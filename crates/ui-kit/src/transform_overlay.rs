@@ -14,7 +14,7 @@ pub enum TransformHandle {
     Rotate,
     Pivot,
     Body,
-    WarpPoint(u8),
+    WarpPoint(u16),
 }
 
 impl TransformHandle {
@@ -148,13 +148,23 @@ pub fn convex_quad_winding(corners: [[f64; 2]; 4]) -> i8 {
     sign
 }
 
-/// Pure normalized-UV overlay geometry for rendering a 4x4 cubic Bézier Warp mesh cage.
+/// Pure normalized-UV overlay geometry for rendering a composite `cols × rows` bicubic Bézier Warp mesh cage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WarpOverlaySpec {
-    /// 16 row-major Bezier control points in normalized image UVs `[0..1]`.
-    pub points_uv: [[f32; 2]; 16],
-    /// 8 sampled grid curves (4 horizontal + 4 vertical) in normalized image UVs `[0..1]`.
+    /// Row-major Bézier control points in normalized image UVs `[0..1]`.
+    pub points_uv: Vec<[f32; 2]>,
+    /// Indices into `points_uv` that are intersection anchor nodes `(3*c, 3*r)`.
+    pub anchor_indices: Vec<usize>,
+    /// Currently selected anchor indices (for multi-node warp dragging).
+    pub selected_anchors: Vec<usize>,
+    /// `(anchor_idx, handle_idx)` pairs for tangent arm rendering.
+    pub tangent_arms: Vec<(usize, usize)>,
+    /// Sampled grid curves (horizontal + vertical) in normalized image UVs `[0..1]`.
     pub grid_curves_uv: Vec<Vec<[f32; 2]>>,
+    /// Live curved split-line preview(s) when hovering in Split Warp mode.
+    pub split_preview_curves_uv: Vec<Vec<[f32; 2]>>,
+    /// Highlighted intersection dots where a Split Warp click will create/snap nodes.
+    pub split_preview_dots_uv: Vec<[f32; 2]>,
 }
 
 /// Pure normalized-UV overlay geometry for rendering a Free Transform bounding box.
@@ -221,9 +231,9 @@ pub fn hit_test_transform_handle(
     None
 }
 
-/// Hit-tests the 16 Warp control points (`WarpPoint(0..16)`) or interior mesh (`Body`).
+/// Hit-tests arbitrary-size Warp control points (`WarpPoint(0..len)`) or interior mesh (`Body`).
 pub fn hit_test_warp_handle(
-    points: [[f64; 2]; 16],
+    points: &[[f64; 2]],
     corners: [[f64; 2]; 4],
     pos: [f64; 2],
     tol: f64,
@@ -237,17 +247,16 @@ pub fn hit_test_warp_handle(
         }
     }
     if let Some((idx, _)) = best {
-        return Some(TransformHandle::WarpPoint(idx as u8));
+        return Some(TransformHandle::WarpPoint(idx as u16));
     }
     if point_in_quad(pos, corners) {
         return Some(TransformHandle::Body);
     }
-    // Also check convex hull / bounding box of warped control points so drags inside bulged regions hit Body.
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    for [px, py] in points {
+    for &[px, py] in points {
         min_x = min_x.min(px);
         min_y = min_y.min(py);
         max_x = max_x.max(px);

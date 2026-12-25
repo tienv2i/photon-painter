@@ -26,6 +26,7 @@ mod object;
 pub(crate) mod refine;
 pub(crate) mod split_view;
 mod transform_input;
+mod warp_split;
 
 pub(crate) use transform_input::TransformDragState;
 use transform_input::compute_transform_drag_params;
@@ -550,12 +551,12 @@ impl PainterApp {
             self.step_symmetry_center_drag(doc_pos);
             return true;
         }
-        if let Some(drag) = self.transform_drag {
-            self.step_transform_drag(drag, doc_pos);
+        if let Some(drag) = self.transform_drag.clone() {
+            self.step_transform_drag(&drag, doc_pos);
             return true;
         }
-        if let Some(drag) = self.multi_node_transform_drag {
-            self.step_multi_node_transform_drag(drag, doc_pos);
+        if let Some(drag) = self.multi_node_transform_drag.clone() {
+            self.step_multi_node_transform_drag(&drag, doc_pos);
             return true;
         }
         false
@@ -599,6 +600,7 @@ impl PainterApp {
     pub(crate) fn on_stage_press(&mut self, btn: mouse::Button, ev: StagePointerEvent) -> Task<PainterMsg> {
         self.last_pointer = Some(ev.stage_pos);
         self.last_doc_pointer = Some(ev.doc_pos);
+        self.update_warp_split_hover(ev.doc_pos);
         let scheme = self.snapshot.canvas_control_scheme;
         if self.try_tone_dialog_canvas_press(btn, ev)
             || self.try_begin_nav_gesture(btn, ev)
@@ -1844,7 +1846,7 @@ impl PainterApp {
 
     fn begin_path_select_gesture(&mut self, ev: StagePointerEvent) {
         let zoom = self.effective_zoom(ev.stage_size).max(0.1);
-        if let Some(ov) = self.snapshot.multi_node_transform_overlay {
+        if let Some(ov) = self.snapshot.multi_node_transform_overlay.as_ref() {
             let handle_grab = (10.0 / f64::from(zoom)).clamp(4.0, 32.0);
             if let Some(handle) = photon_painter_ui_kit::hit_test_transform_handle(
                 ov.corners_doc,
@@ -1859,7 +1861,7 @@ impl PainterApp {
                     "canvas.path.transformNodesBegin",
                     CommandInvocation::new("painter.path.transformNodesBegin", serde_json::json!({})),
                 );
-                if let Some(live_ov) = self.snapshot.multi_node_transform_overlay {
+                if let Some(live_ov) = self.snapshot.multi_node_transform_overlay.as_ref() {
                     self.multi_node_transform_drag =
                         Some(TransformDragState::from_overlay(live_ov, handle, ev.doc_pos));
                 }
@@ -2670,7 +2672,10 @@ impl PainterApp {
     }
 
     fn try_press_transform_overlay(&mut self, ev: &StagePointerEvent) -> bool {
-        let Some(ov) = self.snapshot.transform_overlay else {
+        if self.try_click_warp_split(ev.doc_pos) {
+            return true;
+        }
+        let Some(ov) = self.snapshot.transform_overlay.clone() else {
             return false;
         };
         let zoom = self
@@ -2681,7 +2686,7 @@ impl PainterApp {
             .unwrap_or_else(|| self.compute_fit_zoom(ev.stage_size))
             .max(0.05);
         let tol = (12.0 / f64::from(zoom)).clamp(6.0, 48.0);
-        let handle = if let Some(warp_pts) = ov.warp_points_doc {
+        let handle = if let Some(warp_pts) = ov.warp_points_doc.as_deref() {
             hit_test_warp_handle(warp_pts, ov.corners_doc, ev.doc_pos, tol)
         } else {
             hit_test_transform_handle(ov.corners_doc, ov.handles_doc, ov.rotate_doc, ov.pivot_doc, ev.doc_pos, tol)
@@ -2692,7 +2697,10 @@ impl PainterApp {
             {
                 return true;
             }
-            self.transform_drag = Some(TransformDragState::from_overlay(ov, handle, ev.doc_pos));
+            if let photon_painter_ui_kit::TransformHandle::WarpPoint(idx) = handle {
+                self.update_warp_anchor_selection(usize::from(idx), self.modifiers.shift());
+            }
+            self.transform_drag = Some(TransformDragState::from_overlay(&ov, handle, ev.doc_pos));
         }
         true
     }
@@ -2745,7 +2753,7 @@ impl PainterApp {
         }
     }
 
-    pub(crate) fn step_multi_node_transform_drag(&mut self, drag: TransformDragState, cur_doc_pos: [f64; 2]) {
+    pub(crate) fn step_multi_node_transform_drag(&mut self, drag: &TransformDragState, cur_doc_pos: [f64; 2]) {
         if let Some(mut params) = compute_transform_drag_params(
             drag,
             cur_doc_pos,
@@ -2763,7 +2771,7 @@ impl PainterApp {
         }
     }
 
-    pub(crate) fn step_transform_drag(&mut self, drag: TransformDragState, cur_doc_pos: [f64; 2]) {
+    pub(crate) fn step_transform_drag(&mut self, drag: &TransformDragState, cur_doc_pos: [f64; 2]) {
         if let Some(mut params) = compute_transform_drag_params(
             drag,
             cur_doc_pos,
