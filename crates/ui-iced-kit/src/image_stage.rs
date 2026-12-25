@@ -84,8 +84,10 @@ pub struct StagePointerEvent {
 
 mod marching_ants;
 mod sparse_mask;
+mod tool_cursor;
 use marching_ants::MarchingAntsProgram;
 pub use sparse_mask::SparseMaskOverlay;
+use tool_cursor::draw_tool_cursor;
 
 #[derive(Clone)]
 pub struct TileQuad {
@@ -585,6 +587,8 @@ pub struct StageOverlay {
     pub warp_overlay: Option<photon_painter_ui_kit::transform_overlay::WarpOverlaySpec>,
     /// Real-time brush/eraser cursor preview outline scaled by zoom.
     pub brush_cursor: Option<photon_painter_ui_kit::BrushCursorSpec>,
+    /// Custom GPU tool cursor (arrow or precision crosshair + mini-glyph + contextual badge).
+    pub tool_cursor: Option<photon_painter_ui_kit::ToolCursorSpec>,
     /// Stationary stage-local anchor `[x, y]` for Krita-style `Shift+drag` brush resize preview.
     pub brush_resize_anchor_stage: Option<[f32; 2]>,
     /// Compact dimension label (e.g. `"42 px"`) rendered beside the anchored brush resize preview.
@@ -794,6 +798,41 @@ impl<Message> InteractiveImageStage<'_, Message> {
         false
     }
 
+    fn handle_cursor_hover_redraw(
+        &self,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        state: &mut InteractiveState,
+        shell: &mut Shell<'_, Message>,
+    ) -> bool {
+        if state.pressed.is_some() {
+            return false;
+        }
+        let has_brush = self.overlay.as_ref().is_some_and(|o| o.brush_cursor.is_some());
+        let has_tool = self.overlay.as_ref().is_some_and(|o| o.tool_cursor.is_some());
+        if has_brush {
+            if let Some(local) = cursor.position_in(bounds) {
+                state.last_stage_pos = local;
+                state.was_brush_hovered = true;
+                shell.request_redraw();
+                return true;
+            }
+            if state.was_brush_hovered {
+                state.was_brush_hovered = false;
+                shell.request_redraw();
+            }
+        } else if has_tool {
+            if cursor.position_in(bounds).is_some() {
+                state.was_brush_hovered = true;
+                shell.request_redraw();
+            } else if state.was_brush_hovered {
+                state.was_brush_hovered = false;
+                shell.request_redraw();
+            }
+        }
+        false
+    }
+
     fn make_ants(&self) -> Option<Shader<Message, MarchingAntsProgram>> {
         let overlay = self.overlay.as_ref()?;
         if overlay.selection_edges_uv.is_empty() {
@@ -897,9 +936,15 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for InteractiveImageStage<'
         } else {
             draw_stage_base(&self.stage, renderer, bounds, clip, true);
         }
+        let state = tree.state.downcast_ref::<InteractiveState>();
+        let over_chrome = state.hovered_scrollbar.is_some()
+            || state.dragging_scrollbar.is_some()
+            || state.hovered_split
+            || state.dragging_split;
+        let effective_interaction = if over_chrome { mouse::Interaction::Pointer } else { self.interaction };
         if let Some(overlay) = &self.overlay {
             crate::canvas_grid::draw(renderer, &self.stage, overlay, bounds, clip);
-            draw_stage_overlay(renderer, &self.stage, overlay, bounds, clip, cursor);
+            draw_stage_overlay(renderer, &self.stage, overlay, bounds, clip, cursor, effective_interaction);
         }
         if let Some(ants) = self.make_ants()
             && let Some(child_tree) = tree.children.last()
@@ -910,7 +955,6 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for InteractiveImageStage<'
                 );
             });
         }
-        let state = tree.state.downcast_ref::<InteractiveState>();
         if let Some(split) = &self.stage.split_view
             && (state.dragging_split || state.hovered_split)
         {
@@ -1080,18 +1124,8 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for InteractiveImageStage<'
                 if next_hover.is_some() && state.pressed.is_none() {
                     return;
                 }
-                let has_brush = self.overlay.as_ref().is_some_and(|o| o.brush_cursor.is_some());
-                if state.pressed.is_none() && has_brush {
-                    if let Some(local) = cursor.position_in(bounds) {
-                        state.last_stage_pos = local;
-                        state.was_brush_hovered = true;
-                        shell.request_redraw();
-                        return;
-                    }
-                    if state.was_brush_hovered {
-                        state.was_brush_hovered = false;
-                        shell.request_redraw();
-                    }
+                if self.handle_cursor_hover_redraw(bounds, cursor, state, shell) {
+                    return;
                 }
                 let local = cursor.position_in(bounds).or_else(|| {
                     state.pressed.and(cursor.position()).map(|p| Point::new(p.x - bounds.x, p.y - bounds.y))
@@ -1294,6 +1328,7 @@ fn draw_stage_overlay<Renderer>(
     bounds: Rectangle,
     clip: Rectangle,
     cursor: mouse::Cursor,
+    interaction: mouse::Interaction,
 ) where
     Renderer: ImageRenderer<Handle = Handle> + CoreRenderer + TextRenderer<Font = iced::Font>,
 {
@@ -1404,31 +1439,48 @@ fn draw_stage_overlay<Renderer>(
         } else if let Some(tbox) = &overlay.transform_box {
             draw_transform_box(renderer, &m, tbox, border_col);
         }
-        let brush_center =
-            overlay.brush_resize_anchor_stage.map(|[ax, ay]| Point::new(bounds.x + ax, bounds.y + ay)).or_else(|| {
-                cursor
-                    .position_in(bounds)
-                    .filter(|p| !overlay.show_rulers || (p.x >= RULER_THICKNESS_PX && p.y >= RULER_THICKNESS_PX))
-                    .map(|p| Point::new(bounds.x + p.x, bounds.y + p.y))
-            });
-        if let (Some(brush_spec), Some(center)) = (overlay.brush_cursor, brush_center) {
-            let px_per_doc = stage.draw_w / (overlay.doc_width.max(1) as f32);
-            draw_brush_cursor(renderer, center, brush_spec, px_per_doc, stage, clip);
-            if overlay.brush_resize_anchor_stage.is_some() {
-                draw_brush_resize_overlay(
-                    renderer,
-                    center,
-                    brush_spec,
-                    px_per_doc,
-                    overlay.brush_resize_label.as_deref(),
-                    clip,
-                );
-            }
-        }
+        draw_stage_cursor(renderer, stage, overlay, bounds, clip, cursor, interaction);
         if overlay.show_rulers {
             draw_rulers(renderer, stage, overlay, bounds);
         }
     });
+}
+
+fn draw_stage_cursor<Renderer>(
+    renderer: &mut Renderer,
+    stage: &ImageStage,
+    overlay: &StageOverlay,
+    bounds: Rectangle,
+    clip: Rectangle,
+    cursor: mouse::Cursor,
+    interaction: mouse::Interaction,
+) where
+    Renderer: CoreRenderer + TextRenderer<Font = iced::Font>,
+{
+    let hovered_stage_pt = cursor
+        .position_in(bounds)
+        .filter(|p| !overlay.show_rulers || (p.x >= RULER_THICKNESS_PX && p.y >= RULER_THICKNESS_PX))
+        .map(|p| Point::new(bounds.x + p.x, bounds.y + p.y));
+    let brush_center =
+        overlay.brush_resize_anchor_stage.map(|[ax, ay]| Point::new(bounds.x + ax, bounds.y + ay)).or(hovered_stage_pt);
+    if let (Some(brush_spec), Some(center)) = (overlay.brush_cursor, brush_center) {
+        let px_per_doc = stage.draw_w / (overlay.doc_width.max(1) as f32);
+        draw_brush_cursor(renderer, center, brush_spec, px_per_doc, stage, clip);
+        if overlay.brush_resize_anchor_stage.is_some() {
+            draw_brush_resize_overlay(
+                renderer,
+                center,
+                brush_spec,
+                px_per_doc,
+                overlay.brush_resize_label.as_deref(),
+                clip,
+            );
+        }
+    } else if let (Some(tool_spec), Some(center)) = (overlay.tool_cursor, hovered_stage_pt)
+        && should_hide_os_cursor_for_tool(interaction, Some(overlay))
+    {
+        draw_tool_cursor(renderer, center, tool_spec);
+    }
 }
 
 fn draw_guides<Renderer: CoreRenderer>(
@@ -2050,8 +2102,21 @@ fn draw_stabilizer_tether<Renderer: CoreRenderer>(
 }
 
 fn should_hide_os_cursor_for_brush(interaction: mouse::Interaction, overlay: Option<&StageOverlay>) -> bool {
-    interaction == mouse::Interaction::Crosshair
-        && overlay.is_some_and(|ov| ov.brush_cursor.is_some() && ov.brush_resize_anchor_stage.is_none())
+    let Some(ov) = overlay else {
+        return false;
+    };
+    if interaction == mouse::Interaction::Crosshair
+        && ov.brush_cursor.is_some()
+        && ov.brush_resize_anchor_stage.is_none()
+    {
+        return true;
+    }
+    should_hide_os_cursor_for_tool(interaction, Some(ov))
+}
+
+fn should_hide_os_cursor_for_tool(interaction: mouse::Interaction, overlay: Option<&StageOverlay>) -> bool {
+    matches!(interaction, mouse::Interaction::Crosshair | mouse::Interaction::Idle)
+        && overlay.is_some_and(|ov| ov.brush_cursor.is_none() && ov.tool_cursor.is_some())
 }
 
 fn draw_brush_cursor<Renderer: CoreRenderer>(
@@ -3543,5 +3608,55 @@ mod tests {
 
         let state = InteractiveState::default();
         assert!(state.dragging_scrollbar.is_none());
+    }
+
+    #[test]
+    fn hides_os_cursor_for_tool_cursor_only_on_crosshair_or_idle() {
+        use super::{StageOverlay, should_hide_os_cursor_for_brush, should_hide_os_cursor_for_tool};
+        use iced::mouse;
+        use photon_painter_ui_kit::{ToolCursorBadge, ToolCursorGlyph, ToolCursorSpec};
+
+        let ov_with_tool = StageOverlay {
+            tool_cursor: Some(ToolCursorSpec::new(ToolCursorGlyph::Pen, ToolCursorBadge::CloseLoop)),
+            ..StageOverlay::default()
+        };
+
+        // Crosshair and Idle hide the OS cursor so the GPU tool cursor renders cleanly.
+        for hidden_interaction in [mouse::Interaction::Crosshair, mouse::Interaction::Idle] {
+            assert!(should_hide_os_cursor_for_brush(hidden_interaction, Some(&ov_with_tool)));
+            assert!(should_hide_os_cursor_for_tool(hidden_interaction, Some(&ov_with_tool)));
+        }
+
+        // Semantic OS cursors must remain visible and must not be hidden by tool_cursor.
+        for visible_interaction in [
+            mouse::Interaction::NotAllowed,
+            mouse::Interaction::Grab,
+            mouse::Interaction::Grabbing,
+            mouse::Interaction::ResizingHorizontally,
+            mouse::Interaction::ResizingVertically,
+            mouse::Interaction::ResizingDiagonallyUp,
+            mouse::Interaction::ResizingDiagonallyDown,
+            mouse::Interaction::ZoomIn,
+            mouse::Interaction::ZoomOut,
+            mouse::Interaction::Text,
+            mouse::Interaction::Move,
+            mouse::Interaction::Copy,
+            mouse::Interaction::Pointer,
+        ] {
+            assert!(
+                !should_hide_os_cursor_for_brush(visible_interaction, Some(&ov_with_tool)),
+                "interaction {visible_interaction:?} must remain visible"
+            );
+            assert!(
+                !should_hide_os_cursor_for_tool(visible_interaction, Some(&ov_with_tool)),
+                "interaction {visible_interaction:?} must not draw GPU tool cursor"
+            );
+        }
+
+        // Without tool_cursor (or with no overlay), OS cursor is not hidden.
+        let empty = StageOverlay::default();
+        assert!(!should_hide_os_cursor_for_brush(mouse::Interaction::Crosshair, Some(&empty)));
+        assert!(!should_hide_os_cursor_for_brush(mouse::Interaction::Idle, Some(&empty)));
+        assert!(!should_hide_os_cursor_for_tool(mouse::Interaction::Idle, None));
     }
 }
