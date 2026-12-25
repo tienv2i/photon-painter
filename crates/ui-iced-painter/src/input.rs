@@ -189,6 +189,7 @@ impl PainterApp {
                     && ((!self.geometry_points.is_empty() && self.snapshot.geometry.drag())
                         || self.move_start_doc_pos.is_some()
                         || self.transform_drag.is_some()
+                        || self.multi_node_transform_drag.is_some()
                         || self.drag_box.is_some_and(|b| {
                             matches!(b.tool, PainterTool::Move | PainterTool::MarqueeRect | PainterTool::QuickSelect)
                         })
@@ -391,6 +392,7 @@ impl PainterApp {
         self.vector_brush_last_move = None;
         self.width_drag = None;
         self.transform_drag = None;
+        self.multi_node_transform_drag = None;
         self.transform_interactive_cpu = false;
         self.dragging_pen_handle = false;
         self.editing_path_node = false;
@@ -550,6 +552,10 @@ impl PainterApp {
         }
         if let Some(drag) = self.transform_drag {
             self.step_transform_drag(drag, doc_pos);
+            return true;
+        }
+        if let Some(drag) = self.multi_node_transform_drag {
+            self.step_multi_node_transform_drag(drag, doc_pos);
             return true;
         }
         false
@@ -1838,6 +1844,28 @@ impl PainterApp {
 
     fn begin_path_select_gesture(&mut self, ev: StagePointerEvent) {
         let zoom = self.effective_zoom(ev.stage_size).max(0.1);
+        if let Some(ov) = self.snapshot.multi_node_transform_overlay {
+            let handle_grab = (10.0 / f64::from(zoom)).clamp(4.0, 32.0);
+            if let Some(handle) = photon_painter_ui_kit::hit_test_transform_handle(
+                ov.corners_doc,
+                ov.handles_doc,
+                ov.rotate_doc,
+                ov.pivot_doc,
+                ev.doc_pos,
+                handle_grab,
+            ) && handle != photon_painter_ui_kit::TransformHandle::Body
+            {
+                self.exec(
+                    "canvas.path.transformNodesBegin",
+                    CommandInvocation::new("painter.path.transformNodesBegin", serde_json::json!({})),
+                );
+                if let Some(live_ov) = self.snapshot.multi_node_transform_overlay {
+                    self.multi_node_transform_drag =
+                        Some(TransformDragState::from_overlay(live_ov, handle, ev.doc_pos));
+                }
+                return;
+            }
+        }
         let tol = pen_anchor_grab_radius(zoom);
         let is_double = self.take_canvas_double_click(PainterTool::DirectSelect, &ev);
         let handle_tol = path_handle_grab_radius(zoom);
@@ -2372,24 +2400,7 @@ impl PainterApp {
             }
             return Task::none();
         }
-        if btn == mouse::Button::Left && self.transform_drag.take().is_some() {
-            let needs_flush = self.transform_interactive_cpu
-                || self
-                    .session
-                    .lock()
-                    .ok()
-                    .and_then(|g| {
-                        g.slot::<PainterState>().ok().and_then(|ws| ws.active_transform.as_ref().map(|t| t.deferred))
-                    })
-                    .unwrap_or(false);
-            self.transform_interactive_cpu = false;
-            if needs_flush {
-                self.exec(
-                    "canvas.transform.flush",
-                    CommandInvocation::new("painter.transform.update", serde_json::json!({ "preview": false })),
-                );
-            }
-        }
+        self.finish_transform_release(btn);
         if btn == mouse::Button::Left && self.painting {
             self.painting = false;
             self.exec("canvas.stroke.end", CommandInvocation::new("painter.stroke.end", serde_json::json!({})));
@@ -2702,6 +2713,54 @@ impl PainterApp {
             .zip(ws.active_transform.as_ref())
             .is_some_and(|(doc, sess)| sess.doc_id == doc.id && crate::gpu_cache::can_gpu_transform_preview(doc, sess));
         (live, gpu_ok)
+    }
+
+    fn finish_transform_release(&mut self, btn: mouse::Button) {
+        if btn != mouse::Button::Left {
+            return;
+        }
+        if self.multi_node_transform_drag.take().is_some() {
+            self.exec(
+                "canvas.path.transformNodesEnd",
+                CommandInvocation::new("painter.path.transformNodesEnd", serde_json::json!({})),
+            );
+        }
+        if self.transform_drag.take().is_some() {
+            let needs_flush = self.transform_interactive_cpu
+                || self
+                    .session
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        g.slot::<PainterState>().ok().and_then(|ws| ws.active_transform.as_ref().map(|t| t.deferred))
+                    })
+                    .unwrap_or(false);
+            self.transform_interactive_cpu = false;
+            if needs_flush {
+                self.exec(
+                    "canvas.transform.flush",
+                    CommandInvocation::new("painter.transform.update", serde_json::json!({ "preview": false })),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn step_multi_node_transform_drag(&mut self, drag: TransformDragState, cur_doc_pos: [f64; 2]) {
+        if let Some(mut params) = compute_transform_drag_params(
+            drag,
+            cur_doc_pos,
+            self.modifiers.shift(),
+            self.modifiers.alt(),
+            self.modifiers.command(),
+        ) {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("preview".to_string(), serde_json::json!(true));
+            }
+            self.exec_path_hot_step(
+                "canvas.path.transformNodesStep",
+                CommandInvocation::new("painter.path.transformNodesStep", params),
+            );
+        }
     }
 
     pub(crate) fn step_transform_drag(&mut self, drag: TransformDragState, cur_doc_pos: [f64; 2]) {

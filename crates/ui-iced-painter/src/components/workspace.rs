@@ -662,7 +662,11 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
                 .or_else(|| snap.object_tint.clone())
                 .or_else(|| snap.quick_mask_tiles.clone());
             let clone_source_uv = snap.clone_source_uv;
-            let transform_box = snap.transform_overlay.map(|t| t.overlay_uv).or_else(|| snap.move_transform_controls());
+            let transform_box = snap
+                .transform_overlay
+                .map(|t| t.overlay_uv)
+                .or_else(|| snap.multi_node_transform_overlay.map(|t| t.overlay_uv))
+                .or_else(|| snap.move_transform_controls());
             let warp_overlay = snap.warp_overlay.clone();
             let brush_resize_anchor_stage = gpu.brush_resize_anchor_stage;
             let brush_resize_label = gpu.brush_resize_label;

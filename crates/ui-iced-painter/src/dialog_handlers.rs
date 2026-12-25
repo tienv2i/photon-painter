@@ -748,6 +748,7 @@ impl PainterApp {
     pub(crate) fn exec_path_hot_step(&mut self, control_id: &str, cmd: CommandInvocation) {
         let mut overlay = None;
         let mut corners = None;
+        let mut multi_tf = None;
         if let Ok(mut guard) = self.session.lock() {
             let src = CommandSource::Gui { window_id: "win:1".to_string(), control_id: control_id.to_string() };
             match guard.execute_from(src, cmd) {
@@ -759,8 +760,9 @@ impl PainterApp {
                 && let Some(doc) = docs.active_doc()
             {
                 overlay = Some(crate::snapshot::project_vector_overlay(doc, ws));
-                let z = f64::from(doc.zoom_override.unwrap_or(self.snapshot.fit_zoom_hint)).max(0.05);
-                corners = Some(crate::snapshot::project_live_corner_handles(doc, ws, z));
+                let z = doc.zoom_override.unwrap_or(self.snapshot.fit_zoom_hint).max(0.05);
+                corners = Some(crate::snapshot::project_live_corner_handles(doc, ws, f64::from(z)));
+                multi_tf = Some(crate::snapshot::build_multi_node_transform_overlay(doc, ws, z));
             }
         }
         crate::gpu_cache::sync_path_edit_preview(&self.session, &mut self.gpu_cache, &mut self.snapshot);
@@ -773,6 +775,9 @@ impl PainterApp {
             self.snapshot.live_corner_handles = handles;
             self.snapshot.active_live_corner_idx = active_idx;
             self.snapshot.active_live_corner_label = label;
+        }
+        if let Some(tf) = multi_tf {
+            self.snapshot.multi_node_transform_overlay = tf;
         }
     }
 

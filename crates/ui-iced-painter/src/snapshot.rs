@@ -262,6 +262,10 @@ pub struct PainterSnapshot {
     pub quick_mask_tiles: Option<Arc<photon_painter_ui_iced_kit::image_stage::SparseMaskOverlay>>,
     pub clone_source_uv: Option<[f32; 2]>,
     pub transform_overlay: Option<TransformOverlaySnapshot>,
+    pub multi_node_transform_overlay: Option<TransformOverlaySnapshot>,
+    pub direct_select_transform_box: bool,
+    pub selected_nodes_count: usize,
+    pub selected_nodes_bounds_doc: Option<[f64; 4]>,
     pub warp_overlay: Option<WarpOverlaySpec>,
     pub brush_cursor: Option<BrushCursorSpec>,
     pub symmetry_lines_uv: Vec<([f32; 2], [f32; 2])>,
@@ -480,6 +484,10 @@ impl Default for PainterSnapshot {
             quick_mask_tiles: None,
             clone_source_uv: None,
             transform_overlay: None,
+            multi_node_transform_overlay: None,
+            direct_select_transform_box: true,
+            selected_nodes_count: 0,
+            selected_nodes_bounds_doc: None,
             warp_overlay: None,
             brush_cursor: None,
             symmetry_lines_uv: Vec::new(),
@@ -1174,6 +1182,20 @@ impl PainterSnapshot {
             _ => tr("painter.app.title"),
         };
 
+        let (selected_nodes_count, selected_nodes_bounds_doc, multi_node_transform_overlay) =
+            if doc_visible && let Some(doc) = docs.active_doc() {
+                let count = if !ws.selected_path_nodes.is_empty() {
+                    ws.selected_path_nodes.len()
+                } else {
+                    usize::from(ws.selected_path_node.is_some())
+                };
+                let zoom = doc.zoom_override.unwrap_or(1.0).max(0.1);
+                let overlay = build_multi_node_transform_overlay(doc, ws, zoom);
+                let bounds = overlay.map(|o| o.src_bounds);
+                (count, bounds, overlay)
+            } else {
+                (0, None, None)
+            };
         Self {
             theme: ui.theme,
             appearance: ui.appearance,
@@ -1295,6 +1317,10 @@ impl PainterSnapshot {
             quick_mask_tiles: None,
             clone_source_uv,
             transform_overlay,
+            multi_node_transform_overlay,
+            direct_select_transform_box: ws.direct_select_transform_box,
+            selected_nodes_count,
+            selected_nodes_bounds_doc,
             warp_overlay,
             brush_cursor,
             symmetry_lines_uv,
@@ -1617,6 +1643,78 @@ impl PainterSnapshot {
         let rotation_offset = (24.0 / zoom).clamp(12.0, 96.0) / doc.height.max(1) as f32;
         Some(TransformOverlaySpec::from_rect(bounds, rotation_offset))
     }
+}
+
+pub(crate) fn build_multi_node_transform_overlay(
+    doc: &photon_painter_engine::PainterDocument,
+    ws: &PainterState,
+    zoom: f32,
+) -> Option<TransformOverlaySnapshot> {
+    if ws.active_tool != PainterTool::DirectSelect || !ws.direct_select_transform_box || ws.active_transform.is_some() {
+        return None;
+    }
+    let (src_bounds, params) = if let Some(sess) =
+        ws.active_multi_node_transform.as_ref().filter(|s| s.doc_id == doc.id)
+    {
+        (sess.src_bounds, sess.params)
+    } else {
+        if ws.selected_path_nodes.len() < 2 {
+            return None;
+        }
+        let lid = doc.active_layer_id?;
+        let LayerKind::Vector(v) = &doc.layer(lid)?.kind else {
+            return None;
+        };
+        let bounds = photon_painter_engine::painter::path_multi_ops::selected_nodes_bounds(v, &ws.selected_path_nodes)?;
+        let center = photon_painter_engine::TransformAnchor::Center.point_in_bounds(bounds);
+        (bounds, photon_painter_engine::TransformParams::identity(center))
+    };
+    let dw = f64::from(doc.size.width.max(1));
+    let dh = f64::from(doc.size.height.max(1));
+    let rot_offset = (24.0 / f64::from(zoom.max(0.1))).clamp(12.0, 96.0);
+    let affine = params.to_affine();
+    let [x0, y0, x1, y1] = src_bounds;
+    let src_corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let corners_doc = src_corners.map(|p| photon_painter_engine::painter::transform::apply_affine(affine, p));
+    let mid = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    let handles_doc = [
+        corners_doc[0],
+        mid(corners_doc[0], corners_doc[1]),
+        corners_doc[1],
+        mid(corners_doc[1], corners_doc[2]),
+        corners_doc[2],
+        mid(corners_doc[2], corners_doc[3]),
+        corners_doc[3],
+        mid(corners_doc[3], corners_doc[0]),
+    ];
+    let top_mid = handles_doc[1];
+    let bot_mid = handles_doc[5];
+    let vx = top_mid[0] - bot_mid[0];
+    let vy = top_mid[1] - bot_mid[1];
+    let len = vx.hypot(vy);
+    let rotate_doc = if len > 1e-6 {
+        [top_mid[0] + vx / len * rot_offset, top_mid[1] + vy / len * rot_offset]
+    } else {
+        [top_mid[0], top_mid[1] - rot_offset]
+    };
+    let pivot_doc = params.pivot_world();
+    let to_uv = |p: [f64; 2]| [(p[0] / dw) as f32, (p[1] / dh) as f32];
+    let overlay_uv = TransformOverlaySpec {
+        corners_uv: corners_doc.map(to_uv),
+        handles_uv: handles_doc.map(to_uv),
+        rotate_handle_uv: to_uv(rotate_doc),
+        pivot_uv: to_uv(pivot_doc),
+    };
+    Some(TransformOverlaySnapshot {
+        src_bounds,
+        corners_doc,
+        handles_doc,
+        rotate_doc,
+        pivot_doc,
+        params,
+        overlay_uv,
+        warp_points_doc: None,
+    })
 }
 
 pub(crate) fn build_transform_overlay_snapshot(

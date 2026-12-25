@@ -7,6 +7,7 @@ mod align_nodes;
 mod bend;
 mod move_nodes;
 mod selection;
+mod transform_nodes;
 
 pub use align_nodes::handle_path_align_nodes;
 pub use bend::{
@@ -18,6 +19,11 @@ pub use move_nodes::{
     handle_path_move_nodes_end, handle_path_move_nodes_step,
 };
 pub use selection::{handle_path_deselect_nodes, handle_path_select_all, handle_path_select_nodes_in_rect};
+pub use transform_nodes::{
+    handle_path_set_transform_box, handle_path_transform_nodes, handle_path_transform_nodes_begin,
+    handle_path_transform_nodes_cancel, handle_path_transform_nodes_end, handle_path_transform_nodes_step,
+    selected_nodes_bounds,
+};
 
 use photon_painter_engine_core::{CommandInvocation, EngineError, Result, Session};
 use serde_json::{Value, json};

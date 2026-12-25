@@ -1237,6 +1237,17 @@ pub struct ActivePathBendSession {
     pub start_pos: [f64; 2],
 }
 
+/// Active interactive multi-node affine transform session (scale/rotate/skew/flip on selected anchors).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveMultiNodeTransformSession {
+    pub doc_id: u64,
+    pub layer_id: u64,
+    pub start_data: crate::shapes::VectorLayerData,
+    pub nodes: Vec<SelectedPathNode>,
+    pub src_bounds: [f64; 4],
+    pub params: crate::transform::TransformParams,
+}
+
 /// Live multi-anchor drag state committed as 1 atomic Undo step on pointer release.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveMultiNodeEditSession {
@@ -1630,8 +1641,12 @@ pub struct PainterState {
     pub active_live_corner: Option<ActiveLiveCornerSession>,
     #[serde(skip)]
     pub active_path_bend: Option<ActivePathBendSession>,
+    #[serde(default = "default_true")]
+    pub direct_select_transform_box: bool,
     #[serde(skip)]
     pub active_multi_node_edit: Option<ActiveMultiNodeEditSession>,
+    #[serde(skip)]
+    pub active_multi_node_transform: Option<ActiveMultiNodeTransformSession>,
     #[serde(skip)]
     pub active_stroke: Option<ActiveStrokeSession>,
     #[serde(skip)]
@@ -2045,7 +2060,9 @@ impl Default for PainterState {
             active_path_edit: None,
             active_live_corner: None,
             active_path_bend: None,
+            direct_select_transform_box: true,
             active_multi_node_edit: None,
+            active_multi_node_transform: None,
             active_stroke: None,
             active_mask_stroke: None,
             active_layer_mask_stroke: None,

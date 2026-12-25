@@ -1427,6 +1427,110 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             true,
         ),
         cmd_schema(
+            "painter.path.setTransformBox",
+            "Toggle Multi-Node Transform Box",
+            "Enable or disable the Direct Select bounding box when multiple path nodes are selected",
+            json!({
+                "type": "object",
+                "properties": { "enabled": { "type": "boolean" } }
+            }),
+            always_enabled,
+            path_multi_ops::handle_path_set_transform_box,
+            false,
+        ),
+        cmd_schema(
+            "painter.path.transformNodes",
+            "Transform Selected Path Nodes",
+            "Apply affine scale, rotation, skew, flip, or translation to selected Direct Select path nodes",
+            json!({
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "nodes": { "type": "array" },
+                    "tx": { "type": "number" },
+                    "ty": { "type": "number" },
+                    "delta_tx": { "type": "number" },
+                    "delta_ty": { "type": "number" },
+                    "scale_x": { "type": "number" },
+                    "scale_y": { "type": "number" },
+                    "rotation_deg": { "type": "number" },
+                    "delta_rotation_deg": { "type": "number" },
+                    "skew_x_deg": { "type": "number" },
+                    "skew_y_deg": { "type": "number" },
+                    "flip_h": { "type": "boolean" },
+                    "flip_v": { "type": "boolean" },
+                    "pivot_x": { "type": "number" },
+                    "pivot_y": { "type": "number" },
+                    "anchor": {
+                        "type": "string",
+                        "enum": [
+                            "top_left", "top_center", "top_right",
+                            "middle_left", "center", "middle_right",
+                            "bottom_left", "bottom_center", "bottom_right"
+                        ]
+                    }
+                }
+            }),
+            has_active_doc,
+            path_multi_ops::handle_path_transform_nodes,
+            true,
+        ),
+        cmd_schema(
+            "painter.path.transformNodesBegin",
+            "Begin Multi-Node Transform",
+            "Start an interactive bounding-box transform on selected Direct Select path nodes",
+            json!({
+                "type": "object",
+                "properties": { "nodes": { "type": "array" } }
+            }),
+            has_active_doc,
+            path_multi_ops::handle_path_transform_nodes_begin,
+            false,
+        ),
+        cmd_schema(
+            "painter.path.transformNodesStep",
+            "Step Multi-Node Transform",
+            "Update live interactive multi-node transform preview",
+            json!({
+                "type": "object",
+                "properties": {
+                    "tx": { "type": "number" },
+                    "ty": { "type": "number" },
+                    "scale_x": { "type": "number" },
+                    "scale_y": { "type": "number" },
+                    "rotation_deg": { "type": "number" },
+                    "skew_x_deg": { "type": "number" },
+                    "skew_y_deg": { "type": "number" },
+                    "flip_h": { "type": "boolean" },
+                    "flip_v": { "type": "boolean" },
+                    "pivot_x": { "type": "number" },
+                    "pivot_y": { "type": "number" },
+                    "preview": { "type": "boolean" }
+                }
+            }),
+            has_active_doc,
+            path_multi_ops::handle_path_transform_nodes_step,
+            false,
+        ),
+        cmd_schema(
+            "painter.path.transformNodesEnd",
+            "Commit Multi-Node Transform",
+            "Commit interactive multi-node transform as one Undo step",
+            json!({ "type": "object", "properties": {} }),
+            has_active_doc,
+            path_multi_ops::handle_path_transform_nodes_end,
+            false,
+        ),
+        cmd_schema(
+            "painter.path.transformNodesCancel",
+            "Cancel Multi-Node Transform",
+            "Cancel interactive multi-node transform and restore pre-drag nodes",
+            json!({ "type": "object", "properties": {} }),
+            has_active_doc,
+            path_multi_ops::handle_path_transform_nodes_cancel,
+            false,
+        ),
+        cmd_schema(
             "painter.paths.save",
             "Save Work Path",
             "Save the current pen path, vector layer path, selection bounds, or explicit points as a named work path",
