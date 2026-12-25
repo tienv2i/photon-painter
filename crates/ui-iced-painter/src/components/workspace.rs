@@ -142,6 +142,7 @@ pub struct CanvasGpuView<'a> {
     pub full_text_editor_open: bool,
     pub full_text_editor_spec: Option<photon_painter_ui_kit::FullTextEditorSpec>,
     pub cursor_override: Option<mouse::Interaction>,
+    pub tool_cursor: Option<photon_painter_ui_kit::ToolCursorSpec>,
     pub brush_cursor_sign: photon_painter_ui_kit::BrushCursorSign,
     pub preview_guide: Option<photon_painter_ui_iced_kit::StageGuide>,
     pub brush_resize_anchor_stage: Option<[f32; 2]>,
@@ -675,10 +676,19 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
                         center_sign: photon_painter_ui_kit::BrushCursorSign::None,
                     },
                 )
-            } else if gpu.cursor_override.is_some() && brush_resize_anchor_stage.is_none() {
+            } else if (gpu.cursor_override.is_some() || gpu.tool_cursor.is_some())
+                && brush_resize_anchor_stage.is_none()
+            {
                 None
             } else {
                 snap.brush_cursor.map(|c| c.with_sign(gpu.brush_cursor_sign))
+            };
+            let tool_cursor = if brush_cursor.is_none()
+                && matches!(gpu.cursor_override, None | Some(mouse::Interaction::Crosshair))
+            {
+                gpu.tool_cursor
+            } else {
+                None
             };
             let symmetry_lines_uv = snap.symmetry_lines_uv.clone();
             let symmetry_center_uv = snap.symmetry_center_uv;
@@ -744,6 +754,7 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
                     transform_box,
                     warp_overlay: warp_overlay.clone(),
                     brush_cursor,
+                    tool_cursor,
                     brush_resize_anchor_stage,
                     brush_resize_label: brush_resize_label.clone(),
                     symmetry_lines_uv: symmetry_lines_uv.clone(),

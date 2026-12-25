@@ -736,6 +736,39 @@ impl PainterApp {
         Some(cursor_for_transform_handle(handle, ov.params.mode, ov.params.rotation_deg + view_rot, false))
     }
 
+    fn is_eyedropper_hover(&self) -> bool {
+        let dragging = self.painting
+            || self.vector_erasing
+            || !self.vector_brush_draft.is_empty()
+            || self.drag_box.is_some()
+            || self.gradient_canvas_drag.is_some();
+        if dragging {
+            return false;
+        }
+        let tool = self.snapshot.active_tool;
+        let alt_eyedrop = self.modifiers.alt()
+            && matches!(
+                tool,
+                PainterTool::Brush
+                    | PainterTool::VectorBrush
+                    | PainterTool::Eraser
+                    | PainterTool::Shape
+                    | PainterTool::FillBucket
+                    | PainterTool::Gradient
+            );
+        let ctrl_eyedrop = self.snapshot.canvas_control_scheme.ctrl_picks_color_on_brush()
+            && self.modifiers.command()
+            && matches!(tool, PainterTool::Brush | PainterTool::VectorBrush | PainterTool::Eraser);
+        alt_eyedrop || ctrl_eyedrop
+    }
+
+    fn is_clone_target_hover(&self) -> bool {
+        self.snapshot.active_tool == PainterTool::CloneStamp
+            && self.modifiers.alt()
+            && !self.retouching
+            && !self.painting
+    }
+
     fn modifier_hover_cursor_override(&self) -> Option<mouse::Interaction> {
         let tool = self.snapshot.active_tool;
         if tool == PainterTool::Zoom && self.modifiers.alt() {
@@ -744,30 +777,146 @@ impl PainterApp {
         if tool == PainterTool::Move && self.modifiers.alt() {
             return Some(mouse::Interaction::Copy);
         }
-        let dragging = self.painting
-            || self.vector_erasing
-            || !self.vector_brush_draft.is_empty()
-            || self.drag_box.is_some()
-            || self.gradient_canvas_drag.is_some();
-        if !dragging {
-            let alt_eyedrop = self.modifiers.alt()
-                && matches!(
-                    tool,
-                    PainterTool::Brush
-                        | PainterTool::VectorBrush
-                        | PainterTool::Eraser
-                        | PainterTool::Shape
-                        | PainterTool::FillBucket
-                        | PainterTool::Gradient
-                );
-            let ctrl_eyedrop = self.snapshot.canvas_control_scheme.ctrl_picks_color_on_brush()
-                && self.modifiers.command()
-                && matches!(tool, PainterTool::Brush | PainterTool::VectorBrush | PainterTool::Eraser);
-            if alt_eyedrop || ctrl_eyedrop {
-                return Some(mouse::Interaction::Crosshair);
-            }
+        if self.is_eyedropper_hover() || self.is_clone_target_hover() {
+            return Some(mouse::Interaction::Crosshair);
         }
         None
+    }
+
+    fn selection_op_badge(&self) -> photon_painter_ui_kit::ToolCursorBadge {
+        use photon_painter_engine::SelectOp;
+        use photon_painter_ui_kit::ToolCursorBadge;
+        match self.selection_gesture_op() {
+            SelectOp::Replace => ToolCursorBadge::None,
+            SelectOp::Add => ToolCursorBadge::Plus,
+            SelectOp::Subtract => ToolCursorBadge::Minus,
+            SelectOp::Intersect => ToolCursorBadge::Multiply,
+        }
+    }
+
+    fn lasso_hover_closes_loop(&self) -> bool {
+        use photon_painter_engine::LassoMode;
+        let Some(doc_pos) = self.last_doc_pointer else {
+            return false;
+        };
+        match self.snapshot.lasso_mode {
+            LassoMode::Polygonal => {
+                self.lasso_draft.points.len() >= 3
+                    && self
+                        .lasso_draft
+                        .points
+                        .first()
+                        .is_some_and(|&[fx, fy]| (doc_pos[0] - fx).hypot(doc_pos[1] - fy) <= 10.0)
+            }
+            LassoMode::Magnetic => {
+                let mut pts = self.magnetic_lasso.points();
+                let first = pts.next();
+                pts.nth(1).is_some() && first.is_some_and(|[fx, fy]| (doc_pos[0] - fx).hypot(doc_pos[1] - fy) <= 6.0)
+            }
+            LassoMode::Freehand => false,
+        }
+    }
+
+    fn pen_hover_closes_loop(&self) -> bool {
+        if self.snapshot.pen_knots.len() < 3 {
+            return false;
+        }
+        let Some(cursor) = self.last_doc_pointer else {
+            return false;
+        };
+        let zoom = self
+            .snapshot
+            .active_doc
+            .as_ref()
+            .and_then(|d| d.zoom_override)
+            .unwrap_or(self.snapshot.fit_zoom_hint)
+            .max(0.05);
+        let snap_radius = crate::input::pen_anchor_grab_radius(zoom);
+        self.snapshot
+            .pen_knots
+            .first()
+            .is_some_and(|first| (cursor[0] - first.anchor[0]).hypot(cursor[1] - first.anchor[1]) <= snap_radius)
+    }
+
+    fn compute_tool_cursor(
+        &self,
+        cursor_override: Option<mouse::Interaction>,
+    ) -> Option<photon_painter_ui_kit::ToolCursorSpec> {
+        use photon_painter_engine::WandToolMode;
+        use photon_painter_engine::painter::PathEditSubMode;
+        use photon_painter_ui_kit::{ToolCursorBadge, ToolCursorGlyph, ToolCursorSpec};
+
+        if !matches!(cursor_override, None | Some(mouse::Interaction::Crosshair)) {
+            return None;
+        }
+        if self.eyedropping || self.is_eyedropper_hover() || self.snapshot.active_tool == PainterTool::Eyedropper {
+            return Some(ToolCursorSpec::new(ToolCursorGlyph::Eyedropper, ToolCursorBadge::None));
+        }
+        if self.is_clone_target_hover() {
+            return Some(ToolCursorSpec::new(ToolCursorGlyph::CloneTarget, ToolCursorBadge::None));
+        }
+
+        match self.snapshot.active_tool {
+            PainterTool::PathSelect => Some(ToolCursorSpec::new(ToolCursorGlyph::ArrowFilled, ToolCursorBadge::None)),
+            PainterTool::DirectSelect => {
+                let badge = match self.snapshot.path_edit_mode {
+                    PathEditSubMode::AddNode => ToolCursorBadge::Plus,
+                    PathEditSubMode::DeleteNode => ToolCursorBadge::Minus,
+                    PathEditSubMode::Select => {
+                        if self.modifiers.alt() {
+                            ToolCursorBadge::Cusp
+                        } else {
+                            ToolCursorBadge::None
+                        }
+                    }
+                };
+                Some(ToolCursorSpec::new(ToolCursorGlyph::ArrowHollow, badge))
+            }
+            PainterTool::Pen | PainterTool::CurvaturePen => {
+                let glyph = if self.snapshot.active_tool == PainterTool::Pen {
+                    ToolCursorGlyph::Pen
+                } else {
+                    ToolCursorGlyph::CurvaturePen
+                };
+                let badge = if self.pen_hover_closes_loop() {
+                    ToolCursorBadge::CloseLoop
+                } else if self.modifiers.alt() {
+                    ToolCursorBadge::Cusp
+                } else if self.snapshot.pen_knots.is_empty() {
+                    ToolCursorBadge::NewPath
+                } else {
+                    ToolCursorBadge::None
+                };
+                Some(ToolCursorSpec::new(glyph, badge))
+            }
+            PainterTool::ConvertPoint => {
+                Some(ToolCursorSpec::new(ToolCursorGlyph::ConvertPoint, ToolCursorBadge::Cusp))
+            }
+            PainterTool::AddAnchor => Some(ToolCursorSpec::new(ToolCursorGlyph::AddAnchor, ToolCursorBadge::Plus)),
+            PainterTool::DeleteAnchor => {
+                Some(ToolCursorSpec::new(ToolCursorGlyph::DeleteAnchor, ToolCursorBadge::Minus))
+            }
+            PainterTool::Width => Some(ToolCursorSpec::new(ToolCursorGlyph::Width, ToolCursorBadge::None)),
+            PainterTool::MarqueeRect => Some(ToolCursorSpec::new(ToolCursorGlyph::Marquee, self.selection_op_badge())),
+            PainterTool::Lasso => {
+                let badge =
+                    if self.lasso_hover_closes_loop() { ToolCursorBadge::CloseLoop } else { self.selection_op_badge() };
+                Some(ToolCursorSpec::new(ToolCursorGlyph::Lasso, badge))
+            }
+            PainterTool::QuickSelect => match self.snapshot.wand_mode {
+                WandToolMode::QuickSelect => None,
+                WandToolMode::MagicWand | WandToolMode::SimilarColor | WandToolMode::ObjectSelection => {
+                    Some(ToolCursorSpec::new(ToolCursorGlyph::Wand, self.selection_op_badge()))
+                }
+            },
+            PainterTool::FillBucket => Some(ToolCursorSpec::new(ToolCursorGlyph::FillBucket, ToolCursorBadge::None)),
+            PainterTool::OutlineFill => Some(ToolCursorSpec::new(ToolCursorGlyph::Lasso, ToolCursorBadge::None)),
+            PainterTool::Gradient => Some(ToolCursorSpec::new(ToolCursorGlyph::Gradient, ToolCursorBadge::None)),
+            PainterTool::Crop => Some(ToolCursorSpec::new(ToolCursorGlyph::Crop, ToolCursorBadge::None)),
+            PainterTool::Shape => Some(ToolCursorSpec::new(ToolCursorGlyph::PrecisionCrosshair, ToolCursorBadge::None)),
+            PainterTool::RotateView => Some(ToolCursorSpec::new(ToolCursorGlyph::RotateView, ToolCursorBadge::None)),
+            _ => None,
+        }
     }
 
     fn compute_cursor_override(&self) -> Option<mouse::Interaction> {
@@ -1021,6 +1170,7 @@ impl PainterApp {
         }
 
         let cursor_override = self.compute_cursor_override();
+        let tool_cursor = self.compute_tool_cursor(cursor_override);
 
         let (tile_handles, move_quads, above_quads, transform_quad) =
             match (self.gpu_cache.as_ref(), self.snapshot.active_doc.as_ref()) {
@@ -1083,6 +1233,7 @@ impl PainterApp {
             full_text_editor_open: self.full_text_editor_open,
             full_text_editor_spec: self.build_full_text_editor_spec(),
             cursor_override,
+            tool_cursor,
             brush_cursor_sign,
             preview_guide: self.dragging_guide.filter(|g| !g.over_ruler).map(|g| {
                 let horizontal = g.horizontal ^ self.modifiers.alt();
@@ -6788,5 +6939,166 @@ mod tests {
             app.snapshot.active_tool = PainterTool::Eraser;
             assert_eq!(app.compute_cursor_override(), expected, "scheme={scheme:?}");
         }
+    }
+
+    #[test]
+    fn tool_cursor_path_and_selection_badges() {
+        use photon_painter_engine::painter::PathEditSubMode;
+        use photon_painter_engine::{LassoMode, WandToolMode};
+        use photon_painter_ui_kit::{ToolCursorBadge, ToolCursorGlyph, ToolCursorSpec};
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1200.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 256, "height": 256 })));
+
+        // PathSelect vs DirectSelect (+ Alt Cusp, AddNode Plus, DeleteNode Minus)
+        app.snapshot.active_tool = PainterTool::PathSelect;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::ArrowFilled, ToolCursorBadge::None))
+        );
+        app.snapshot.active_tool = PainterTool::DirectSelect;
+        app.snapshot.path_edit_mode = PathEditSubMode::Select;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::ArrowHollow, ToolCursorBadge::None))
+        );
+        app.modifiers = keyboard::Modifiers::ALT;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::ArrowHollow, ToolCursorBadge::Cusp))
+        );
+        app.modifiers = keyboard::Modifiers::empty();
+        app.snapshot.path_edit_mode = PathEditSubMode::AddNode;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::ArrowHollow, ToolCursorBadge::Plus))
+        );
+        app.snapshot.path_edit_mode = PathEditSubMode::DeleteNode;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::ArrowHollow, ToolCursorBadge::Minus))
+        );
+        app.snapshot.path_edit_mode = PathEditSubMode::Select;
+
+        // Selection +/-/x badges on Marquee, Lasso (incl. CloseLoop), and MagicWand (QuickSelect stays brush ring)
+        app.exec(
+            "sel.rect",
+            CommandInvocation::new("painter.select.rect", json!({ "x": 10, "y": 10, "width": 50, "height": 50 })),
+        );
+        app.snapshot.active_tool = PainterTool::MarqueeRect;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Marquee, ToolCursorBadge::None))
+        );
+        app.modifiers = keyboard::Modifiers::SHIFT;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Marquee, ToolCursorBadge::Plus))
+        );
+        app.modifiers = keyboard::Modifiers::ALT;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Marquee, ToolCursorBadge::Minus))
+        );
+        app.modifiers = keyboard::Modifiers::SHIFT | keyboard::Modifiers::ALT;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Marquee, ToolCursorBadge::Multiply))
+        );
+        app.modifiers = keyboard::Modifiers::empty();
+
+        app.snapshot.active_tool = PainterTool::Lasso;
+        app.snapshot.lasso_mode = LassoMode::Polygonal;
+        app.lasso_draft.points = vec![[20.0, 20.0], [80.0, 20.0], [80.0, 80.0]];
+        app.last_doc_pointer = Some([22.0, 21.0]);
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Lasso, ToolCursorBadge::CloseLoop))
+        );
+        app.lasso_draft.points.clear();
+        app.last_doc_pointer = None;
+
+        app.snapshot.active_tool = PainterTool::QuickSelect;
+        app.snapshot.wand_mode = WandToolMode::QuickSelect;
+        assert_eq!(app.compute_tool_cursor(app.compute_cursor_override()), None);
+        app.snapshot.wand_mode = WandToolMode::MagicWand;
+        app.modifiers = keyboard::Modifiers::SHIFT;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Wand, ToolCursorBadge::Plus))
+        );
+    }
+
+    #[test]
+    fn tool_cursor_pen_eyedropper_and_clone_target() {
+        use photon_painter_engine::CanvasControlScheme;
+        use photon_painter_engine::painter::shapes::VectorKnot;
+        use photon_painter_ui_kit::{ToolCursorBadge, ToolCursorGlyph, ToolCursorSpec};
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1200.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 256, "height": 256 })));
+
+        // Pen NewPath / Cusp / CloseLoop
+        app.snapshot.active_tool = PainterTool::Pen;
+        app.snapshot.pen_knots.clear();
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Pen, ToolCursorBadge::NewPath))
+        );
+        app.modifiers = keyboard::Modifiers::ALT;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Pen, ToolCursorBadge::Cusp))
+        );
+        app.modifiers = keyboard::Modifiers::empty();
+        app.snapshot.pen_knots =
+            vec![VectorKnot::corner(10.0, 10.0), VectorKnot::corner(60.0, 10.0), VectorKnot::corner(60.0, 60.0)];
+        app.last_doc_pointer = Some([11.0, 11.0]);
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Pen, ToolCursorBadge::CloseLoop))
+        );
+        app.snapshot.pen_knots.clear();
+        app.last_doc_pointer = None;
+
+        // Eyedropper Alt/Ctrl hover on Brush & CloneStamp Alt
+        app.snapshot.active_tool = PainterTool::Brush;
+        assert_eq!(app.compute_tool_cursor(app.compute_cursor_override()), None);
+        app.modifiers = keyboard::Modifiers::ALT;
+        let ov = app.compute_cursor_override();
+        assert_eq!(ov, Some(iced::mouse::Interaction::Crosshair));
+        assert_eq!(
+            app.compute_tool_cursor(ov),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Eyedropper, ToolCursorBadge::None))
+        );
+        app.modifiers = keyboard::Modifiers::COMMAND;
+        app.snapshot.canvas_control_scheme = CanvasControlScheme::Krita;
+        assert_eq!(
+            app.compute_tool_cursor(app.compute_cursor_override()),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::Eyedropper, ToolCursorBadge::None))
+        );
+        app.snapshot.canvas_control_scheme = CanvasControlScheme::Photoshop;
+        assert_eq!(app.compute_tool_cursor(app.compute_cursor_override()), None);
+
+        app.snapshot.active_tool = PainterTool::CloneStamp;
+        app.modifiers = keyboard::Modifiers::empty();
+        assert_eq!(app.compute_tool_cursor(app.compute_cursor_override()), None);
+        app.modifiers = keyboard::Modifiers::ALT;
+        let ov = app.compute_cursor_override();
+        assert_eq!(ov, Some(iced::mouse::Interaction::Crosshair));
+        assert_eq!(
+            app.compute_tool_cursor(ov),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::CloneTarget, ToolCursorBadge::None))
+        );
+
+        // Space held (Grab override) suppresses GPU tool cursor so OS Grab cursor stays visible.
+        app.snapshot.active_tool = PainterTool::Pen;
+        app.modifiers = keyboard::Modifiers::empty();
+        app.space_held = true;
+        let ov = app.compute_cursor_override();
+        assert_eq!(ov, Some(iced::mouse::Interaction::Grab));
+        assert_eq!(app.compute_tool_cursor(ov), None);
     }
 }
