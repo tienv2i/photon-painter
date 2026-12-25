@@ -39,6 +39,11 @@ pub struct FloatingSelection {
     /// When `true`, `place_at` only records the offset and the pixels/mask are materialized once
     /// on `select.drop`, letting the UI render a GPU quad preview during the drag.
     pub deferred: bool,
+    /// Optional parametric vector source preserved for live toolbar edits while floating
+    /// (populated when Shape, Grid, or Pen auto-floats onto a Raster layer).
+    pub source_vector: Option<Box<crate::shapes::VectorLayerData>>,
+    /// Monotonic revision incremented when `piece_surface` is regenerated live so GPU preview caches rebuild.
+    pub piece_rev: u64,
 }
 
 /// Live selection-outline drag session (without moving pixels).
@@ -256,6 +261,8 @@ impl FloatingSelection {
                 start_dirty: doc.dirty,
                 last_bounds: sel.bounds(),
                 deferred: false,
+                source_vector: None,
+                piece_rev: 0,
             });
         }
 
@@ -292,7 +299,20 @@ impl FloatingSelection {
             start_dirty: doc.dirty,
             last_bounds: start_bbox,
             deferred: false,
+            source_vector: None,
+            piece_rev: 0,
         })
+    }
+
+    pub fn from_inserted_vector(
+        doc: &mut PainterDocument,
+        layer_id: u64,
+        source: crate::shapes::VectorLayerData,
+    ) -> Result<(Self, Option<PixelRect>)> {
+        let piece = source.cache.clone();
+        let (mut float, dirty) = Self::from_inserted_piece(doc, layer_id, piece)?;
+        float.source_vector = Some(Box::new(source));
+        Ok((float, dirty))
     }
 
     pub fn from_inserted_piece(
@@ -341,6 +361,8 @@ impl FloatingSelection {
             start_dirty,
             last_bounds: start_bbox,
             deferred: false,
+            source_vector: None,
+            piece_rev: 0,
         };
         Ok((float, dirty))
     }
@@ -525,6 +547,73 @@ pub fn handle_select_float(session: &mut Session, args: &Value) -> Result<Value>
     }
     ws.active_float = Some(float_st);
     Ok(out)
+}
+
+/// Applies a live style/geometry edit to the active floating selection's `source_vector`,
+/// re-rasterizing its piece, updating bounds/outline, and re-compositing if materialized.
+/// Returns `Ok(true)` if a floating vector object was updated.
+pub(crate) fn apply_source_vector_edit(
+    session: &mut Session,
+    edit: impl FnOnce(&mut crate::shapes::VectorLayerData, PixelRect) -> bool,
+) -> Result<bool> {
+    let active_doc_id = session.slot::<PainterDocumentSlot>()?.active_id;
+    let has_source = session
+        .slot::<PainterState>()?
+        .active_float
+        .as_ref()
+        .is_some_and(|fl| Some(fl.doc_id) == active_doc_id && fl.source_vector.is_some());
+    if !has_source {
+        return Ok(false);
+    }
+    let Some(mut fl) = session.slot_mut::<PainterState>()?.active_float.take() else {
+        return Ok(false);
+    };
+    let mut dirty_info: Option<(u64, u64, Option<PixelRect>)> = None;
+    let mut changed = false;
+    {
+        let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        if let Some(doc) = slot.active_doc_mut().filter(|d| d.id == fl.doc_id) {
+            let canvas = PixelRect::from_size(doc.size);
+            if let Some(ref mut vec_data) = fl.source_vector
+                && edit(vec_data, canvas)
+            {
+                changed = true;
+                let prev_bounds = fl.last_bounds;
+                vec_data.rebuild_cache(canvas);
+                let new_piece = vec_data.cache.clone();
+                let new_outline = selection_from_surface(&new_piece);
+                let new_start_bbox = new_outline.bounds();
+                fl.outline_selection = new_outline;
+                fl.start_bbox = new_start_bbox;
+                fl.last_bounds = new_start_bbox.map(|b| b.translate(fl.offset_x, fl.offset_y));
+                fl.piece_surface = Some(new_piece);
+                fl.piece_rev = fl.piece_rev.saturating_add(1);
+                if !fl.deferred
+                    && let Some(rest) = fl.rest_surface.as_ref()
+                    && let Some(piece) = fl.piece_surface.as_ref()
+                {
+                    let shifted = piece.translated(fl.offset_x, fl.offset_y, None);
+                    if let Some(layer) = doc.layer_mut(fl.layer_id) {
+                        layer.kind = LayerKind::Raster(composite_surface_over(rest, &shifted));
+                    }
+                    let moved_sel = fl.outline_selection.translated(fl.offset_x, fl.offset_y, doc.size);
+                    doc.selection = (!moved_sel.is_empty()).then_some(moved_sel);
+                }
+                let dirty = match (prev_bounds, fl.last_bounds) {
+                    (Some(a), Some(b)) => Some(a.union(&b).inflate(2).intersect(&canvas)),
+                    (a, b) => a.or(b).map(|r| r.inflate(2).intersect(&canvas)),
+                };
+                doc.touch();
+                dirty_info = Some((doc.id, doc.revision, dirty));
+            }
+        }
+    }
+    let ws = session.slot_mut::<PainterState>()?;
+    ws.active_float = Some(fl);
+    if let Some((doc_id, rev, dirty)) = dirty_info {
+        ws.record_dirty(doc_id, rev, dirty);
+    }
+    Ok(changed)
 }
 
 pub fn handle_select_drop(session: &mut Session, _args: &Value) -> Result<Value> {

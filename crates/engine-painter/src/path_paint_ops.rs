@@ -51,6 +51,28 @@ pub fn handle_shape_recolor(session: &mut Session, args: &Value) -> Result<Value
         }
     };
 
+    if explicit_layer.is_none()
+        && crate::float_selection::apply_source_vector_edit(session, |data, _| {
+            if target == "fill" {
+                data.fill_gradient = None;
+                data.fill_color = if color.a > 0 { Some(color) } else { None };
+            } else {
+                data.stroke_gradient = None;
+                let mut st = data.stroke.unwrap_or(ws_stroke_defaults);
+                st.color = color;
+                st.enabled = color.a > 0;
+                if st.width <= 0.0 {
+                    st.width = ws_stroke_defaults.width.max(2.0);
+                }
+                data.stroke = Some(st);
+            }
+            true
+        })?
+    {
+        let lid = session.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id);
+        return Ok(json!({ "layer_id": lid, "target": target, "color": [color.r, color.g, color.b, color.a] }));
+    }
+
     let updated_layer = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         if let Some(doc) = slot.active_doc_mut()

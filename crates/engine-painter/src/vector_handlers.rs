@@ -136,6 +136,30 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
     if let Some(add) = args.get("add_to_active").and_then(Value::as_bool) {
         ws.shape_add_to_active = add;
     }
+    let (fg_color, bg_color, ws_stroke, ws_radii, ws_linked, ws_kind) = {
+        let ws = session.slot::<PainterState>()?;
+        (
+            ws.fg_color,
+            ws.bg_color,
+            ShapeStroke {
+                enabled: ws.shape_stroke_enabled,
+                width: ws.shape_stroke_width.max(1.0),
+                color: ws.bg_color,
+                cap: ws.shape_stroke_cap,
+                join: ws.shape_stroke_join,
+                align: ws.shape_stroke_align,
+                dash: ws.shape_stroke_dash,
+                arrowhead: ws.shape_arrowhead,
+            },
+            ws.shape_corner_radii.map(f64::from),
+            ws.shape_corners_linked,
+            ws.shape_kind,
+        )
+    };
+    let _ = crate::float_selection::apply_source_vector_edit(session, |data, _| {
+        apply_shape_style_to_vector_data(data, args, fg_color, bg_color, ws_stroke, ws_radii, ws_linked, Some(ws_kind))
+    })?;
+    let ws = session.slot::<PainterState>()?;
     Ok(json!({
         "kind": ws.shape_kind.id(),
         "corner_radius": ws.shape_corner_radius,
@@ -154,6 +178,110 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
         "path_op": ws.shape_path_op.key(),
         "add_to_active": ws.shape_add_to_active,
     }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_shape_style_to_vector_data(
+    data: &mut VectorLayerData,
+    args: &Value,
+    fg_color: photon_painter_engine_ui::Rgba8,
+    bg_color: photon_painter_engine_ui::Rgba8,
+    ws_stroke: ShapeStroke,
+    ws_radii: [f64; 4],
+    ws_linked: bool,
+    new_kind: Option<ShapeKind>,
+) -> bool {
+    let mut touched = false;
+    if let Some(ref mut live) = data.live_shape {
+        let mut geom_changed = false;
+        if let Some(kind) = new_kind
+            && args.get("kind").is_some()
+            && kind != live.kind
+            && kind != ShapeKind::Grid
+        {
+            live.kind = kind;
+            geom_changed = true;
+        }
+        let max_r = crate::live_corners::max_corner_radius(live).max(200.0);
+        if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
+            let c = r.clamp(0.0, max_r);
+            live.corner_radius = c;
+            if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
+                live.corner_radii = Some([c; 4]);
+            }
+            geom_changed = true;
+        }
+        if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect)
+            && (args.get("corner_radii").is_some()
+                || args.get("corner_tl").is_some()
+                || args.get("corner_tr").is_some()
+                || args.get("corner_br").is_some()
+                || args.get("corner_bl").is_some()
+                || args.get("corners_linked").is_some())
+        {
+            live.corner_radii =
+                if ws_linked { Some([live.corner_radius; 4]) } else { Some(ws_radii.map(|v| v.clamp(0.0, max_r))) };
+            geom_changed = true;
+        }
+        if let Some(s) = args.get("sides").and_then(Value::as_u64) {
+            live.sides = (s as u32).clamp(3, 64);
+            geom_changed = true;
+        }
+        if let Some(sr) = args.get("star_inner_ratio").and_then(Value::as_f64) {
+            live.star_inner_ratio = sr.clamp(0.1, 0.95);
+            geom_changed = true;
+        }
+        if geom_changed {
+            let regenerated = live.to_subpath();
+            if data.path.subpaths.is_empty() {
+                data.path.subpaths.push(regenerated);
+            } else {
+                data.path.subpaths[0] = regenerated;
+            }
+            touched = true;
+        }
+    }
+    if let Some(fe) = args.get("fill_enabled").and_then(Value::as_bool) {
+        data.fill_color = if fe { Some(data.fill_color.unwrap_or(fg_color)) } else { None };
+        touched = true;
+    }
+    if args.get("stroke_enabled").is_some()
+        || args.get("stroke_width").is_some()
+        || args.get("stroke_cap").is_some()
+        || args.get("stroke_join").is_some()
+        || args.get("stroke_align").is_some()
+        || args.get("stroke_dash").is_some()
+        || args.get("arrowhead").is_some()
+    {
+        let mut st = data.stroke.unwrap_or(ShapeStroke { color: bg_color, ..ws_stroke });
+        if let Some(se) = args.get("stroke_enabled").and_then(Value::as_bool) {
+            st.enabled = se;
+        }
+        if let Some(sw) = args.get("stroke_width").and_then(Value::as_f64) {
+            st.width = (sw as f32).clamp(0.0, 100.0);
+            if args.get("stroke_enabled").is_none() {
+                st.enabled = sw > 0.0;
+            }
+        }
+        if let Some(raw) = args.get("stroke_cap").and_then(Value::as_str).and_then(StrokeCap::from_id) {
+            st.cap = raw;
+        }
+        if let Some(raw) = args.get("stroke_join").and_then(Value::as_str).and_then(StrokeJoin::from_id) {
+            st.join = raw;
+        }
+        if let Some(raw) = args.get("stroke_align").and_then(Value::as_str).and_then(StrokeAlign::from_id) {
+            st.align = raw;
+        }
+        if let Some(raw) = args.get("stroke_dash").and_then(Value::as_str).and_then(StrokeDash::from_id) {
+            st.dash = raw;
+        }
+        if let Some(raw) = args.get("arrowhead").and_then(Value::as_str).and_then(ArrowheadKind::from_id) {
+            st.arrowhead = raw;
+        }
+        data.stroke = Some(st);
+        touched = true;
+    }
+    touched
 }
 
 /// Live-updates the active vector layer's parametric `LiveShapeSpec` and/or stroke & fill styling (undoable).
@@ -192,77 +320,7 @@ pub fn handle_shape_update_live(session: &mut Session, args: &Value) -> Result<V
             return Err(EngineError::Failed("active layer is not a Vector layer".to_string()));
         };
         let old_dirty = vector_data_dirty_rect(data, doc_size);
-        if let Some(ref mut live) = data.live_shape {
-            let max_r = crate::live_corners::max_corner_radius(live).max(200.0);
-            if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
-                let c = r.clamp(0.0, max_r);
-                live.corner_radius = c;
-                if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
-                    live.corner_radii = Some([c; 4]);
-                }
-            }
-            if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect)
-                && (args.get("corner_radii").is_some()
-                    || args.get("corner_tl").is_some()
-                    || args.get("corner_tr").is_some()
-                    || args.get("corner_br").is_some()
-                    || args.get("corner_bl").is_some()
-                    || args.get("corners_linked").is_some())
-            {
-                live.corner_radii =
-                    if ws_linked { Some([live.corner_radius; 4]) } else { Some(ws_radii.map(|v| v.clamp(0.0, max_r))) };
-            }
-            if let Some(s) = args.get("sides").and_then(Value::as_u64) {
-                live.sides = (s as u32).clamp(3, 64);
-            }
-            if let Some(sr) = args.get("star_inner_ratio").and_then(Value::as_f64) {
-                live.star_inner_ratio = sr.clamp(0.1, 0.95);
-            }
-            let regenerated = live.to_subpath();
-            if data.path.subpaths.is_empty() {
-                data.path.subpaths.push(regenerated);
-            } else {
-                data.path.subpaths[0] = regenerated;
-            }
-        }
-        if let Some(fe) = args.get("fill_enabled").and_then(Value::as_bool) {
-            data.fill_color = if fe { Some(data.fill_color.unwrap_or(fg_color)) } else { None };
-        }
-        if args.get("stroke_enabled").is_some()
-            || args.get("stroke_width").is_some()
-            || args.get("stroke_cap").is_some()
-            || args.get("stroke_join").is_some()
-            || args.get("stroke_align").is_some()
-            || args.get("stroke_dash").is_some()
-            || args.get("arrowhead").is_some()
-        {
-            let mut st = data.stroke.unwrap_or(ShapeStroke { color: bg_color, ..ws_stroke });
-            if let Some(se) = args.get("stroke_enabled").and_then(Value::as_bool) {
-                st.enabled = se;
-            }
-            if let Some(sw) = args.get("stroke_width").and_then(Value::as_f64) {
-                st.width = (sw as f32).clamp(0.0, 100.0);
-                if args.get("stroke_enabled").is_none() {
-                    st.enabled = sw > 0.0;
-                }
-            }
-            if let Some(raw) = args.get("stroke_cap").and_then(Value::as_str).and_then(StrokeCap::from_id) {
-                st.cap = raw;
-            }
-            if let Some(raw) = args.get("stroke_join").and_then(Value::as_str).and_then(StrokeJoin::from_id) {
-                st.join = raw;
-            }
-            if let Some(raw) = args.get("stroke_align").and_then(Value::as_str).and_then(StrokeAlign::from_id) {
-                st.align = raw;
-            }
-            if let Some(raw) = args.get("stroke_dash").and_then(Value::as_str).and_then(StrokeDash::from_id) {
-                st.dash = raw;
-            }
-            if let Some(raw) = args.get("arrowhead").and_then(Value::as_str).and_then(ArrowheadKind::from_id) {
-                st.arrowhead = raw;
-            }
-            data.stroke = Some(st);
-        }
+        let _ = apply_shape_style_to_vector_data(data, args, fg_color, bg_color, ws_stroke, ws_radii, ws_linked, None);
         data.rebuild_cache(bounds);
         let new_dirty = vector_data_dirty_rect(data, doc_size);
         let dirty = match (old_dirty, new_dirty) {
@@ -318,6 +376,31 @@ pub fn handle_shape_swap_fill_stroke(session: &mut Session, _args: &Value) -> Re
         };
         (ws.shape_fill_enabled, ws.shape_stroke_enabled, st)
     };
+    let floated_updated = crate::float_selection::apply_source_vector_edit(session, |data, _| {
+        let old_fill = data.fill_color;
+        let old_stroke = data.stroke;
+        let new_fill = old_stroke.filter(|s| s.enabled).map(|s| s.color);
+        let mut new_stroke = old_stroke.unwrap_or(ws_stroke);
+        if let Some(fc) = old_fill {
+            new_stroke.enabled = true;
+            new_stroke.color = fc;
+            if new_stroke.width <= 0.0 {
+                new_stroke.width = ws_stroke.width.max(2.0);
+            }
+        } else {
+            new_stroke.enabled = false;
+        }
+        data.fill_color = new_fill;
+        data.stroke = Some(new_stroke);
+        true
+    })?;
+    if floated_updated {
+        return Ok(json!({
+            "fill_enabled": fill_enabled,
+            "stroke_enabled": stroke_enabled,
+            "updated_layer": true,
+        }));
+    }
     let updated = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         if let Some(doc) = slot.active_doc_mut()
@@ -582,8 +665,7 @@ fn create_vector_grid_layer(
             let bounds = PixelRect::from_size(doc.size);
             let path = VectorPath { subpaths: subs, fill_rule: FillRule::NonZero, inverted: false };
             let data = VectorLayerData::new(path, fill_color, stroke, bounds);
-            let (fl, dirty) =
-                crate::float_selection::FloatingSelection::from_inserted_piece(doc, active_id, data.cache)?;
+            let (fl, dirty) = crate::float_selection::FloatingSelection::from_inserted_vector(doc, active_id, data)?;
             (doc.id, doc.revision, dirty, active_id, fl)
         };
         let ws = session.slot_mut::<PainterState>()?;
@@ -719,8 +801,7 @@ fn upsert_vector_subpath(
             let bounds = PixelRect::from_size(doc.size);
             let path = VectorPath { subpaths: vec![sub], fill_rule: FillRule::NonZero, inverted: false };
             let data = VectorLayerData::new_live(path, fill_color, stroke, live_shape, bounds);
-            let (fl, dirty) =
-                crate::float_selection::FloatingSelection::from_inserted_piece(doc, active_id, data.cache)?;
+            let (fl, dirty) = crate::float_selection::FloatingSelection::from_inserted_vector(doc, active_id, data)?;
             (doc.id, doc.revision, dirty, active_id, fl)
         };
         let ws = session.slot_mut::<PainterState>()?;

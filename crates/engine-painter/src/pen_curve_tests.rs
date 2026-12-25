@@ -378,6 +378,67 @@ fn shape_and_pen_auto_mode_float_on_raster_and_create_vector_on_vector_layer() -
 }
 
 #[test]
+fn floating_shape_toolbar_edits_apply_live_even_after_moving() -> Result<()> {
+    let mut s = session();
+    new_doc(&mut s)?;
+    let raster_id = s
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| d.active_layer_id)
+        .ok_or_else(|| failed("no layer"))?;
+
+    // Draw red filled rectangle (no stroke) onto Raster layer -> auto-float with source_vector.
+    let res = s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({
+            "kind": "rectangle",
+            "x0": 10.0,
+            "y0": 10.0,
+            "x1": 50.0,
+            "y1": 50.0,
+            "fill_enabled": true,
+            "fill_color": [255, 0, 0, 255],
+            "stroke_enabled": false,
+            "target_mode": "auto",
+        }),
+    ))?;
+    assert_eq!(res.data["floated"], json!(true));
+
+    // Move floating object by (+20, 0) while still live (without switching to Move tool).
+    s.execute(CommandInvocation::new("painter.select.float", json!({ "dx": 20.0, "dy": 0.0, "preview": true })))?;
+    let rev0 = s.slot::<PainterState>()?.active_float.as_ref().map_or(0, |f| f.piece_rev);
+
+    // Recolor fill to green via painter.shape.recolor -> updates floating object live!
+    s.execute(CommandInvocation::new("painter.shape.recolor", json!({ "target": "fill", "color": [0, 255, 0, 255] })))?;
+    let rev1 = s.slot::<PainterState>()?.active_float.as_ref().map_or(0, |f| f.piece_rev);
+    assert!(rev1 > rev0, "recolor must bump floating piece_rev so GPU preview rebuilds");
+
+    // Round corners & change shape kind to ellipse via painter.shape.set -> updates live without dropping float!
+    s.execute(CommandInvocation::new("painter.shape.set", json!({ "kind": "ellipse" })))?;
+    let rev2 = s.slot::<PainterState>()?.active_float.as_ref().map_or(0, |f| f.piece_rev);
+    assert!(rev2 > rev1, "shape.set must keep float live and bump piece_rev");
+
+    // Swap fill/stroke via painter.shape.swapFillStroke -> green moves from fill to stroke.
+    s.execute(CommandInvocation::new("painter.shape.swapFillStroke", json!({})))?;
+    assert!(s.slot::<PainterState>()?.active_float.is_some());
+
+    // Swap back to filled green ellipse and drop into Raster layer.
+    s.execute(CommandInvocation::new("painter.shape.swapFillStroke", json!({})))?;
+    s.execute(CommandInvocation::new("painter.select.drop", json!({})))?;
+    assert!(s.slot::<PainterState>()?.active_float.is_none());
+
+    let docs = s.slot::<PainterDocumentSlot>()?;
+    let doc = docs.active_doc().ok_or_else(|| failed("no doc"))?;
+    let crate::LayerKind::Raster(ref surf) = doc.layer(raster_id).ok_or_else(|| failed("no layer"))?.kind else {
+        return Err(failed("expected raster layer"));
+    };
+    // Center of moved ellipse [30..70, 10..50] is (50, 30) -> green; corner (31, 11) stays white background!
+    assert_eq!(surf.read_pixel(50, 30), [0, 255, 0, 255]);
+    assert_eq!(surf.read_pixel(31, 11), [255, 255, 255, 255]);
+    Ok(())
+}
+
+#[test]
 fn curvature_pen_curve_mode_command_and_bspline_commit_work() -> Result<()> {
     let mut s = session();
     new_doc(&mut s)?;

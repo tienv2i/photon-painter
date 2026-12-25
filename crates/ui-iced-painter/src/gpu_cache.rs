@@ -139,6 +139,8 @@ pub(crate) struct MoveGpuPreview {
     pub(crate) offset_px: [i32; 2],
     /// `true` when the moving quads come from a floating selection piece instead of a layer.
     pub(crate) float: bool,
+    /// Mirrors `FloatingSelection::piece_rev` so live vector style edits invalidate cached quads.
+    pub(crate) piece_rev: u64,
 }
 
 pub(crate) struct TransformGpuPreview {
@@ -1798,6 +1800,7 @@ fn build_move_gpu_preview_multi(doc: &PainterDocument, ids: &[u64]) -> Option<Mo
         above_quads,
         offset_px: [0, 0],
         float: false,
+        piece_rev: 0,
     })
 }
 
@@ -1825,6 +1828,7 @@ fn build_float_gpu_preview(doc: &PainterDocument, fl: &FloatingSelection) -> Opt
         above_quads,
         offset_px: [fl.offset_x, fl.offset_y],
         float: true,
+        piece_rev: fl.piece_rev,
     })
 }
 
@@ -1837,8 +1841,9 @@ fn sync_float_gpu_preview(
     snap: &mut PainterSnapshot,
     snap_active: bool,
 ) {
-    let needs_build =
-        c.move_preview.as_ref().is_none_or(|mp| mp.doc_id != doc.id || mp.layer_id != fl.layer_id || !mp.float);
+    let needs_build = c.move_preview.as_ref().is_none_or(|mp| {
+        mp.doc_id != doc.id || mp.layer_id != fl.layer_id || !mp.float || mp.piece_rev != fl.piece_rev
+    });
     if needs_build {
         c.move_preview = build_float_gpu_preview(doc, fl);
     }

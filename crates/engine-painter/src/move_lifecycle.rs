@@ -160,6 +160,19 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
     if ws.active_float.is_none() && ws.active_move.is_none() {
         return Ok(());
     }
+    // Live vector style edits must keep a floating vector object alive so toolbar tweaks apply in place.
+    if ws.active_move.is_none()
+        && matches!(
+            id,
+            "painter.shape.set"
+                | "painter.shape.updateLive"
+                | "painter.shape.swapFillStroke"
+                | "painter.shape.recolor"
+                | "painter.shape.setGradient"
+        )
+    {
+        return Ok(());
+    }
     let changes_document = command.undoable
         || is_doc_switch
         || matches!(
