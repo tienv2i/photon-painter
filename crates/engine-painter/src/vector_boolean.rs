@@ -457,3 +457,67 @@ pub fn fold_boolean_groups(groups: &[(Vec<Vec<Pt>>, FillRule)], op: PathOp) -> V
     }
     acc_polys.into_iter().map(|poly| VectorSubpath::polygon(&poly, PathOp::Combine)).collect()
 }
+
+/// Divides overlapping polygon groups into mutually disjoint closed faces (Pathfinder Divide).
+pub fn divide_polygon_groups(groups: &[(Vec<Vec<Pt>>, FillRule)]) -> Vec<VectorSubpath> {
+    let mut segs = Vec::new();
+    for (polys, _) in groups {
+        for poly in polys {
+            let n = poly.len();
+            if n < 3 {
+                continue;
+            }
+            for i in 0..n {
+                segs.push(Seg { a: poly[i], b: poly[(i + 1) % n] });
+            }
+        }
+    }
+    if segs.is_empty() {
+        return Vec::new();
+    }
+
+    let splits = collect_segment_splits(&segs);
+    let atomic = build_atomic_edges(&segs, &splits);
+    let mut edges_by_region: std::collections::BTreeMap<Vec<bool>, Vec<(VKey, VKey)>> =
+        std::collections::BTreeMap::new();
+
+    for (k0, k1) in atomic {
+        let p0 = key_to_pt(k0);
+        let p1 = key_to_pt(k1);
+        let dx = p1.0 - p0.0;
+        let dy = p1.1 - p0.1;
+        let len = dx.hypot(dy);
+        if len < 1e-6 {
+            continue;
+        }
+        let mx = (p0.0 + p1.0) * 0.5;
+        let my = (p0.1 + p1.1) * 0.5;
+        let nx = -dy / len;
+        let ny = dx / len;
+        let delta = (len * 0.1).clamp(1e-5, 2e-3);
+        let left_pt = (mx + nx * delta, my + ny * delta);
+        let right_pt = (mx - nx * delta, my - ny * delta);
+
+        let left_mask: Vec<bool> =
+            groups.iter().map(|(polys, rule)| point_in_poly_set(left_pt, polys, *rule)).collect();
+        let right_mask: Vec<bool> =
+            groups.iter().map(|(polys, rule)| point_in_poly_set(right_pt, polys, *rule)).collect();
+        if left_mask == right_mask {
+            continue;
+        }
+        if left_mask.iter().any(|&v| v) {
+            edges_by_region.entry(left_mask).or_default().push((k0, k1));
+        }
+        if right_mask.iter().any(|&v| v) {
+            edges_by_region.entry(right_mask).or_default().push((k1, k0));
+        }
+    }
+
+    let mut out = Vec::new();
+    for edges in edges_by_region.into_values() {
+        for poly in chain_directed_edges(&edges) {
+            out.push(VectorSubpath::polygon(&poly, PathOp::Combine));
+        }
+    }
+    out
+}

@@ -194,11 +194,14 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.path.boolean",
             "Vector Boolean Operation",
-            "Apply Union/Subtract/Intersect/Exclude across selected vector layers or subpaths",
+            "Apply Union/Subtract/Intersect/Exclude/Divide across selected vector layers or Direct Select subpaths",
             json!({
                 "type": "object",
                 "required": ["op"],
-                "properties": { "op": { "type": "string", "enum": ["combine", "subtract", "intersect", "exclude"] } }
+                "properties": {
+                    "op": { "type": "string", "enum": ["combine", "subtract", "intersect", "exclude", "divide"] },
+                    "scope": { "type": "string", "enum": ["all", "selected_subpaths"] }
+                }
             }),
             has_active_vector_layer,
             crate::vector_ops::handle_path_boolean,
@@ -1399,6 +1402,29 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             has_active_doc,
             path_multi_ops::handle_path_nudge_selected,
             false,
+        ),
+        cmd_schema(
+            "painter.path.alignNodes",
+            "Align Path Nodes",
+            "Align or distribute selected Direct Select path anchor nodes while preserving Bézier handles",
+            json!({
+                "type": "object",
+                "required": ["mode"],
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": [
+                            "left", "center_x", "center_h", "right",
+                            "top", "center_y", "center_v", "bottom",
+                            "distribute_x", "distribute_h", "distribute_y", "distribute_v"
+                        ]
+                    },
+                    "reference": { "type": "string", "enum": ["selection", "canvas", "key_node"] }
+                }
+            }),
+            has_active_doc,
+            path_multi_ops::handle_path_align_nodes,
+            true,
         ),
         cmd_schema(
             "painter.paths.save",

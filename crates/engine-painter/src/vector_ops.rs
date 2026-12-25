@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 
 use crate::doc::{LayerKind, LayerNode, PainterDocument, PainterDocumentSlot};
 use crate::geom::PixelRect;
-use crate::shapes::{VectorLayerData, VectorPath};
+use crate::shapes::{VectorLayerData, VectorPath, VectorSubpath};
+use crate::tools::{PainterState, SelectedPathNode};
 use crate::vector::{FillRule, PathOp};
-use crate::vector_boolean::{BOOLEAN_FLATTEN_TOL, fold_boolean_groups, subpaths_to_polygons};
+use crate::vector_boolean::{BOOLEAN_FLATTEN_TOL, divide_polygon_groups, fold_boolean_groups, subpaths_to_polygons};
 
 fn invalid(command: &str, msg: impl Into<String>) -> EngineError {
     EngineError::InvalidParams { command: command.to_string(), message: msg.into() }
@@ -178,8 +179,98 @@ pub fn handle_path_toggle_closed(session: &mut Session, _args: &Value) -> Result
     Ok(json!({ "layer_id": lid, "closed": next_closed }))
 }
 
-fn apply_geometric_boolean(doc: &mut PainterDocument, op: PathOp) -> Result<(u64, usize)> {
+type PolygonGroup = (Vec<Vec<(f64, f64)>>, FillRule);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BooleanAction {
+    Op(PathOp),
+    Divide,
+}
+
+impl BooleanAction {
+    fn from_key(raw: &str) -> Option<Self> {
+        if raw.trim().eq_ignore_ascii_case("divide") {
+            return Some(Self::Divide);
+        }
+        PathOp::from_key(raw).map(Self::Op)
+    }
+
+    fn apply(self, groups: &[PolygonGroup]) -> Vec<VectorSubpath> {
+        match self {
+            Self::Op(op) => fold_boolean_groups(groups, op),
+            Self::Divide => divide_polygon_groups(groups),
+        }
+    }
+}
+
+fn apply_boolean_selected_subpaths(
+    doc: &mut PainterDocument,
+    action: BooleanAction,
+    nodes: &[SelectedPathNode],
+) -> Result<(u64, usize)> {
+    let mut layer_ids: Vec<u64> = Vec::new();
+    for node in nodes {
+        if doc.layer(node.layer_id).is_some_and(|l| matches!(l.kind, LayerKind::Vector(_)))
+            && !layer_ids.contains(&node.layer_id)
+        {
+            layer_ids.push(node.layer_id);
+        }
+    }
+    if layer_ids.len() >= 2 {
+        return apply_geometric_boolean_ids(doc, action, &layer_ids);
+    }
+    let Some(&lid) = layer_ids.first() else {
+        return apply_geometric_boolean(doc, action);
+    };
+    let mut sub_indices: Vec<usize> = Vec::new();
+    for node in nodes {
+        if node.layer_id == lid && !sub_indices.contains(&node.subpath_idx) {
+            sub_indices.push(node.subpath_idx);
+        }
+    }
+    sub_indices.sort_unstable();
+    if sub_indices.len() < 2 {
+        return apply_geometric_boolean(doc, action);
+    }
+    let bounds = PixelRect::from_size(doc.size);
+    let layer = doc.layer_mut(lid).ok_or_else(|| EngineError::Failed("vector layer not found".to_string()))?;
+    let LayerKind::Vector(ref mut data) = layer.kind else {
+        return Err(EngineError::Failed("layer is not a vector layer".to_string()));
+    };
+    let valid_indices: Vec<usize> = sub_indices.into_iter().filter(|&i| i < data.path.subpaths.len()).collect();
+    if valid_indices.len() < 2 {
+        return Err(EngineError::Failed("need at least 2 selected subpaths".to_string()));
+    }
+    let rule = data.path.fill_rule;
+    let groups: Vec<_> = valid_indices
+        .iter()
+        .map(|&idx| (subpaths_to_polygons(std::slice::from_ref(&data.path.subpaths[idx]), BOOLEAN_FLATTEN_TOL), rule))
+        .collect();
+    let result_subs = action.apply(&groups);
+    let mut next_subs = Vec::with_capacity(data.path.subpaths.len() - valid_indices.len() + result_subs.len());
+    let first_idx = valid_indices[0];
+    for (idx, sub) in data.path.subpaths.iter().enumerate() {
+        if idx == first_idx {
+            next_subs.extend(result_subs.iter().cloned());
+        }
+        if !valid_indices.contains(&idx) {
+            next_subs.push(sub.clone());
+        }
+    }
+    let count = next_subs.len();
+    data.path = VectorPath { subpaths: next_subs, fill_rule: FillRule::NonZero, inverted: false };
+    data.live_shape = None;
+    data.rebuild_cache(bounds);
+    doc.touch();
+    Ok((lid, count))
+}
+
+fn apply_geometric_boolean(doc: &mut PainterDocument, action: BooleanAction) -> Result<(u64, usize)> {
     let ids = collect_target_vector_ids(doc);
+    apply_geometric_boolean_ids(doc, action, &ids)
+}
+
+fn apply_geometric_boolean_ids(doc: &mut PainterDocument, action: BooleanAction, ids: &[u64]) -> Result<(u64, usize)> {
     if ids.is_empty() {
         return Err(EngineError::Failed("no vector layer selected".to_string()));
     }
@@ -201,7 +292,7 @@ fn apply_geometric_boolean(doc: &mut PainterDocument, op: PathOp) -> Result<(u64
             .iter()
             .map(|sub| (subpaths_to_polygons(std::slice::from_ref(sub), BOOLEAN_FLATTEN_TOL), rule))
             .collect();
-        let result_subs = fold_boolean_groups(&groups, op);
+        let result_subs = action.apply(&groups);
         let count = result_subs.len();
         data.path = VectorPath { subpaths: result_subs, fill_rule: FillRule::NonZero, inverted: false };
         data.live_shape = None;
@@ -225,7 +316,7 @@ fn apply_geometric_boolean(doc: &mut PainterDocument, op: PathOp) -> Result<(u64
             groups.push((subpaths_to_polygons(&v.path.subpaths, BOOLEAN_FLATTEN_TOL), v.path.fill_rule));
         }
     }
-    let result_subs = fold_boolean_groups(&groups, op);
+    let result_subs = action.apply(&groups);
     let sub_count = result_subs.len();
     let remove_ids: Vec<u64> = ids[1..].to_vec();
     remove_layers_by_ids_rec(&mut doc.layers, &remove_ids);
@@ -287,13 +378,47 @@ fn combine_vector_layers_compound(doc: &mut PainterDocument) -> Result<(u64, usi
 
 pub fn handle_path_boolean(session: &mut Session, args: &Value) -> Result<Value> {
     let raw = args.get("op").and_then(Value::as_str).ok_or_else(|| {
-        invalid("painter.path.boolean", "missing `op` (`combine` | `subtract` | `intersect` | `exclude`)")
+        invalid("painter.path.boolean", "missing `op` (`combine` | `subtract` | `intersect` | `exclude` | `divide`)")
     })?;
-    let op =
-        PathOp::from_key(raw).ok_or_else(|| invalid("painter.path.boolean", format!("unknown boolean op `{raw}`")))?;
-    let slot = session.slot_mut::<PainterDocumentSlot>()?;
-    let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-    let (layer_id, subpath_count) = apply_geometric_boolean(doc, op)?;
+    let action = BooleanAction::from_key(raw)
+        .ok_or_else(|| invalid("painter.path.boolean", format!("unknown boolean op `{raw}`")))?;
+    let selected_only = match args.get("scope") {
+        None => false,
+        Some(v) => match v.as_str() {
+            Some("all") => false,
+            Some("selected_subpaths") => true,
+            _ => {
+                return Err(invalid("painter.path.boolean", "`scope` must be `all` or `selected_subpaths`"));
+            }
+        },
+    };
+    let nodes = if selected_only {
+        session
+            .slot::<PainterState>()
+            .map(|ws| {
+                if !ws.selected_path_nodes.is_empty() {
+                    ws.selected_path_nodes.clone()
+                } else {
+                    ws.selected_path_node.into_iter().collect()
+                }
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let (layer_id, subpath_count) = {
+        let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        if selected_only && !nodes.is_empty() {
+            apply_boolean_selected_subpaths(doc, action, &nodes)?
+        } else {
+            apply_geometric_boolean(doc, action)?
+        }
+    };
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.selected_path_nodes.clear();
+        ws.selected_path_node = None;
+    }
     Ok(json!({ "layer_id": layer_id, "op": raw, "subpaths": subpath_count }))
 }
 

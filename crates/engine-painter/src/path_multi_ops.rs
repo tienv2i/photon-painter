@@ -3,10 +3,12 @@
 //! Interactive `Step` commands mutate the live vector layer without touching the document
 //! revision; `End` restores the pristine snapshot and delegates to one undoable commit command.
 
+mod align_nodes;
 mod bend;
 mod move_nodes;
 mod selection;
 
+pub use align_nodes::handle_path_align_nodes;
 pub use bend::{
     handle_path_bend_begin, handle_path_bend_cancel, handle_path_bend_end, handle_path_bend_step,
     handle_path_commit_bend,
