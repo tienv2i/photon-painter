@@ -1017,7 +1017,7 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     ("painter.grid.link", "Link Columns & Rows", "Khoá cột & hàng"),
     ("painter.grid.decrease", "Decrease Grid Cells", "Giảm số ô lưới"),
     ("painter.grid.increase", "Increase Grid Cells", "Tăng số ô lưới"),
-    ("painter.panel.arrange", "Arrange & Grid", "Sắp xếp & Lưới"),
+    ("painter.panel.arrange", "Arrange", "Sắp xếp"),
     ("painter.arrange.align", "Align", "Căn lề"),
     ("painter.arrange.pathfinder", "Pathfinder", "Pathfinder"),
     ("painter.arrange.transform", "Transform", "Biến đổi"),
