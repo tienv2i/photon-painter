@@ -381,7 +381,19 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
     let mut y1 =
         args.get("y1").and_then(Value::as_f64).ok_or_else(|| invalid("painter.shape.create", "missing `y1`"))?;
 
-    let (kind, corner_radius, corner_radii, sides, op, fill_color, stroke, add_to_active) = {
+    let (
+        kind,
+        corner_radius,
+        corner_radii,
+        sides,
+        op,
+        fill_color,
+        stroke,
+        add_to_active,
+        grid_cols,
+        grid_rows,
+        grid_style,
+    ) = {
         let ws = session.slot::<PainterState>()?;
         if ws.snap_enabled
             && ws.show_guides
@@ -415,8 +427,16 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         };
         let sides = args.get("sides").and_then(Value::as_u64).map_or(ws.shape_sides, |s| s as u32);
         let op = args.get("path_op").and_then(Value::as_str).and_then(PathOp::from_key).unwrap_or(ws.shape_path_op);
+        let grid_style = args
+            .get("grid_style")
+            .and_then(Value::as_str)
+            .and_then(crate::tools::GridDrawStyle::from_id)
+            .unwrap_or(ws.grid_style);
+        let grid_cols = args.get("cols").and_then(Value::as_u64).map_or(ws.grid_cols, |v| v.clamp(1, 128) as u16);
+        let grid_rows = args.get("rows").and_then(Value::as_u64).map_or(ws.grid_rows, |v| v.clamp(1, 128) as u16);
         let fill_color = if args.get("fill_enabled").and_then(Value::as_bool).unwrap_or(ws.shape_fill_enabled)
             && kind != ShapeKind::Line
+            && !(kind == ShapeKind::Grid && grid_style == crate::tools::GridDrawStyle::Lines)
         {
             Some(args.get("fill_color").and_then(parse_rgba).unwrap_or(ws.fg_color))
         } else {
@@ -424,6 +444,7 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         };
         let stroke_width = args.get("stroke_width").and_then(Value::as_f64).unwrap_or(f64::from(ws.shape_stroke_width));
         let stroke_enabled = kind == ShapeKind::Line
+            || (kind == ShapeKind::Grid && grid_style == crate::tools::GridDrawStyle::Lines)
             || args.get("stroke_enabled").and_then(Value::as_bool).unwrap_or(ws.shape_stroke_enabled);
         let stroke = stroke_enabled.then(|| ShapeStroke {
             enabled: true,
@@ -459,8 +480,34 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
             },
         });
         let add_to_active = args.get("add_to_active").and_then(Value::as_bool).unwrap_or(ws.shape_add_to_active);
-        (kind, corner_radius, corner_radii, sides, op, fill_color, stroke, add_to_active)
+        (
+            kind,
+            corner_radius,
+            corner_radii,
+            sides,
+            op,
+            fill_color,
+            stroke,
+            add_to_active,
+            grid_cols,
+            grid_rows,
+            grid_style,
+        )
     };
+    if kind == ShapeKind::Grid {
+        return create_vector_grid_layer(
+            session,
+            [x0, y0, x1, y1],
+            grid_cols,
+            grid_rows,
+            grid_style == crate::tools::GridDrawStyle::Cells,
+            op,
+            fill_color,
+            stroke,
+            add_to_active,
+            target_mode,
+        );
+    }
     let star_ratio = args
         .get("star_ratio")
         .or_else(|| args.get("star_inner_ratio"))
@@ -499,6 +546,115 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         "live_shape": !add_to_active && !floated,
         "floated": floated,
     }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_vector_grid_layer(
+    session: &mut Session,
+    rect: [f64; 4],
+    cols: u16,
+    rows: u16,
+    cells_mode: bool,
+    op: PathOp,
+    fill_color: Option<photon_painter_engine_ui::Rgba8>,
+    stroke: Option<ShapeStroke>,
+    add_to_active: bool,
+    target_mode: VectorTargetMode,
+) -> Result<Value> {
+    let subs = crate::shapes::build_grid_subpaths(rect[0], rect[1], rect[2], rect[3], cols, rows, cells_mode, op);
+    let sub_count = subs.len();
+    let label = format!("Grid {cols}×{rows}");
+    let should_float = match target_mode {
+        VectorTargetMode::Vector => false,
+        VectorTargetMode::RasterFloat => true,
+        VectorTargetMode::Auto => session.slot::<PainterDocumentSlot>()?.active_doc().is_some_and(|doc| {
+            doc.active_layer().is_some_and(|layer| !layer.locked && matches!(layer.kind, LayerKind::Raster(_)))
+        }),
+    };
+    if should_float {
+        crate::float_selection::commit_active_float(session)?;
+        let (doc_id, rev, dirty, layer_id, fl) = {
+            let slot = session.slot_mut::<PainterDocumentSlot>()?;
+            let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+            let active_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
+            let bounds = PixelRect::from_size(doc.size);
+            let path = VectorPath { subpaths: subs, fill_rule: FillRule::NonZero, inverted: false };
+            let data = VectorLayerData::new(path, fill_color, stroke, bounds);
+            let (fl, dirty) =
+                crate::float_selection::FloatingSelection::from_inserted_piece(doc, active_id, data.cache)?;
+            (doc.id, doc.revision, dirty, active_id, fl)
+        };
+        let ws = session.slot_mut::<PainterState>()?;
+        ws.active_float = Some(fl);
+        ws.record_dirty(doc_id, rev, dirty);
+        return Ok(json!({
+            "layer_id": layer_id,
+            "kind": "grid",
+            "cols": cols,
+            "rows": rows,
+            "subpaths": sub_count,
+            "floated": true,
+        }));
+    }
+    let (doc_id, rev, layer_id, total_subs) = {
+        let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        let bounds = PixelRect::from_size(doc.size);
+        if add_to_active
+            && let Some(active_id) = doc.active_layer_id
+            && let Some(layer) = doc.layer_mut(active_id)
+            && !layer.locked
+            && let LayerKind::Vector(vec_data) = &mut layer.kind
+        {
+            vec_data.live_shape = None;
+            vec_data.path.subpaths.extend(subs);
+            vec_data.rebuild_cache(bounds);
+            let total = vec_data.path.subpaths.len();
+            doc.touch();
+            (doc.id, doc.revision, active_id, total)
+        } else {
+            let id = doc.alloc_layer_id();
+            let path = VectorPath { subpaths: subs, fill_rule: FillRule::NonZero, inverted: false };
+            let data = VectorLayerData::new(path, fill_color, stroke, bounds);
+            doc.layers.push(LayerNode::new(id, label, LayerKind::Vector(data)));
+            doc.active_layer_id = Some(id);
+            doc.move_layer_selection.clear();
+            doc.touch();
+            (doc.id, doc.revision, id, sub_count)
+        }
+    };
+    session.slot_mut::<PainterState>()?.record_dirty(doc_id, rev, None);
+    Ok(json!({
+        "layer_id": layer_id,
+        "kind": "grid",
+        "cols": cols,
+        "rows": rows,
+        "subpaths": total_subs,
+        "live_shape": false,
+        "floated": false,
+    }))
+}
+
+/// Creates a Vector Grid layer over explicit bounds or the active selection / full canvas.
+pub fn handle_shape_create_grid(session: &mut Session, args: &Value) -> Result<Value> {
+    let (def_x0, def_y0, def_x1, def_y1) = {
+        let slot = session.slot::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        if let Some(b) = doc.selection.as_ref().and_then(crate::selection::SelectionMask::bounds) {
+            (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))
+        } else {
+            (0.0, 0.0, f64::from(doc.size.width), f64::from(doc.size.height))
+        }
+    };
+    let mut forwarded = args.clone();
+    if let Some(obj) = forwarded.as_object_mut() {
+        obj.entry("x0".to_string()).or_insert_with(|| json!(def_x0));
+        obj.entry("y0".to_string()).or_insert_with(|| json!(def_y0));
+        obj.entry("x1".to_string()).or_insert_with(|| json!(def_x1));
+        obj.entry("y1".to_string()).or_insert_with(|| json!(def_y1));
+        obj.insert("kind".to_string(), json!("grid"));
+    }
+    handle_shape_create(session, &forwarded)
 }
 
 fn subpath_dirty_rect(sub: &VectorSubpath, stroke: Option<ShapeStroke>, bounds: PixelRect) -> Option<PixelRect> {

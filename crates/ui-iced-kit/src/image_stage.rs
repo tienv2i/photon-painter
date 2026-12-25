@@ -606,6 +606,10 @@ pub struct StageOverlay {
     /// Krita-style Wrap-Around Mode 3x3 tiled canvas preview around primary canvas.
     pub pixel_grid: bool,
     pub iso_grid: bool,
+    pub custom_grid: bool,
+    pub grid_cols: u16,
+    pub grid_rows: u16,
+    pub grid_subdivisions: u8,
     pub wrap_around: bool,
     /// Floating on-canvas Krita-style reference images (never flattened or exported).
     pub reference_images: Vec<StageReferenceImage>,

@@ -614,6 +614,25 @@ impl PainterApp {
     }
 
     fn handle_arrow_nudge(&mut self, ux: f64, uy: f64, mods: keyboard::Modifiers) {
+        if self.drag_box.as_ref().is_some_and(|b| b.tool == PainterTool::Shape)
+            && self.snapshot.shape_kind == photon_painter_engine::painter::ShapeKind::Grid
+        {
+            let mut payload = serde_json::Map::new();
+            if ux != 0.0 {
+                payload.insert("delta_cols".to_string(), serde_json::json!(if ux > 0.0 { 1 } else { -1 }));
+            }
+            if uy != 0.0 {
+                payload.insert("delta_rows".to_string(), serde_json::json!(if uy < 0.0 { 1 } else { -1 }));
+            }
+            if !payload.is_empty() {
+                payload.insert("link".to_string(), serde_json::json!(false));
+                self.exec(
+                    "key.grid.drag_step",
+                    CommandInvocation::new("painter.view.grid", serde_json::Value::Object(payload)),
+                );
+            }
+            return;
+        }
         let stage_size = self.last_stage_size.unwrap_or(iced::Size::new(1.0, 1.0));
         let zoom = f64::from(self.effective_zoom(stage_size)).max(0.05);
         let step = if mods.shift() { 10.0 } else { (1.0 / zoom).floor().max(1.0) };

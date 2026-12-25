@@ -9,8 +9,24 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.view.grid",
             "Canvas grids",
-            "Toggle adaptive pixel grid and isometric grid overlays",
-            json!({"type":"object","properties":{"pixel":{"type":"boolean"},"isometric":{"type":"boolean"}}}),
+            "Toggle and configure adaptive pixel grid, isometric grid, and custom cols/rows grid overlays with snap",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pixel": { "type": "boolean" },
+                    "isometric": { "type": "boolean" },
+                    "custom": { "type": "boolean" },
+                    "cols": { "type": "integer", "minimum": 1, "maximum": 128 },
+                    "rows": { "type": "integer", "minimum": 1, "maximum": 128 },
+                    "delta": { "type": "integer" },
+                    "delta_cols": { "type": "integer" },
+                    "delta_rows": { "type": "integer" },
+                    "link": { "type": "boolean" },
+                    "subdivisions": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "snap": { "type": "boolean" },
+                    "style": { "type": "string", "enum": ["lines", "cells"] }
+                }
+            }),
             always_enabled,
             crate::canvas_options::grid,
             false,

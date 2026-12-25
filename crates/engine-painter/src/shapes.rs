@@ -29,11 +29,20 @@ pub enum ShapeKind {
     Star,
     Triangle,
     Line,
+    Grid,
 }
 
 impl ShapeKind {
-    pub const ALL: &'static [Self] =
-        &[Self::Rectangle, Self::RoundedRect, Self::Ellipse, Self::Polygon, Self::Star, Self::Triangle, Self::Line];
+    pub const ALL: &'static [Self] = &[
+        Self::Rectangle,
+        Self::RoundedRect,
+        Self::Ellipse,
+        Self::Polygon,
+        Self::Star,
+        Self::Triangle,
+        Self::Line,
+        Self::Grid,
+    ];
 
     pub const fn id(self) -> &'static str {
         match self {
@@ -44,6 +53,7 @@ impl ShapeKind {
             Self::Star => "star",
             Self::Triangle => "triangle",
             Self::Line => "line",
+            Self::Grid => "grid",
         }
     }
 
@@ -56,6 +66,7 @@ impl ShapeKind {
             Self::Star => "Star",
             Self::Triangle => "Triangle",
             Self::Line => "Line",
+            Self::Grid => "Grid",
         }
     }
 
@@ -68,6 +79,7 @@ impl ShapeKind {
             "star" => Some(Self::Star),
             "triangle" | "tri" => Some(Self::Triangle),
             "line" => Some(Self::Line),
+            "grid" => Some(Self::Grid),
             _ => None,
         }
     }
@@ -814,7 +826,71 @@ pub fn build_shape_subpath(spec: ShapeBuildSpec) -> VectorSubpath {
             closed: false,
             op: spec.op,
         },
+        ShapeKind::Grid => VectorSubpath::polygon(
+            &[(min_x, min_y), (min_x + w, min_y), (min_x + w, min_y + h), (min_x, min_y + h)],
+            spec.op,
+        ),
     }
+}
+
+/// Generates vector subpaths for a rectangular `cols × rows` grid over `(x0, y0)..(x1, y1)`.
+///
+/// - `cells_mode = false` (`Lines`): 1 closed outer frame + `(cols - 1)` vertical + `(rows - 1)` horizontal lines.
+/// - `cells_mode = true` (`Cells`): `cols * rows` closed rectangular cell subpaths.
+#[allow(clippy::too_many_arguments)]
+pub fn build_grid_subpaths(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    cols: u16,
+    rows: u16,
+    cells_mode: bool,
+    op: PathOp,
+) -> Vec<VectorSubpath> {
+    let min_x = x0.min(x1);
+    let min_y = y0.min(y1);
+    let w = (x1 - x0).abs().max(1.0);
+    let h = (y1 - y0).abs().max(1.0);
+    let c = cols.clamp(1, 128);
+    let r = rows.clamp(1, 128);
+    if cells_mode {
+        let mut out = Vec::with_capacity(usize::from(c) * usize::from(r));
+        let cw = w / f64::from(c);
+        let ch = h / f64::from(r);
+        for row in 0..r {
+            let cy0 = min_y + f64::from(row) * ch;
+            let cy1 = if row + 1 == r { min_y + h } else { cy0 + ch };
+            for col in 0..c {
+                let cx0 = min_x + f64::from(col) * cw;
+                let cx1 = if col + 1 == c { min_x + w } else { cx0 + cw };
+                out.push(VectorSubpath::polygon(&[(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)], op));
+            }
+        }
+        return out;
+    }
+    let mut out = Vec::with_capacity(1 + usize::from(c - 1) + usize::from(r - 1));
+    out.push(VectorSubpath::polygon(
+        &[(min_x, min_y), (min_x + w, min_y), (min_x + w, min_y + h), (min_x, min_y + h)],
+        op,
+    ));
+    for col in 1..c {
+        let x = min_x + w * f64::from(col) / f64::from(c);
+        out.push(VectorSubpath {
+            knots: vec![VectorKnot::corner(x, min_y), VectorKnot::corner(x, min_y + h)],
+            closed: false,
+            op,
+        });
+    }
+    for row in 1..r {
+        let y = min_y + h * f64::from(row) / f64::from(r);
+        out.push(VectorSubpath {
+            knots: vec![VectorKnot::corner(min_x, y), VectorKnot::corner(min_x + w, y)],
+            closed: false,
+            op,
+        });
+    }
+    out
 }
 
 /// Builds a rectangle with independent per-corner radii `[TL, TR, BR, BL]` using CSS-spec proportional clamping.

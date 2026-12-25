@@ -490,7 +490,11 @@ pub fn handle_select_float(session: &mut Session, args: &Value) -> Result<Value>
         let mut target_dy = if absolute { dy } else { f64::from(fl.offset_y) + dy };
         let mut smart_guides = Vec::new();
         // Selected pixels snap to user guides, not to other layers' Smart Guides targets.
-        let float_snap = SnapMode { user_guides: snap_mode.user_guides, smart_guides: false };
+        let float_snap = SnapMode {
+            user_guides: snap_mode.user_guides,
+            smart_guides: false,
+            grid_cols_rows: snap_mode.grid_cols_rows,
+        };
         if float_snap.any()
             && let Some(bbox) = fl.start_bbox
         {

@@ -1237,6 +1237,40 @@ pub struct ActivePathBendSession {
     pub start_pos: [f64; 2],
 }
 
+/// Vector grid geometry style for `ShapeKind::Grid` and `painter.shape.createGrid`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridDrawStyle {
+    #[default]
+    Lines,
+    Cells,
+}
+
+impl GridDrawStyle {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Lines => "lines",
+            Self::Cells => "cells",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "lines" => Some(Self::Lines),
+            "cells" => Some(Self::Cells),
+            _ => None,
+        }
+    }
+}
+
+const fn default_grid_cells() -> u16 {
+    8
+}
+
+const fn default_grid_subdivisions() -> u8 {
+    2
+}
+
 /// Active interactive multi-node affine transform session (scale/rotate/skew/flip on selected anchors).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveMultiNodeTransformSession {
@@ -1439,6 +1473,20 @@ pub struct PainterState {
     pub show_grid: bool,
     #[serde(default)]
     pub pixel_grid: bool,
+    #[serde(default)]
+    pub custom_grid: bool,
+    #[serde(default = "default_grid_cells")]
+    pub grid_cols: u16,
+    #[serde(default = "default_grid_cells")]
+    pub grid_rows: u16,
+    #[serde(default = "default_true")]
+    pub grid_link: bool,
+    #[serde(default = "default_grid_subdivisions")]
+    pub grid_subdivisions: u8,
+    #[serde(default)]
+    pub grid_snap: bool,
+    #[serde(default)]
+    pub grid_style: GridDrawStyle,
     #[serde(default)]
     pub split_view: bool,
     #[serde(default)]
@@ -1956,6 +2004,13 @@ impl Default for PainterState {
             show_rulers: false,
             show_grid: false,
             pixel_grid: false,
+            custom_grid: false,
+            grid_cols: 8,
+            grid_rows: 8,
+            grid_link: true,
+            grid_subdivisions: 2,
+            grid_snap: false,
+            grid_style: GridDrawStyle::Lines,
             split_view: false,
             split_view_horizontal: false,
             split_view_zoom: None,

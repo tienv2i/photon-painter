@@ -3508,7 +3508,7 @@ mod tests {
         assert_eq!(find_slot(&app.snapshot, "dodge").map(|s| s.group_items.len()), Some(3));
         assert_eq!(find_slot(&app.snapshot, "brush").map(|s| s.group_items.len()), Some(2));
         assert_eq!(find_slot(&app.snapshot, "eraser").map(|s| s.group_items.len()), Some(1));
-        assert_eq!(find_slot(&app.snapshot, "shape").map(|s| s.group_items.len()), Some(7));
+        assert_eq!(find_slot(&app.snapshot, "shape").map(|s| s.group_items.len()), Some(8));
         // Switching canvas controls preserves the first slot.
         let first_id = |snap: &PainterSnapshot| snap.tool_rail.sections[0].slots[0].active_item.id.clone();
         assert_eq!(first_id(&app.snapshot), "move");

@@ -66,6 +66,46 @@ fn lines(
     }
 }
 
+fn custom_grid_lines(
+    [left, top, right, bottom]: [f32; 4],
+    [doc_w, doc_h]: [f32; 2],
+    [cols, rows]: [u16; 2],
+    subdivisions: u8,
+    mut major: impl FnMut([f32; 2], [f32; 2]),
+    mut minor: impl FnMut([f32; 2], [f32; 2]),
+) {
+    if right <= left || bottom <= top || doc_w <= 0.0 || doc_h <= 0.0 {
+        return;
+    }
+    let c = cols.clamp(1, 128);
+    let r = rows.clamp(1, 128);
+    let sub = subdivisions.clamp(1, 8);
+    let total_x = u32::from(c) * u32::from(sub);
+    for i in 0..=total_x {
+        let x = doc_w * (i as f32) / (total_x as f32);
+        if x < left - 0.5 || x > right + 0.5 {
+            continue;
+        }
+        if i % u32::from(sub) == 0 {
+            major([x, top], [x, bottom]);
+        } else {
+            minor([x, top], [x, bottom]);
+        }
+    }
+    let total_y = u32::from(r) * u32::from(sub);
+    for j in 0..=total_y {
+        let y = doc_h * (j as f32) / (total_y as f32);
+        if y < top - 0.5 || y > bottom + 0.5 {
+            continue;
+        }
+        if j % u32::from(sub) == 0 {
+            major([left, y], [right, y]);
+        } else {
+            minor([left, y], [right, y]);
+        }
+    }
+}
+
 pub(crate) fn draw(
     renderer: &mut iced::Renderer,
     stage: &ImageStage,
@@ -76,7 +116,7 @@ pub(crate) fn draw(
     let w = overlay.doc_width.max(1) as f32;
     let h = overlay.doc_height.max(1) as f32;
     let zoom = stage.draw_w / w;
-    if !overlay.iso_grid && !overlay.pixel_grid {
+    if !overlay.iso_grid && !overlay.pixel_grid && !overlay.custom_grid {
         return;
     }
     let m = UvMap::new(stage, bounds);
@@ -94,16 +134,46 @@ pub(crate) fn draw(
         let (x, y) = m.map([x / w, y / h]);
         Point::new(x - clip.x, y - clip.y)
     };
-    let path = Path::new(|p| {
-        lines(rect, zoom, overlay.pixel_grid, overlay.iso_grid, |a, b| {
-            p.move_to(point(a));
-            p.line_to(point(b));
-        })
-    });
     let mut frame = Frame::new(renderer, clip.size());
     let mut color = overlay.accent.unwrap_or(iced::Color::BLACK);
-    color.a = 0.36;
-    frame.stroke(&path, Stroke::default().with_color(color).with_width(1.0));
+    if overlay.pixel_grid || overlay.iso_grid {
+        let path = Path::new(|p| {
+            lines(rect, zoom, overlay.pixel_grid, overlay.iso_grid, |a, b| {
+                p.move_to(point(a));
+                p.line_to(point(b));
+            })
+        });
+        color.a = 0.36;
+        frame.stroke(&path, Stroke::default().with_color(color).with_width(1.0));
+    }
+    if overlay.custom_grid {
+        let mut minor_segs = Vec::new();
+        let major_path = Path::new(|p| {
+            custom_grid_lines(
+                rect,
+                [w, h],
+                [overlay.grid_cols, overlay.grid_rows],
+                overlay.grid_subdivisions,
+                |a, b| {
+                    p.move_to(point(a));
+                    p.line_to(point(b));
+                },
+                |a, b| minor_segs.push((a, b)),
+            );
+        });
+        if !minor_segs.is_empty() {
+            let minor_path = Path::new(|p| {
+                for (a, b) in minor_segs {
+                    p.move_to(point(a));
+                    p.line_to(point(b));
+                }
+            });
+            color.a = 0.16;
+            frame.stroke(&minor_path, Stroke::default().with_color(color).with_width(1.0));
+        }
+        color.a = 0.36;
+        frame.stroke(&major_path, Stroke::default().with_color(color).with_width(1.0));
+    }
     renderer.with_layer(clip, |r| {
         r.with_translation(Vector::new(clip.x, clip.y), |r| r.draw_geometry(frame.into_geometry()))
     });
@@ -111,7 +181,15 @@ pub(crate) fn draw(
 
 #[cfg(test)]
 mod tests {
-    use super::lines;
+    use super::{custom_grid_lines, lines};
+    #[test]
+    fn custom_grid_emits_major_and_subdivision_lines() {
+        let (mut major, mut minor) = (0usize, 0usize);
+        custom_grid_lines([0.0, 0.0, 200.0, 100.0], [200.0, 100.0], [4, 2], 2, |_, _| major += 1, |_, _| minor += 1);
+        assert_eq!(major, 8, "4 cols (5 vertical) + 2 rows (3 horizontal) = 8 major lines");
+        assert_eq!(minor, 6, "4 vertical + 2 horizontal subdivision midlines = 6 minor lines");
+    }
+
     #[test]
     fn pixel_grid_independent_of_zoom_and_iso_clipping() {
         let mut count = 0;

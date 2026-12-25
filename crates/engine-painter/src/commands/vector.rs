@@ -29,7 +29,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "y0": { "type": "number", "description": "Shape bounds top Y in document pixels" },
                     "x1": { "type": "number", "description": "Shape bounds right X in document pixels" },
                     "y1": { "type": "number", "description": "Shape bounds bottom Y in document pixels" },
-                    "kind": { "type": "string", "enum": ["rectangle", "rounded_rect", "ellipse", "polygon", "star", "triangle", "line"], "description": "Primitive kind; defaults to the active Shape tool kind" },
+                    "kind": { "type": "string", "enum": ["rectangle", "rounded_rect", "ellipse", "polygon", "star", "triangle", "line", "grid"], "description": "Primitive kind; defaults to the active Shape tool kind" },
                     "target_mode": { "type": "string", "enum": ["vector", "auto", "raster_float"], "description": "vector (default): create/append a Vector layer; auto: Vector layer if active layer is Vector else float-rasterize onto active Raster layer; raster_float: always float-rasterize onto active Raster layer" },
                     "add_to_active": { "type": "boolean", "description": "Append the subpath to the active Vector layer instead of creating a new one" },
                     "fill_enabled": { "type": "boolean" },
@@ -47,11 +47,36 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "corner_radii": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 16384.0 }, "minItems": 4, "maxItems": 4, "description": "[tl, tr, br, bl] corner radii" },
                     "sides": { "type": "integer", "minimum": 3, "maximum": 64, "description": "Number of sides for polygon/star" },
                     "star_ratio": { "type": "number", "minimum": 0.1, "maximum": 0.95, "description": "Inner radius ratio for star" },
-                    "star_inner_ratio": { "type": "number", "minimum": 0.1, "maximum": 0.95, "description": "Alias of star_ratio" }
+                    "star_inner_ratio": { "type": "number", "minimum": 0.1, "maximum": 0.95, "description": "Alias of star_ratio" },
+                    "cols": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Grid column count when kind=grid" },
+                    "rows": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Grid row count when kind=grid" },
+                    "grid_style": { "type": "string", "enum": ["lines", "cells"], "description": "Vector grid geometry style" }
                 }
             }),
             has_active_doc,
             vector_handlers::handle_shape_create,
+            true,
+        ),
+        cmd_schema(
+            "painter.shape.createGrid",
+            "Create Vector Grid",
+            "Create a vector grid layer over explicit bounds, the active selection, or the full canvas",
+            json!({
+                "type": "object",
+                "properties": {
+                    "x0": { "type": "number" },
+                    "y0": { "type": "number" },
+                    "x1": { "type": "number" },
+                    "y1": { "type": "number" },
+                    "cols": { "type": "integer", "minimum": 1, "maximum": 128 },
+                    "rows": { "type": "integer", "minimum": 1, "maximum": 128 },
+                    "grid_style": { "type": "string", "enum": ["lines", "cells"] },
+                    "stroke_width": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "add_to_active": { "type": "boolean" }
+                }
+            }),
+            has_active_doc,
+            vector_handlers::handle_shape_create_grid,
             true,
         ),
         cmd_schema(

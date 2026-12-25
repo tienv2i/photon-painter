@@ -163,6 +163,7 @@ fn best_axis_snap(
 pub struct SnapMode {
     pub user_guides: bool,
     pub smart_guides: bool,
+    pub grid_cols_rows: Option<(u16, u16)>,
 }
 
 impl SnapMode {
@@ -170,11 +171,17 @@ impl SnapMode {
         let Ok(ws) = session.slot::<PainterState>() else {
             return Self::default();
         };
-        Self { user_guides: ws.snap_enabled && ws.show_guides, smart_guides: smart_guides_snapping(session, ws) }
+        let grid_cols_rows =
+            (ws.snap_enabled && ws.custom_grid && ws.grid_snap).then_some((ws.grid_cols.max(1), ws.grid_rows.max(1)));
+        Self {
+            user_guides: ws.snap_enabled && ws.show_guides,
+            smart_guides: smart_guides_snapping(session, ws),
+            grid_cols_rows,
+        }
     }
 
     pub const fn any(self) -> bool {
-        self.user_guides || self.smart_guides
+        self.user_guides || self.smart_guides || self.grid_cols_rows.is_some()
     }
 }
 
@@ -194,16 +201,28 @@ pub fn snap_doc_bounds(
     if !mode.any() {
         return SmartSnapOutcome { dx: delta.0, dy: delta.1, guides: Vec::new() };
     }
-    let user_guides: &[Guide] = if mode.user_guides { &doc.guides } else { &[] };
+    let mut guides_buf: Vec<Guide> = if mode.user_guides { doc.guides.clone() } else { Vec::new() };
+    if let Some((cols, rows)) = mode.grid_cols_rows {
+        let w = f64::from(doc.size.width.max(1));
+        let h = f64::from(doc.size.height.max(1));
+        let c = cols.max(1);
+        let r = rows.max(1);
+        for i in 0..=c {
+            guides_buf.push(Guide { id: 0, horizontal: false, pos_px: (w * f64::from(i) / f64::from(c)) as f32 });
+        }
+        for j in 0..=r {
+            guides_buf.push(Guide { id: 0, horizontal: true, pos_px: (h * f64::from(j) / f64::from(r)) as f32 });
+        }
+    }
     let smart_targets = if mode.smart_guides { collect_smart_guide_targets(doc, moving_ids) } else { Vec::new() };
-    if user_guides.is_empty() && smart_targets.is_empty() {
+    if guides_buf.is_empty() && smart_targets.is_empty() {
         return SmartSnapOutcome { dx: delta.0, dy: delta.1, guides: Vec::new() };
     }
     snap_bounds_to_guides_and_targets(
         bounds,
         delta.0,
         delta.1,
-        user_guides,
+        &guides_buf,
         &smart_targets,
         crate::sidebar_ops::DEFAULT_SNAP_THRESHOLD_PX,
     )
@@ -419,6 +438,51 @@ mod tests {
         assert!(s.execute(CommandInvocation::new("painter.view.toggleGuides", json!({ "enabled": 1 }))).is_err());
         assert!(s.execute(CommandInvocation::new("painter.view.toggleRulers", json!({ "enabled": "yes" }))).is_err());
         assert!(s.execute(CommandInvocation::new("painter.guides.toggleLock", json!({ "locked": "yes" }))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn custom_grid_snap_and_vector_grid_creation() -> Result<()> {
+        let mut s = setup_two_layers()?;
+        // Enable 4x4 custom grid on 200x200 canvas -> grid lines at 0, 50, 100, 150, 200.
+        let g = s.execute(CommandInvocation::new(
+            "painter.view.grid",
+            json!({ "custom": true, "cols": 4, "rows": 4, "snap": true, "subdivisions": 2 }),
+        ))?;
+        assert_eq!(g.data["custom"], json!(true));
+        assert_eq!(g.data["cols"], json!(4));
+        assert_eq!(g.data["rows"], json!(4));
+        assert_eq!(g.data["snap"], json!(true));
+
+        // Step delta increases cols & rows.
+        let inc = s.execute(CommandInvocation::new("painter.view.grid", json!({ "delta": 2 })))?;
+        assert_eq!(inc.data["cols"], json!(6));
+        assert_eq!(inc.data["rows"], json!(6));
+        s.execute(CommandInvocation::new("painter.view.grid", json!({ "cols": 4, "rows": 4 })))?;
+
+        // Mover is at (100..140, 100..140). Shifting by (-48, -48) lands at (52, 52), within 8px of grid line 50 -> snaps to (-50, -50).
+        s.execute(CommandInvocation::new("painter.layer.moveBegin", json!({})))?;
+        let step = s.execute(CommandInvocation::new(
+            "painter.layer.moveStep",
+            json!({ "dx": -48, "dy": -48, "absolute": true, "preview": true }),
+        ))?;
+        assert_eq!(step.data["dx"], json!(-50));
+        assert_eq!(step.data["dy"], json!(-50));
+        s.execute(CommandInvocation::new("painter.layer.moveCancel", json!({})))?;
+
+        // Create Vector Grid in Lines mode (4x3 -> 1 frame + 3 vertical + 2 horizontal = 6 subpaths).
+        let lines = s.execute(CommandInvocation::new(
+            "painter.shape.createGrid",
+            json!({ "cols": 4, "rows": 3, "grid_style": "lines" }),
+        ))?;
+        assert_eq!(lines.data["subpaths"], json!(6));
+
+        // Create Vector Grid in Cells mode (3x2 -> 6 cell subpaths).
+        let cells = s.execute(CommandInvocation::new(
+            "painter.shape.createGrid",
+            json!({ "x0": 10.0, "y0": 10.0, "x1": 100.0, "y1": 70.0, "cols": 3, "rows": 2, "grid_style": "cells" }),
+        ))?;
+        assert_eq!(cells.data["subpaths"], json!(6));
         Ok(())
     }
 }

@@ -65,7 +65,7 @@ pub fn max_corner_radius(spec: &LiveShapeSpec) -> f64 {
             let pts = live_polygon_vertices(spec);
             max_polygon_corner_radius(&pts)
         }
-        ShapeKind::Ellipse | ShapeKind::Line => 0.0,
+        ShapeKind::Ellipse | ShapeKind::Line | ShapeKind::Grid => 0.0,
     }
 }
 
@@ -265,7 +265,7 @@ pub fn live_shape_corner_handles(spec: &LiveShapeSpec, zoom: f64) -> Vec<LiveCor
             }
             out
         }
-        ShapeKind::Ellipse | ShapeKind::Line => Vec::new(),
+        ShapeKind::Ellipse | ShapeKind::Line | ShapeKind::Grid => Vec::new(),
     }
 }
 
@@ -307,7 +307,7 @@ pub fn apply_corner_radius_to_spec(spec: &mut LiveShapeSpec, corner_idx: u8, rad
             spec.corner_radius = clamped;
             spec.corner_radii = None;
         }
-        ShapeKind::Ellipse | ShapeKind::Line => {}
+        ShapeKind::Ellipse | ShapeKind::Line | ShapeKind::Grid => {}
     }
 }
 

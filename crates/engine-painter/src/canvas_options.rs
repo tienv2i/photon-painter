@@ -11,15 +11,88 @@ fn invalid(command: &str) -> EngineError {
 }
 pub(crate) fn grid(session: &mut Session, args: &Value) -> Result<Value> {
     let ws = session.slot_mut::<PainterState>()?;
-    let read = |key, default| match args.get(key) {
+    let read_bool = |key, default| match args.get(key) {
         Some(v) => v.as_bool().ok_or_else(|| invalid("painter.view.grid")),
         None => Ok(default),
     };
-    let pixel = read("pixel", ws.pixel_grid)?;
-    let iso = read("isometric", ws.show_grid)?;
+    let read_i64 = |key| match args.get(key) {
+        Some(v) => v.as_i64().map(Some).ok_or_else(|| invalid("painter.view.grid")),
+        None => Ok(None),
+    };
+    let pixel = read_bool("pixel", ws.pixel_grid)?;
+    let iso = read_bool("isometric", ws.show_grid)?;
+    let custom = read_bool("custom", ws.custom_grid)?;
+    let link = read_bool("link", ws.grid_link)?;
+    let snap = read_bool("snap", ws.grid_snap)?;
+    let mut cols = ws.grid_cols;
+    let mut rows = ws.grid_rows;
+    if let Some(c) = read_i64("cols")? {
+        if !(1..=128).contains(&c) {
+            return Err(invalid("painter.view.grid"));
+        }
+        cols = c as u16;
+        if link && args.get("rows").is_none() {
+            rows = cols;
+        }
+    }
+    if let Some(r) = read_i64("rows")? {
+        if !(1..=128).contains(&r) {
+            return Err(invalid("painter.view.grid"));
+        }
+        rows = r as u16;
+        if link && args.get("cols").is_none() {
+            cols = rows;
+        }
+    }
+    if let Some(d) = read_i64("delta")? {
+        cols = (i64::from(cols) + d).clamp(1, 128) as u16;
+        rows = (i64::from(rows) + d).clamp(1, 128) as u16;
+    }
+    if let Some(dc) = read_i64("delta_cols")? {
+        cols = (i64::from(cols) + dc).clamp(1, 128) as u16;
+        if link && args.get("delta_rows").is_none() {
+            rows = cols;
+        }
+    }
+    if let Some(dr) = read_i64("delta_rows")? {
+        rows = (i64::from(rows) + dr).clamp(1, 128) as u16;
+        if link && args.get("delta_cols").is_none() {
+            cols = rows;
+        }
+    }
+    let mut subdivisions = ws.grid_subdivisions;
+    if let Some(sub) = read_i64("subdivisions")? {
+        if !(1..=8).contains(&sub) {
+            return Err(invalid("painter.view.grid"));
+        }
+        subdivisions = sub as u8;
+    }
+    let mut style = ws.grid_style;
+    if let Some(v) = args.get("style") {
+        let s = v.as_str().ok_or_else(|| invalid("painter.view.grid"))?;
+        style = crate::tools::GridDrawStyle::from_id(s).ok_or_else(|| invalid("painter.view.grid"))?;
+    }
+
     ws.pixel_grid = pixel;
     ws.show_grid = iso;
-    Ok(json!({"pixel":pixel,"isometric":iso}))
+    ws.custom_grid = custom;
+    ws.grid_cols = cols;
+    ws.grid_rows = rows;
+    ws.grid_link = link;
+    ws.grid_subdivisions = subdivisions;
+    ws.grid_snap = snap;
+    ws.grid_style = style;
+    Ok(json!({
+        "pixel": pixel,
+        "isometric": iso,
+        "custom": custom,
+        "cols": cols,
+        "rows": rows,
+        "link": link,
+        "subdivisions": subdivisions,
+        "snap": snap,
+        "style": style.id(),
+    }))
 }
 
 pub(crate) fn filter(session: &mut Session, args: &Value) -> Result<Value> {

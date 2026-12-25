@@ -239,6 +239,7 @@ fn build_tool_slot(
             let shape_icon = |kind: ShapeKind| match kind {
                 ShapeKind::Ellipse => IconId::MarqueeEllipse,
                 ShapeKind::Line => IconId::Paths,
+                ShapeKind::Grid => IconId::AnchorGrid,
                 _ => IconId::Shape,
             };
             let items: Vec<ToolItemSpec> = ShapeKind::ALL

@@ -698,7 +698,14 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
             let symmetry_center_uv = snap.symmetry_center_uv;
             let assistant_polylines_uv = snap.assistant_polylines_uv.clone();
             let assistant_handles_uv = snap.assistant_handles_uv.clone();
-            let (pixel_grid, iso_grid) = (snap.pixel_grid, snap.iso_grid);
+            let (pixel_grid, iso_grid, custom_grid, grid_cols, grid_rows, grid_subdivisions) = (
+                snap.pixel_grid,
+                snap.iso_grid,
+                snap.custom_grid,
+                snap.grid_cols,
+                snap.grid_rows,
+                snap.grid_subdivisions,
+            );
             let split_view = snap.split_view;
             let wrap_around = snap.wrap_around;
             let reference_images = snap.reference_images.clone();
@@ -767,6 +774,10 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
                     assistant_handles_uv: assistant_handles_uv.clone(),
                     pixel_grid,
                     iso_grid,
+                    custom_grid,
+                    grid_cols,
+                    grid_rows,
+                    grid_subdivisions,
                     wrap_around,
                     reference_images: reference_images.clone(),
                     stabilizer_tether,

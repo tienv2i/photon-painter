@@ -2529,6 +2529,50 @@ pub(crate) fn build_shape_options(
             tooltip: tr("painter.shape.arrow_label"),
             enabled: true,
         });
+    } else if ws.shape_kind == ShapeKind::Grid {
+        controls.push(OptionControlSpec::Scrubber {
+            id: "shape.grid.cols".to_string(),
+            label: tr("painter.grid.cols"),
+            value: f32::from(ws.grid_cols),
+            min: 1.0,
+            max: 128.0,
+            step: 1.0,
+            value_text: ws.grid_cols.to_string(),
+            width: 84.0,
+            command_id: "painter.view.grid".to_string(),
+            param_key: "cols".to_string(),
+            tooltip: tr("painter.grid.cols"),
+            preview_on_drag: false,
+            enabled: true,
+        });
+        controls.push(OptionControlSpec::Scrubber {
+            id: "shape.grid.rows".to_string(),
+            label: tr("painter.grid.rows"),
+            value: f32::from(ws.grid_rows),
+            min: 1.0,
+            max: 128.0,
+            step: 1.0,
+            value_text: ws.grid_rows.to_string(),
+            width: 84.0,
+            command_id: "painter.view.grid".to_string(),
+            param_key: "rows".to_string(),
+            tooltip: tr("painter.grid.rows"),
+            preview_on_drag: false,
+            enabled: true,
+        });
+        controls.push(OptionControlSpec::Dropdown {
+            id: "shape.grid.style".to_string(),
+            selected: ws.grid_style.id().to_string(),
+            options: vec![
+                ("lines".to_string(), tr("painter.grid.style.lines")),
+                ("cells".to_string(), tr("painter.grid.style.cells")),
+            ],
+            width: 96.0,
+            command_id: "painter.view.grid".to_string(),
+            param_key: "style".to_string(),
+            tooltip: tr("painter.arrange.grid"),
+            enabled: true,
+        });
     }
     controls.push(OptionControlSpec::Divider);
     controls.push(OptionControlSpec::IconAction {
