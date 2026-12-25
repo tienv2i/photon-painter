@@ -908,18 +908,14 @@ pub fn handle_tool_select(session: &mut Session, args: &Value) -> Result<Value> 
     let tool =
         PainterTool::from_id(raw).ok_or_else(|| invalid("painter.tool.select", format!("unknown tool `{raw}`")))?;
 
-    if session.slot::<PainterState>()?.active_tool != tool {
-        crate::float_selection::commit_active_float(session)?;
-    }
-
     // A tool the user picks while a Color Picker is open stands; it is not restored on close.
     crate::color_picker::tool::on_explicit_select(session)?;
 
     let cycle = args.get("cycle").and_then(Value::as_bool) == Some(true);
     let mut skip_sub_cycle = false;
-    let tool = {
-        let ws = session.slot_mut::<PainterState>()?;
-        let eff_tool = if cycle && tool == PainterTool::Brush {
+    let eff_tool = {
+        let ws = session.slot::<PainterState>()?;
+        if cycle && tool == PainterTool::Brush {
             match ws.active_tool {
                 PainterTool::Brush => PainterTool::VectorBrush,
                 _ => PainterTool::Brush,
@@ -941,20 +937,32 @@ pub fn handle_tool_select(session: &mut Session, args: &Value) -> Result<Value> 
             }
         } else if cycle && tool == PainterTool::QuickSelect {
             if ws.active_tool == PainterTool::SelectionBrush {
-                ws.wand_mode = crate::tools::WandToolMode::QuickSelect;
-                skip_sub_cycle = true;
                 PainterTool::QuickSelect
             } else if ws.active_tool == PainterTool::QuickSelect
                 && ws.wand_mode == crate::tools::WandToolMode::ObjectSelection
             {
-                skip_sub_cycle = true;
                 PainterTool::SelectionBrush
             } else {
                 PainterTool::QuickSelect
             }
         } else {
             tool
-        };
+        }
+    };
+    crate::move_lifecycle::cleanup_sessions_on_tool_switch(session, eff_tool)?;
+
+    let tool = {
+        let ws = session.slot_mut::<PainterState>()?;
+        if cycle && tool == PainterTool::QuickSelect {
+            if ws.active_tool == PainterTool::SelectionBrush {
+                ws.wand_mode = crate::tools::WandToolMode::QuickSelect;
+                skip_sub_cycle = true;
+            } else if ws.active_tool == PainterTool::QuickSelect
+                && ws.wand_mode == crate::tools::WandToolMode::ObjectSelection
+            {
+                skip_sub_cycle = true;
+            }
+        }
         ws.active_tool = eff_tool;
         ws.geometry = Default::default();
         ws.path_edit_mode = crate::tools::PathEditSubMode::Select;
