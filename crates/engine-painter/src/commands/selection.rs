@@ -133,6 +133,22 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             true,
         ),
         cmd_schema(
+            "painter.edit.pasteSvg",
+            "Paste SVG",
+            "Parse an SVG XML string and insert its vector/text/group layers above the active layer",
+            json!({
+                "type": "object",
+                "required": ["svg"],
+                "properties": {
+                    "svg": { "type": "string", "minLength": 1, "description": "UTF-8 SVG XML document string (<svg ...>...</svg>)" },
+                    "name": { "type": "string", "description": "Optional name for the pasted layer or group" }
+                }
+            }),
+            has_active_doc,
+            selection_handlers::handle_edit_paste_svg,
+            true,
+        ),
+        cmd_schema(
             "painter.clipboard.set",
             "Set Clipboard Pixels",
             "Populate the raster clipboard buffer with straight RGBA8 pixels",

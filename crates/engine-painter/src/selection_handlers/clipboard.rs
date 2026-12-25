@@ -211,6 +211,62 @@ pub fn handle_edit_paste_in_place(session: &mut Session, _args: &Value) -> Resul
     paste_impl(session, true)
 }
 
+fn assign_layer_ids_recursive(doc: &mut crate::doc::PainterDocument, layer: &mut LayerNode) {
+    layer.id = doc.alloc_layer_id();
+    if let LayerKind::Group { children, .. } = &mut layer.kind {
+        for child in children {
+            assign_layer_ids_recursive(doc, child);
+        }
+    }
+}
+
+/// Parses an SVG XML payload and inserts its layers above the active layer (`painter.edit.pasteSvg`).
+pub fn handle_edit_paste_svg(session: &mut Session, args: &Value) -> Result<Value> {
+    let svg = args
+        .get("svg")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid("painter.edit.pasteSvg", "missing non-empty `svg` XML string"))?;
+    let custom_name = args.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+
+    let slot = session.slot_mut::<PainterDocumentSlot>()?;
+    let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+    let (mut layers, _svg_size, _dpi, warnings) = crate::svg::parse_svg_layers(svg, doc.size, doc.dpi)
+        .map_err(|e| invalid("painter.edit.pasteSvg", e.to_string()))?;
+    if layers.is_empty() {
+        return Err(invalid("painter.edit.pasteSvg", "SVG contains no importable drawable elements"));
+    }
+
+    for layer in &mut layers {
+        assign_layer_ids_recursive(doc, layer);
+    }
+    let imported_count = layers.len();
+    let inserted = if layers.len() == 1 {
+        let mut single = layers.remove(0);
+        if let Some(name) = custom_name {
+            single.name = name.to_string();
+        }
+        single
+    } else {
+        let group_id = doc.alloc_layer_id();
+        let name = custom_name.unwrap_or("Pasted SVG").to_string();
+        LayerNode::new(group_id, name, LayerKind::Group { children: layers, pass_through: false, vector_layer: false })
+    };
+    let inserted_id = inserted.id;
+    insert_layer_above_active(doc, inserted);
+    if matches!(doc.channel_target, ChannelTarget::LayerMask | ChannelTarget::Alpha(_)) {
+        doc.channel_target = ChannelTarget::Composite;
+    }
+    doc.touch();
+    Ok(json!({
+        "layer_id": inserted_id,
+        "imported_count": imported_count,
+        "layer_count": doc.layers.len(),
+        "warnings": warnings,
+    }))
+}
+
 /// Injects straight-RGBA8 pixel data into `PainterState::clipboard` (used by OS clipboard bridge & headless tests).
 pub fn handle_clipboard_set(session: &mut Session, args: &Value) -> Result<Value> {
     let width = args
@@ -311,6 +367,27 @@ mod tests {
             .ok_or_else(|| EngineError::Failed("missing doc".into()))?;
         assert_eq!(doc.edit_target, LayerEditTarget::Content);
         assert_eq!(doc.channel_target, ChannelTarget::Composite);
+        Ok(())
+    }
+
+    #[test]
+    fn paste_svg_imports_vector_layer_and_rejects_malformed_xml() -> Result<()> {
+        let mut session = test_session()?;
+        let bad = session.execute(CommandInvocation::new("painter.edit.pasteSvg", json!({ "svg": "not xml" })));
+        assert!(bad.is_err());
+
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect x="4" y="4" width="16" height="12" fill="#ff0000"/></svg>"##;
+        let out = session
+            .execute(CommandInvocation::new("painter.edit.pasteSvg", json!({ "svg": svg, "name": "Red Box" })))?;
+        assert_eq!(out.data["imported_count"], json!(1));
+        let layer_id = out.data["layer_id"].as_u64().ok_or_else(|| EngineError::Failed("missing layer_id".into()))?;
+        let doc = session
+            .slot::<PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| EngineError::Failed("missing active doc".into()))?;
+        let layer = doc.layer(layer_id).ok_or_else(|| EngineError::Failed("missing pasted layer".into()))?;
+        assert_eq!(layer.name, "Red Box");
+        assert!(matches!(layer.kind, LayerKind::Vector(_)));
         Ok(())
     }
 }

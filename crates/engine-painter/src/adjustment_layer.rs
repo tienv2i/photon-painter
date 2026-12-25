@@ -105,6 +105,10 @@ pub enum AdjustmentData {
         shadows: f32,
         highlights: f32,
     },
+    ClarityDehaze {
+        clarity: f32,
+        dehaze: f32,
+    },
     /// Non-destructive Krita-style Gaussian Blur filter layer.
     GaussianBlur {
         radius: f32,
@@ -187,6 +191,7 @@ impl AdjustmentData {
                 monochrome: false,
             }),
             "shadows_highlights" => Some(Self::ShadowsHighlights { shadows: 35.0, highlights: 0.0 }),
+            "clarity_dehaze" | "clarity" => Some(Self::ClarityDehaze { clarity: 0.0, dehaze: 0.0 }),
             "gaussian_blur" | "blur" => Some(Self::GaussianBlur { radius: 4.0 }),
             "sharpen" | "unsharp_mask" => Some(Self::Sharpen { amount: 100.0, radius: 2.0 }),
             "pixelate" | "mosaic" => Some(Self::Pixelate { cell_size: 12 }),
@@ -211,6 +216,7 @@ impl AdjustmentData {
             Self::GradientMap { .. } => "gradient_map",
             Self::ChannelMixer { .. } => "channel_mixer",
             Self::ShadowsHighlights { .. } => "shadows_highlights",
+            Self::ClarityDehaze { .. } => "clarity_dehaze",
             Self::GaussianBlur { .. } => "gaussian_blur",
             Self::Sharpen { .. } => "sharpen",
             Self::Pixelate { .. } => "pixelate",
@@ -234,6 +240,7 @@ impl AdjustmentData {
             Self::GradientMap { .. } => "Gradient Map",
             Self::ChannelMixer { .. } => "Channel Mixer",
             Self::ShadowsHighlights { .. } => "Shadows/Highlights",
+            Self::ClarityDehaze { .. } => "Clarity & Dehaze",
             Self::GaussianBlur { .. } => "Gaussian Blur",
             Self::Sharpen { .. } => "Sharpen",
             Self::Pixelate { .. } => "Pixelate",
@@ -317,6 +324,7 @@ impl AdjustmentData {
             | Self::GradientMap { .. }
             | Self::ChannelMixer { .. }
             | Self::ShadowsHighlights { .. }
+            | Self::ClarityDehaze { .. }
             | Self::GaussianBlur { .. }
             | Self::Sharpen { .. }
             | Self::Pixelate { .. } => self.patch_extended_from_json(args),
@@ -399,6 +407,10 @@ impl AdjustmentData {
             Self::ShadowsHighlights { shadows, highlights } => {
                 patch_f("shadows", 0.0, 100.0, shadows);
                 patch_f("highlights", 0.0, 100.0, highlights);
+            }
+            Self::ClarityDehaze { clarity, dehaze } => {
+                patch_f("clarity", -100.0, 100.0, clarity);
+                patch_f("dehaze", -100.0, 100.0, dehaze);
             }
             Self::GaussianBlur { radius } => {
                 patch_f("radius", 0.0, 64.0, radius);
@@ -510,6 +522,9 @@ impl AdjustmentData {
             Self::ShadowsHighlights { shadows, highlights } => {
                 CompiledAdjustment::ShadowsHighlights { shadows: *shadows, highlights: *highlights }
             }
+            Self::ClarityDehaze { clarity, dehaze } => {
+                CompiledAdjustment::ClarityDehaze { clarity: *clarity, dehaze: *dehaze }
+            }
             Self::GaussianBlur { .. } | Self::Sharpen { .. } | Self::Pixelate { .. } => CompiledAdjustment::Identity,
             Self::Invert => {
                 let mut lut = [0u8; 256];
@@ -535,6 +550,7 @@ pub enum CompiledAdjustment {
     GradientMap { shadow_color: [u8; 3], highlight_color: [u8; 3], reverse: bool },
     ChannelMixer(crate::adjustments_pack::ChannelMixerParams),
     ShadowsHighlights { shadows: f32, highlights: f32 },
+    ClarityDehaze { clarity: f32, dehaze: f32 },
     Identity,
 }
 
@@ -576,6 +592,7 @@ impl CompiledAdjustment {
             Self::ShadowsHighlights { shadows, highlights } => {
                 crate::adjustments_pack::shadows_highlights_pixel(px, *shadows, *highlights)
             }
+            Self::ClarityDehaze { clarity, dehaze } => clarity_dehaze_pixel(px, *clarity, *dehaze),
         }
     }
 }
@@ -812,4 +829,62 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
         clamp_u8(c * 255.0)
     };
     [conv(hk + 1.0 / 3.0), conv(hk), conv(hk - 1.0 / 3.0)]
+}
+
+/// Evaluates Clarity (midtone micro-contrast) and Dehaze (atmospheric haze removal/addition)
+/// consistently with the Camera Raw tonal pipeline (`-100..=100` each).
+fn clarity_dehaze_pixel(px: [u8; 4], clarity: f32, dehaze: f32) -> [u8; 4] {
+    if clarity.abs() <= 1e-4 && dehaze.abs() <= 1e-4 {
+        return px;
+    }
+    let mut r = f32::from(px[0]) / 255.0;
+    let mut g = f32::from(px[1]) / 255.0;
+    let mut b = f32::from(px[2]) / 255.0;
+
+    let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+    let haze_delta = -(dehaze * 0.0020) * (1.0 - lum * 0.5);
+    r = (r + haze_delta).clamp(0.0, 1.0);
+    g = (g + haze_delta).clamp(0.0, 1.0);
+    b = (b + haze_delta).clamp(0.0, 1.0);
+
+    let c_amt = (clarity * 0.35 + dehaze * 0.30) * 0.01;
+    if c_amt.abs() > 1e-4 {
+        let factor = (1.0 + c_amt).max(0.05);
+        r = ((r - 0.5) * factor + 0.5).clamp(0.0, 1.0);
+        g = ((g - 0.5) * factor + 0.5).clamp(0.0, 1.0);
+        b = ((b - 0.5) * factor + 0.5).clamp(0.0, 1.0);
+    }
+
+    if dehaze.abs() > 1e-4 {
+        let lum2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let sat_scale = (1.0 + dehaze * 0.0025).max(0.0);
+        r = (lum2 + (r - lum2) * sat_scale).clamp(0.0, 1.0);
+        g = (lum2 + (g - lum2) * sat_scale).clamp(0.0, 1.0);
+        b = (lum2 + (b - lum2) * sat_scale).clamp(0.0, 1.0);
+    }
+
+    [clamp_u8(r * 255.0), clamp_u8(g * 255.0), clamp_u8(b * 255.0), px[3]]
+}
+
+#[cfg(test)]
+mod clarity_dehaze_tests {
+    use super::AdjustmentData;
+    use serde_json::json;
+
+    #[test]
+    fn clarity_dehaze_zero_is_identity_and_positive_increases_contrast() {
+        let mut adj = AdjustmentData::default_for_kind("clarity_dehaze").unwrap_or(AdjustmentData::Invert);
+        assert_eq!(adj.kind_key(), "clarity_dehaze");
+        let px = [160, 110, 80, 255];
+        assert_eq!(adj.compile().eval_pixel(px), px);
+
+        adj.patch_from_json(&json!({ "clarity": 60.0, "dehaze": 40.0 }));
+        let out = adj.compile().eval_pixel(px);
+        assert_eq!(out[3], 255);
+        assert_ne!(out, px);
+        // Positive clarity+dehaze widens channel spread (higher contrast/saturation).
+        let in_spread = i16::from(px[0]) - i16::from(px[2]);
+        let out_spread = i16::from(out[0]) - i16::from(out[2]);
+        assert!(out_spread > in_spread);
+    }
 }

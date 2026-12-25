@@ -14,7 +14,7 @@ mod clipboard;
 mod move_layer;
 pub use clipboard::{
     handle_clipboard_set, handle_edit_copy, handle_edit_copy_merged, handle_edit_cut, handle_edit_paste,
-    handle_edit_paste_in_place,
+    handle_edit_paste_in_place, handle_edit_paste_svg,
 };
 pub(crate) use move_layer::{any_descendant_locked, translate_layer_from_base};
 pub use move_layer::{

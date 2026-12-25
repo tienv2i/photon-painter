@@ -1197,6 +1197,7 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     ("painter.menu.image.adj.gradient_map", "Gradient Map…", "Ánh xạ Dải màu…"),
     ("painter.menu.image.adj.channel_mixer", "Channel Mixer…", "Trộn kênh màu…"),
     ("painter.menu.image.adj.shadows_highlights", "Shadows / Highlights…", "Vùng tối / Vùng sáng…"),
+    ("painter.menu.image.adj.clarity_dehaze", "Clarity & Dehaze", "Độ trong trẻo & Khử sương mù"),
     ("painter.adj.bw.reds", "Reds (%)", "Đỏ (%)"),
     ("painter.adj.bw.yellows", "Yellows (%)", "Vàng (%)"),
     ("painter.adj.bw.greens", "Greens (%)", "Lục (%)"),

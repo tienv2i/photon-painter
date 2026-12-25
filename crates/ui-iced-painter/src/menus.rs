@@ -194,6 +194,12 @@ pub fn build_add_layer_menu(i18n: &I18nCatalog, locale: Locale, has_doc: bool) -
                     json!({ "kind": "shadows_highlights" }),
                 ),
                 act(
+                    "add_layer.adj.clarity_dehaze",
+                    "painter.menu.image.adj.clarity_dehaze",
+                    "painter.layer.addAdjustment",
+                    json!({ "kind": "clarity_dehaze" }),
+                ),
+                act(
                     "add_layer.adj.invert",
                     "painter.menu.image.adj_invert",
                     "painter.layer.addAdjustment",
@@ -693,6 +699,14 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                                 "",
                                 "painter.layer.addAdjustment",
                                 json!({ "kind": "shadows_highlights" }),
+                                has_doc,
+                            ),
+                            act(
+                                "layer.adj.clarity_dehaze",
+                                "painter.menu.image.adj.clarity_dehaze",
+                                "",
+                                "painter.layer.addAdjustment",
+                                json!({ "kind": "clarity_dehaze" }),
                                 has_doc,
                             ),
                             act(

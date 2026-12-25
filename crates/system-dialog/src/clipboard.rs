@@ -35,6 +35,7 @@ enum ClipboardCommand {
     Write { width: u32, height: u32, rgba: Arc<Vec<u8>> },
     WriteText { text: String },
     Read { reply: Sender<Option<ClipboardRgbaImage>> },
+    ReadText { reply: Sender<Option<String>> },
 }
 
 /// Handle to the persistent OS clipboard worker thread (`Clone` is cheap).
@@ -98,6 +99,15 @@ impl SystemClipboard {
         tx.send(ClipboardCommand::Read { reply: reply_tx }).ok()?;
         reply_rx.recv_timeout(READ_TIMEOUT).ok().flatten()
     }
+
+    /// Reads plain UTF-8 text (e.g. SVG artwork) from the OS system clipboard, returning `None` if unavailable or timed out.
+    #[must_use]
+    pub fn read_text(&self) -> Option<String> {
+        let tx = self.tx.as_ref()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(ClipboardCommand::ReadText { reply: reply_tx }).ok()?;
+        reply_rx.recv_timeout(READ_TIMEOUT).ok().flatten()
+    }
 }
 
 fn ensure_clipboard(slot: &mut Option<arboard::Clipboard>) -> Option<&mut arboard::Clipboard> {
@@ -144,6 +154,10 @@ fn clipboard_worker_loop(rx: Receiver<ClipboardCommand>) {
             }
             ClipboardCommand::Read { reply } => {
                 let result = read_image_from_slot(&mut clipboard);
+                let _ = reply.send(result);
+            }
+            ClipboardCommand::ReadText { reply } => {
+                let result = ensure_clipboard(&mut clipboard).and_then(|cb| cb.get_text().ok());
                 let _ = reply.send(result);
             }
         }

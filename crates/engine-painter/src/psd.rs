@@ -1024,6 +1024,7 @@ fn encode_psd_adjustment_block(adj: &AdjustmentData) -> (&'static [u8; 4], Vec<u
         AdjustmentData::GradientMap { .. } => (b"grdm", Vec::new()),
         AdjustmentData::ChannelMixer { .. } => (b"mixr", Vec::new()),
         AdjustmentData::ShadowsHighlights { .. } => (b"shhi", Vec::new()),
+        AdjustmentData::ClarityDehaze { .. } => (b"clrD", Vec::new()),
         AdjustmentData::GaussianBlur { .. } => (b"gblr", Vec::new()),
         AdjustmentData::Sharpen { .. } => (b"shrp", Vec::new()),
         AdjustmentData::Pixelate { .. } => (b"pixl", Vec::new()),

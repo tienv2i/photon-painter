@@ -259,25 +259,33 @@ fn hex_rgb(c: Rgba8) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
 }
 
-/// Imports an `.svg` file into a layered [`PainterDocument`] preserving `Vector`, `Text`, `Raster`, and `Group`.
-pub fn open_svg_file(path: &Path, doc_id: u64) -> Result<ImportDocumentReport> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| EngineError::Failed(format!("failed reading `{}`: {e}", path.display())))?;
+/// Parses an SVG XML string into layered [`LayerNode`]s (`Vector`, `Text`, `Raster`, `SolidFill`, `Group`).
+pub fn parse_svg_layers(
+    text: &str,
+    fallback_size: PixelSize,
+    fallback_dpi: u16,
+) -> Result<(Vec<LayerNode>, PixelSize, u16, Vec<String>)> {
     let parsed =
-        roxmltree::Document::parse(&text).map_err(|e| EngineError::Failed(format!("malformed SVG XML: {e}")))?;
+        roxmltree::Document::parse(text).map_err(|e| EngineError::Failed(format!("malformed SVG XML: {e}")))?;
     let root = parsed.root_element();
     if root.tag_name().name() != "svg" {
         return Err(EngineError::Failed("SVG root element must be `<svg>`".to_string()));
     }
 
-    let dpi = root.attribute("data-dpi").and_then(|s| s.parse::<u16>().ok()).unwrap_or(72).clamp(1, 2400);
+    let dpi = root.attribute("data-dpi").and_then(|s| s.parse::<u16>().ok()).unwrap_or(fallback_dpi).clamp(1, 2400);
     let vb = root.attribute("viewBox").and_then(parse_viewbox);
     let raw_w = root.attribute("width").and_then(parse_svg_length);
     let raw_h = root.attribute("height").and_then(parse_svg_length);
-    let width =
-        raw_w.or_else(|| vb.map(|v| v[2])).unwrap_or(800.0).round().clamp(1.0, f64::from(MAX_CANVAS_SIDE)) as u32;
-    let height =
-        raw_h.or_else(|| vb.map(|v| v[3])).unwrap_or(600.0).round().clamp(1.0, f64::from(MAX_CANVAS_SIDE)) as u32;
+    let width = raw_w
+        .or_else(|| vb.map(|v| v[2]))
+        .unwrap_or(f64::from(fallback_size.width.max(1)))
+        .round()
+        .clamp(1.0, f64::from(MAX_CANVAS_SIDE)) as u32;
+    let height = raw_h
+        .or_else(|| vb.map(|v| v[3]))
+        .unwrap_or(f64::from(fallback_size.height.max(1)))
+        .round()
+        .clamp(1.0, f64::from(MAX_CANVAS_SIDE)) as u32;
 
     let root_xform = if let Some([vx, vy, vw, vh]) = vb
         && vw > 1e-6
@@ -294,11 +302,19 @@ pub fn open_svg_file(path: &Path, doc_id: u64) -> Result<ImportDocumentReport> {
     let mut ctx = SvgImportCtx { next_id: 1, node_count: 0, bounds, dpi, gradients, warnings: Vec::new() };
     let base_style = SvgInheritedStyle::default();
     let layers = ctx.parse_children(root, root_xform, &base_style)?;
+    Ok((layers, size, dpi, ctx.warnings))
+}
+
+/// Imports an `.svg` file into a layered [`PainterDocument`] preserving `Vector`, `Text`, `Raster`, and `Group`.
+pub fn open_svg_file(path: &Path, doc_id: u64) -> Result<ImportDocumentReport> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| EngineError::Failed(format!("failed reading `{}`: {e}", path.display())))?;
+    let (layers, size, dpi, warnings) = parse_svg_layers(&text, PixelSize { width: 800, height: 600 }, 72)?;
     let layer_count = layers.len();
     let title = path.file_name().map_or_else(|| "SVG Document".to_string(), |n| n.to_string_lossy().into_owned());
     let mut doc = PainterDocument::from_layers(doc_id, title, Some(path.to_string_lossy().into_owned()), size, layers);
     doc.dpi = dpi;
-    Ok(ImportDocumentReport { document: doc, format: "image/svg+xml".to_string(), layer_count, warnings: ctx.warnings })
+    Ok(ImportDocumentReport { document: doc, format: "image/svg+xml".to_string(), layer_count, warnings })
 }
 
 #[derive(Clone)]

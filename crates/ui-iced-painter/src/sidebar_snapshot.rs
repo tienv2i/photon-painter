@@ -1090,6 +1090,26 @@ pub(crate) fn build_properties_controls(
                     "highlights",
                 ));
             }
+            AdjustmentData::ClarityDehaze { clarity, dehaze } => {
+                controls.push(prop_slider(
+                    "prop.adj.clarity",
+                    tr("painter.camera_raw.clarity"),
+                    format!("{clarity:+.0}"),
+                    *clarity,
+                    (-100.0, 100.0, 1.0),
+                    "painter.layer.updateAdjustment",
+                    "clarity",
+                ));
+                controls.push(prop_slider(
+                    "prop.adj.dehaze",
+                    tr("painter.camera_raw.dehaze"),
+                    format!("{dehaze:+.0}"),
+                    *dehaze,
+                    (-100.0, 100.0, 1.0),
+                    "painter.layer.updateAdjustment",
+                    "dehaze",
+                ));
+            }
             AdjustmentData::GaussianBlur { radius } => {
                 controls.push(prop_slider(
                     "prop.adj.blur_radius",

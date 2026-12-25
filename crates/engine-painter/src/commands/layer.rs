@@ -486,6 +486,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                             "gradient_map",
                             "channel_mixer",
                             "shadows_highlights",
+                            "clarity_dehaze",
                             "gaussian_blur",
                             "sharpen",
                             "pixelate",

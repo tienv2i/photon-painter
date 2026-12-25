@@ -505,10 +505,10 @@ impl PainterApp {
     pub(crate) fn execute_prepared(
         &mut self,
         control_id: &str,
-        cmd: CommandInvocation,
+        mut cmd: CommandInvocation,
         png: Option<photon_painter_engine::painter::brush_material::PreparedPng>,
     ) -> Option<serde_json::Value> {
-        let cmd_id = cmd.id.clone();
+        let mut cmd_id = cmd.id.clone();
         if matches!(
             cmd_id.as_str(),
             "painter.edit.paste"
@@ -516,7 +516,15 @@ impl PainterApp {
                 | "painter.doc.newFromClipboard"
                 | "painter.newDocDialog.open"
         ) {
-            self.pull_system_clipboard_into_session();
+            let had_system_image = self.pull_system_clipboard_into_session();
+            if cmd_id == "painter.edit.paste"
+                && !had_system_image
+                && let Some(svg_text) = self.system_clipboard.read_text()
+                && looks_like_svg_markup(&svg_text)
+            {
+                cmd_id = "painter.edit.pasteSvg".to_string();
+                cmd = CommandInvocation::new("painter.edit.pasteSvg", serde_json::json!({ "svg": svg_text }));
+            }
         }
         let output = if let Ok(mut guard) = self.session.lock() {
             let src = CommandSource::Gui { window_id: "win:1".to_string(), control_id: control_id.to_string() };
@@ -571,13 +579,20 @@ impl PainterApp {
         self.refresh_snapshot();
         output
     }
+}
 
+fn looks_like_svg_markup(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.contains("<svg") && trimmed.contains("</svg>")
+}
+
+impl PainterApp {
     /// Reads the OS system clipboard outside the `Session` lock and updates `PainterState::clipboard`
     /// only when the pixel payload differs from our existing internal buffer (preserving `offset_x/y`
-    /// on internal copy/paste roundtrips).
-    fn pull_system_clipboard_into_session(&self) {
+    /// on internal copy/paste roundtrips). Returns `true` when an image payload was found.
+    fn pull_system_clipboard_into_session(&self) -> bool {
         let Some(img) = self.system_clipboard.read_rgba8() else {
-            return;
+            return false;
         };
         let incoming_hash = hash_rgba8_payload(img.width, img.height, &img.rgba);
         if let Ok(mut guard) = self.session.lock()
@@ -588,6 +603,7 @@ impl PainterApp {
                 ws.clipboard = Some(ClipboardBuffer::new(img.width, img.height, 0, 0, img.rgba, true));
             }
         }
+        true
     }
 
     /// Pushes the active `PainterState::clipboard` buffer asynchronously to the persistent OS clipboard worker.
