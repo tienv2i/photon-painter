@@ -389,13 +389,14 @@ pub fn handle_layer_align(session: &mut Session, args: &Value) -> Result<Value> 
 
 /// Computes the normalized bounding box of selected Move targets.
 pub fn active_layer_bounds_uv(doc: &PainterDocument) -> Option<[f32; 4]> {
+    let doc_bounds = PixelRect::from_size(doc.size);
     let bbox = doc
         .move_layer_ids()
         .iter()
         .filter_map(|&id| {
             let layer = doc.layer(id)?;
             let mask_only = doc.edit_target == LayerEditTarget::Mask && layer.mask.is_some();
-            layer_content_bounds(layer, mask_only)
+            crate::selection_handlers::layer_content_bounds_in_doc(layer, mask_only, doc_bounds)
         })
         .reduce(|a, b| a.union(&b))?;
     Some(layer_bounds_uv(doc, bbox))

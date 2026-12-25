@@ -20,21 +20,75 @@ pub(crate) fn any_descendant_locked(layer: &LayerNode) -> bool {
     }
 }
 
-pub fn layer_content_bounds(layer: &LayerNode, mask_only: bool) -> Option<PixelRect> {
+fn vector_path_pixel_bounds(vec_data: &crate::shapes::VectorLayerData) -> Option<PixelRect> {
+    let visible_paint = vec_data.fill_color.is_some_and(|c| c.a > 0)
+        || vec_data.fill_gradient.is_some()
+        || vec_data
+            .stroke
+            .is_some_and(|s| s.enabled && s.width > 0.0 && (vec_data.stroke_gradient.is_some() || s.color.a > 0))
+        || vec_data.brush_stroke.is_some_and(|b| b.enabled && b.params.size > 0.0);
+    if !visible_paint {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for sub in &vec_data.path.subpaths {
+        let (pts, _) = sub.to_polyline(2.0);
+        for (x, y) in pts {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    if !min_x.is_finite() {
+        return None;
+    }
+    let stroke_pad = vec_data.stroke.filter(|s| s.enabled && s.width > 0.0).map_or(0.0, |s| match s.align {
+        crate::StrokeAlign::Outside => f64::from(s.width),
+        crate::StrokeAlign::Center => f64::from(s.width) * 0.5,
+        crate::StrokeAlign::Inside => 0.0,
+    });
+    let brush_pad = vec_data
+        .brush_stroke
+        .filter(|b| b.enabled && b.params.size > 0.0)
+        .map_or(0.0, |b| f64::from(b.params.size) * 0.5);
+    const EPS: f64 = 1e-6;
+    let pad = stroke_pad.max(brush_pad);
+    let x0 = (min_x - pad + EPS).floor() as i32;
+    let y0 = (min_y - pad + EPS).floor() as i32;
+    let x1 = (max_x + pad - EPS).ceil() as i32;
+    let y1 = (max_y + pad - EPS).ceil() as i32;
+    (x1 > x0 && y1 > y0).then_some(PixelRect::new(x0, y0, x1, y1))
+}
+
+fn layer_content_bounds_opt(layer: &LayerNode, mask_only: bool, doc_bounds: Option<PixelRect>) -> Option<PixelRect> {
     if mask_only {
         return layer.mask.as_ref().and_then(LayerMask::content_bounds);
     }
     let body = match &layer.kind {
         LayerKind::Raster(surf) => surf.content_bounds(),
         LayerKind::File(f) => f.surface.content_bounds(),
-        LayerKind::Vector(vec_data) => vec_data.cache.content_bounds(),
+        LayerKind::Vector(vec_data) => {
+            let cached = vec_data.cache.content_bounds();
+            let geo = vector_path_pixel_bounds(vec_data);
+            match (geo, doc_bounds) {
+                (Some(g), Some(db)) if g.x0 < db.x0 || g.y0 < db.y0 || g.x1 > db.x1 || g.y1 > db.y1 => {
+                    Some(cached.map_or(g, |c| c.union(&g)))
+                }
+                (Some(g), None) if cached.is_none() || g.x0 < 0 || g.y0 < 0 => Some(cached.map_or(g, |c| c.union(&g))),
+                _ => cached,
+            }
+        }
         LayerKind::Blend(blend_data) => blend_data.cache.content_bounds(),
         LayerKind::Text(text_data) => text_data.cache.content_bounds(),
         LayerKind::GradientFill(grad) => grad.cache.content_bounds(),
         LayerKind::Group { children, .. } => {
             let mut acc = PixelRect::EMPTY;
             for child in children {
-                if let Some(cb) = layer_content_bounds(child, false) {
+                if let Some(cb) = layer_content_bounds_opt(child, false, doc_bounds) {
                     acc = acc.union(&cb);
                 }
             }
@@ -51,6 +105,16 @@ pub fn layer_content_bounds(layer: &LayerNode, mask_only: bool) -> Option<PixelR
     }
 }
 
+pub fn layer_content_bounds(layer: &LayerNode, mask_only: bool) -> Option<PixelRect> {
+    layer_content_bounds_opt(layer, mask_only, None)
+}
+
+/// Computes content bounds using `doc_bounds` so vector layers moved partially or fully
+/// off-canvas retain their true unclipped bounding box instead of clipping/vanishing.
+pub fn layer_content_bounds_in_doc(layer: &LayerNode, mask_only: bool, doc_bounds: PixelRect) -> Option<PixelRect> {
+    layer_content_bounds_opt(layer, mask_only, Some(doc_bounds))
+}
+
 fn translate_kind_from_base(
     base: &LayerKind,
     dx: f64,
@@ -61,6 +125,8 @@ fn translate_kind_from_base(
 ) -> LayerKind {
     let ix = dx.round() as i32;
     let iy = dy.round() as i32;
+    let fx = f64::from(ix);
+    let fy = f64::from(iy);
     match base {
         LayerKind::Raster(surf) => LayerKind::Raster(surf.translated(ix, iy, None)),
         LayerKind::File(f) => LayerKind::File(crate::doc::FileLayerData {
@@ -70,23 +136,23 @@ fn translate_kind_from_base(
         LayerKind::Clone { source_id } => LayerKind::Clone { source_id: *source_id },
         LayerKind::Vector(vec_data) => {
             let mut next = vec_data.clone();
-            next.translate(dx, dy, Some(bounds));
+            next.translate(fx, fy, Some(bounds));
             LayerKind::Vector(next)
         }
         LayerKind::Blend(blend_data) => {
             let mut next = blend_data.as_ref().clone();
             for key in &mut next.keys {
-                key.kind = translate_kind_from_base(&key.kind, dx, dy, bounds, dpi, fonts_loaded);
+                key.kind = translate_kind_from_base(&key.kind, fx, fy, bounds, dpi, fonts_loaded);
             }
             if let Some(spine) = &mut next.spec.spine {
                 for sub in &mut spine.subpaths {
                     for k in &mut sub.knots {
-                        k.anchor[0] += dx;
-                        k.anchor[1] += dy;
-                        k.in_ctrl[0] += dx;
-                        k.in_ctrl[1] += dy;
-                        k.out_ctrl[0] += dx;
-                        k.out_ctrl[1] += dy;
+                        k.anchor[0] += fx;
+                        k.anchor[1] += fy;
+                        k.in_ctrl[0] += fx;
+                        k.in_ctrl[1] += fy;
+                        k.out_ctrl[0] += fx;
+                        k.out_ctrl[1] += fy;
                     }
                 }
             }
@@ -95,12 +161,12 @@ fn translate_kind_from_base(
         }
         LayerKind::Text(text_data) => {
             let mut next = text_data.clone();
-            next.translate(dx, dy, Some(bounds), dpi, fonts_loaded);
+            next.translate(fx, fy, Some(bounds), dpi, fonts_loaded);
             LayerKind::Text(next)
         }
         LayerKind::GradientFill(grad) => {
             let mut next = grad.clone();
-            next.translate(dx, dy, crate::geom::PixelSize { width: bounds.width(), height: bounds.height() });
+            next.translate(fx, fy, crate::geom::PixelSize { width: bounds.width(), height: bounds.height() });
             LayerKind::GradientFill(next)
         }
         LayerKind::Group { children, pass_through, vector_layer } => {
@@ -113,8 +179,8 @@ fn translate_kind_from_base(
                         &c.kind,
                         c.mask.as_ref(),
                         false,
-                        dx,
-                        dy,
+                        fx,
+                        fy,
                         bounds,
                         dpi,
                         fonts_loaded,
@@ -215,8 +281,10 @@ pub fn handle_layer_move(session: &mut Session, args: &Value) -> Result<Value> {
             );
         }
     }
+    let ix = dx.round() as i32;
+    let iy = dy.round() as i32;
     doc.touch();
-    let op = crate::transform::TransformOperation::from_translation(dx, dy, false);
+    let op = crate::transform::TransformOperation::from_translation(f64::from(ix), f64::from(iy), false);
     if let Ok(ws) = session.slot_mut::<PainterState>() {
         ws.active_smart_guides.clear();
         if !op.is_identity() {
@@ -225,8 +293,8 @@ pub fn handle_layer_move(session: &mut Session, args: &Value) -> Result<Value> {
     }
     Ok(json!({
         "layer_id": layer_id,
-        "dx": dx.round() as i32,
-        "dy": dy.round() as i32,
+        "dx": ix,
+        "dy": iy,
         "smart_guides": guides_json(&smart_guides),
     }))
 }
@@ -255,7 +323,11 @@ fn collect_move_bases(doc: &crate::PainterDocument) -> Result<Vec<MoveLayerBase>
 }
 
 fn move_bounds(doc: &crate::PainterDocument, bases: &[MoveLayerBase]) -> Option<PixelRect> {
-    bases.iter().filter_map(|base| layer_content_bounds(doc.layer(base.id)?, base.mask_only)).reduce(|a, b| a.union(&b))
+    let doc_bounds = PixelRect::from_size(doc.size);
+    bases
+        .iter()
+        .filter_map(|base| layer_content_bounds_in_doc(doc.layer(base.id)?, base.mask_only, doc_bounds))
+        .reduce(|a, b| a.union(&b))
 }
 
 pub fn handle_layer_move_begin(session: &mut Session, args: &Value) -> Result<Value> {
@@ -471,7 +543,8 @@ pub fn handle_layer_move_end(session: &mut Session, _args: &Value) -> Result<Val
         ws.last_dirty_rect = dirty;
     }
     let with_copy = mv.layers.iter().any(|b| b.duplicated_from.is_some());
-    let op = crate::transform::TransformOperation::from_translation(mv.last_eff_dx, mv.last_eff_dy, with_copy);
+    let op =
+        crate::transform::TransformOperation::from_translation(f64::from(mv.last_ix), f64::from(mv.last_iy), with_copy);
     if let Ok(ws) = session.slot_mut::<PainterState>() {
         ws.active_smart_guides.clear();
         if !op.is_identity() {

@@ -19,7 +19,7 @@ pub use clipboard::{
 pub(crate) use move_layer::{any_descendant_locked, translate_layer_from_base};
 pub use move_layer::{
     handle_layer_move, handle_layer_move_begin, handle_layer_move_cancel, handle_layer_move_end,
-    handle_layer_move_step, layer_content_bounds,
+    handle_layer_move_step, layer_content_bounds, layer_content_bounds_in_doc,
 };
 
 fn invalid(command: &str, msg: impl Into<String>) -> EngineError {

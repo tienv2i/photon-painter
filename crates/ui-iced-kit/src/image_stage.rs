@@ -1325,6 +1325,14 @@ impl UvMap {
     }
 }
 
+fn preview_rect_screen_bounds(m: &UvMap, [u0, v0, u1, v1]: [f32; 4]) -> Rectangle {
+    let (rx0, ry0) = m.map([u0.min(u1), v0.min(v1)]);
+    let (rx1, ry1) = m.map([u0.max(u1), v0.max(v1)]);
+    let rw = (rx1 - rx0).abs().max(1.0);
+    let rh = (ry1 - ry0).abs().max(1.0);
+    Rectangle::new(Point::new(rx0.min(rx1), ry0.min(ry1)), Size::new(rw, rh))
+}
+
 fn draw_stage_overlay<Renderer>(
     renderer: &mut Renderer,
     stage: &ImageStage,
@@ -1371,12 +1379,10 @@ fn draw_stage_overlay<Renderer>(
                     draw_uv_segment(renderer, &m, pair[0], pair[1], border_col);
                 }
             } else {
-                let (rx0, ry0) = m.map([u0.min(u1), v0.min(v1)]);
-                let rw = (u1 - u0).abs() * stage.draw_w;
-                let rh = (v1 - v0).abs() * stage.draw_h;
+                let rect = preview_rect_screen_bounds(&m, [u0, v0, u1, v1]);
                 renderer.fill_quad(
                     Quad {
-                        bounds: Rectangle::new(Point::new(rx0, ry0), Size::new(rw.max(1.0), rh.max(1.0))),
+                        bounds: rect,
                         border: Border { color: border_col, width: 1.5, radius: 0.0.into() },
                         shadow: Shadow::default(),
                         snap: true,
@@ -3606,6 +3612,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn preview_rect_screen_bounds_aligns_with_mirror_h() {
+        let uv = [0.1_f32, 0.2_f32, 0.3_f32, 0.5_f32];
+
+        // Normal (unmirrored): image occupies x=[300, 700], y=[300, 500].
+        let normal = UvMap { cx: 500.0, cy: 400.0, draw_w: 400.0, draw_h: 200.0, cos: 1.0, sin: 0.0, mirror_h: false };
+        let r_normal = super::preview_rect_screen_bounds(&normal, uv);
+        assert!((r_normal.x - 340.0).abs() < 1e-3);
+        assert!((r_normal.y - 340.0).abs() < 1e-3);
+        assert!((r_normal.width - 80.0).abs() < 1e-3);
+        assert!((r_normal.height - 60.0).abs() < 1e-3);
+
+        // Mirrored horizontally: u=[0.1, 0.3] maps to mirrored [0.7, 0.9] -> x=[580, 660], NOT [660, 740].
+        let mirrored = UvMap { mirror_h: true, ..normal };
+        let r_mirrored = super::preview_rect_screen_bounds(&mirrored, uv);
+        assert!((r_mirrored.x - 580.0).abs() < 1e-3);
+        assert!((r_mirrored.y - 340.0).abs() < 1e-3);
+        assert!((r_mirrored.width - 80.0).abs() < 1e-3);
+        assert!((r_mirrored.height - 60.0).abs() < 1e-3);
     }
 
     #[test]

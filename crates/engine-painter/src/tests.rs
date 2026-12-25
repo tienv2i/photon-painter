@@ -1452,3 +1452,92 @@ fn doc_open_is_not_undoable_handles_file_uri_focus_and_clears_quick_mask() -> Re
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn move_vector_and_raster_align_on_fractional_delta() -> Result<()> {
+    let mut s = boot_painter_session();
+    s.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200, "transparent": true })))?;
+    // Vector rectangle at (40, 40)..(80, 80)
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({
+            "kind": "rectangle",
+            "x0": 40.0,
+            "y0": 40.0,
+            "x1": 80.0,
+            "y1": 80.0,
+            "fill_enabled": true,
+            "fill_color": "#ff0000",
+            "stroke_enabled": false,
+        }),
+    ))?;
+    let vec_id = s
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| d.active_layer_id)
+        .ok_or_else(|| EngineError::Failed("missing vector layer".into()))?;
+
+    // Fractional move: dx = 10.4 -> rounds to 10, dy = 20.6 -> rounds to 21.
+    let res = s.execute(CommandInvocation::new("painter.layer.move", json!({ "dx": 10.4, "dy": 20.6 })))?;
+    assert_eq!(res.data["dx"], json!(10));
+    assert_eq!(res.data["dy"], json!(21));
+
+    let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+    let layer = doc.layer(vec_id).ok_or_else(|| EngineError::Failed("missing vector layer".into()))?;
+    let crate::LayerKind::Vector(ref vec_data) = layer.kind else {
+        return Err(EngineError::Failed("expected vector layer".into()));
+    };
+    let live = vec_data.live_shape.as_ref().ok_or_else(|| EngineError::Failed("missing live shape".into()))?;
+    assert_eq!(live.bounds, [50.0, 61.0, 90.0, 101.0]);
+    assert_eq!(
+        crate::selection_handlers::layer_content_bounds_in_doc(layer, false, crate::PixelRect::from_size(doc.size)),
+        Some(crate::PixelRect::new(50, 61, 90, 101))
+    );
+    Ok(())
+}
+
+#[test]
+fn move_vector_preserves_unclipped_bounds_off_canvas() -> Result<()> {
+    let mut s = boot_painter_session();
+    s.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200, "transparent": true })))?;
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({
+            "kind": "rectangle",
+            "x0": 50.0,
+            "y0": 50.0,
+            "x1": 150.0,
+            "y1": 150.0,
+            "fill_enabled": true,
+            "fill_color": "#00aa88",
+            "stroke_enabled": false,
+        }),
+    ))?;
+
+    // Move partially past the right edge: [150, 50, 250, 150].
+    s.execute(CommandInvocation::new("painter.layer.moveBegin", json!({})))?;
+    s.execute(CommandInvocation::new(
+        "painter.layer.moveStep",
+        json!({ "dx": 100.0, "dy": 0.0, "absolute": true, "preview": true }),
+    ))?;
+    s.execute(CommandInvocation::new("painter.layer.moveEnd", json!({})))?;
+    {
+        let doc =
+            s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+        let uv = crate::move_ops::active_layer_bounds_uv(doc)
+            .ok_or_else(|| EngineError::Failed("missing partial off-canvas bounds".into()))?;
+        assert!((uv[0] - 0.75).abs() < 1e-4, "expected x0=0.75, got {uv:?}");
+        assert!((uv[1] - 0.25).abs() < 1e-4, "expected y0=0.25, got {uv:?}");
+        assert!((uv[2] - 1.25).abs() < 1e-4, "right edge must stay at x=250 (1.25), got {uv:?}");
+        assert!((uv[3] - 0.75).abs() < 1e-4, "expected y1=0.75, got {uv:?}");
+    }
+
+    // Move completely past the right edge: [250, 50, 350, 150].
+    s.execute(CommandInvocation::new("painter.layer.move", json!({ "dx": 100.0, "dy": 0.0 })))?;
+    let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+    let uv = crate::move_ops::active_layer_bounds_uv(doc)
+        .ok_or_else(|| EngineError::Failed("fully off-canvas vector must retain bounds".into()))?;
+    assert!((uv[0] - 1.25).abs() < 1e-4);
+    assert!((uv[2] - 1.75).abs() < 1e-4);
+    Ok(())
+}

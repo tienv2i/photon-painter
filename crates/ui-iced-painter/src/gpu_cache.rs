@@ -1441,7 +1441,11 @@ fn can_gpu_move_preview_inner(doc: &PainterDocument, layer_id: u64, allow_offcan
     if allow_offcanvas && raster_offcanvas_bounds(doc, layer).is_some() {
         return true;
     }
-    let bounds = photon_painter_engine::painter::selection_handlers::layer_content_bounds(layer, false);
+    let bounds = photon_painter_engine::painter::selection_handlers::layer_content_bounds_in_doc(
+        layer,
+        false,
+        PixelRect::from_size(doc.size),
+    );
     bounds.is_none_or(|b| b.x0 >= 0 && b.y0 >= 0 && b.x1 <= doc.size.width as i32 && b.y1 <= doc.size.height as i32)
 }
 
