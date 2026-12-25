@@ -890,11 +890,11 @@ impl PainterApp {
                 Some(ToolCursorSpec::new(glyph, badge))
             }
             PainterTool::ConvertPoint => {
-                Some(ToolCursorSpec::new(ToolCursorGlyph::ConvertPoint, ToolCursorBadge::Cusp))
+                Some(ToolCursorSpec::new(ToolCursorGlyph::ConvertPoint, ToolCursorBadge::None))
             }
-            PainterTool::AddAnchor => Some(ToolCursorSpec::new(ToolCursorGlyph::AddAnchor, ToolCursorBadge::Plus)),
+            PainterTool::AddAnchor => Some(ToolCursorSpec::new(ToolCursorGlyph::AddAnchor, ToolCursorBadge::None)),
             PainterTool::DeleteAnchor => {
-                Some(ToolCursorSpec::new(ToolCursorGlyph::DeleteAnchor, ToolCursorBadge::Minus))
+                Some(ToolCursorSpec::new(ToolCursorGlyph::DeleteAnchor, ToolCursorBadge::None))
             }
             PainterTool::Width => Some(ToolCursorSpec::new(ToolCursorGlyph::Width, ToolCursorBadge::None)),
             PainterTool::MarqueeRect => Some(ToolCursorSpec::new(ToolCursorGlyph::Marquee, self.selection_op_badge())),
@@ -7092,6 +7092,20 @@ mod tests {
             app.compute_tool_cursor(ov),
             Some(ToolCursorSpec::new(ToolCursorGlyph::CloneTarget, ToolCursorBadge::None))
         );
+
+        // ConvertPoint / AddAnchor / DeleteAnchor glyphs embed their own symbol; no duplicate badge.
+        app.modifiers = keyboard::Modifiers::empty();
+        for (tool, glyph) in [
+            (PainterTool::ConvertPoint, ToolCursorGlyph::ConvertPoint),
+            (PainterTool::AddAnchor, ToolCursorGlyph::AddAnchor),
+            (PainterTool::DeleteAnchor, ToolCursorGlyph::DeleteAnchor),
+        ] {
+            app.snapshot.active_tool = tool;
+            assert_eq!(
+                app.compute_tool_cursor(app.compute_cursor_override()),
+                Some(ToolCursorSpec::new(glyph, ToolCursorBadge::None))
+            );
+        }
 
         // Space held (Grab override) suppresses GPU tool cursor so OS Grab cursor stays visible.
         app.snapshot.active_tool = PainterTool::Pen;
