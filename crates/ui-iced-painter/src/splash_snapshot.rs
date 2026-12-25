@@ -138,6 +138,7 @@ pub(crate) fn build_new_doc_dialog_spec(
         height_label: tr("painter.new_doc.height"),
         swap_orientation_tooltip: tr("painter.new_doc.swap_orientation"),
         resolution_label: tr("painter.new_doc.resolution"),
+        resolution_unit_label: tr("ui.unit.ppi"),
         color_model_label: tr("painter.new_doc.color_model"),
         background_label: tr("painter.new_doc.background"),
         bg_mode_label: tr("painter.new_doc.bg_mode"),

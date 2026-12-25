@@ -10,7 +10,7 @@ use photon_painter_engine::painter::ai_runtime_slot::{
 };
 use photon_painter_engine::{ButtonVariant, CommandInvocation, IconId, UiState};
 use photon_painter_system_dialog::{SystemDialogKind, SystemDialogResult, SystemDialogSpec, run_open_file_async};
-use photon_painter_ui_iced_kit::{ThemeTokens, kit::modal_overlay, vector_icon_widget};
+use photon_painter_ui_iced_kit::{ThemeTokens, kit::modal_overlay, studio_compact_button, vector_icon_widget};
 use photon_painter_ui_kit::{ButtonSize, DialogMetrics};
 
 use crate::PainterApp;
@@ -86,17 +86,7 @@ fn compact_btn<'a>(
     variant: ButtonVariant,
     action: AiModelsAction,
 ) -> Element<'a, PainterMsg> {
-    let pad = ButtonSize::Compact.padding();
-    button(
-        container(text(label).size(ButtonSize::Compact.font_size(&tokens.raw)).wrapping(text::Wrapping::None))
-            .height(Length::Fill)
-            .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(ButtonSize::Compact.min_height()))
-    .padding([0, pad[0] as u16])
-    .style(move |_, st| tokens.button_style(st, variant, false))
-    .on_press(PainterMsg::AiModels(action))
-    .into()
+    studio_compact_button(tokens, label, variant, false, Some(PainterMsg::AiModels(action)))
 }
 
 fn row_actions<'a>(tokens: ThemeTokens, labels: &AiModelsLabels, item: &RenderedModelRow) -> Element<'a, PainterMsg> {

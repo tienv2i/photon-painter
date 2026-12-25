@@ -893,6 +893,27 @@ fn pointer_shield<'a, Message: 'a, Theme: 'a, Renderer: CoreRenderer + 'a>(
     Element::new(PointerShield { content: content.into() })
 }
 
+/// Renders a centered modal dialog card that defines its own width over an input-blocking
+/// dimmed backdrop using [`ThemeTokens::backdrop_style`].
+pub fn centered_modal_overlay<'a, Message: 'a>(
+    tokens: ThemeTokens,
+    inspect_id: &'static str,
+    base: Element<'a, Message>,
+    dialog_card: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let backdrop = crate::inspect::inspect_occluder(
+        inspect_id,
+        crate::inspect::InspectLayer::Modal,
+        pointer_shield(
+            container(container(dialog_card).center_x(Length::Fill).center_y(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| tokens.backdrop_style()),
+        ),
+    );
+    stack![base, backdrop].width(Length::Fill).height(Length::Fill).into()
+}
+
 /// Renders a top-left anchored (optical-center initial, draggable & resizable) modal dialog card
 /// over an input-blocking dimmed backdrop layer.
 pub fn modal_overlay<'a, Message: 'a>(

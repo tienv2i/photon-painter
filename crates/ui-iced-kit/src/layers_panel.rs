@@ -777,8 +777,7 @@ fn layers_footer<'a>(tokens: ThemeTokens, layers: &'a LayersPanelSpec) -> Elemen
 fn background_layer_row<'a>(tokens: ThemeTokens, layers: &'a LayersPanelSpec) -> Element<'a, StudioEvent> {
     let bg = layers.background_rgba;
     let swatch: Element<'a, StudioEvent> = if bg[3] == 0 {
-        let light = Color::from_rgb8(210, 214, 222);
-        let dark = Color::from_rgb8(130, 134, 144);
+        let (light, dark) = ThemeTokens::swatch_checkerboard_colors();
         let cell = |c: Color| {
             container(space()).width(Length::Fixed(9.0)).height(Length::Fixed(9.0)).style(move |_| container::Style {
                 background: Some(Background::Color(c)),

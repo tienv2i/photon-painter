@@ -235,6 +235,14 @@ impl ThemeTokens {
         }
     }
 
+    /// Shared light/dark cell colors for compact transparency checkerboards (swatches, thumbnails).
+    pub const fn swatch_checkerboard_colors() -> (Color, Color) {
+        let (dark, light) = photon_painter_engine_ui::CheckerboardStyle::Light.luma_pair();
+        let d = dark as f32 / 255.0;
+        let l = light as f32 / 255.0;
+        (Color::from_rgb(l, l, l), Color::from_rgb(d, d, d))
+    }
+
     pub fn backdrop_style(self) -> container::Style {
         container::Style { background: Some(self.backdrop.into()), ..container::Style::default() }
     }

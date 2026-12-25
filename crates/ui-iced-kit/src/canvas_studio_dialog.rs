@@ -55,6 +55,34 @@ impl std::fmt::Display for ViewModeChoice {
     }
 }
 
+/// Renders a compact studio action button (`ButtonSize::Compact`) shared across Studio sidebars
+/// and manager rows so `L6` shells do not hand-build raw `iced::widget::button` wrappers.
+pub fn studio_compact_button<'a, Message: Clone + 'a>(
+    tokens: ThemeTokens,
+    label: String,
+    variant: ButtonVariant,
+    fill_width: bool,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let pad = ButtonSize::Compact.padding();
+    let mut inner =
+        container(text(label).size(ButtonSize::Compact.font_size(&tokens.raw)).wrapping(text::Wrapping::None))
+            .height(Length::Fill)
+            .align_y(Alignment::Center);
+    if fill_width {
+        inner = inner.width(Length::Fill).align_x(Alignment::Center);
+    }
+    let mut btn = button(inner)
+        .height(Length::Fixed(ButtonSize::Compact.min_height()))
+        .padding([0, pad[0] as u16])
+        .style(move |_, st| tokens.button_style(st, variant, false))
+        .on_press_maybe(msg);
+    if fill_width {
+        btn = btn.width(Length::FillPortion(1));
+    }
+    btn.into()
+}
+
 /// Optional custom sub-views injected into the 5-region [`canvas_studio_dialog_overlay`] shell.
 pub struct StudioDialogSlots<'a, Message> {
     /// Interactive GPU canvas stage rendered in the center region.

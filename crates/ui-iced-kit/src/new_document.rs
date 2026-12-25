@@ -284,9 +284,12 @@ fn details_pane<'a>(
     let height_ctrl = row![swap_btn, height_input].spacing(6).align_y(Alignment::Center);
 
     let ppi_input = compact_input(tokens, "72", &inputs.ppi_text, StudioEvent::NewDocPpiTextChanged);
-    let ppi_ctrl = row![text("PPI").size(tokens.raw.font_size_sm).color(tokens.text_muted), ppi_input]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    let ppi_ctrl = row![
+        text(spec.resolution_unit_label.clone()).size(tokens.raw.font_size_sm).color(tokens.text_muted),
+        ppi_input
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
 
     let color_bar =
         choice_row(tokens, &spec.color_model_choices, &spec.color_model_key, StudioEvent::NewDocColorModelChanged);

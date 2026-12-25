@@ -59,8 +59,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for GradientSwatchBar {
 
         renderer.with_layer(clip, |r| {
             // 1. Transparency checkerboard background (5 px tiles).
-            let light = Color::from_rgb8(212, 214, 218);
-            let dark = Color::from_rgb8(164, 168, 174);
+            let (light, dark) = crate::theme::ThemeTokens::swatch_checkerboard_colors();
             let cell = 5.0_f32;
             let cols = (bounds.width / cell).ceil() as usize;
             let rows = (bounds.height / cell).ceil() as usize;

@@ -62,7 +62,9 @@ pub use canvas_gpu::{
     ActiveGpuPreview, CanvasRenderFrame, GpuTile, GpuTileHandleMap, RectPx, SparseGpuTile, SparseTileOverlay,
     SplitBackdrop, TilePyramid, slice_tile_rgba8,
 };
-pub use canvas_studio_dialog::{StudioDialogEvent, StudioDialogSlots, canvas_studio_dialog_overlay};
+pub use canvas_studio_dialog::{
+    StudioDialogEvent, StudioDialogSlots, canvas_studio_dialog_overlay, studio_compact_button,
+};
 pub use floating_sidebar::{compute_floating_panel_size, right_sidebar_overlay};
 pub use gradient_editor::gradient_editor_dialog_card;
 pub use gradient_popover::{GRADIENT_POPOVER_WIDTH, gradient_popover_content, gradient_popover_list_height};

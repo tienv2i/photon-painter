@@ -89,6 +89,7 @@ pub struct NewDocumentDialogSpec {
     pub height_label: String,
     pub swap_orientation_tooltip: String,
     pub resolution_label: String,
+    pub resolution_unit_label: String,
     pub color_model_label: String,
     pub background_label: String,
     pub bg_mode_label: String,

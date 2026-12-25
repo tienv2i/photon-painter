@@ -3,8 +3,8 @@
 //! Hosts Gemini Dewatermark, Normal Watermark Remover, and Remove Background (rembg) on the
 //! reusable 5-region `CanvasStudioDialog` with tiled `256×256` Before/After/Split GPU previews.
 
-use iced::widget::{button, column, container, row, text};
-use iced::{Alignment, Element, Length, Point, Size, Task, keyboard, mouse};
+use iced::widget::{column, container, row, text};
+use iced::{Element, Length, Point, Size, Task, keyboard, mouse};
 use photon_painter_engine::painter::ai_runtime_slot::{AiModelLifecycle, AiRuntimeSlot, collect_ai_model_rows};
 use photon_painter_engine::painter::ai_studio_session::{AiStudioMode, AiStudioTool};
 use photon_painter_engine::painter::gemini_dewatermark::GeminiDetectionReport;
@@ -14,9 +14,9 @@ use photon_painter_engine::{
 };
 use photon_painter_ui_iced_kit::{
     InteractiveImageStage, RectPx, StageOverlay, StagePointerEvent, StagePointerKind, StudioDialogEvent,
-    StudioDialogSlots, ThemeTokens, canvas_studio_dialog_overlay,
+    StudioDialogSlots, ThemeTokens, canvas_studio_dialog_overlay, studio_compact_button,
 };
-use photon_painter_ui_kit::{BrushCursorSpec, ButtonSize, StudioDialogViewModel};
+use photon_painter_ui_kit::{BrushCursorSpec, StudioDialogViewModel};
 
 use crate::PainterApp;
 use crate::components::workspace::PainterMsg;
@@ -205,20 +205,13 @@ fn build_quick_actions<'a>(
 ) -> Element<'a, PainterMsg> {
     let quick_btn =
         |label: String, action: &'static str, variant: ButtonVariant, enabled: bool| -> Element<'a, PainterMsg> {
-            let pad = ButtonSize::Compact.padding();
-            button(
-                container(text(label).size(ButtonSize::Compact.font_size(&tokens.raw)).wrapping(text::Wrapping::None))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
+            studio_compact_button(
+                tokens,
+                label,
+                variant,
+                true,
+                enabled.then(|| PainterMsg::AiStudioAction(action.to_string())),
             )
-            .width(Length::FillPortion(1))
-            .height(Length::Fixed(ButtonSize::Compact.min_height()))
-            .padding([0, pad[0] as u16])
-            .style(move |_, st| tokens.button_style(st, variant, false))
-            .on_press_maybe(enabled.then(|| PainterMsg::AiStudioAction(action.to_string())))
-            .into()
         };
 
     let mut col = column![].spacing(4).width(Length::Fill);

@@ -6,17 +6,17 @@
 
 use std::time::Instant;
 
-use iced::widget::{button, column, container, row, text};
-use iced::{Alignment, Element, Length, Point, Size, Task, keyboard, mouse};
+use iced::widget::{column, row};
+use iced::{Element, Length, Point, Size, Task, keyboard, mouse};
 use photon_painter_engine::painter::liquify::{LiquifyTool, render_freeze_mask_tile_rgba8};
 use photon_painter_engine::{
     ButtonVariant, CommandInvocation, DIRTY_TILE_SIZE, PainterState, PixelRect, StudioViewMode, UiState,
 };
 use photon_painter_ui_iced_kit::{
     InteractiveImageStage, RectPx, StageOverlay, StagePointerEvent, StagePointerKind, StudioDialogEvent,
-    StudioDialogSlots, ThemeTokens, canvas_studio_dialog_overlay,
+    StudioDialogSlots, ThemeTokens, canvas_studio_dialog_overlay, studio_compact_button,
 };
-use photon_painter_ui_kit::{BrushCursorSpec, ButtonSize, StudioDialogViewModel};
+use photon_painter_ui_kit::{BrushCursorSpec, StudioDialogViewModel};
 
 use crate::PainterApp;
 use crate::components::workspace::PainterMsg;
@@ -146,18 +146,13 @@ pub(crate) fn view_liquify_overlay<'a>(
 
 fn build_quick_actions<'a>(tokens: ThemeTokens, labels: &LiquifyQuickLabels) -> Element<'a, PainterMsg> {
     let quick_btn = |label: String, action: &'static str| -> Element<'a, PainterMsg> {
-        let pad = ButtonSize::Compact.padding();
-        button(
-            container(text(label).size(ButtonSize::Compact.font_size(&tokens.raw)).wrapping(text::Wrapping::None))
-                .height(Length::Fill)
-                .align_y(Alignment::Center),
+        studio_compact_button(
+            tokens,
+            label,
+            ButtonVariant::Secondary,
+            true,
+            Some(PainterMsg::LiquifyGlobal(action.to_string())),
         )
-        .width(Length::FillPortion(1))
-        .height(Length::Fixed(ButtonSize::Compact.min_height()))
-        .padding([0, pad[0] as u16])
-        .style(move |_, st| tokens.button_style(st, ButtonVariant::Secondary, false))
-        .on_press(PainterMsg::LiquifyGlobal(action.to_string()))
-        .into()
     };
 
     column![
