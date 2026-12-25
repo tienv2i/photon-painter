@@ -50,7 +50,7 @@ Every desktop application in `apps/*` is a thin product shell over the shared fr
 
 ---
 
-## 3. Engine & Module Rules (`L0`–`L3`)
+## 4. Engine & Module Rules (`L0`–`L3`)
 
 1. **Registration**: `1 module = 1 register(install: &mut Install)` (slots, commands, controls, i18n). No ad-hoc wiring after `Session::from_install`.
 2. **Commands**: ID format `<module>.<entity>.<action>`, valid `params_schema`, accurate `enabled` predicate, explicit `journal` & `undoable` flags. Any command that reads `args` MUST declare explicit `properties` (types, `enum`, bounds, `required`) and validate unknown enum/option values (returning `EngineError::InvalidParams` instead of silently ignoring them) — never leave `{"type": "object"}` on a parameterized command.
@@ -65,7 +65,7 @@ Every desktop application in `apps/*` is a thin product shell over the shared fr
 
 ---
 
-## 4. UI, Brush & Toolbar Contract (Full spec: [docs/UI_GUIDELINES.md](docs/UI_GUIDELINES.md))
+## 5. UI, Brush & Toolbar Contract (Full spec: [docs/UI_GUIDELINES.md](docs/UI_GUIDELINES.md))
 
 1. **Engine-First & Parity**: Business logic/validation/i18n in `L0`–`L3`. All Painter features sync across `ui-iced-painter`, `photon-painter-cli`, and `mcp`.
 2. **Curated Top Menu Bar & 100% i18n Parity (Strict Verification)**:
@@ -74,7 +74,7 @@ Every desktop application in `apps/*` is a thin product shell over the shared fr
    - Every `tr("...")` key referenced in `L5`/`L6` MUST exist in static `i18n.rs` with non-empty `En` + `Vi` strings (never render raw `"painter.*"` keys); verify with unit tests.
    - All compact controls (`CompactScrubber`, `pick_list`, buttons) MUST accommodate the longer `Vi` translation without clipping or value overlap (`Length::Fill` in panels, generous width on toolbars); verify visually in both `En` and `Vi`.
 3. **Icon-First, Tooltip-Only**: Use `IconId` only (ban raw ASCII/Unicode symbols like `"X"`, `"[]"`, `"_"`). Zero prose descriptions in main UI; put explanations + shortcuts in tooltips.
-4. **No Raw Widgets & Strict Button Taxonomy**: All `L6` components must build through `ui-iced-kit` / `ui-egui::kit` (`kit`, `pill`, `studio`, `layers_panel`). Strictly separate button tiers (never mix bulky dialog buttons into dense toolbars):
+4. **No Raw Widgets & Strict Button Taxonomy**: All `L6` components must build through `ui-iced-kit` (`kit`, `pill`, `studio`, `layers_panel`). Strictly separate button tiers (never mix bulky dialog buttons into dense toolbars):
    - **Dialog / Card Action Buttons**: `ButtonSize::Standard` (`28–32 px`), bordered/filled (`Primary`/`Secondary`/`Danger`, `radius_md`).
    - **Toolbar / ToolRail / Panel Chrome Buttons**: `Ghost`-first (`0` idle & `0` disabled fill/border, seamless on `surface`), `24×24 px` (`Options`/panel footer) or `28×28 px` (`ToolRail`), `radius_sm`, subtle `surface_hover`/`surface_selected` on hover/active/toggled (never pop blue borders or grey disabled boxes on `Ghost` buttons).
    - **Functional Controls**: `CompactScrubber` & `pick_list`/`PresetTrigger` (`24 px`, subtle `surface_alt` + `1 px` border + chevron), `Segmented` (`spacing = 0`, shared `1 px` border, outer `radius_sm`), `Toggle` pill (`34×18 px`), and session `Commit`/`Cancel` (`24 px` `Primary`/`Danger` at toolbar far right only).
@@ -90,7 +90,7 @@ Every desktop application in `apps/*` is a thin product shell over the shared fr
 7. **Dialog, Menu & Popover Contract** (Full checklist: [docs/UI_GUIDELINES.md](docs/UI_GUIDELINES.md) §2.5):
    - **Placement & Anchor**: Open slightly above geometric center (`DialogMetrics::initial_top_left` optical center); remain **top-left anchored** on tab switches and bottom-right resize drags so Header and Tab strip never jump.
    - **Small-Window & Smart Scroll (`640×420`)**: Dialogs MUST keep Titlebar + Tab strip + Footer buttons 100% intact (including with `error` banners or dense tabs/fields), shrinking/scrolling only the Body. Dialogs, Menus, Context Menus, and Popovers MUST shrink-to-fit with **zero spurious scrollbar** when space allows, and clamp + scroll cleanly when constrained.
-   - **Backdrop Lock & Parity**: Modal dialogs use an `opaque` backdrop locking all background UI (except canvas-interactive floating panels like `Refine Edge` / `Color Range`). Shared Viewer dialogs MUST verify parity across both `ui-iced` and `ui-egui`.
+   - **Backdrop Lock**: Modal dialogs use an `opaque` backdrop locking all background UI (except canvas-interactive floating panels like `Refine Edge` / `Color Range`).
    - **Verification Gate**: Verify every new/updated dialog or popover in `En` + `Vi`, `Dark` + `Light`, normal + compact (`640×420`) window sizes, and `error`/dense states.
 8. **3-Mode Canvas Control Scheme (`CanvasControlScheme`: `Photoshop` | `Krita` (default) | `Hybrid`)**:
    - Every new canvas gesture, scroll-wheel action, modifier drag (`Shift`/`Ctrl`/`Alt`/`Space`), or single-key shortcut in Painter MUST explicitly respect all 3 schemes via pure predicates on `CanvasControlScheme` (`L1` `engine-ui`)—never hardcode ad-hoc `if krita` booleans or break one scheme when adding a gesture for another.
@@ -99,7 +99,7 @@ Every desktop application in `apps/*` is a thin product shell over the shared fr
 
 ---
 
-## 5. Performance & Large-Image Invariants
+## 6. Performance & Large-Image Invariants
 
 Design every new feature and interactive tool to obey these 5 invariants from day one:
 
@@ -117,7 +117,7 @@ Design every new feature and interactive tool to obey these 5 invariants from da
 
 ---
 
-## 6. Code Quality, Workflow & Git Discipline
+## 7. Code Quality, Workflow & Git Discipline
 
 - **Rust**: `edition = "2024"`, `unsafe_code = "forbid"`.
 - **Clippy workspace denies**: `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, `wildcard_imports`, `cognitive_complexity`, `too_many_arguments`.

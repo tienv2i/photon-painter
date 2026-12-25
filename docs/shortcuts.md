@@ -28,6 +28,7 @@ Photon Painter includes three built-in **Canvas Control Schemes**. Switch betwee
 | **Pen: `Alt`** | Break handle symmetry (cusp) or collapse the live anchor |
 | **Pen: `Shift`** | Constrain anchor placement and handle drags to `45°` steps |
 | **Pen: `Space + Drag`** | Move the live anchor while dragging its handle |
+| **Curvature Pen: `Alt + Click` / Double-click** | Toggle a curve point between smooth and corner |
 | **Path: `Shift + Click`** | Add or remove a path anchor from the current selection |
 | **Path: `Alt + Drag` anchor** | Split an existing anchor's handles in place |
 | **Path: Arrow keys** | Nudge selected path anchors |

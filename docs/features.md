@@ -23,21 +23,22 @@ Designed to feel right at home for illustrators coming from Krita or Photoshop:
 - **Wrap-Around Mode (`W`)**: Tile your canvas seamlessly while painting game textures or repeating patterns.
 - **Alpha Inheritance (`α`)**: Paint inside the transparency of layers below without extra clipping setup.
 - **Canvas-Only Mode, Navigator & Snapshots**: Distraction-free painting, quick overview navigation, and saveable document snapshots to compare states or roll back freely.
+- **Adaptive Pixel Grid & Smart Guides**: Zoom-adaptive pixel grid and live layer-edge/center Smart Guides snapping across Move, Float, and Transform.
 
 ## Vector Illustration & Typography
 
 - **Vector Brush & Width/Taper**: Draw smooth, editable Bézier strokes and adjust their thickness or taper later.
 - **Vector Eraser**: Trim vector strokes cleanly up to their intersections.
 - **Shapes & QuickShape**: Draw parametric shapes with per-corner rounding, or turn rough strokes into crisp geometric shapes.
-- **Pen & Curvature Pen**: Plot precise paths, split handles, perform Boolean path operations (`Path` menu), and create Live Vector Blends.
-- **SVG Export**: Copy vector layers or vector containers straight to your clipboard as SVG, or export the document to `.svg`.
+- **Pen & Curvature Pen**: Plot precise paths with **Centripetal Catmull-Rom** or **Clamped B-Spline** curve modes and `O(1)` live rubber-band preview, split handles, float-rasterize directly on raster layers, perform Boolean path operations (`Path` menu), and create Live Vector Blends.
+- **SVG Copy & Paste / Export**: Copy vector layers or vector containers straight to your clipboard as SVG, paste native SVG artwork back from the clipboard as editable vector layers, or export the document to `.svg`.
 - **Typography**: Add crisp text layers using your system TrueType/OpenType fonts.
 
 ## Retouching, Selections & Adjustments
 
-- **Smart Selections**: Marquee (Rectangular/Elliptical), Lasso (Freehand, Polygonal, Magnetic), Quick Select, Magic Wand, Object Selection, Selection Brush, **Color Range**, **Refine Edge**, and **Quick Mask**.
+- **Smart Selections**: Marquee (Rectangular/Elliptical), Lasso (Freehand, Polygonal, Magnetic), Quick Select, Magic Wand, **Similar Color Select**, Object Selection, Selection Brush, **Color Range**, **Refine Edge**, and **Quick Mask**.
 - **Retouching Tools**: **Content-Aware Fill** (`Edit › Content-Aware Fill…`), Spot Healing, Clone Stamp, Blur/Sharpen/Smudge, and Dodge/Burn/Sponge.
-- **Non-Destructive Polish**: Layer Styles, Blend-If, Clipping Masks, Levels, Curves, Hue/Saturation, Color Balance, Black & White, Exposure, Photo Filter, and more.
+- **Non-Destructive Polish**: Layer Styles (with **Contour** curves on Shadows, Glows, and Bevel & Emboss), Blend-If, Knockout, Clipping Masks, and `Filter › Adjust` / Adjustment Layers (Levels, Curves, Hue/Saturation, Color Balance, Black & White, Exposure, Photo Filter, **Clarity & Dehaze**, and more).
 - **Studios**: Interactive **Liquify Studio** and **Camera Raw Studio** with live preview.
 
 ## AI Tools (`Filter`)
