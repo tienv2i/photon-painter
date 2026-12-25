@@ -563,12 +563,43 @@ fn deferred_move_offsets(
         .map(|f| (f.offset_x, f.offset_y, f.start_bbox))
 }
 
+fn active_snapped_bounds(
+    doc_visible: bool,
+    ws: &PainterState,
+    active_id: Option<u64>,
+    deferred_offsets: Option<(i32, i32, Option<PixelRect>)>,
+) -> Option<[f64; 4]> {
+    if !doc_visible {
+        return None;
+    }
+    let to_bounds = |b: PixelRect| [f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)];
+    if let Some((ix, iy, bbox)) = deferred_offsets {
+        return bbox.map(|b| to_bounds(b.translate(ix, iy)));
+    }
+    if let Some(mv) = ws.active_move.as_ref().filter(|m| Some(m.doc_id) == active_id) {
+        return mv.last_bounds.map(to_bounds);
+    }
+    ws.active_transform.as_ref().filter(|t| Some(t.doc_id) == active_id).map(|sess| {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for [x, y] in sess.transformed_corners() {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        [min_x, min_y, max_x, max_y]
+    })
+}
+
 fn build_stage_guides(
     doc_visible: bool,
     active_doc: Option<&photon_painter_engine::PainterDocument>,
     ws: &PainterState,
     snap_active: bool,
-    snapped_bounds: Option<PixelRect>,
+    snapped_bounds: Option<[f64; 4]>,
 ) -> Vec<StageGuide> {
     if !doc_visible {
         return Vec::new();
@@ -582,11 +613,10 @@ fn build_stage_guides(
                     pos_px: g.pos_px,
                     locked: d.guides_locked,
                     snapped: snap_active
-                        && snapped_bounds.is_some_and(|bounds| {
-                            let (start, end) =
-                                if g.horizontal { (bounds.y0, bounds.y1) } else { (bounds.x0, bounds.x1) };
+                        && snapped_bounds.is_some_and(|[x0, y0, x1, y1]| {
+                            let (start, end) = if g.horizontal { (y0, y1) } else { (x0, x1) };
                             let guide_pos = f64::from(g.pos_px);
-                            let edges = [f64::from(start), (f64::from(start) + f64::from(end)) * 0.5, f64::from(end)];
+                            let edges = [start, (start + end) * 0.5, end];
                             edges.into_iter().any(|edge| (edge - guide_pos).abs() <= 0.5)
                         }),
                     smart: false,
@@ -1122,8 +1152,8 @@ impl PainterSnapshot {
         let selection_offset_uv = deferred_offsets.zip(docs.active_doc()).map_or([0.0, 0.0], |((ix, iy, _), d)| {
             [ix as f32 / d.size.width.max(1) as f32, iy as f32 / d.size.height.max(1) as f32]
         });
-        let snapped_bounds = deferred_offsets.and_then(|(ix, iy, bbox)| bbox.map(|b| b.translate(ix, iy)));
-        let snap_active = deferred_offsets.is_some() && ws.snap_enabled && ws.show_guides;
+        let snapped_bounds = active_snapped_bounds(doc_visible, ws, docs.active_id, deferred_offsets);
+        let snap_active = snapped_bounds.is_some() && ws.snap_enabled && ws.show_guides;
         let guides = build_stage_guides(doc_visible, docs.active_doc(), ws, snap_active, snapped_bounds);
         let tool_rail = build_tool_rail(ws, retouch, ui.canvas_control_scheme, &tr);
         let brushes_spec = crate::sidebar_snapshot::build_brushes_spec(ws, &tr);

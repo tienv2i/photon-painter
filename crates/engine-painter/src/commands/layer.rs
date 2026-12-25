@@ -103,10 +103,18 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             svg_export::handle_layer_copy_svg,
             false,
         ),
-        cmd(
+        cmd_schema(
             "painter.layer.move",
             "Move Layer",
             "Translate active raster layer by integer delta",
+            json!({
+                "type": "object",
+                "properties": {
+                    "dx": { "type": "number" },
+                    "dy": { "type": "number" },
+                    "snap": { "type": "boolean" }
+                }
+            }),
             has_active_doc,
             selection_handlers::handle_layer_move,
             true,

@@ -465,7 +465,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "dy": { "type": "number" },
                     "copy": { "type": "boolean" },
                     "absolute": { "type": "boolean" },
-                    "preview": { "type": "boolean" }
+                    "preview": { "type": "boolean" },
+                    "snap": { "type": "boolean" }
                 }
             }),
             has_active_doc,

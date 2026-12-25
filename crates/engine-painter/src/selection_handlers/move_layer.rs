@@ -172,7 +172,14 @@ fn effects_inflate_px(layer: &LayerNode) -> i32 {
 pub fn handle_layer_move(session: &mut Session, args: &Value) -> Result<Value> {
     let mut dx = args.get("dx").and_then(Value::as_f64).unwrap_or(0.0);
     let mut dy = args.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
-    let snap_mode = SnapMode::from_session(session);
+    let allow_snap = match args.get("snap") {
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::InvalidParams {
+            command: "painter.layer.move".into(),
+            message: "`snap` must be a boolean".into(),
+        })?,
+        None => true,
+    };
+    let snap_mode = if allow_snap { SnapMode::from_session(session) } else { SnapMode::default() };
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let fonts_loaded = slot.fonts.system_loaded;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;

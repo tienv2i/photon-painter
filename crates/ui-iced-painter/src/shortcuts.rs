@@ -642,13 +642,16 @@ impl PainterApp {
                     "key.nudge.float",
                     CommandInvocation::new(
                         "painter.select.float",
-                        serde_json::json!({ "dx": dx, "dy": dy, "copy": mods.alt() && !self.snapshot.has_floating_selection }),
+                        serde_json::json!({ "dx": dx, "dy": dy, "copy": mods.alt() && !self.snapshot.has_floating_selection, "snap": false }),
                     ),
                 );
             } else {
                 self.exec(
                     "key.nudge.layer",
-                    CommandInvocation::new("painter.layer.move", serde_json::json!({ "dx": dx, "dy": dy })),
+                    CommandInvocation::new(
+                        "painter.layer.move",
+                        serde_json::json!({ "dx": dx, "dy": dy, "snap": false }),
+                    ),
                 );
             }
         } else if matches!(

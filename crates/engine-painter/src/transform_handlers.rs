@@ -396,15 +396,45 @@ pub fn handle_transform_begin(session: &mut Session, args: &Value) -> Result<Val
     Ok(summary)
 }
 
+fn is_pure_transform_translation(args: &Value) -> bool {
+    const NON_TRANSLATION_KEYS: &[&str] = &[
+        "anchor",
+        "scale_x",
+        "scale_y",
+        "scale_x_pct",
+        "scale_y_pct",
+        "width",
+        "height",
+        "rotation_deg",
+        "delta_rotation_deg",
+        "skew_x_deg",
+        "skew_y_deg",
+        "flip_h",
+        "flip_v",
+        "pivot",
+        "pivot_x",
+        "pivot_y",
+        "corner_offsets",
+        "warp_style",
+        "warp_bend",
+        "warp_h_distort",
+        "warp_v_distort",
+        "warp_points",
+        "warp_points_doc",
+        "warp_point_idx",
+    ];
+    args.get("reset").and_then(Value::as_bool) != Some(true)
+        && ["tx", "ty", "delta_tx", "delta_ty"].iter().any(|k| args.get(*k).is_some())
+        && NON_TRANSLATION_KEYS.iter().all(|k| args.get(*k).is_none())
+}
+
 fn snap_transform_translation(
     session: &Session,
     candidate: &mut ActiveTransformSession,
     args: &Value,
 ) -> Vec<crate::sidebar_ops::Guide> {
-    let translating = args.get("reset").and_then(Value::as_bool) != Some(true)
-        && ["tx", "ty", "delta_tx", "delta_ty"].iter().any(|k| args.get(*k).is_some());
     let snap_mode = SnapMode::from_session(session);
-    if !translating || !snap_mode.any() {
+    if !is_pure_transform_translation(args) || !snap_mode.any() {
         return Vec::new();
     }
     let Ok(slot) = session.slot::<PainterDocumentSlot>() else {

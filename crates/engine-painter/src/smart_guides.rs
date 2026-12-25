@@ -362,4 +362,63 @@ mod tests {
         assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
         Ok(())
     }
+
+    #[test]
+    fn transform_scale_and_pivot_do_not_trigger_translation_snap() -> Result<()> {
+        let mut s = setup_two_layers()?;
+        s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": true })))?;
+        s.execute(CommandInvocation::new("painter.guides.add", json!({ "horizontal": false, "pos_px": 98.0 })))?;
+        s.execute(CommandInvocation::new("painter.transform.begin", json!({})))?;
+
+        // Opposite-anchor scale sends tx/ty alongside scale_x/scale_y: must NOT snap tx/ty.
+        let scaled = s.execute(CommandInvocation::new(
+            "painter.transform.update",
+            json!({ "tx": -2.0, "ty": 0.0, "scale_x": 1.1, "scale_y": 1.0, "preview": true }),
+        ))?;
+        assert_eq!(scaled.data["params"]["tx"], json!(-2.0));
+        assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
+
+        // Pivot drag sends pivot_x/pivot_y alongside tx/ty: must NOT snap tx/ty.
+        let pivoted = s.execute(CommandInvocation::new(
+            "painter.transform.update",
+            json!({ "pivot_x": 110.0, "pivot_y": 110.0, "tx": 1.5, "ty": 0.0, "preview": true }),
+        ))?;
+        assert_eq!(pivoted.data["params"]["tx"], json!(1.5));
+        assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
+
+        s.execute(CommandInvocation::new("painter.transform.cancel", json!({})))?;
+        Ok(())
+    }
+
+    #[test]
+    fn nudge_with_snap_false_moves_away_from_guides_and_validates_toggles() -> Result<()> {
+        let mut s = setup_two_layers()?;
+        s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": true })))?;
+        s.execute(CommandInvocation::new("painter.guides.add", json!({ "horizontal": false, "pos_px": 100.0 })))?;
+
+        // Layer Mover starts at x=100 (aligned to guide at 100). Nudging 1px with snap:false must move by 1px.
+        let nudged =
+            s.execute(CommandInvocation::new("painter.layer.move", json!({ "dx": 1, "dy": 0, "snap": false })))?;
+        assert_eq!(nudged.data["dx"], json!(1));
+        assert_eq!(nudged.data["dy"], json!(0));
+
+        // Floating selection nudge with snap:false also bypasses guide snapping.
+        s.execute(CommandInvocation::new(
+            "painter.select.rect",
+            json!({ "x": 101, "y": 100, "width": 40, "height": 40 }),
+        ))?;
+        let float_nudged =
+            s.execute(CommandInvocation::new("painter.select.float", json!({ "dx": 1, "dy": 0, "snap": false })))?;
+        assert_eq!(float_nudged.data["dx"], json!(1));
+        s.execute(CommandInvocation::new("painter.select.floatCancel", json!({})))?;
+
+        // Non-boolean params must be rejected.
+        assert!(s.execute(CommandInvocation::new("painter.layer.move", json!({ "dx": 1, "snap": "no" }))).is_err());
+        assert!(s.execute(CommandInvocation::new("painter.select.float", json!({ "dx": 1, "snap": 0 }))).is_err());
+        assert!(s.execute(CommandInvocation::new("painter.view.toggleSnap", json!({ "enabled": "no" }))).is_err());
+        assert!(s.execute(CommandInvocation::new("painter.view.toggleGuides", json!({ "enabled": 1 }))).is_err());
+        assert!(s.execute(CommandInvocation::new("painter.view.toggleRulers", json!({ "enabled": "yes" }))).is_err());
+        assert!(s.execute(CommandInvocation::new("painter.guides.toggleLock", json!({ "locked": "yes" }))).is_err());
+        Ok(())
+    }
 }

@@ -6754,6 +6754,22 @@ mod tests {
 
         app.exec("mv.end", CommandInvocation::new("painter.layer.moveEnd", json!({})));
         assert_eq!(app.snapshot.guides.iter().filter(|g| g.smart).count(), 0);
+
+        // User guide highlights `snapped == true` when Free Transform translates onto it.
+        app.exec(
+            "guide.add",
+            CommandInvocation::new("painter.guides.add", json!({ "horizontal": false, "pos_px": 50.0 })),
+        );
+        app.exec("tf.begin", CommandInvocation::new("painter.transform.begin", json!({})));
+        app.exec_stroke_move(
+            "tf.move",
+            CommandInvocation::new("painter.transform.update", json!({ "tx": 28.0, "ty": 0.0, "preview": true })),
+        );
+        assert!(
+            app.snapshot.guides.iter().any(|g| !g.smart && !g.horizontal && (g.pos_px - 50.0).abs() < 0.5 && g.snapped),
+            "user guide must highlight as snapped during Free Transform translation"
+        );
+        app.exec("tf.cancel", CommandInvocation::new("painter.transform.cancel", json!({})));
     }
 
     #[test]

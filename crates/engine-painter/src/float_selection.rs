@@ -457,8 +457,15 @@ pub fn handle_select_float(session: &mut Session, args: &Value) -> Result<Value>
     let copy = args.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let absolute = args.get("absolute").and_then(Value::as_bool).unwrap_or(false);
     let preview = args.get("preview").and_then(Value::as_bool).unwrap_or(false);
+    let allow_snap = match args.get("snap") {
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::InvalidParams {
+            command: "painter.select.float".into(),
+            message: "`snap` must be a boolean".into(),
+        })?,
+        None => true,
+    };
 
-    let snap_mode = SnapMode::from_session(session);
+    let snap_mode = if allow_snap { SnapMode::from_session(session) } else { SnapMode::default() };
     let existing_float = session.slot_mut::<PainterState>()?.active_float.take();
 
     let (mut float_st, dirty, doc_id, rev, smart_guides) = {

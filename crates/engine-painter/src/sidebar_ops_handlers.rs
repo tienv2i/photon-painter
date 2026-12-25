@@ -406,8 +406,18 @@ pub fn handle_guides_clear(session: &mut Session, _args: &Value) -> Result<Value
     Ok(json!({ "cleared": cleared }))
 }
 
+fn parse_optional_bool(args: &Value, key: &str, command: &str) -> Result<Option<bool>> {
+    match args.get(key) {
+        Some(v) => v.as_bool().map(Some).ok_or_else(|| EngineError::InvalidParams {
+            command: command.into(),
+            message: format!("`{key}` must be a boolean"),
+        }),
+        None => Ok(None),
+    }
+}
+
 pub fn handle_guides_toggle_lock(session: &mut Session, args: &Value) -> Result<Value> {
-    let explicit = args.get("locked").and_then(Value::as_bool);
+    let explicit = parse_optional_bool(args, "locked", "painter.guides.toggleLock")?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
     doc.guides_locked = explicit.unwrap_or(!doc.guides_locked);
@@ -417,21 +427,21 @@ pub fn handle_guides_toggle_lock(session: &mut Session, args: &Value) -> Result<
 }
 
 pub fn handle_view_toggle_rulers(session: &mut Session, args: &Value) -> Result<Value> {
-    let explicit = args.get("enabled").and_then(Value::as_bool);
+    let explicit = parse_optional_bool(args, "enabled", "painter.view.toggleRulers")?;
     let ws = session.slot_mut::<PainterState>()?;
     ws.show_rulers = explicit.unwrap_or(!ws.show_rulers);
     Ok(json!({ "show_rulers": ws.show_rulers }))
 }
 
 pub fn handle_view_toggle_guides(session: &mut Session, args: &Value) -> Result<Value> {
-    let explicit = args.get("enabled").and_then(Value::as_bool);
+    let explicit = parse_optional_bool(args, "enabled", "painter.view.toggleGuides")?;
     let ws = session.slot_mut::<PainterState>()?;
     ws.show_guides = explicit.unwrap_or(!ws.show_guides);
     Ok(json!({ "show_guides": ws.show_guides }))
 }
 
 pub fn handle_view_toggle_snap(session: &mut Session, args: &Value) -> Result<Value> {
-    let explicit = args.get("enabled").and_then(Value::as_bool);
+    let explicit = parse_optional_bool(args, "enabled", "painter.view.toggleSnap")?;
     let ws = session.slot_mut::<PainterState>()?;
     ws.snap_enabled = explicit.unwrap_or(!ws.snap_enabled);
     if !ws.snap_enabled {
@@ -441,13 +451,7 @@ pub fn handle_view_toggle_snap(session: &mut Session, args: &Value) -> Result<Va
 }
 
 pub fn handle_view_toggle_smart_guides(session: &mut Session, args: &Value) -> Result<Value> {
-    let explicit = match args.get("enabled") {
-        Some(v) => Some(v.as_bool().ok_or_else(|| EngineError::InvalidParams {
-            command: "painter.view.toggleSmartGuides".into(),
-            message: "`enabled` must be a boolean".into(),
-        })?),
-        None => None,
-    };
+    let explicit = parse_optional_bool(args, "enabled", "painter.view.toggleSmartGuides")?;
     let ws = session.slot_mut::<PainterState>()?;
     ws.smart_guides = explicit.unwrap_or(!ws.smart_guides);
     if !ws.smart_guides {
