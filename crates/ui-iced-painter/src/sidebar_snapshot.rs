@@ -269,7 +269,8 @@ fn build_tool_slot(
     }
 }
 
-fn build_transform_slot(tr: &dyn Fn(&str) -> String) -> ToolSlotSpec {
+fn build_transform_slot(ws: &PainterState, tr: &dyn Fn(&str) -> String) -> ToolSlotSpec {
+    use photon_painter_engine::TransformMode;
     let items = vec![
         ToolItemSpec::command_action(
             "move.free_transform",
@@ -312,7 +313,14 @@ fn build_transform_slot(tr: &dyn Fn(&str) -> String) -> ToolSlotSpec {
             json!({ "mode": "warp" }),
         ),
     ];
-    ToolSlotSpec { active: false, active_item: items[0].clone(), group_items: items }
+    let idx = ws.active_transform.as_ref().map_or(0, |sess| match sess.params.mode {
+        TransformMode::FreeTransform | TransformMode::Scale | TransformMode::Rotate => 0,
+        TransformMode::Skew => 1,
+        TransformMode::Distort => 2,
+        TransformMode::Perspective => 3,
+        TransformMode::Warp => 4,
+    });
+    ToolSlotSpec { active: ws.active_transform.is_some(), active_item: items[idx].clone(), group_items: items }
 }
 
 pub(crate) fn build_tool_rail(
@@ -321,14 +329,19 @@ pub(crate) fn build_tool_rail(
     scheme: CanvasControlScheme,
     tr: &dyn Fn(&str) -> String,
 ) -> ToolRailSpec {
+    let transform_active = ws.active_transform.is_some();
     let sections = TOOL_SECTIONS
         .iter()
         .map(|sec| {
             let mut slots = Vec::with_capacity(sec.len() + 1);
             for &t in *sec {
-                slots.push(build_tool_slot(t, ws, retouch, scheme, tr));
+                let mut slot = build_tool_slot(t, ws, retouch, scheme, tr);
+                if transform_active {
+                    slot.active = false;
+                }
+                slots.push(slot);
                 if t == PainterTool::Move {
-                    slots.push(build_transform_slot(tr));
+                    slots.push(build_transform_slot(ws, tr));
                 }
             }
             ToolSectionSpec { slots }

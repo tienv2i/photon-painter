@@ -1212,25 +1212,8 @@ impl PainterApp {
                     self.pending_tab_bar_scroll = Some(rel_x.clamp(0.0, 1.0));
                 }
             }
-            self.move_start_doc_pos = None;
-            self.moving_layer = false;
-            self.moving_selection_float = false;
-            self.move_float_copy = false;
-            self.temp_move_cmd = false;
-            self.lasso_draft.clear();
-            self.quick_select_draft.clear();
-            self.selection_outline_start_doc_pos = None;
-            self.moving_selection_outline = false;
-            self.transform_drag = None;
-            self.transform_interactive_cpu = false;
-            if self.drag_box.is_some_and(|b| {
-                matches!(
-                    b.tool,
-                    photon_painter_engine::PainterTool::Move | photon_painter_engine::PainterTool::MarqueeRect
-                )
-            }) {
-                self.drag_box = None;
-            }
+            self.reset_transient_canvas_drags();
+            self.crop_draft = None;
             self.tab_context_menu = None;
             self.layer_context_menu = None;
             self.add_layer_menu = None;

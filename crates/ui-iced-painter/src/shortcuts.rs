@@ -1,7 +1,7 @@
 //! Keyboard shortcut mapping.
 
 use iced::{Task, keyboard};
-use photon_painter_engine::{CommandInvocation, LassoMode, PainterState, PainterTool};
+use photon_painter_engine::{CommandInvocation, PainterState, PainterTool};
 use photon_painter_system_dialog::SystemDialogKind;
 
 use crate::PainterApp;
@@ -34,6 +34,10 @@ impl PainterApp {
                 CommandInvocation::new("painter.path.selectAll", serde_json::json!({})),
             );
             return Task::none();
+        }
+        if cmd.id == "painter.tool.select" {
+            let target = cmd.params.get("tool").and_then(serde_json::Value::as_str).map(str::to_string);
+            self.prepare_for_tool_switch(target.as_deref());
         }
         self.exec("shortcut", cmd);
         self.maybe_spawn_system_fonts_task()
@@ -358,51 +362,7 @@ impl PainterApp {
                         );
                         return Task::none();
                     }
-                    if self.gradient_canvas_drag.is_some() {
-                        self.commit_gradient_widget_drag();
-                        return Task::none();
-                    }
-                    if self.snapshot.transform_overlay.is_some() {
-                        self.transform_drag = None;
-                        self.transform_interactive_cpu = false;
-                        self.exec(
-                            "transform.commit",
-                            CommandInvocation::new("painter.transform.commit", serde_json::json!({})),
-                        );
-                        return Task::none();
-                    }
-                    if self.snapshot.has_floating_selection {
-                        self.exec(
-                            "key.float.drop",
-                            CommandInvocation::new("painter.select.drop", serde_json::json!({})),
-                        );
-                        return Task::none();
-                    }
-                    if self.crop_draft.is_some() {
-                        self.commit_active_crop();
-                    } else if self.snapshot.active_tool == PainterTool::Lasso
-                        && self.snapshot.lasso_mode == LassoMode::Polygonal
-                        && self.lasso_draft.points.len() >= 3
-                    {
-                        let draft = std::mem::take(&mut self.lasso_draft);
-                        self.exec("lasso.commit", self.lasso_invocation(draft.points, draft.op));
-                    } else if self.snapshot.pen_knots.len() >= 2 {
-                        self.dragging_pen_handle = false;
-                        self.pen_options_dirty = false;
-                        let curve = self.snapshot.active_tool == PainterTool::CurvaturePen;
-                        let invocation = if modifiers.shift() {
-                            CommandInvocation::new(
-                                "painter.pen.close",
-                                serde_json::json!({ "closed": true, "curve": curve, "target_mode": "auto" }),
-                            )
-                        } else {
-                            CommandInvocation::new(
-                                "painter.pen.finishOpen",
-                                serde_json::json!({ "curve": curve, "target_mode": "auto" }),
-                            )
-                        };
-                        self.exec("pen.commit", invocation);
-                    }
+                    self.commit_active_canvas_session(modifiers.shift());
                     return Task::none();
                 }
                 keyboard::key::Named::Delete | keyboard::key::Named::Backspace => {

@@ -443,4 +443,52 @@ mod tests {
         app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "eraser" })));
         assert_eq!(app.compute_cursor_override(), Some(mouse::Interaction::NotAllowed));
     }
+
+    #[test]
+    fn transform_slot_highlights_active_and_shortcut_tool_switch_commits_transform_and_clears_drafts() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 120, "height": 120 })));
+        app.exec("test", CommandInvocation::new("painter.layer.add", json!({ "name": "Paint" })));
+        app.exec(
+            "test",
+            CommandInvocation::new("painter.select.rect", json!({ "x": 10, "y": 10, "width": 40, "height": 40 })),
+        );
+        app.exec("test", CommandInvocation::new("painter.edit.fill", json!({ "color": "#00ff00" })));
+        app.exec("test", CommandInvocation::new("painter.select.deselect", json!({})));
+
+        // Enter Free Transform -> Transform slot on Tool Rail is active; regular tools are inactive.
+        app.exec("test", CommandInvocation::new("painter.transform.begin", json!({ "mode": "free_transform" })));
+        assert!(app.snapshot.transform_overlay.is_some());
+        let transform_slot_active = app
+            .snapshot
+            .tool_rail
+            .sections
+            .iter()
+            .flat_map(|s| &s.slots)
+            .find(|slot| slot.active_item.id.starts_with("move."))
+            .is_some_and(|slot| slot.active);
+        assert!(transform_slot_active, "Transform slot must highlight active during Free Transform");
+
+        // Pressing shortcut `B` (Brush) auto-commits Transform and switches cleanly to Brush.
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("b".into()), keyboard::Modifiers::empty());
+        assert!(app.snapshot.transform_overlay.is_none());
+        assert_eq!(app.snapshot.active_tool, photon_painter_engine::PainterTool::Brush);
+
+        // Start a Polygonal Lasso draft, then switch via shortcut `C` (Crop) -> lasso_draft is cleared.
+        app.exec(
+            "test",
+            CommandInvocation::new("painter.tool.select", json!({ "tool": "lasso", "sub_mode": "polygonal" })),
+        );
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Pressed(mouse::Button::Left),
+            doc_pos: [20.0, 20.0],
+            stage_pos: Point::new(20.0, 20.0),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        assert_eq!(app.lasso_draft.points.len(), 1);
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("c".into()), keyboard::Modifiers::empty());
+        assert!(app.lasso_draft.points.is_empty());
+        assert_eq!(app.snapshot.active_tool, photon_painter_engine::PainterTool::Crop);
+    }
 }

@@ -355,73 +355,11 @@ impl PainterApp {
                     return task;
                 }
                 if command_id == "painter.session.commit" {
-                    if self.snapshot.inline_text.is_some() {
-                        let body = self.inline_text_content.text();
-                        self.exec(
-                            "inline_text.commit",
-                            CommandInvocation::new("painter.text.inline.commit", serde_json::json!({ "body": body })),
-                        );
-                        return Task::none();
-                    }
-                    if self.snapshot.transform_overlay.is_some() {
-                        self.transform_drag = None;
-                        self.transform_interactive_cpu = false;
-                        self.exec(
-                            "transform.commit",
-                            CommandInvocation::new("painter.transform.commit", serde_json::json!({})),
-                        );
-                        return Task::none();
-                    }
-                    if self.crop_draft.is_some() {
-                        self.commit_active_crop();
-                    } else if self.snapshot.pen_knots.len() >= 2 {
-                        self.dragging_pen_handle = false;
-                        self.pen_options_dirty = false;
-                        let curve = self.snapshot.active_tool == PainterTool::CurvaturePen;
-                        self.exec(
-                            "pen.commit",
-                            CommandInvocation::new(
-                                "painter.pen.finishOpen",
-                                serde_json::json!({ "curve": curve, "target_mode": "auto" }),
-                            ),
-                        );
-                    }
+                    self.commit_active_canvas_session(false);
                     return Task::none();
                 }
                 if command_id == "painter.session.cancel" {
-                    if self.snapshot.inline_text.is_some() {
-                        self.exec(
-                            "inline_text.cancel",
-                            CommandInvocation::new("painter.text.inline.cancel", serde_json::json!({})),
-                        );
-                        return Task::none();
-                    }
-                    if self.snapshot.transform_overlay.is_some() {
-                        self.transform_drag = None;
-                        self.transform_interactive_cpu = false;
-                        self.exec(
-                            "transform.cancel",
-                            CommandInvocation::new("painter.transform.cancel", serde_json::json!({})),
-                        );
-                        return Task::none();
-                    }
-                    let had_crop = self.crop_draft.take().is_some();
-                    self.crop_drag = None;
-                    self.last_crop_click = None;
-                    self.drag_box = None;
-                    self.lasso_draft.clear();
-                    self.dragging_pen_handle = false;
-                    self.pen_options_dirty = false;
-                    if had_crop {
-                        self.exec(
-                            "session.crop_cancel",
-                            CommandInvocation::new("painter.crop.set", serde_json::json!({ "clear": true })),
-                        );
-                    }
-                    self.exec(
-                        "session.pen_cancel",
-                        CommandInvocation::new("painter.pen.cancel", serde_json::json!({})),
-                    );
+                    self.cancel_active_canvas_session();
                     return Task::none();
                 }
                 let mut params = params;
@@ -1182,70 +1120,178 @@ impl PainterApp {
     fn select_tool_item(&mut self, id: String, sub_mode: Option<String>) -> Task<PainterMsg> {
         self.close_toolbar_popover();
         self.open_menu_id = None;
-        self.open_tool_flyout_id = None;
-        self.open_tool_flyout_anchor = None;
-        self.vector_brush_draft.clear();
-        self.vector_brush_last_move = None;
-        self.width_drag = None;
-        self.vector_erasing = false;
-        self.path_edit_force_break = false;
-        if self.snapshot.inline_text.is_some() {
-            let body = self.inline_text_content.text();
-            self.exec(
-                "tool_rail.inline_text_commit",
-                CommandInvocation::new("painter.text.inline.commit", serde_json::json!({ "body": body })),
-            );
-        }
-        if self.painting {
-            self.painting = false;
-            self.exec("tool_rail.cancel", CommandInvocation::new("painter.stroke.cancel", serde_json::json!({})));
-        }
-        if self.retouching {
-            self.retouching = false;
-            self.exec(
-                "tool_rail.retouch_cancel",
-                CommandInvocation::new("painter.retouch.cancel", serde_json::json!({})),
-            );
-        }
-        self.move_start_doc_pos = None;
-        self.move_float_copy = false;
-        self.temp_move_cmd = false;
-        self.selection_outline_start_doc_pos = None;
-        if self.moving_selection_float {
-            self.moving_selection_float = false;
-            self.exec("tool_rail.float_drop", CommandInvocation::new("painter.select.drop", serde_json::json!({})));
-        }
-        if self.moving_selection_outline {
-            self.moving_selection_outline = false;
-            self.exec(
-                "tool_rail.outline_cancel",
-                CommandInvocation::new("painter.select.outlineMoveCancel", serde_json::json!({})),
-            );
-        }
-        if self.moving_layer {
-            self.moving_layer = false;
-            self.exec(
-                "tool_rail.move_cancel",
-                CommandInvocation::new("painter.layer.moveCancel", serde_json::json!({})),
-            );
-        }
-        self.rotating_view = false;
-        self.drag_box = None;
-        self.lasso_draft.clear();
-        self.quick_select_draft.clear();
-        self.crop_drag = None;
-        if id == "crop" {
-            self.enter_crop_tool();
-        } else {
-            self.crop_draft = None;
-        }
-        self.eyedropping = false;
+        self.prepare_for_tool_switch(Some(&id));
         let params = match sub_mode {
             Some(sub) => serde_json::json!({ "tool": id, "sub_mode": sub }),
             None => serde_json::json!({ "tool": id }),
         };
         self.exec("tool_rail", CommandInvocation::new("painter.tool.select", params));
         self.maybe_spawn_system_fonts_task()
+    }
+
+    /// Clears all transient UI-side drag and draft states in one place so tool switches,
+    /// document switches, and cancellations never leave stale overlays or stuck gesture flags.
+    pub(crate) fn reset_transient_canvas_drags(&mut self) {
+        self.zooming_drag = None;
+        self.resizing_brush = None;
+        self.painting = false;
+        self.vector_erasing = false;
+        self.retouching = false;
+        self.rotating_view = false;
+        self.eyedropping = false;
+        self.moving_layer = false;
+        self.moving_layer_gpu_preview = false;
+        self.moving_selection_float = false;
+        self.moving_selection_outline = false;
+        self.move_start_doc_pos = None;
+        self.move_float_copy = false;
+        self.temp_move_cmd = false;
+        self.move_ctrl_pending = None;
+        self.selection_outline_start_doc_pos = None;
+        self.editing_path_node = false;
+        self.dragging_live_corner = false;
+        self.bending_path_segment = false;
+        self.moving_path_nodes = false;
+        self.path_edit_force_break = false;
+        self.dragging_pen_handle = false;
+        self.pen_options_dirty = false;
+        self.last_pen_click = None;
+        self.transform_drag = None;
+        self.transform_interactive_cpu = false;
+        self.dragging_guide = None;
+        self.dragging_symmetry_center = false;
+        self.drag_box = None;
+        self.lasso_draft.clear();
+        self.magnetic_lasso = Default::default();
+        self.quick_select_draft.clear();
+        self.vector_brush_draft.clear();
+        self.vector_brush_last_move = None;
+        self.width_drag = None;
+        self.crop_drag = None;
+        self.last_crop_click = None;
+        self.gradient_canvas_drag = None;
+        self.gradient_redraw_origin = None;
+        self.inline_text_drag = None;
+        self.geometry_points.clear();
+    }
+
+    /// Unified pre-switch cleanup shared by Tool Rail clicks and keyboard tool shortcuts.
+    pub(crate) fn prepare_for_tool_switch(&mut self, target_tool: Option<&str>) {
+        self.open_tool_flyout_id = None;
+        self.open_tool_flyout_anchor = None;
+        // Commit inline text with the live UI text buffer before L2 switches tools.
+        if self.snapshot.inline_text.is_some() && target_tool != Some("type") {
+            let body = self.inline_text_content.text();
+            self.exec(
+                "tool_switch.inline_text_commit",
+                CommandInvocation::new("painter.text.inline.commit", serde_json::json!({ "body": body })),
+            );
+        }
+        self.reset_transient_canvas_drags();
+        if target_tool == Some("crop") {
+            self.enter_crop_tool();
+        } else {
+            self.crop_draft = None;
+        }
+    }
+
+    /// Unified canvas-session commit shared by Options Bar ✓ (`painter.session.commit`) and `Enter`.
+    pub(crate) fn commit_active_canvas_session(&mut self, close_pen_closed: bool) {
+        if self.snapshot.inline_text.is_some() {
+            let body = self.inline_text_content.text();
+            self.exec(
+                "inline_text.commit",
+                CommandInvocation::new("painter.text.inline.commit", serde_json::json!({ "body": body })),
+            );
+            return;
+        }
+        if self.gradient_canvas_drag.is_some() {
+            self.commit_gradient_widget_drag();
+            return;
+        }
+        if self.snapshot.transform_overlay.is_some() {
+            self.transform_drag = None;
+            self.transform_interactive_cpu = false;
+            self.exec("transform.commit", CommandInvocation::new("painter.transform.commit", serde_json::json!({})));
+            return;
+        }
+        if self.snapshot.has_floating_selection {
+            self.moving_selection_float = false;
+            self.move_start_doc_pos = None;
+            self.exec("session.float.drop", CommandInvocation::new("painter.select.drop", serde_json::json!({})));
+            return;
+        }
+        if self.crop_draft.is_some() {
+            self.commit_active_crop();
+        } else if self.snapshot.active_tool == PainterTool::Lasso
+            && self.snapshot.lasso_mode == photon_painter_engine::LassoMode::Polygonal
+            && self.lasso_draft.points.len() >= 3
+        {
+            let draft = std::mem::take(&mut self.lasso_draft);
+            self.exec("lasso.commit", self.lasso_invocation(draft.points, draft.op));
+        } else if self.magnetic_lasso.is_active() {
+            self.magnetic_commit();
+        } else if self.snapshot.pen_knots.len() >= 2 {
+            self.dragging_pen_handle = false;
+            self.pen_options_dirty = false;
+            let curve = self.snapshot.active_tool == PainterTool::CurvaturePen;
+            let invocation = if close_pen_closed {
+                CommandInvocation::new(
+                    "painter.pen.close",
+                    serde_json::json!({ "closed": true, "curve": curve, "target_mode": "auto" }),
+                )
+            } else {
+                CommandInvocation::new(
+                    "painter.pen.finishOpen",
+                    serde_json::json!({ "curve": curve, "target_mode": "auto" }),
+                )
+            };
+            self.exec("pen.commit", invocation);
+        }
+    }
+
+    /// Unified canvas-session cancel shared by Options Bar ✕ (`painter.session.cancel`) and `Escape`.
+    pub(crate) fn cancel_active_canvas_session(&mut self) {
+        if self.snapshot.inline_text.is_some() {
+            self.inline_text_drag = None;
+            self.exec(
+                "inline_text.cancel",
+                CommandInvocation::new("painter.text.inline.cancel", serde_json::json!({})),
+            );
+            return;
+        }
+        if self.cancel_gradient_drag_box() || self.cancel_gradient_widget_drag() {
+            return;
+        }
+        if self.snapshot.transform_overlay.is_some() {
+            self.transform_drag = None;
+            self.transform_interactive_cpu = false;
+            self.exec("transform.cancel", CommandInvocation::new("painter.transform.cancel", serde_json::json!({})));
+            return;
+        }
+        if self.moving_selection_float || self.snapshot.has_floating_selection {
+            self.moving_selection_float = false;
+            self.move_start_doc_pos = None;
+            self.move_float_copy = false;
+            self.temp_move_cmd = false;
+            self.exec(
+                "session.float_cancel",
+                CommandInvocation::new("painter.select.floatCancel", serde_json::json!({})),
+            );
+            return;
+        }
+        let had_crop = self.crop_draft.take().is_some();
+        let had_pen = !self.snapshot.pen_knots.is_empty();
+        self.reset_transient_canvas_drags();
+        if had_crop {
+            self.exec(
+                "session.crop_cancel",
+                CommandInvocation::new("painter.crop.set", serde_json::json!({ "clear": true })),
+            );
+        }
+        if had_pen {
+            self.exec("session.pen_cancel", CommandInvocation::new("painter.pen.cancel", serde_json::json!({})));
+        }
     }
 
     fn handle_pick_screen_color(&mut self) -> Task<PainterMsg> {

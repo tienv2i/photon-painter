@@ -101,7 +101,7 @@ impl PainterApp {
         self.magnetic_lasso.live = self.trace_magnetic(anchor, pointer, false).into_iter().skip(1).collect();
     }
 
-    fn magnetic_commit(&mut self) {
+    pub(crate) fn magnetic_commit(&mut self) {
         let Some(start) = self.magnetic_lasso.start() else { return };
         let Some(end) = self.magnetic_lasso.end() else { return };
         if self.magnetic_lasso.segments.len() < 3 {
