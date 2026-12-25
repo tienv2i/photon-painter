@@ -198,6 +198,42 @@ pub fn list_item_button<'a, Message: Clone + 'a>(
 }
 
 /// Renders a themed dialog footer button (`ButtonSize::Standard`).
+fn dialog_button_shortcut_hint(button_id: &str) -> Option<&'static str> {
+    match button_id {
+        "confirm" => Some("Enter"),
+        "cancel" => Some("Esc"),
+        "save" => Some("S / Enter"),
+        "discard" => Some("D / N"),
+        "reset" => Some("Alt+R"),
+        _ => None,
+    }
+}
+
+fn dialog_button_with_shortcut_tip<'a>(
+    tokens: ThemeTokens,
+    window_id: u64,
+    dialog_id: u64,
+    button_id: impl Into<String>,
+    label: impl Into<String>,
+    variant: ButtonVariant,
+) -> Element<'a, KitEvent> {
+    let button_id = button_id.into();
+    let label = label.into();
+    let tip = dialog_button_shortcut_hint(&button_id).map(|k| format!("{label} ({k})"));
+    let btn = dialog_button(tokens, window_id, dialog_id, button_id, label, variant);
+    let Some(tip_text) = tip else {
+        return btn;
+    };
+    crate::overlay_safe_tooltip(
+        btn,
+        container(text(tip_text).size(tokens.raw.font_size_sm).color(tokens.text))
+            .padding([4, 8])
+            .style(move |_| tokens.panel_style()),
+        iced::widget::tooltip::Position::Top,
+        4.0,
+    )
+}
+
 pub fn dialog_button<'a>(
     tokens: ThemeTokens,
     window_id: u64,
@@ -1317,7 +1353,14 @@ fn dialog_model_card<'a>(
 
     let mut footer_row = row![].spacing(metrics.footer_spacing).align_y(Alignment::Center);
     for btn in model.left_buttons {
-        footer_row = footer_row.push(dialog_button(tokens, window_id, model.id, btn.id, btn.label, btn.variant));
+        footer_row = footer_row.push(dialog_button_with_shortcut_tip(
+            tokens,
+            window_id,
+            model.id,
+            btn.id,
+            btn.label,
+            btn.variant,
+        ));
     }
     if model.show_live_preview {
         let did = model.id;
@@ -1331,7 +1374,14 @@ fn dialog_model_card<'a>(
     }
     footer_row = footer_row.push(space::horizontal());
     for btn in model.right_buttons {
-        footer_row = footer_row.push(dialog_button(tokens, window_id, model.id, btn.id, btn.label, btn.variant));
+        footer_row = footer_row.push(dialog_button_with_shortcut_tip(
+            tokens,
+            window_id,
+            model.id,
+            btn.id,
+            btn.label,
+            btn.variant,
+        ));
     }
     let footer = if show_resize_grip {
         dialog_footer_strip_resizable(tokens, metrics, footer_row)

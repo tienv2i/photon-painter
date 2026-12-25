@@ -1651,6 +1651,39 @@ fn build_brush_cursor_spec(ws: &PainterState, doc_visible: bool, has_transform: 
 }
 
 impl PainterSnapshot {
+    /// Returns `true` when the active tool or overlay renders its own primary border/mask,
+    /// so raster marching ants should be temporarily hidden without modifying `show_selection_edges`.
+    pub fn selection_ants_suppressed(&self) -> bool {
+        self.transform_overlay.is_some()
+            || self.warp_overlay.is_some()
+            || self.quick_mask_tiles.is_some()
+            || self.refine_controls.is_some()
+            || self.color_range_overlay.is_some()
+            || matches!(
+                self.active_tool,
+                PainterTool::Move
+                    | PainterTool::Crop
+                    | PainterTool::SelectionBrush
+                    | PainterTool::Type
+                    | PainterTool::Pen
+                    | PainterTool::CurvaturePen
+                    | PainterTool::Width
+                    | PainterTool::AddAnchor
+                    | PainterTool::DeleteAnchor
+                    | PainterTool::ConvertPoint
+                    | PainterTool::PathSelect
+                    | PainterTool::DirectSelect
+                    | PainterTool::Blend
+                    | PainterTool::Shape
+                    | PainterTool::VectorBrush
+            )
+    }
+
+    /// Returns whether raster selection marching ants should currently be drawn and animated.
+    pub fn effective_show_selection_edges(&self) -> bool {
+        self.show_selection_edges && !self.selection_ants_suppressed()
+    }
+
     pub(crate) fn move_transform_controls(&self) -> Option<TransformOverlaySpec> {
         let doc = self.active_doc.as_ref().filter(|doc| doc.move_transformable)?;
         let bounds = self.move_show_transform_box_uv?;

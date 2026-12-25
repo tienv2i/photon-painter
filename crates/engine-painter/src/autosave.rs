@@ -225,4 +225,36 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[test]
+    fn unsaved_discard_clears_autosave_snapshot_so_doc_is_not_recovered() -> Result<()> {
+        set_autosave_instance_id(std::process::id().wrapping_mul(31).wrapping_add(7));
+        let dir = default_autosave_dir();
+        let _ = fs::remove_dir_all(&dir);
+
+        let mut install = Install::default();
+        photon_painter_engine_ui::register(&mut install);
+        crate::register(&mut install);
+        let mut s = Session::from_install(install);
+        s.execute(CommandInvocation::new(
+            "painter.doc.new",
+            json!({ "width": 32, "height": 32, "transparent": true }),
+        ))?;
+        s.execute(CommandInvocation::new(
+            "painter.shape.create",
+            json!({ "kind": "rectangle", "x0": 4.0, "y0": 4.0, "x1": 24.0, "y1": 24.0 }),
+        ))?;
+        let saved = s.execute(CommandInvocation::new("painter.doc.autosave", json!({})))?;
+        assert_eq!(saved.data["saved_count"].as_u64(), Some(1));
+        let listed = s.execute(CommandInvocation::new("painter.doc.listRecovery", json!({})))?;
+        assert_eq!(listed.data["count"].as_u64(), Some(1));
+
+        s.execute(CommandInvocation::new("painter.doc.close", json!({})))?;
+        s.execute(CommandInvocation::new("painter.doc.unsavedResolve", json!({ "action": "discard" })))?;
+        let after = s.execute(CommandInvocation::new("painter.doc.listRecovery", json!({})))?;
+        assert_eq!(after.data["count"].as_u64(), Some(0));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

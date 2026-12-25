@@ -638,15 +638,12 @@ fn canvas_stage<'a>(tokens: ThemeTokens, snap: &'a PainterSnapshot, gpu: CanvasG
         (Some(doc), Some(handle)) => {
             let handle_clone = handle.clone();
             let doc_owned = doc.clone();
-            let sel_outline = snap.show_selection_edges.then(|| snap.selection_outline.clone()).flatten();
+            let show_ants = snap.effective_show_selection_edges();
+            let sel_outline = show_ants.then(|| snap.selection_outline.clone()).flatten();
             let sel_offset_uv = snap.selection_offset_uv;
             let sel_edges_uv = if let Some(image) = snap.refine_image.as_ref() {
                 image.edges.clone()
-            } else if snap.show_selection_edges
-                && snap.quick_mask_tiles.is_none()
-                && snap.active_tool != PainterTool::SelectionBrush
-                && snap.refine_controls.is_none()
-            {
+            } else if show_ants {
                 snap.selection_edges_uv.clone()
             } else {
                 Default::default()

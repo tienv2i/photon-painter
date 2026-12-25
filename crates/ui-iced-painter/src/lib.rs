@@ -645,9 +645,7 @@ impl PainterApp {
                 || self.snapshot.ui_dialog.as_ref().is_some_and(|d| d.progress.is_some())
                 || (self.object_tool_active() && self.snapshot.object_finder)
                 || (self.window_focused
-                    && self.snapshot.show_selection_edges
-                    && self.snapshot.quick_mask_tiles.is_none()
-                    && self.snapshot.active_tool != PainterTool::SelectionBrush
+                    && self.snapshot.effective_show_selection_edges()
                     && !self.snapshot.selection_edges_uv.is_empty())
             {
                 Subscription::run(selection_tick_stream)
@@ -6783,6 +6781,72 @@ mod tests {
             "user guide must highlight as snapped during Free Transform translation"
         );
         app.exec("tf.cancel", CommandInvocation::new("painter.transform.cancel", json!({})));
+    }
+
+    #[test]
+    fn selection_ants_suppress_on_overlay_tools_and_restore_without_mutating_toggle() {
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1280.0, 800.0]);
+        app.exec(
+            "doc.new",
+            CommandInvocation::new("painter.doc.new", json!({ "width": 128, "height": 128, "transparent": true })),
+        );
+        app.exec(
+            "sel.rect",
+            CommandInvocation::new("painter.select.rect", json!({ "x": 16, "y": 16, "width": 64, "height": 64 })),
+        );
+        app.exec("tool.marquee", CommandInvocation::new("painter.tool.select", json!({ "tool": "marquee_rect" })));
+        assert!(app.snapshot.show_selection_edges);
+        assert!(app.snapshot.effective_show_selection_edges());
+
+        // Switching to Move, Crop, Pen, Shape, Type suppresses ants while keeping show_selection_edges true.
+        for tool in ["move", "crop", "pen", "shape", "type"] {
+            app.exec("tool.switch", CommandInvocation::new("painter.tool.select", json!({ "tool": tool })));
+            assert!(app.snapshot.show_selection_edges, "tool `{tool}` must not mutate user show_selection_edges");
+            assert!(!app.snapshot.effective_show_selection_edges(), "tool `{tool}` must hide marching ants");
+        }
+
+        // Switching back to Brush or Marquee auto-restores ants.
+        app.exec("tool.brush", CommandInvocation::new("painter.tool.select", json!({ "tool": "brush" })));
+        assert!(app.snapshot.effective_show_selection_edges());
+
+        // Free Transform suppresses ants even while active_tool is Brush, then restores on Cancel.
+        app.exec("tf.begin", CommandInvocation::new("painter.transform.begin", json!({})));
+        assert!(!app.snapshot.effective_show_selection_edges());
+        app.exec("tf.cancel", CommandInvocation::new("painter.transform.cancel", json!({})));
+        assert!(app.snapshot.effective_show_selection_edges());
+    }
+
+    #[test]
+    fn unsaved_dialog_supports_keyboard_discard_shortcut() {
+        use iced::keyboard;
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1280.0, 800.0]);
+        app.exec(
+            "doc.new",
+            CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64, "transparent": true })),
+        );
+        app.exec(
+            "shape.add",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "rectangle", "x0": 4, "y0": 4, "x1": 32, "y1": 32 }),
+            ),
+        );
+        app.exec("doc.close", CommandInvocation::new("painter.doc.close", json!({})));
+        assert!(app.snapshot.ui_dialog.as_ref().is_some_and(|d| {
+            d.right_buttons.iter().any(|b| b.id == "save") && d.left_buttons.iter().any(|b| b.id == "discard")
+        }));
+
+        // Pressing 'D' triggers Don't Save (discard) and closes the document cleanly.
+        let _ = app.handle_key_pressed(
+            keyboard::Key::Character("d".into()),
+            keyboard::key::Physical::Code(keyboard::key::Code::KeyD),
+            keyboard::Modifiers::empty(),
+        );
+        assert!(app.snapshot.ui_dialog.is_none());
+        assert!(app.snapshot.active_doc.is_none());
     }
 
     #[test]

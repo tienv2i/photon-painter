@@ -338,6 +338,9 @@ fn maybe_close_or_prompt(
         let closed_ids: Vec<u64> =
             before_ids.into_iter().filter(|id| !slot.documents.iter().any(|d| d.id == *id)).collect();
         if !closed_ids.is_empty() {
+            for id in &closed_ids {
+                crate::autosave::clear_autosave_for_doc(*id);
+            }
             if bool_closed_result {
                 for id in &closed_ids {
                     slot.opened_outside_history.remove(id);
@@ -510,6 +513,9 @@ pub fn handle_doc_unsaved_resolve(session: &mut Session, args: &Value) -> Result
                 let closed_ids: Vec<u64> =
                     before_ids.into_iter().filter(|id| !slot.documents.iter().any(|d| d.id == *id)).collect();
                 if !closed_ids.is_empty() {
+                    for id in &closed_ids {
+                        crate::autosave::clear_autosave_for_doc(*id);
+                    }
                     slot.mark_closed_outside_history(&closed_ids);
                 }
                 (closed, slot.splash_open, slot.active_id, clear)

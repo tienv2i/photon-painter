@@ -165,26 +165,84 @@ impl PainterApp {
             return Some(Task::none());
         }
         if let Some(dlg) = self.snapshot.ui_dialog.as_ref() {
+            let id = dlg.id;
+            let has_confirm = dlg.right_buttons.iter().any(|b| b.id == "confirm");
+            let has_save = dlg.right_buttons.iter().any(|b| b.id == "save");
+            let has_discard = dlg.left_buttons.iter().any(|b| b.id == "discard")
+                || dlg.right_buttons.iter().any(|b| b.id == "discard");
+            let has_reset = dlg.left_buttons.iter().any(|b| b.id == "reset");
+            let is_unsaved = has_save && has_discard;
+            let no_mods = !modifiers.shift() && !modifiers.alt() && !modifiers.command();
+
             if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
-                let id = dlg.id;
                 self.exec(
                     "ui_dialog.esc",
                     CommandInvocation::new("ui.dialog.cancel", serde_json::json!({ "dialog_id": id })),
                 );
                 return Some(self.follow_up_unsaved_close());
             }
-            if matches!(key, keyboard::Key::Named(keyboard::key::Named::Enter))
-                && !modifiers.shift()
-                && !modifiers.alt()
+            if matches!(key, keyboard::Key::Named(keyboard::key::Named::Enter)) && no_mods {
+                if has_confirm {
+                    self.exec(
+                        "ui_dialog.enter",
+                        CommandInvocation::new("ui.dialog.confirm", serde_json::json!({ "dialog_id": id })),
+                    );
+                    return Some(self.follow_up_unsaved_close());
+                }
+                if has_save {
+                    self.exec(
+                        "ui_dialog.enter_save",
+                        CommandInvocation::new(
+                            "ui.dialog.pressButton",
+                            serde_json::json!({ "dialog_id": id, "button_id": "save" }),
+                        ),
+                    );
+                    return Some(self.follow_up_unsaved_close());
+                }
+            }
+            if modifiers.alt()
                 && !modifiers.command()
-                && dlg.right_buttons.iter().any(|b| b.id == "confirm")
+                && !modifiers.shift()
+                && has_reset
+                && matches!(key.as_ref(), keyboard::Key::Character("r" | "R"))
             {
-                let id = dlg.id;
                 self.exec(
-                    "ui_dialog.enter",
-                    CommandInvocation::new("ui.dialog.confirm", serde_json::json!({ "dialog_id": id })),
+                    "ui_dialog.reset",
+                    CommandInvocation::new("ui.dialog.reset", serde_json::json!({ "dialog_id": id })),
                 );
-                return Some(self.follow_up_unsaved_close());
+                return Some(Task::none());
+            }
+            if is_unsaved && no_mods {
+                match key.as_ref() {
+                    keyboard::Key::Character("s" | "S") if has_save => {
+                        self.exec(
+                            "ui_dialog.unsaved.save",
+                            CommandInvocation::new(
+                                "ui.dialog.pressButton",
+                                serde_json::json!({ "dialog_id": id, "button_id": "save" }),
+                            ),
+                        );
+                        return Some(self.follow_up_unsaved_close());
+                    }
+                    keyboard::Key::Character("d" | "D" | "n" | "N") if has_discard => {
+                        self.exec(
+                            "ui_dialog.unsaved.discard",
+                            CommandInvocation::new(
+                                "ui.dialog.pressButton",
+                                serde_json::json!({ "dialog_id": id, "button_id": "discard" }),
+                            ),
+                        );
+                        return Some(self.follow_up_unsaved_close());
+                    }
+                    keyboard::Key::Character("c" | "C") => {
+                        self.exec(
+                            "ui_dialog.unsaved.cancel",
+                            CommandInvocation::new("ui.dialog.cancel", serde_json::json!({ "dialog_id": id })),
+                        );
+                        return Some(self.follow_up_unsaved_close());
+                    }
+                    _ => {}
+                }
             }
             return Some(Task::none());
         }
