@@ -748,6 +748,7 @@ fn positioned_dialog_card<'a, Message: 'a>(
     dialog_card: Element<'a, Message>,
     dialog_pos: Option<[f32; 2]>,
     dialog_size: Option<[f32; 2]>,
+    preferred_width: Option<f32>,
     window_size: Size,
 ) -> iced::widget::Container<'a, Message> {
     let metrics = DialogMetrics::from_tokens(&tokens.raw);
@@ -756,7 +757,8 @@ fn positioned_dialog_card<'a, Message: 'a>(
     let max_avail_w = (avail[0] - 24.0).max(160.0);
     let max_avail_h = (avail[1] - 24.0).max(120.0);
 
-    let card_w = dialog_size.map_or(metrics.card_width.min(cap_w), |s| s[0].min(max_avail_w));
+    let card_w =
+        dialog_size.map_or_else(|| preferred_width.unwrap_or(metrics.card_width).min(cap_w), |s| s[0].min(max_avail_w));
     let ref_h = dialog_size.map_or(cap_h.min(440.0), |s| s[1].min(max_avail_h));
     let clamp_h = dialog_size.map_or(metrics.min_height.min(cap_h), |s| s[1].min(max_avail_h));
     let [pos_x, pos_y] = match dialog_pos {
@@ -901,11 +903,24 @@ pub fn modal_overlay<'a, Message: 'a>(
     dialog_size: Option<[f32; 2]>,
     window_size: Size,
 ) -> Element<'a, Message> {
+    modal_overlay_preferred(tokens, base, dialog_card, dialog_pos, dialog_size, None, window_size)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modal_overlay_preferred<'a, Message: 'a>(
+    tokens: ThemeTokens,
+    base: Element<'a, Message>,
+    dialog_card: Element<'a, Message>,
+    dialog_pos: Option<[f32; 2]>,
+    dialog_size: Option<[f32; 2]>,
+    preferred_width: Option<f32>,
+    window_size: Size,
+) -> Element<'a, Message> {
     let backdrop = crate::inspect::inspect_occluder(
         "dialog.modal.backdrop",
         crate::inspect::InspectLayer::Modal,
         pointer_shield(
-            positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, window_size)
+            positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, preferred_width, window_size)
                 .style(move |_| tokens.backdrop_style()),
         ),
     );
@@ -921,7 +936,7 @@ pub fn floating_card_layer<'a, Message: 'a>(
     dialog_size: Option<[f32; 2]>,
     window_size: Size,
 ) -> Element<'a, Message> {
-    let layer = positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, window_size);
+    let layer = positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, None, window_size);
     stack![base, layer].width(Length::Fill).height(Length::Fill).into()
 }
 
@@ -936,7 +951,7 @@ pub fn interaction_only_overlay<'a, Message: 'a>(
     window_size: Size,
 ) -> Element<'a, Message> {
     let shield =
-        pointer_shield(positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, window_size).style(
+        pointer_shield(positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, None, window_size).style(
             move |_| iced::widget::container::Style {
                 background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.12).into()),
                 ..Default::default()
@@ -1133,7 +1148,9 @@ pub fn dialog_model_overlay<'a, Message: 'a>(
     let metrics = DialogMetrics::from_tokens(&tokens.raw);
     let avail = [window_size.width.max(200.0), window_size.height.max(160.0)];
     let [_, cap_h] = metrics.max_viewport_size(avail);
-    let width = dialog_size.map_or(metrics.card_width, |s| s[0]).min(avail[0] - 24.0);
+    let preferred_width = model.preferred_width;
+    let base_w = dialog_size.map_or_else(|| preferred_width.unwrap_or(metrics.card_width), |s| s[0]);
+    let width = base_w.min((avail[0] - 24.0).max(160.0));
     let dialog_pos = if dialog_size.is_none() && model.left_tab_width(width).is_some() {
         dialog_pos.map(|pos| metrics.side_tab_anchor(avail, pos, model.tabs.len()))
     } else {
@@ -1143,7 +1160,7 @@ pub fn dialog_model_overlay<'a, Message: 'a>(
     let card =
         dialog_model_card(tokens, model, window_id, dialog_size.is_some(), true, Some(max_card_h), None, &[], width)
             .map(map_event);
-    modal_overlay(tokens, base, card, dialog_pos, dialog_size, window_size)
+    modal_overlay_preferred(tokens, base, card, dialog_pos, dialog_size, preferred_width, window_size)
 }
 
 /// Positions an engine dialog as a floating non-modal panel while leaving the uncovered canvas interactive.

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use iced::widget::image::Handle;
 use photon_painter_engine::painter::RetouchState;
@@ -36,6 +36,96 @@ pub(crate) use tint::object_tint;
 #[cfg(test)]
 mod tests;
 use photon_painter_ui_iced_kit::image_stage::SparseMaskOverlay;
+
+/// Packed active transparency checkerboard configuration shared by main canvas and studio dialogs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CheckerboardConfig {
+    pub(crate) even: u8,
+    pub(crate) odd: u8,
+    pub(crate) cell_px: i32,
+}
+
+impl Default for CheckerboardConfig {
+    fn default() -> Self {
+        Self { even: 46, odd: 58, cell_px: 12 }
+    }
+}
+
+impl CheckerboardConfig {
+    pub(crate) const fn from_settings(
+        style: photon_painter_engine::CheckerboardStyle,
+        size: photon_painter_engine::CheckerboardSize,
+    ) -> Self {
+        let (even, odd) = style.luma_pair();
+        Self { even, odd, cell_px: size.cell_px() }
+    }
+
+    pub(crate) const fn pack(self) -> u32 {
+        let cell = if self.cell_px < 1 {
+            1
+        } else if self.cell_px > 255 {
+            255
+        } else {
+            self.cell_px
+        };
+        ((self.even as u32) << 16) | ((self.odd as u32) << 8) | (cell as u32)
+    }
+
+    pub(crate) const fn unpack(bits: u32) -> Self {
+        let even = ((bits >> 16) & 0xff) as u8;
+        let odd = ((bits >> 8) & 0xff) as u8;
+        let cell = (bits & 0xff) as i32;
+        Self { even, odd, cell_px: if cell <= 0 { 12 } else { cell } }
+    }
+
+    pub(crate) const fn blend_pixel(self, x: i32, y: i32, rgba: [u8; 4]) -> [u8; 4] {
+        if rgba[3] == 255 {
+            return rgba;
+        }
+        let cell = if self.cell_px <= 0 { 12 } else { self.cell_px };
+        let background =
+            if (x.div_euclid(cell) + y.div_euclid(cell)) % 2 == 0 { self.even as u16 } else { self.odd as u16 };
+        let alpha = rgba[3] as u16;
+        let inv = 255 - alpha;
+        let r = ((rgba[0] as u16 * alpha + background * inv + 127) / 255) as u8;
+        let g = ((rgba[1] as u16 * alpha + background * inv + 127) / 255) as u8;
+        let b = ((rgba[2] as u16 * alpha + background * inv + 127) / 255) as u8;
+        [r, g, b, 255]
+    }
+}
+
+static ACTIVE_CHECKERBOARD: AtomicU32 = AtomicU32::new((46u32 << 16) | (58u32 << 8) | 12u32);
+
+pub(crate) fn active_checkerboard() -> CheckerboardConfig {
+    CheckerboardConfig::unpack(ACTIVE_CHECKERBOARD.load(Ordering::Relaxed))
+}
+
+pub(crate) fn set_active_checkerboard(cfg: CheckerboardConfig) {
+    ACTIVE_CHECKERBOARD.store(cfg.pack(), Ordering::Relaxed);
+}
+
+fn display_signature(doc: &PainterDocument) -> u64 {
+    let checker_bits = u64::from(active_checkerboard().pack());
+    alpha_display_signature(doc) ^ (checker_bits.rotate_left(29))
+}
+
+/// Composites an entire RGBA8 buffer over the active studio checkerboard (for transparent previews).
+pub(crate) fn blend_checker_rgba8(rgba: &[u8], width: u32, height: u32, cfg: CheckerboardConfig) -> Vec<u8> {
+    let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    if rgba.len() < expected {
+        return Vec::new();
+    }
+    let mut out = vec![0u8; expected];
+    for y in 0..height as i32 {
+        let row_off = y as usize * width as usize * 4;
+        for x in 0..width as i32 {
+            let i = row_off + x as usize * 4;
+            let px = [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]];
+            out[i..i + 4].copy_from_slice(&cfg.blend_pixel(x, y, px));
+        }
+    }
+    out
+}
 
 pub(crate) const MAX_LIVE_PREVIEW_EDGE: u32 = 2048;
 
@@ -184,6 +274,13 @@ fn sync_color_range_handles(
     (overlay, thumbnail)
 }
 
+fn sync_runtime_preferences(guard: &mut photon_painter_engine::Session) {
+    if let Ok(ui) = guard.slot::<UiState>() {
+        set_active_checkerboard(CheckerboardConfig::from_settings(ui.checkerboard_style, ui.checkerboard_size));
+    }
+    photon_painter_engine::painter::ai_runtime_slot::sync_warmup_policy_from_settings(guard);
+}
+
 pub(crate) fn sync_snapshot_with_cache(
     session: &SharedSession,
     gpu_cache: &mut Option<CachedGpuDocument>,
@@ -195,6 +292,7 @@ pub(crate) fn sync_snapshot_with_cache(
     let Ok(mut guard) = session.lock() else {
         return PainterSnapshot::default();
     };
+    sync_runtime_preferences(&mut guard);
     maybe_run_color_picker_preview(&mut guard);
 
     let Ok(docs) = guard.slot::<PainterDocumentSlot>() else {
@@ -230,7 +328,7 @@ pub(crate) fn sync_snapshot_with_cache(
         .and_then(|ws| ws.last_dirty_rect);
 
     let live_preview = ws_state.is_none_or(|ws| ws.transform_live_preview);
-    let alpha_sig = alpha_display_signature(doc);
+    let alpha_sig = display_signature(doc);
     let has_active_move = ws_state.is_some_and(|ws| ws.active_move.as_ref().is_some_and(|m| m.doc_id == doc.id));
     let active_float = ws_state.and_then(|ws| ws.active_float.as_ref().filter(|f| f.doc_id == doc.id));
     let float_previewing = active_float.is_some_and(|fl| fl.deferred && can_gpu_float_preview(doc, fl));
@@ -636,7 +734,7 @@ pub(crate) fn sync_stroke_canvas_only(
             c.transform_sel_runs = None;
         }
     }
-    let alpha_sig = alpha_display_signature(doc);
+    let alpha_sig = display_signature(doc);
     let already_fresh = gpu_cache.as_ref().is_some_and(|c| {
         c.doc_id == doc.id
             && c.revision == doc.revision
@@ -767,7 +865,7 @@ fn patch_cached_gpu_doc(
     c.revision = doc.revision;
     c.pixel_revision = doc.pixel_revision();
     c.channel_mask = doc.channel_mask;
-    c.alpha_display_sig = alpha_display_signature(doc);
+    c.alpha_display_sig = display_signature(doc);
     c.histogram = None;
     if c.tile_handles.is_empty() {
         c.mirrored_overview = None;
@@ -901,7 +999,7 @@ pub(crate) fn build_cached_gpu_doc(doc: &PainterDocument, quick_mask_active: boo
         quick_mask_tiles,
         selection_tint: None,
         channel_mask: doc.channel_mask,
-        alpha_display_sig: alpha_display_signature(doc),
+        alpha_display_sig: display_signature(doc),
         mip_levels,
         tiles_mirrored: doc.view_mirror_h,
         tile_handles,
@@ -2236,13 +2334,7 @@ fn display_pixel(
     } else {
         rgba
     };
-    if disp[3] == 255 {
-        return disp;
-    }
-    let background: u16 = if (x / 12 + y / 12) % 2 == 0 { 46 } else { 58 };
-    let alpha = u16::from(disp[3]);
-    let channel = |v: u8| ((u16::from(v) * alpha + background * (255 - alpha) + 127) / 255) as u8;
-    [channel(disp[0]), channel(disp[1]), channel(disp[2]), 255]
+    active_checkerboard().blend_pixel(x, y, disp)
 }
 
 /// Proxy max edge for live interactive gradient drag previews (`384x384x4 < 600 KB`, zero downscale).

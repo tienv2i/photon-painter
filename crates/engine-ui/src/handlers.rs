@@ -168,6 +168,8 @@ pub(crate) fn cmd_dialog_open(s: &mut Session, params: &Value) -> Result<Value> 
         #[serde(default)]
         tab_placement: crate::DialogTabPlacement,
         #[serde(default)]
+        preferred_width: Option<f32>,
+        #[serde(default)]
         active_tab: Option<String>,
         #[serde(default)]
         show_live_preview: bool,
@@ -202,6 +204,7 @@ pub(crate) fn cmd_dialog_open(s: &mut Session, params: &Value) -> Result<Value> 
         tabs: p.tabs,
         field_groups: p.field_groups,
         tab_placement: p.tab_placement,
+        preferred_width: p.preferred_width.filter(|w| w.is_finite()).map(|w| w.clamp(240.0, 1200.0)),
         active_tab,
         show_live_preview: p.show_live_preview,
         live_preview: p.live_preview,

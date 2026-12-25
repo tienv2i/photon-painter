@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    ButtonVariant, DialogButton, DialogButtonSlot, DialogChoice, DialogFieldKind, DialogFieldSpec, DialogTabSpec,
-    Locale, UiAppearance, UiFontFamily, UiFontSize, UiIconSize, UiScalePreference, UiState, UiThemeMode,
+    AiWarmupSetting, ButtonVariant, CheckerboardSize, CheckerboardStyle, DEFAULT_AUTOSAVE_SECS, DEFAULT_HISTORY_STEPS,
+    DialogButton, DialogButtonSlot, DialogChoice, DialogFieldKind, DialogFieldSpec, DialogTabSpec, Locale,
+    MAX_AUTOSAVE_SECS, MAX_HISTORY_STEPS, MIN_AUTOSAVE_SECS, MIN_HISTORY_STEPS, UiAppearance, UiFontFamily, UiFontSize,
+    UiIconSize, UiScalePreference, UiState, UiThemeMode,
 };
 
 /// Selectable GUI rendering backend for `PhotonCZ Viewer`.
@@ -86,6 +88,14 @@ const fn default_true() -> bool {
     true
 }
 
+const fn default_history_steps() -> usize {
+    DEFAULT_HISTORY_STEPS
+}
+
+const fn default_autosave_secs() -> u32 {
+    DEFAULT_AUTOSAVE_SECS
+}
+
 /// Persisted user preferences shared across launcher, viewer backends, and future editor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -114,6 +124,28 @@ pub struct AppSettings {
     /// User-customized keyboard shortcut overrides (`action_id -> canonical chord`, e.g. `"shortcut.tool.brush" -> "Alt+B"`).
     #[serde(default)]
     pub shortcut_overrides: BTreeMap<String, String>,
+    /// Transparency checkerboard palette for canvas and AI Studio previews.
+    #[serde(default)]
+    pub checkerboard_style: CheckerboardStyle,
+    /// Transparency checkerboard cell size in pixels.
+    #[serde(default)]
+    pub checkerboard_size: CheckerboardSize,
+    #[serde(default)]
+    pub default_show_rulers: bool,
+    #[serde(default)]
+    pub default_show_grid: bool,
+    #[serde(default)]
+    pub default_pixel_grid: bool,
+    #[serde(default = "default_true")]
+    pub default_snap_enabled: bool,
+    #[serde(default = "default_history_steps")]
+    pub max_history_steps: usize,
+    #[serde(default = "default_true")]
+    pub autosave_enabled: bool,
+    #[serde(default = "default_autosave_secs")]
+    pub autosave_interval_secs: u32,
+    #[serde(default)]
+    pub ai_warmup_policy: AiWarmupSetting,
 }
 
 impl Default for AppSettings {
@@ -130,6 +162,16 @@ impl Default for AppSettings {
             canvas_control_scheme: crate::CanvasControlScheme::Krita,
             krita_canvas_mode: true,
             shortcut_overrides: BTreeMap::new(),
+            checkerboard_style: CheckerboardStyle::default(),
+            checkerboard_size: CheckerboardSize::default(),
+            default_show_rulers: false,
+            default_show_grid: false,
+            default_pixel_grid: false,
+            default_snap_enabled: true,
+            max_history_steps: DEFAULT_HISTORY_STEPS,
+            autosave_enabled: true,
+            autosave_interval_secs: DEFAULT_AUTOSAVE_SECS,
+            ai_warmup_policy: AiWarmupSetting::default(),
         }
     }
 }
@@ -240,8 +282,19 @@ pub fn attach_storage(session: &mut Session, path: Option<PathBuf>, boot_backend
         ui.canvas_control_scheme = loaded.canvas_control_scheme;
         ui.krita_canvas_mode = loaded.canvas_control_scheme == crate::CanvasControlScheme::Krita;
         ui.shortcut_overrides = loaded.shortcut_overrides;
+        ui.checkerboard_style = loaded.checkerboard_style;
+        ui.checkerboard_size = loaded.checkerboard_size;
+        ui.default_show_rulers = loaded.default_show_rulers;
+        ui.default_show_grid = loaded.default_show_grid;
+        ui.default_pixel_grid = loaded.default_pixel_grid;
+        ui.default_snap_enabled = loaded.default_snap_enabled;
+        ui.max_history_steps = loaded.max_history_steps.clamp(MIN_HISTORY_STEPS, MAX_HISTORY_STEPS);
+        ui.autosave_enabled = loaded.autosave_enabled;
+        ui.autosave_interval_secs = loaded.autosave_interval_secs.clamp(MIN_AUTOSAVE_SECS, MAX_AUTOSAVE_SECS);
+        ui.ai_warmup_policy = loaded.ai_warmup_policy;
         ui.bump_revision();
     }
+    session.set_max_history(loaded.max_history_steps);
     Ok(())
 }
 
@@ -279,13 +332,21 @@ pub fn settings_table() -> Table {
             CommandSpec {
                 id: "settings.apply",
                 label: "Apply Settings",
-                summary: "Apply and persist renderer backend, theme, and locale settings",
+                summary: "Apply and persist renderer backend, theme, canvas, performance, AI, and locale settings",
+                params_schema: settings_apply_schema(),
+                enabled: always_enabled,
+                run: cmd_settings_apply,
+                journal: true,
+                undoable: false,
+            },
+            CommandSpec {
+                id: "settings.preview",
+                label: "Preview Settings",
+                summary: "Live-preview theme, appearance, canvas, and locale changes while Settings dialog is open",
                 params_schema: json!({
                     "type": "object",
                     "properties": {
-                        "viewer_backend": { "type": "string", "enum": ["egui-glow", "iced-wgpu"] },
-                        "startup_fit": { "type": "string", "enum": ["auto_fit", "fixed_size"] },
-                        "theme": { "type": "string", "enum": ["dark", "light", "high_contrast"] },
+                        "theme": { "type": "string", "enum": ["system", "dark", "light", "high_contrast"] },
                         "ui_font": { "type": "string", "enum": ["noto_sans", "adwaita_sans", "noto_serif"] },
                         "font_size": { "type": "string", "enum": ["small", "medium", "large"] },
                         "icon_size": { "type": "string", "enum": ["compact", "standard", "large"] },
@@ -295,32 +356,10 @@ pub fn settings_table() -> Table {
                         "show_viewer_controls": { "type": "boolean" },
                         "show_status_bar": { "type": "boolean" },
                         "canvas_control_scheme": { "type": "string", "enum": ["photoshop", "krita", "hybrid"] },
-                        "krita_canvas_mode": { "type": "boolean" }
+                        "krita_canvas_mode": { "type": "boolean" },
+                        "checkerboard_style": { "type": "string", "enum": ["dark", "medium", "light"] },
+                        "checkerboard_size": { "type": "string", "enum": ["small", "medium", "large"] }
                     }
-                }),
-                enabled: always_enabled,
-                run: cmd_settings_apply,
-                journal: true,
-                undoable: false,
-            },
-            CommandSpec {
-                id: "settings.preview",
-                label: "Preview Settings",
-                summary: "Live-preview theme and locale changes while Settings dialog is open",
-                params_schema: json!({
-                    "type": "object",
-                "properties": {
-                    "theme": { "type": "string", "enum": ["dark", "light", "high_contrast"] },
-                    "ui_font": { "type": "string", "enum": ["noto_sans", "adwaita_sans", "noto_serif"] },
-                    "font_size": { "type": "string", "enum": ["small", "medium", "large"] },
-                    "icon_size": { "type": "string", "enum": ["compact", "standard", "large"] },
-                    "ui_scale": { "type": "string", "enum": ["auto", "scale_85", "scale_100", "scale_125", "scale_150", "scale_175", "scale_200"] },
-                    "locale": { "type": "string", "enum": ["en", "vi"] },
-                    "auto_hide_toolbar": { "type": "boolean" },
-                    "show_viewer_controls": { "type": "boolean" },
-                    "show_status_bar": { "type": "boolean" },
-                        "krita_canvas_mode": { "type": "boolean" }
-                }
                 }),
                 enabled: always_enabled,
                 run: cmd_settings_preview,
@@ -391,19 +430,73 @@ fn cmd_settings_get(s: &mut Session, _: &Value) -> Result<Value> {
     }))
 }
 
+fn settings_apply_schema() -> Value {
+    let mut props = serde_json::Map::new();
+    props.insert("viewer_backend".to_string(), json!({ "type": "string", "enum": ["egui-glow", "iced-wgpu"] }));
+    props.insert(
+        "startup_fit".to_string(),
+        json!({ "type": "string", "enum": ["auto_fit", "fixed_size", "maximized"] }),
+    );
+    props
+        .insert("theme".to_string(), json!({ "type": "string", "enum": ["system", "dark", "light", "high_contrast"] }));
+    props.insert(
+        "ui_font".to_string(),
+        json!({ "type": "string", "enum": ["noto_sans", "adwaita_sans", "noto_serif"] }),
+    );
+    props.insert("font_size".to_string(), json!({ "type": "string", "enum": ["small", "medium", "large"] }));
+    props.insert("icon_size".to_string(), json!({ "type": "string", "enum": ["compact", "standard", "large"] }));
+    props.insert(
+        "ui_scale".to_string(),
+        json!({ "type": "string", "enum": ["auto", "scale_85", "scale_100", "scale_125", "scale_150", "scale_175", "scale_200"] }),
+    );
+    props.insert("locale".to_string(), json!({ "type": "string", "enum": ["en", "vi"] }));
+    props.insert("auto_hide_toolbar".to_string(), json!({ "type": "boolean" }));
+    props.insert("show_viewer_controls".to_string(), json!({ "type": "boolean" }));
+    props.insert("show_status_bar".to_string(), json!({ "type": "boolean" }));
+    props.insert(
+        "canvas_control_scheme".to_string(),
+        json!({ "type": "string", "enum": ["photoshop", "krita", "hybrid"] }),
+    );
+    props.insert("krita_canvas_mode".to_string(), json!({ "type": "boolean" }));
+    props.insert("checkerboard_style".to_string(), json!({ "type": "string", "enum": ["dark", "medium", "light"] }));
+    props.insert("checkerboard_size".to_string(), json!({ "type": "string", "enum": ["small", "medium", "large"] }));
+    props.insert("default_show_rulers".to_string(), json!({ "type": "boolean" }));
+    props.insert("default_show_grid".to_string(), json!({ "type": "boolean" }));
+    props.insert("default_pixel_grid".to_string(), json!({ "type": "boolean" }));
+    props.insert("default_snap_enabled".to_string(), json!({ "type": "boolean" }));
+    props.insert(
+        "max_history_steps".to_string(),
+        json!({ "type": "integer", "minimum": MIN_HISTORY_STEPS, "maximum": MAX_HISTORY_STEPS }),
+    );
+    props.insert("autosave_enabled".to_string(), json!({ "type": "boolean" }));
+    props.insert(
+        "autosave_interval_secs".to_string(),
+        json!({ "type": "integer", "minimum": MIN_AUTOSAVE_SECS, "maximum": MAX_AUTOSAVE_SECS }),
+    );
+    props.insert(
+        "ai_warmup_policy".to_string(),
+        json!({ "type": "string", "enum": ["on_studio_open", "idle_after_startup", "on_demand"] }),
+    );
+    for sc in crate::CUSTOMIZABLE_PAINTER_SHORTCUTS {
+        props.insert(sc.action_id.to_string(), json!({ "type": "string" }));
+    }
+    json!({ "type": "object", "properties": props })
+}
+
 fn cmd_settings_open(s: &mut Session, _: &Value) -> Result<Value> {
-    let (scope, settings, note_text) = {
+    let (scope, settings, note_text, config_path) = {
         let slot = s.slot::<SettingsSlot>()?;
         let ui = s.slot::<UiState>()?;
         let cur = SettingsSlotSnapshot::from_slot(slot, ui);
-        (slot.scope, cur.settings, cur.restart_note)
+        let cfg = slot.storage_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "—".to_string());
+        (slot.scope, cur.settings, cur.restart_note, cfg)
     };
     let defaults = AppSettings::default();
-    let (field_specs, general_keys, appearance_keys, shortcut_keys, fields, reset_fields) = {
+    let (field_specs, general_keys, appearance_keys, extra_tabs, fields, reset_fields) = {
         let ui = s.slot::<UiState>()?;
         let default_note = ui.i18n.tr(defaults.locale, "ui.settings.restart_note");
         let tr = |key: &str| ui.tr(key);
-        build_settings_dialog_schema(scope, &settings, &note_text, &defaults, &default_note, &tr)
+        build_settings_dialog_schema(scope, &settings, &note_text, &config_path, &defaults, &default_note, &tr)
     };
     let mut tabs = vec![
         DialogTabSpec {
@@ -419,19 +512,12 @@ fn cmd_settings_open(s: &mut Session, _: &Value) -> Result<Value> {
             fields: appearance_keys,
         },
     ];
-    if !shortcut_keys.is_empty() {
-        tabs.push(DialogTabSpec {
-            id: "shortcuts".to_string(),
-            label: "Shortcuts".to_string(),
-            label_key: Some("ui.settings.tab.shortcuts".to_string()),
-            fields: shortcut_keys,
-        });
-    }
+    tabs.extend(extra_tabs);
     tabs.push(DialogTabSpec {
         id: "debug".to_string(),
         label: "Debug".to_string(),
         label_key: Some("ui.settings.tab.debug".to_string()),
-        fields: vec!["debug_ime_input".to_string()],
+        fields: vec!["debug_ime_input".to_string(), "debug_config_path".to_string()],
     });
 
     let buttons = vec![
@@ -481,6 +567,8 @@ fn cmd_settings_open(s: &mut Session, _: &Value) -> Result<Value> {
             "reset_fields": reset_fields,
             "field_specs": field_specs,
             "tabs": tabs,
+            "tab_placement": "left",
+            "preferred_width": 680.0,
             "active_tab": "general",
             "show_live_preview": true,
             "live_preview": true,
@@ -497,8 +585,14 @@ struct SettingsSlotSnapshot {
     restart_note: String,
 }
 
-type SettingsDialogSchema =
-    (Vec<DialogFieldSpec>, Vec<String>, Vec<String>, Vec<String>, BTreeMap<String, Value>, BTreeMap<String, Value>);
+type SettingsDialogSchema = (
+    Vec<DialogFieldSpec>,
+    Vec<String>,
+    Vec<String>,
+    Vec<DialogTabSpec>,
+    BTreeMap<String, Value>,
+    BTreeMap<String, Value>,
+);
 
 fn appearance_field_specs(
     settings: &AppSettings,
@@ -586,10 +680,180 @@ fn appearance_field_specs(
     (specs, keys)
 }
 
+fn build_painter_extra_tabs(
+    settings: &AppSettings,
+    defaults: &AppSettings,
+    field_specs: &mut Vec<DialogFieldSpec>,
+    fields: &mut BTreeMap<String, Value>,
+    reset_fields: &mut BTreeMap<String, Value>,
+) -> Vec<DialogTabSpec> {
+    let checker_choices = CheckerboardStyle::ALL
+        .iter()
+        .map(|s| DialogChoice { value: s.id().to_string(), label: s.label_key().to_string() })
+        .collect();
+    let checker_size_choices = CheckerboardSize::ALL
+        .iter()
+        .map(|s| DialogChoice { value: s.id().to_string(), label: s.label_key().to_string() })
+        .collect();
+    let warmup_choices = AiWarmupSetting::ALL
+        .iter()
+        .map(|p| DialogChoice { value: p.id().to_string(), label: p.label_key().to_string() })
+        .collect();
+
+    field_specs.extend([
+        DialogFieldSpec {
+            key: "checkerboard_style".to_string(),
+            label: "Transparency Grid".to_string(),
+            label_key: Some("ui.settings.checker_style".to_string()),
+            kind: DialogFieldKind::LocalizedSelect { options: checker_choices },
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "checkerboard_size".to_string(),
+            label: "Grid Cell Size".to_string(),
+            label_key: Some("ui.settings.checker_size".to_string()),
+            kind: DialogFieldKind::LocalizedSelect { options: checker_size_choices },
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "default_show_rulers".to_string(),
+            label: "Show Rulers by Default".to_string(),
+            label_key: Some("ui.settings.default_show_rulers".to_string()),
+            kind: DialogFieldKind::Toggle,
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "default_show_grid".to_string(),
+            label: "Show Grid by Default".to_string(),
+            label_key: Some("ui.settings.default_show_grid".to_string()),
+            kind: DialogFieldKind::Toggle,
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "default_pixel_grid".to_string(),
+            label: "Show Pixel Grid by Default".to_string(),
+            label_key: Some("ui.settings.default_pixel_grid".to_string()),
+            kind: DialogFieldKind::Toggle,
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "default_snap_enabled".to_string(),
+            label: "Enable Snapping by Default".to_string(),
+            label_key: Some("ui.settings.default_snap_enabled".to_string()),
+            kind: DialogFieldKind::Toggle,
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "max_history_steps".to_string(),
+            label: "Max History Steps".to_string(),
+            label_key: Some("ui.settings.max_history_steps".to_string()),
+            kind: DialogFieldKind::Number { min: MIN_HISTORY_STEPS as f64, max: MAX_HISTORY_STEPS as f64, step: 10.0 },
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "autosave_enabled".to_string(),
+            label: "Enable Auto-Save".to_string(),
+            label_key: Some("ui.settings.autosave_enabled".to_string()),
+            kind: DialogFieldKind::Toggle,
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "autosave_interval_secs".to_string(),
+            label: "Auto-Save Interval (s)".to_string(),
+            label_key: Some("ui.settings.autosave_interval_secs".to_string()),
+            kind: DialogFieldKind::Number { min: MIN_AUTOSAVE_SECS as f64, max: MAX_AUTOSAVE_SECS as f64, step: 15.0 },
+            disabled: false,
+        },
+        DialogFieldSpec {
+            key: "ai_warmup_policy".to_string(),
+            label: "Model Warm-Up Policy".to_string(),
+            label_key: Some("ui.settings.ai_warmup_policy".to_string()),
+            kind: DialogFieldKind::LocalizedSelect { options: warmup_choices },
+            disabled: false,
+        },
+    ]);
+
+    fields.insert("checkerboard_style".to_string(), json!(settings.checkerboard_style.id()));
+    fields.insert("checkerboard_size".to_string(), json!(settings.checkerboard_size.id()));
+    fields.insert("default_show_rulers".to_string(), json!(settings.default_show_rulers));
+    fields.insert("default_show_grid".to_string(), json!(settings.default_show_grid));
+    fields.insert("default_pixel_grid".to_string(), json!(settings.default_pixel_grid));
+    fields.insert("default_snap_enabled".to_string(), json!(settings.default_snap_enabled));
+    fields.insert("max_history_steps".to_string(), json!(settings.max_history_steps));
+    fields.insert("autosave_enabled".to_string(), json!(settings.autosave_enabled));
+    fields.insert("autosave_interval_secs".to_string(), json!(settings.autosave_interval_secs));
+    fields.insert("ai_warmup_policy".to_string(), json!(settings.ai_warmup_policy.id()));
+
+    reset_fields.insert("checkerboard_style".to_string(), json!(defaults.checkerboard_style.id()));
+    reset_fields.insert("checkerboard_size".to_string(), json!(defaults.checkerboard_size.id()));
+    reset_fields.insert("default_show_rulers".to_string(), json!(defaults.default_show_rulers));
+    reset_fields.insert("default_show_grid".to_string(), json!(defaults.default_show_grid));
+    reset_fields.insert("default_pixel_grid".to_string(), json!(defaults.default_pixel_grid));
+    reset_fields.insert("default_snap_enabled".to_string(), json!(defaults.default_snap_enabled));
+    reset_fields.insert("max_history_steps".to_string(), json!(defaults.max_history_steps));
+    reset_fields.insert("autosave_enabled".to_string(), json!(defaults.autosave_enabled));
+    reset_fields.insert("autosave_interval_secs".to_string(), json!(defaults.autosave_interval_secs));
+    reset_fields.insert("ai_warmup_policy".to_string(), json!(defaults.ai_warmup_policy.id()));
+
+    let mut shortcut_keys = Vec::new();
+    for sc in crate::CUSTOMIZABLE_PAINTER_SHORTCUTS {
+        let active_val = settings.shortcut_overrides.get(sc.action_id).map_or(sc.default_chord, String::as_str);
+        field_specs.push(DialogFieldSpec {
+            key: sc.action_id.to_string(),
+            label: sc.fallback_label.to_string(),
+            label_key: Some(sc.label_key.to_string()),
+            kind: DialogFieldKind::Text,
+            disabled: false,
+        });
+        shortcut_keys.push(sc.action_id.to_string());
+        fields.insert(sc.action_id.to_string(), json!(active_val));
+        reset_fields.insert(sc.action_id.to_string(), json!(sc.default_chord));
+    }
+
+    vec![
+        DialogTabSpec {
+            id: "canvas".to_string(),
+            label: "Canvas".to_string(),
+            label_key: Some("ui.settings.tab.canvas".to_string()),
+            fields: vec![
+                "checkerboard_style".to_string(),
+                "checkerboard_size".to_string(),
+                "default_show_rulers".to_string(),
+                "default_show_grid".to_string(),
+                "default_pixel_grid".to_string(),
+                "default_snap_enabled".to_string(),
+            ],
+        },
+        DialogTabSpec {
+            id: "performance".to_string(),
+            label: "Performance".to_string(),
+            label_key: Some("ui.settings.tab.performance".to_string()),
+            fields: vec![
+                "max_history_steps".to_string(),
+                "autosave_enabled".to_string(),
+                "autosave_interval_secs".to_string(),
+            ],
+        },
+        DialogTabSpec {
+            id: "ai".to_string(),
+            label: "AI & Models".to_string(),
+            label_key: Some("ui.settings.tab.ai".to_string()),
+            fields: vec!["ai_warmup_policy".to_string()],
+        },
+        DialogTabSpec {
+            id: "shortcuts".to_string(),
+            label: "Shortcuts".to_string(),
+            label_key: Some("ui.settings.tab.shortcuts".to_string()),
+            fields: shortcut_keys,
+        },
+    ]
+}
+
 fn build_settings_dialog_schema(
     scope: SettingsScope,
     settings: &AppSettings,
     note_text: &str,
+    config_path: &str,
     defaults: &AppSettings,
     default_note: &str,
     tr: &dyn Fn(&str) -> String,
@@ -703,7 +967,7 @@ fn build_settings_dialog_schema(
         reset_fields.insert("show_status_bar".to_string(), json!(defaults.show_status_bar));
     }
 
-    let mut shortcut_keys = Vec::new();
+    let mut extra_tabs = Vec::new();
     if scope == SettingsScope::Painter {
         field_specs.push(DialogFieldSpec {
             key: "canvas_control_scheme".to_string(),
@@ -720,20 +984,7 @@ fn build_settings_dialog_schema(
         general_keys.push("canvas_control_scheme".to_string());
         fields.insert("canvas_control_scheme".to_string(), json!(settings.canvas_control_scheme.id()));
         reset_fields.insert("canvas_control_scheme".to_string(), json!(defaults.canvas_control_scheme.id()));
-
-        for sc in crate::CUSTOMIZABLE_PAINTER_SHORTCUTS {
-            let active_val = settings.shortcut_overrides.get(sc.action_id).map_or(sc.default_chord, String::as_str);
-            field_specs.push(DialogFieldSpec {
-                key: sc.action_id.to_string(),
-                label: sc.fallback_label.to_string(),
-                label_key: Some(sc.label_key.to_string()),
-                kind: DialogFieldKind::Text,
-                disabled: false,
-            });
-            shortcut_keys.push(sc.action_id.to_string());
-            fields.insert(sc.action_id.to_string(), json!(active_val));
-            reset_fields.insert(sc.action_id.to_string(), json!(sc.default_chord));
-        }
+        extra_tabs = build_painter_extra_tabs(settings, defaults, &mut field_specs, &mut fields, &mut reset_fields);
     }
 
     field_specs.push(DialogFieldSpec {
@@ -743,10 +994,19 @@ fn build_settings_dialog_schema(
         kind: DialogFieldKind::Text,
         disabled: false,
     });
+    field_specs.push(DialogFieldSpec {
+        key: "debug_config_path".to_string(),
+        label: "Config File".to_string(),
+        label_key: Some("ui.settings.debug.config_path".to_string()),
+        kind: DialogFieldKind::Info,
+        disabled: true,
+    });
     fields.insert("debug_ime_input".to_string(), json!(""));
     reset_fields.insert("debug_ime_input".to_string(), json!(""));
+    fields.insert("debug_config_path".to_string(), json!(config_path));
+    reset_fields.insert("debug_config_path".to_string(), json!(config_path));
 
-    (field_specs, general_keys, appearance_keys, shortcut_keys, fields, reset_fields)
+    (field_specs, general_keys, appearance_keys, extra_tabs, fields, reset_fields)
 }
 
 impl SettingsSlotSnapshot {
@@ -761,58 +1021,175 @@ impl SettingsSlotSnapshot {
         settings.canvas_control_scheme = ui.canvas_control_scheme;
         settings.krita_canvas_mode = ui.canvas_control_scheme == crate::CanvasControlScheme::Krita;
         settings.shortcut_overrides = ui.shortcut_overrides.clone();
+        settings.checkerboard_style = ui.checkerboard_style;
+        settings.checkerboard_size = ui.checkerboard_size;
+        settings.default_show_rulers = ui.default_show_rulers;
+        settings.default_show_grid = ui.default_show_grid;
+        settings.default_pixel_grid = ui.default_pixel_grid;
+        settings.default_snap_enabled = ui.default_snap_enabled;
+        settings.max_history_steps = ui.max_history_steps;
+        settings.autosave_enabled = ui.autosave_enabled;
+        settings.autosave_interval_secs = ui.autosave_interval_secs;
+        settings.ai_warmup_policy = ui.ai_warmup_policy;
         Self { settings, restart_note: ui.tr("ui.settings.restart_note") }
     }
 }
 
-fn cmd_settings_apply(s: &mut Session, params: &Value) -> Result<Value> {
-    #[derive(Deserialize)]
-    struct P {
-        viewer_backend: Option<String>,
-        startup_fit: Option<String>,
-        theme: Option<UiThemeMode>,
-        ui_font: Option<String>,
-        font_size: Option<String>,
-        icon_size: Option<String>,
-        ui_scale: Option<String>,
-        locale: Option<Locale>,
-        auto_hide_toolbar: Option<bool>,
-        show_viewer_controls: Option<bool>,
-        show_status_bar: Option<bool>,
-        canvas_control_scheme: Option<String>,
-        krita_canvas_mode: Option<bool>,
-    }
-    let p: P = parse_params("settings.apply", params)?;
+#[derive(Deserialize)]
+struct SettingsApplyParams {
+    viewer_backend: Option<String>,
+    startup_fit: Option<String>,
+    theme: Option<UiThemeMode>,
+    ui_font: Option<String>,
+    font_size: Option<String>,
+    icon_size: Option<String>,
+    ui_scale: Option<String>,
+    locale: Option<Locale>,
+    auto_hide_toolbar: Option<bool>,
+    show_viewer_controls: Option<bool>,
+    show_status_bar: Option<bool>,
+    canvas_control_scheme: Option<String>,
+    krita_canvas_mode: Option<bool>,
+    checkerboard_style: Option<String>,
+    checkerboard_size: Option<String>,
+    default_show_rulers: Option<bool>,
+    default_show_grid: Option<bool>,
+    default_pixel_grid: Option<bool>,
+    default_snap_enabled: Option<bool>,
+    max_history_steps: Option<f64>,
+    autosave_enabled: Option<bool>,
+    autosave_interval_secs: Option<f64>,
+    ai_warmup_policy: Option<String>,
+}
 
-    let parsed_scheme = match p.canvas_control_scheme.as_deref() {
-        Some(raw) => Some(crate::CanvasControlScheme::from_id(raw).ok_or_else(|| EngineError::InvalidParams {
+fn parse_opt_enum<T>(raw: Option<&str>, field: &str, parse: fn(&str) -> Option<T>) -> Result<Option<T>> {
+    match raw {
+        Some(val) => parse(val).map(Some).ok_or_else(|| EngineError::InvalidParams {
             command: "settings.apply".to_string(),
-            message: format!("unknown canvas_control_scheme `{raw}`"),
-        })?),
+            message: format!("unknown {field} `{val}`"),
+        }),
+        None => Ok(None),
+    }
+}
+
+struct ParsedEnums {
+    scheme: Option<crate::CanvasControlScheme>,
+    checker_style: Option<CheckerboardStyle>,
+    checker_size: Option<CheckerboardSize>,
+    warmup: Option<AiWarmupSetting>,
+}
+
+fn apply_settings_to_ui(
+    ui: &mut UiState,
+    p: &SettingsApplyParams,
+    enums: ParsedEnums,
+    shortcuts: BTreeMap<String, String>,
+) {
+    if let Some(t) = p.theme {
+        ui.theme = t;
+    }
+    if let Some(raw) = p.ui_font.as_deref().and_then(UiFontFamily::from_id) {
+        ui.appearance.font_family = raw;
+    }
+    if let Some(raw) = p.font_size.as_deref().and_then(UiFontSize::from_id) {
+        ui.appearance.font_size = raw;
+    }
+    if let Some(raw) = p.icon_size.as_deref().and_then(UiIconSize::from_id) {
+        ui.appearance.icon_size = raw;
+    }
+    if let Some(raw) = p.ui_scale.as_deref().and_then(UiScalePreference::from_id) {
+        ui.appearance.ui_scale = raw;
+    }
+    if let Some(l) = p.locale {
+        ui.locale = l;
+    }
+    if let Some(v) = p.auto_hide_toolbar {
+        ui.auto_hide_toolbar = v;
+    }
+    if let Some(v) = p.show_viewer_controls {
+        ui.show_viewer_controls = v;
+    }
+    if let Some(v) = p.show_status_bar {
+        ui.show_status_bar = v;
+    }
+    if let Some(sc) = enums.scheme {
+        ui.canvas_control_scheme = sc;
+        ui.krita_canvas_mode = sc == crate::CanvasControlScheme::Krita;
+    }
+    if let Some(v) = enums.checker_style {
+        ui.checkerboard_style = v;
+    }
+    if let Some(v) = enums.checker_size {
+        ui.checkerboard_size = v;
+    }
+    if let Some(v) = p.default_show_rulers {
+        ui.default_show_rulers = v;
+    }
+    if let Some(v) = p.default_show_grid {
+        ui.default_show_grid = v;
+    }
+    if let Some(v) = p.default_pixel_grid {
+        ui.default_pixel_grid = v;
+    }
+    if let Some(v) = p.default_snap_enabled {
+        ui.default_snap_enabled = v;
+    }
+    if let Some(v) = p.max_history_steps {
+        ui.max_history_steps =
+            (v.round() as isize).clamp(MIN_HISTORY_STEPS as isize, MAX_HISTORY_STEPS as isize) as usize;
+    }
+    if let Some(v) = p.autosave_enabled {
+        ui.autosave_enabled = v;
+    }
+    if let Some(v) = p.autosave_interval_secs {
+        ui.autosave_interval_secs =
+            (v.round() as i64).clamp(i64::from(MIN_AUTOSAVE_SECS), i64::from(MAX_AUTOSAVE_SECS)) as u32;
+    }
+    if let Some(v) = enums.warmup {
+        ui.ai_warmup_policy = v;
+    }
+    ui.shortcut_overrides = shortcuts;
+    ui.bump_revision();
+}
+
+fn cmd_settings_apply(s: &mut Session, params: &Value) -> Result<Value> {
+    let p: SettingsApplyParams = parse_params("settings.apply", params)?;
+
+    let parsed_scheme = match parse_opt_enum(
+        p.canvas_control_scheme.as_deref(),
+        "canvas_control_scheme",
+        crate::CanvasControlScheme::from_id,
+    )? {
+        Some(sc) => Some(sc),
         None => p
             .krita_canvas_mode
             .map(|k| if k { crate::CanvasControlScheme::Krita } else { crate::CanvasControlScheme::Photoshop }),
     };
-
-    let prev_backend = s.slot::<SettingsSlot>()?.settings.viewer_backend;
-    let boot_backend = s.slot::<SettingsSlot>()?.boot_backend;
-    let next_backend = match p.viewer_backend {
-        Some(raw) => ViewerBackend::from_id(&raw).ok_or_else(|| EngineError::InvalidParams {
-            command: "settings.apply".to_string(),
-            message: format!("unknown viewer_backend `{raw}`"),
-        })?,
-        None => prev_backend,
-    };
-    let prev_startup_fit = s.slot::<SettingsSlot>()?.settings.startup_fit;
-    let next_startup_fit = match p.startup_fit {
-        Some(raw) => StartupWindowFit::from_id(&raw).ok_or_else(|| EngineError::InvalidParams {
-            command: "settings.apply".to_string(),
-            message: format!("unknown startup_fit `{raw}`"),
-        })?,
-        None => prev_startup_fit,
+    let enums = ParsedEnums {
+        scheme: parsed_scheme,
+        checker_style: parse_opt_enum(
+            p.checkerboard_style.as_deref(),
+            "checkerboard_style",
+            CheckerboardStyle::from_id,
+        )?,
+        checker_size: parse_opt_enum(p.checkerboard_size.as_deref(), "checkerboard_size", CheckerboardSize::from_id)?,
+        warmup: parse_opt_enum(p.ai_warmup_policy.as_deref(), "ai_warmup_policy", AiWarmupSetting::from_id)?,
     };
 
-    let mut next_shortcuts = s.slot::<SettingsSlot>()?.settings.shortcut_overrides.clone();
+    let (prev_backend, boot_backend, prev_startup_fit, mut next_shortcuts) = {
+        let slot = s.slot::<SettingsSlot>()?;
+        (
+            slot.settings.viewer_backend,
+            slot.boot_backend,
+            slot.settings.startup_fit,
+            slot.settings.shortcut_overrides.clone(),
+        )
+    };
+    let next_backend =
+        parse_opt_enum(p.viewer_backend.as_deref(), "viewer_backend", ViewerBackend::from_id)?.unwrap_or(prev_backend);
+    let next_startup_fit =
+        parse_opt_enum(p.startup_fit.as_deref(), "startup_fit", StartupWindowFit::from_id)?.unwrap_or(prev_startup_fit);
+
     if let Some(obj) = params.as_object() {
         for sc in crate::CUSTOMIZABLE_PAINTER_SHORTCUTS {
             if let Some(raw) = obj.get(sc.action_id).and_then(Value::as_str) {
@@ -821,66 +1198,19 @@ fn cmd_settings_apply(s: &mut Session, params: &Value) -> Result<Value> {
         }
     }
 
-    let (next_theme, next_appearance, next_locale, auto_hide_tb, show_vc, show_sb, next_scheme) = {
+    let snapshot = {
         let ui = s.slot_mut::<UiState>()?;
-        if let Some(t) = p.theme {
-            ui.theme = t;
-        }
-        if let Some(raw) = p.ui_font.as_deref().and_then(UiFontFamily::from_id) {
-            ui.appearance.font_family = raw;
-        }
-        if let Some(raw) = p.font_size.as_deref().and_then(UiFontSize::from_id) {
-            ui.appearance.font_size = raw;
-        }
-        if let Some(raw) = p.icon_size.as_deref().and_then(UiIconSize::from_id) {
-            ui.appearance.icon_size = raw;
-        }
-        if let Some(raw) = p.ui_scale.as_deref().and_then(UiScalePreference::from_id) {
-            ui.appearance.ui_scale = raw;
-        }
-        if let Some(l) = p.locale {
-            ui.locale = l;
-        }
-        if let Some(v) = p.auto_hide_toolbar {
-            ui.auto_hide_toolbar = v;
-        }
-        if let Some(v) = p.show_viewer_controls {
-            ui.show_viewer_controls = v;
-        }
-        if let Some(v) = p.show_status_bar {
-            ui.show_status_bar = v;
-        }
-        if let Some(sc) = parsed_scheme {
-            ui.canvas_control_scheme = sc;
-            ui.krita_canvas_mode = sc == crate::CanvasControlScheme::Krita;
-        }
-        ui.shortcut_overrides = next_shortcuts.clone();
-        ui.bump_revision();
-        (
-            ui.theme,
-            ui.appearance,
-            ui.locale,
-            ui.auto_hide_toolbar,
-            ui.show_viewer_controls,
-            ui.show_status_bar,
-            ui.canvas_control_scheme,
-        )
+        apply_settings_to_ui(ui, &p, enums, next_shortcuts);
+        SettingsSlotSnapshot::from_slot(&SettingsSlot::default(), ui).settings
     };
+    s.set_max_history(snapshot.max_history_steps);
 
     let restart_required = boot_backend.map_or(next_backend != prev_backend, |b| b != next_backend);
     {
         let slot = s.slot_mut::<SettingsSlot>()?;
+        slot.settings = snapshot;
         slot.settings.viewer_backend = next_backend;
         slot.settings.startup_fit = next_startup_fit;
-        slot.settings.theme = next_theme;
-        slot.settings.appearance = next_appearance;
-        slot.settings.locale = next_locale;
-        slot.settings.auto_hide_toolbar = auto_hide_tb;
-        slot.settings.show_viewer_controls = show_vc;
-        slot.settings.show_status_bar = show_sb;
-        slot.settings.canvas_control_scheme = next_scheme;
-        slot.settings.krita_canvas_mode = next_scheme == crate::CanvasControlScheme::Krita;
-        slot.settings.shortcut_overrides = next_shortcuts;
         slot.pending_restart_backend = restart_required.then_some(next_backend);
     }
     persist_if_attached(s)?;
@@ -914,6 +1244,8 @@ fn cmd_settings_preview(s: &mut Session, params: &Value) -> Result<Value> {
         show_status_bar: Option<bool>,
         canvas_control_scheme: Option<String>,
         krita_canvas_mode: Option<bool>,
+        checkerboard_style: Option<String>,
+        checkerboard_size: Option<String>,
     }
     let p: P = parse_params("settings.preview", params)?;
     let ui = s.slot_mut::<UiState>()?;
@@ -952,6 +1284,12 @@ fn cmd_settings_preview(s: &mut Session, params: &Value) -> Result<Value> {
             if v { crate::CanvasControlScheme::Krita } else { crate::CanvasControlScheme::Photoshop };
         ui.krita_canvas_mode = v;
     }
+    if let Some(v) = p.checkerboard_style.as_deref().and_then(CheckerboardStyle::from_id) {
+        ui.checkerboard_style = v;
+    }
+    if let Some(v) = p.checkerboard_size.as_deref().and_then(CheckerboardSize::from_id) {
+        ui.checkerboard_size = v;
+    }
     let note = ui.tr("ui.settings.restart_note");
     if let Some(d) = ui.dialogs.iter_mut().rev().find(|d| d.kind == "app_settings")
         && d.fields.contains_key("restart_note")
@@ -974,6 +1312,16 @@ fn cmd_settings_cancel(s: &mut Session, _: &Value) -> Result<Value> {
     ui.canvas_control_scheme = saved.canvas_control_scheme;
     ui.krita_canvas_mode = saved.canvas_control_scheme == crate::CanvasControlScheme::Krita;
     ui.shortcut_overrides = saved.shortcut_overrides;
+    ui.checkerboard_style = saved.checkerboard_style;
+    ui.checkerboard_size = saved.checkerboard_size;
+    ui.default_show_rulers = saved.default_show_rulers;
+    ui.default_show_grid = saved.default_show_grid;
+    ui.default_pixel_grid = saved.default_pixel_grid;
+    ui.default_snap_enabled = saved.default_snap_enabled;
+    ui.max_history_steps = saved.max_history_steps;
+    ui.autosave_enabled = saved.autosave_enabled;
+    ui.autosave_interval_secs = saved.autosave_interval_secs;
+    ui.ai_warmup_policy = saved.ai_warmup_policy;
     ui.bump_revision();
     Ok(json!({ "restored": true, "theme": ui.theme, "locale": ui.locale }))
 }
@@ -1097,6 +1445,16 @@ mod tests {
             canvas_control_scheme: crate::CanvasControlScheme::Hybrid,
             krita_canvas_mode: false,
             shortcut_overrides: BTreeMap::from([("shortcut.tool.brush".to_string(), "Alt+B".to_string())]),
+            checkerboard_style: CheckerboardStyle::Light,
+            checkerboard_size: CheckerboardSize::Large,
+            default_show_rulers: true,
+            default_show_grid: true,
+            default_pixel_grid: true,
+            default_snap_enabled: false,
+            max_history_steps: 200,
+            autosave_enabled: false,
+            autosave_interval_secs: 180,
+            ai_warmup_policy: AiWarmupSetting::OnDemand,
         };
         cfg.save_to(&path)?;
         let loaded = AppSettings::load_from(&path);
@@ -1127,15 +1485,36 @@ mod tests {
         assert!(keys.contains(&"canvas_control_scheme"));
         assert!(keys.contains(&"shortcut.tool.brush"));
         assert!(keys.contains(&"shortcut.layer.inherit_alpha"));
+        assert!(keys.contains(&"checkerboard_style"));
+        assert!(keys.contains(&"max_history_steps"));
+        assert!(keys.contains(&"ai_warmup_policy"));
         assert!(keys.contains(&"debug_ime_input"));
+        assert!(keys.contains(&"debug_config_path"));
+        assert_eq!(out.data.get("tab_placement").and_then(Value::as_str), Some("left"));
+        assert_eq!(out.data.get("preferred_width").and_then(Value::as_f64), Some(680.0));
 
         // Applying Painter settings must not clobber Viewer's saved backend
-        let _ =
-            session.execute(CommandInvocation::new("settings.apply", json!({ "theme": "light", "locale": "vi" })))?;
+        let _ = session.execute(CommandInvocation::new(
+            "settings.apply",
+            json!({
+                "theme": "light",
+                "locale": "vi",
+                "checkerboard_style": "medium",
+                "max_history_steps": 160,
+                "ai_warmup_policy": "idle_after_startup"
+            }),
+        ))?;
         let slot = session.slot::<SettingsSlot>()?;
         assert_eq!(slot.settings.viewer_backend, ViewerBackend::EguiGlow);
         assert_eq!(slot.settings.theme, UiThemeMode::Light);
         assert_eq!(slot.settings.locale, Locale::Vi);
+        assert_eq!(slot.settings.checkerboard_style, CheckerboardStyle::Medium);
+        assert_eq!(slot.settings.max_history_steps, 160);
+        assert_eq!(session.max_history(), 160);
+        assert_eq!(slot.settings.ai_warmup_policy, AiWarmupSetting::IdleAfterStartup);
+        assert!(
+            session.execute(CommandInvocation::new("settings.apply", json!({ "checkerboard_style": "neon" }))).is_err()
+        );
         Ok(())
     }
 }

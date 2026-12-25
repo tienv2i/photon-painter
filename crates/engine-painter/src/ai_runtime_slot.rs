@@ -204,6 +204,19 @@ pub fn handle_ai_unload(session: &mut Session, params: &Value) -> Result<Value> 
     }
 }
 
+/// Syncs `SettingsSlot`/`UiState::ai_warmup_policy` into [`AiRuntimeSlot`] on startup or settings reload.
+pub fn sync_warmup_policy_from_settings(session: &mut Session) {
+    let saved = session
+        .slot::<photon_painter_engine_ui::UiState>()
+        .ok()
+        .and_then(|ui| WarmupPolicy::from_id(ui.ai_warmup_policy.id()));
+    if let Some(policy) = saved
+        && let Ok(slot) = session.slot::<AiRuntimeSlot>()
+    {
+        slot.runtime.set_policy(policy);
+    }
+}
+
 /// Updates the AI warm-up policy (`on_studio_open` | `idle_after_startup` | `on_demand`).
 pub fn handle_ai_set_warmup_policy(session: &mut Session, params: &Value) -> Result<Value> {
     let raw = params.get("policy").and_then(Value::as_str).ok_or_else(|| EngineError::InvalidParams {
@@ -214,8 +227,22 @@ pub fn handle_ai_set_warmup_policy(session: &mut Session, params: &Value) -> Res
         command: "painter.ai.setWarmupPolicy".into(),
         message: format!("unknown warmup policy `{raw}`"),
     })?;
-    let slot = session.slot::<AiRuntimeSlot>()?;
-    slot.runtime.set_policy(policy);
+    {
+        let slot = session.slot::<AiRuntimeSlot>()?;
+        slot.runtime.set_policy(policy);
+    }
+    if let Some(setting) = photon_painter_engine_ui::AiWarmupSetting::from_id(policy.id()) {
+        if let Ok(ui) = session.slot_mut::<photon_painter_engine_ui::UiState>() {
+            ui.ai_warmup_policy = setting;
+            ui.bump_revision();
+        }
+        if let Ok(cfg) = session.slot_mut::<photon_painter_engine_ui::SettingsSlot>() {
+            cfg.settings.ai_warmup_policy = setting;
+            if let Some(path) = &cfg.storage_path {
+                let _ = cfg.settings.save_to(path);
+            }
+        }
+    }
     Ok(json!({ "policy": policy.id() }))
 }
 

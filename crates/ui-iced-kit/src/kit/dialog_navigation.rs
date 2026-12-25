@@ -1,7 +1,7 @@
 //! Shared side navigation for long lists of dialog tabs.
 use crate::{KitEvent, theme::ThemeTokens};
-use iced::widget::{button, column, container, pick_list, scrollable, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{button, column, container, pick_list, row, scrollable, space, text};
+use iced::{Alignment, Background, Border, Element, Length};
 use photon_painter_engine_ui::{ButtonVariant, DIALOG_TAB_FIELD_KEY, DialogChoice};
 use photon_painter_ui_kit::DialogTabModel;
 
@@ -18,15 +18,27 @@ pub(super) fn side<'a>(
     available: f32,
 ) -> Element<'a, KitEvent> {
     let row_height = if available < tabs.len() as f32 * 32.0 + 16.0 { 28.0 } else { 32.0 };
-    let mut list = column![].padding(8).spacing(0);
+    let mut list = column![].padding(8).spacing(2);
     for tab in tabs {
         let active = tab.active;
-        let label = text(tab.label.clone()).size(tokens.raw.font_size_sm).wrapping(text::Wrapping::None);
+        let indicator =
+            container(space::vertical()).width(Length::Fixed(2.5)).height(Length::Fixed(16.0)).style(move |_| {
+                container::Style {
+                    background: active.then_some(Background::Color(tokens.accent)),
+                    border: Border { radius: 2.0.into(), ..Border::default() },
+                    ..container::Style::default()
+                }
+            });
+        let label = text(tab.label.clone())
+            .size(tokens.raw.font_size_sm)
+            .color(if active { tokens.text } else { tokens.text_muted })
+            .wrapping(text::Wrapping::None);
+        let content = row![indicator, label].spacing(6).align_y(Alignment::Center).height(Length::Fill);
         list = list.push(
-            button(container(label).height(Length::Fill).align_y(Alignment::Center))
+            button(content)
                 .width(Length::Fill)
                 .height(row_height)
-                .padding([0, 8])
+                .padding([0, 6])
                 .style(move |_, status| tokens.button_style(status, ButtonVariant::Ghost, active))
                 .on_press(change(window_id, dialog_id, tab.id.clone())),
         );

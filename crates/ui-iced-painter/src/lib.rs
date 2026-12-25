@@ -231,6 +231,7 @@ struct PainterApp {
     dialog_resizing: bool,
     dialog_resize_cursor: Option<Point>,
     dialog_size: Option<[f32; 2]>,
+    last_autosave_at: std::time::Instant,
     last_dialog_id: Option<u64>,
     picker_parent: Option<dialog_handlers::PickerParent>,
     panning: bool,
@@ -472,6 +473,7 @@ impl PainterApp {
             dialog_resizing: false,
             dialog_resize_cursor: None,
             dialog_size: None,
+            last_autosave_at: std::time::Instant::now(),
             last_dialog_id: None,
             picker_parent: None,
             panning: false,
@@ -583,6 +585,14 @@ impl PainterApp {
             && self.resizing_brush.is_none()
             && let Ok(mut guard) = self.session.lock()
         {
+            let (enabled, interval_secs) = guard
+                .slot::<photon_painter_engine::UiState>()
+                .map(|ui| (ui.autosave_enabled, ui.autosave_interval_secs.max(30)))
+                .unwrap_or((true, 60));
+            if !enabled || self.last_autosave_at.elapsed() < std::time::Duration::from_secs(u64::from(interval_secs)) {
+                return;
+            }
+            self.last_autosave_at = std::time::Instant::now();
             let _ = guard.execute(CommandInvocation::new("painter.doc.autosave", serde_json::json!({})));
         }
     }
@@ -1858,7 +1868,7 @@ fn autosave_tick_stream() -> impl iced::futures::Stream<Item = PainterMsg> {
     let (mut sender, receiver) = iced::futures::channel::mpsc::channel(1);
     let _ = std::thread::Builder::new().name("painter-autosave-tick".to_string()).spawn(move || {
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
+            std::thread::sleep(std::time::Duration::from_secs(15));
             if let Err(err) = sender.try_send(PainterMsg::AutosaveTick)
                 && err.is_disconnected()
             {

@@ -42,15 +42,15 @@ pub use photon_painter_engine_painter::{
 };
 pub use photon_painter_engine_painter::{MarqueeStyle, OutlineFillMode, WandToolMode};
 pub use photon_painter_engine_ui::{
-    AppSettings, ButtonVariant, CanvasControlScheme, CanvasTransformInfo, ControlSpec, ControlStatus,
-    DIALOG_TAB_FIELD_KEY, DebugScreenshotReport, DebugScreenshotRequest, DesignTokens, DialogButton, DialogButtonSlot,
-    DialogChoice, DialogFieldKind, DialogFieldSpec, DialogState, DialogTabSpec, ExpandedEventKind,
-    ExpandedPointerEvent, I18nCatalog, IconId, Locale, LogicalWindow, Notice, PointerAction, PointerButton,
-    PointerCapabilities, PointerDispatchResult, PointerDispatchStatus, PointerInspectTarget, PointerModifiers,
-    PointerState, Rgba8, STUDIO_SPLIT_MAX, STUDIO_SPLIT_MIN, SettingsScope, SettingsSlot, ShortcutChord,
-    StartupWindowFit, StudioDialogState, StudioLeftMode, StudioSectionSpec, StudioToolItemSpec, StudioViewMode,
-    UiAppearance, UiFontFamily, UiFontSize, UiIconSize, UiScalePreference, UiState, UiThemeMode, ViewerBackend,
-    VirtualPointerSlot, attach_storage, resolve_shortcut_override, set_settings_scope,
+    AiWarmupSetting, AppSettings, ButtonVariant, CanvasControlScheme, CanvasTransformInfo, CheckerboardSize,
+    CheckerboardStyle, ControlSpec, ControlStatus, DIALOG_TAB_FIELD_KEY, DebugScreenshotReport, DebugScreenshotRequest,
+    DesignTokens, DialogButton, DialogButtonSlot, DialogChoice, DialogFieldKind, DialogFieldSpec, DialogState,
+    DialogTabSpec, ExpandedEventKind, ExpandedPointerEvent, I18nCatalog, IconId, Locale, LogicalWindow, Notice,
+    PointerAction, PointerButton, PointerCapabilities, PointerDispatchResult, PointerDispatchStatus,
+    PointerInspectTarget, PointerModifiers, PointerState, Rgba8, STUDIO_SPLIT_MAX, STUDIO_SPLIT_MIN, SettingsScope,
+    SettingsSlot, ShortcutChord, StartupWindowFit, StudioDialogState, StudioLeftMode, StudioSectionSpec,
+    StudioToolItemSpec, StudioViewMode, UiAppearance, UiFontFamily, UiFontSize, UiIconSize, UiScalePreference, UiState,
+    UiThemeMode, ViewerBackend, VirtualPointerSlot, attach_storage, resolve_shortcut_override, set_settings_scope,
 };
 
 use photon_painter_engine_core::registry::{always_enabled, parse_params};
@@ -150,6 +150,17 @@ impl Session {
         let mut session = Self::painter();
         let _ = attach_storage(&mut session, AppSettings::default_path(), None);
         let _ = attach_painter_history_storage(&mut session, PainterHistoryStore::default_path());
+        if let Ok(ui) = session.slot::<UiState>() {
+            let (rulers, grid, pixel_grid, snap) =
+                (ui.default_show_rulers, ui.default_show_grid, ui.default_pixel_grid, ui.default_snap_enabled);
+            if let Ok(ws) = session.slot_mut::<PainterState>() {
+                ws.show_rulers = rulers;
+                ws.show_grid = grid;
+                ws.pixel_grid = pixel_grid;
+                ws.snap_enabled = snap;
+            }
+        }
+        painter::ai_runtime_slot::sync_warmup_policy_from_settings(&mut session);
         session
     }
 

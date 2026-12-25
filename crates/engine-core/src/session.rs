@@ -127,6 +127,19 @@ impl Session {
         self.revision
     }
 
+    /// Returns the maximum number of undo snapshots retained by this session.
+    pub const fn max_history(&self) -> usize {
+        self.max_history
+    }
+
+    /// Updates the maximum undo snapshot limit (clamped to `10..=500`), trimming older entries if needed.
+    pub fn set_max_history(&mut self, limit: usize) {
+        self.max_history = limit.clamp(10, 500);
+        while self.undo.len() > self.max_history {
+            let _ = self.undo.pop_front();
+        }
+    }
+
     /// Advances the session revision counter when background tasks mutate a slot outside `execute`.
     pub fn bump_revision(&mut self) -> u64 {
         self.revision = self.revision.saturating_add(1);

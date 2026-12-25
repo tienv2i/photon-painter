@@ -7,6 +7,7 @@
 pub mod appearance;
 mod handlers;
 pub mod i18n;
+pub mod preferences;
 pub mod settings;
 pub mod shortcuts;
 pub mod studio_dialog;
@@ -20,6 +21,10 @@ pub use appearance::{UiAppearance, UiFontFamily, UiFontSize, UiIconSize, UiScale
 pub use i18n::{I18nCatalog, Locale};
 use photon_painter_engine_core::registry::{CommandSpec, Install, Table, always_enabled};
 use photon_painter_engine_core::{EngineError, Result, Session};
+pub use preferences::{
+    AiWarmupSetting, CheckerboardSize, CheckerboardStyle, DEFAULT_AUTOSAVE_SECS, DEFAULT_HISTORY_STEPS,
+    MAX_AUTOSAVE_SECS, MAX_HISTORY_STEPS, MIN_AUTOSAVE_SECS, MIN_HISTORY_STEPS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use settings::{
@@ -504,6 +509,8 @@ pub struct DialogState {
     pub field_groups: Vec<DialogFieldGroupSpec>,
     #[serde(default)]
     pub tab_placement: DialogTabPlacement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_width: Option<f32>,
     #[serde(default)]
     pub active_tab: Option<String>,
     #[serde(default)]
@@ -657,6 +664,26 @@ pub struct UiState {
     pub krita_canvas_mode: bool,
     #[serde(default)]
     pub shortcut_overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub checkerboard_style: CheckerboardStyle,
+    #[serde(default)]
+    pub checkerboard_size: CheckerboardSize,
+    #[serde(default)]
+    pub default_show_rulers: bool,
+    #[serde(default)]
+    pub default_show_grid: bool,
+    #[serde(default)]
+    pub default_pixel_grid: bool,
+    #[serde(default = "default_true_flag")]
+    pub default_snap_enabled: bool,
+    #[serde(default = "default_history_steps_value")]
+    pub max_history_steps: usize,
+    #[serde(default = "default_true_flag")]
+    pub autosave_enabled: bool,
+    #[serde(default = "default_autosave_secs_value")]
+    pub autosave_interval_secs: u32,
+    #[serde(default)]
+    pub ai_warmup_policy: AiWarmupSetting,
     pub revision: u64,
     next_id: u64,
 }
@@ -805,6 +832,14 @@ const fn default_true_flag() -> bool {
     true
 }
 
+const fn default_history_steps_value() -> usize {
+    DEFAULT_HISTORY_STEPS
+}
+
+const fn default_autosave_secs_value() -> u32 {
+    DEFAULT_AUTOSAVE_SECS
+}
+
 impl Default for UiState {
     fn default() -> Self {
         let mut panels = BTreeMap::new();
@@ -829,6 +864,16 @@ impl Default for UiState {
             canvas_control_scheme: CanvasControlScheme::Krita,
             krita_canvas_mode: true,
             shortcut_overrides: BTreeMap::new(),
+            checkerboard_style: CheckerboardStyle::default(),
+            checkerboard_size: CheckerboardSize::default(),
+            default_show_rulers: false,
+            default_show_grid: false,
+            default_pixel_grid: false,
+            default_snap_enabled: true,
+            max_history_steps: DEFAULT_HISTORY_STEPS,
+            autosave_enabled: true,
+            autosave_interval_secs: DEFAULT_AUTOSAVE_SECS,
+            ai_warmup_policy: AiWarmupSetting::default(),
             revision: 1,
             next_id: 2,
         };
@@ -1126,6 +1171,7 @@ fn dialog_and_window_specs() -> Vec<CommandSpec> {
                     }}},
                     "active_tab":{"type":"string"},
                     "tab_placement":{"type":"string","enum":["top","left"],"default":"top"},
+                    "preferred_width":{"type":"number","minimum":240.0,"maximum":1200.0},
                     "buttons": { "type": "array" }
                 }
             }),

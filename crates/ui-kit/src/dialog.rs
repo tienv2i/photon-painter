@@ -207,6 +207,7 @@ pub struct DialogViewModel {
     pub about: Option<AboutModel>,
     pub tabs: Vec<DialogTabModel>,
     pub tab_placement: photon_painter_engine_ui::DialogTabPlacement,
+    pub preferred_width: Option<f32>,
     pub active_tab: Option<String>,
     pub fields: Vec<DialogFieldModel>,
     pub field_groups: Vec<DialogFieldGroupModel>,
@@ -224,10 +225,14 @@ pub struct DialogViewModel {
 impl DialogViewModel {
     /// Reserve space for a numeric label, track, input and scroll gutter.
     pub fn left_tab_width(&self, card_width: f32) -> Option<f32> {
-        (self.tab_placement == photon_painter_engine_ui::DialogTabPlacement::Left
-            && !self.tabs.is_empty()
-            && card_width >= 516.0)
-            .then_some((card_width - 340.0).min(200.0))
+        if self.tab_placement != photon_painter_engine_ui::DialogTabPlacement::Left
+            || self.tabs.is_empty()
+            || card_width < 516.0
+        {
+            return None;
+        }
+        let rail = if card_width >= 640.0 { 164.0 } else { (card_width - 340.0).min(200.0) };
+        Some(rail)
     }
 
     /// Align numeric labels to a common grid while leaving a usable track at minimum width.
@@ -381,6 +386,7 @@ impl DialogViewModel {
             title,
             tabs,
             tab_placement: dialog.tab_placement,
+            preferred_width: dialog.preferred_width,
             active_tab,
             fields,
             field_groups,
@@ -589,10 +595,11 @@ mod tests {
         if let Some(model) = dbg_vm {
             assert_eq!(model.active_tab.as_deref(), Some("debug"));
             assert!(model.tabs[2].active);
-            assert_eq!(model.fields.len(), 1);
+            assert_eq!(model.fields.len(), 2);
             assert_eq!(model.fields[0].key, "debug_ime_input");
             assert_eq!(model.fields[0].label, "Ô nhập kiểm tra IME");
             assert_eq!(model.fields[0].text_value, "Tiếng Việt có dấu");
+            assert_eq!(model.fields[1].key, "debug_config_path");
         }
         Ok(())
     }
