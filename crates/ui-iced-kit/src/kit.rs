@@ -924,7 +924,7 @@ pub fn modal_overlay<'a, Message: 'a>(
     dialog_size: Option<[f32; 2]>,
     window_size: Size,
 ) -> Element<'a, Message> {
-    modal_overlay_preferred(tokens, base, dialog_card, dialog_pos, dialog_size, None, window_size)
+    modal_overlay_preferred(tokens, base, dialog_card, dialog_pos, dialog_size, None, true, window_size)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -935,14 +935,16 @@ fn modal_overlay_preferred<'a, Message: 'a>(
     dialog_pos: Option<[f32; 2]>,
     dialog_size: Option<[f32; 2]>,
     preferred_width: Option<f32>,
+    dim_backdrop: bool,
     window_size: Size,
 ) -> Element<'a, Message> {
     let backdrop = crate::inspect::inspect_occluder(
         "dialog.modal.backdrop",
         crate::inspect::InspectLayer::Modal,
         pointer_shield(
-            positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, preferred_width, window_size)
-                .style(move |_| tokens.backdrop_style()),
+            positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, preferred_width, window_size).style(
+                move |_| if dim_backdrop { tokens.backdrop_style() } else { iced::widget::container::Style::default() },
+            ),
         ),
     );
     stack![base, backdrop].width(Length::Fill).height(Length::Fill).into()
@@ -961,8 +963,9 @@ pub fn floating_card_layer<'a, Message: 'a>(
     stack![base, layer].width(Length::Fill).height(Length::Fill).into()
 }
 
-/// Renders a top-left anchored (optical-center initial, draggable & resizable) floating dialog card
-/// over a lightweight input-blocking layer (used for child pickers over their visible parent dialog).
+/// Renders a top-left anchored (optical-center initial, draggable & resizable) modal dialog card
+/// over a transparent input-blocking layer with zero canvas dimming (used for Color Picker and
+/// live-preview dialogs so colors/pixels underneath stay accurate).
 pub fn interaction_only_overlay<'a, Message: 'a>(
     tokens: ThemeTokens,
     base: Element<'a, Message>,
@@ -971,13 +974,14 @@ pub fn interaction_only_overlay<'a, Message: 'a>(
     dialog_size: Option<[f32; 2]>,
     window_size: Size,
 ) -> Element<'a, Message> {
-    let shield =
-        pointer_shield(positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, None, window_size).style(
-            move |_| iced::widget::container::Style {
-                background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.12).into()),
-                ..Default::default()
-            },
-        ));
+    let shield = crate::inspect::inspect_occluder(
+        "dialog.modal.backdrop",
+        crate::inspect::InspectLayer::Modal,
+        pointer_shield(
+            positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, None, window_size)
+                .style(|_| iced::widget::container::Style::default()),
+        ),
+    );
     stack![base, shield].width(Length::Fill).height(Length::Fill).into()
 }
 
@@ -1178,10 +1182,11 @@ pub fn dialog_model_overlay<'a, Message: 'a>(
         dialog_pos
     };
     let max_card_h = dialog_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
+    let dim_backdrop = !model.has_preview;
     let card =
         dialog_model_card(tokens, model, window_id, dialog_size.is_some(), true, Some(max_card_h), None, &[], width)
             .map(map_event);
-    modal_overlay_preferred(tokens, base, card, dialog_pos, dialog_size, preferred_width, window_size)
+    modal_overlay_preferred(tokens, base, card, dialog_pos, dialog_size, preferred_width, dim_backdrop, window_size)
 }
 
 /// Positions an engine dialog as a floating non-modal panel while leaving the uncovered canvas interactive.

@@ -215,6 +215,9 @@ pub struct DialogViewModel {
     pub progress: Option<(u8, String)>,
     pub show_live_preview: bool,
     pub live_preview: bool,
+    /// `true` when the dialog drives a live preview (`show_live_preview` or `preview_command`)
+    /// so the shell should keep the canvas undimmed underneath.
+    pub has_preview: bool,
     pub live_preview_label: String,
     pub toggle_on_label: String,
     pub toggle_off_label: String,
@@ -394,6 +397,7 @@ impl DialogViewModel {
             progress,
             show_live_preview: dialog.show_live_preview,
             live_preview: dialog.live_preview,
+            has_preview: dialog.show_live_preview || dialog.preview_command.is_some(),
             live_preview_label: ui.tr("ui.button.live_preview"),
             toggle_on_label: ui.tr("ui.toggle.on"),
             toggle_off_label: ui.tr("ui.toggle.off"),
@@ -517,6 +521,7 @@ mod tests {
             );
             assert!(model.show_live_preview);
             assert!(model.live_preview);
+            assert!(model.has_preview);
             assert_eq!(model.live_preview_label, "Xem trước");
             assert_eq!(model.left_buttons.len(), 1);
             assert_eq!(model.left_buttons[0].label, "Đặt lại");
