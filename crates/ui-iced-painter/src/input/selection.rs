@@ -541,4 +541,196 @@ mod tests {
         click(&mut app, [80.0, 20.0]);
         assert_eq!(app.snapshot.vector_knots.len(), 5);
     }
+
+    #[test]
+    fn convert_point_options_bar_exposes_node_and_segment_actions_with_resolved_i18n() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "test",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100, "target_mode": "vector" }),
+            ),
+        );
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "convert_point" })));
+
+        for locale in ["en", "vi"] {
+            app.exec("test.locale", CommandInvocation::new("ui.locale.set", json!({ "locale": locale })));
+            let controls = &app.snapshot.options_bar.controls;
+            let icon_ids: Vec<&str> = controls
+                .iter()
+                .filter_map(|c| match c {
+                    photon_painter_ui_kit::OptionControlSpec::IconAction { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            for expected in [
+                "path.mode.sharp",
+                "path.mode.cusp",
+                "path.mode.smooth",
+                "path.mode.symmetric",
+                "path.seg.line",
+                "path.seg.curve",
+                "path.convert_to_path",
+                "path.select_all",
+                "path.deselect",
+                "convert.swap_fill_stroke",
+                "convert.to_sel",
+                "convert.rasterize",
+            ] {
+                assert!(icon_ids.contains(&expected), "ConvertPoint ({locale}) options bar missing `{expected}`");
+            }
+            assert!(
+                controls.iter().any(|c| matches!(
+                    c,
+                    photon_painter_ui_kit::OptionControlSpec::Dropdown { id, .. } if id == "convert.select_scope"
+                )),
+                "ConvertPoint ({locale}) missing scope dropdown"
+            );
+            for swatch_id in ["convert.fill_color", "convert.stroke_color"] {
+                assert!(
+                    controls.iter().any(|c| matches!(
+                        c,
+                        photon_painter_ui_kit::OptionControlSpec::ColorSwatch { id, .. } if id == swatch_id
+                    )),
+                    "ConvertPoint ({locale}) missing `{swatch_id}` swatch"
+                );
+            }
+            for ctrl in controls {
+                match ctrl {
+                    photon_painter_ui_kit::OptionControlSpec::IconAction { tooltip, .. } => {
+                        assert!(!tooltip.is_empty() && !tooltip.starts_with("painter."), "raw i18n tooltip: {tooltip}");
+                    }
+                    photon_painter_ui_kit::OptionControlSpec::Dropdown { tooltip, options, .. } => {
+                        assert!(!tooltip.is_empty() && !tooltip.starts_with("painter."), "raw i18n tooltip: {tooltip}");
+                        for (_, label) in options {
+                            assert!(!label.is_empty() && !label.starts_with("painter."), "raw i18n option: {label}");
+                        }
+                    }
+                    photon_painter_ui_kit::OptionControlSpec::ColorSwatch { label, tooltip, .. } => {
+                        assert!(!label.is_empty() && !label.starts_with("painter."), "raw i18n label: {label}");
+                        assert!(!tooltip.is_empty() && !tooltip.starts_with("painter."), "raw i18n tooltip: {tooltip}");
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Convert to Path is enabled on a live shape; node/segment actions enable once a node is selected.
+        let is_enabled = |app: &PainterApp, target_id: &str| {
+            app.snapshot.options_bar.controls.iter().any(|c| {
+                matches!(
+                    c,
+                    photon_painter_ui_kit::OptionControlSpec::IconAction { id, enabled, .. }
+                        if id == target_id && *enabled
+                )
+            })
+        };
+        assert!(is_enabled(&app, "path.convert_to_path"));
+        assert!(!is_enabled(&app, "path.mode.sharp"));
+        app.exec("test", CommandInvocation::new("painter.path.selectNode", json!({ "subpath_idx": 0, "knot_idx": 0 })));
+        assert!(is_enabled(&app, "path.mode.sharp"));
+        assert!(is_enabled(&app, "path.seg.line"));
+        assert!(is_enabled(&app, "path.seg.curve"));
+    }
+
+    #[test]
+    fn convert_point_single_click_converts_smooth_node_to_sharp() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "test",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "ellipse", "x0": 20, "y0": 20, "x1": 140, "y1": 100, "target_mode": "vector" }),
+            ),
+        );
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "convert_point" })));
+
+        let knot0 = app.snapshot.vector_knots.first().copied();
+        let Some(k0) = knot0 else {
+            assert!(knot0.is_some(), "expected ellipse vector knots");
+            return;
+        };
+        assert!(
+            (k0.in_ctrl[0] - k0.anchor[0]).hypot(k0.in_ctrl[1] - k0.anchor[1]) > 1.0
+                && (k0.out_ctrl[0] - k0.anchor[0]).hypot(k0.out_ctrl[1] - k0.anchor[1]) > 1.0,
+            "ellipse knot 0 should start with non-zero smooth handles"
+        );
+
+        let pos = k0.anchor;
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Pressed(mouse::Button::Left),
+            doc_pos: pos,
+            stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Released(mouse::Button::Left),
+            doc_pos: pos,
+            stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+            stage_size: Size::new(800.0, 600.0),
+        });
+
+        let after = app.snapshot.vector_knots.first().copied();
+        let Some(after) = after else {
+            assert!(after.is_some(), "expected ellipse vector knots after click");
+            return;
+        };
+        assert!(
+            (after.in_ctrl[0] - after.anchor[0]).hypot(after.in_ctrl[1] - after.anchor[1]) < 1e-4
+                && (after.out_ctrl[0] - after.anchor[0]).hypot(after.out_ctrl[1] - after.anchor[1]) < 1e-4,
+            "single-clicking smooth node with ConvertPoint must retract handles to anchor (Sharp): {after:?}"
+        );
+    }
+
+    #[test]
+    fn convert_point_segment_drag_starts_segment_bend() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "test",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100, "target_mode": "vector" }),
+            ),
+        );
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "convert_point" })));
+
+        // Press on top segment midpoint (80, 20) -> begins segment bend.
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Pressed(mouse::Button::Left),
+            doc_pos: [80.0, 20.0],
+            stage_pos: Point::new(80.0, 20.0),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        assert!(app.bending_path_segment, "ConvertPoint press on segment must start segment bend");
+        let bend_active = session
+            .lock()
+            .ok()
+            .and_then(|g| g.slot::<photon_painter_engine::PainterState>().ok().map(|ws| ws.active_path_bend.is_some()))
+            .unwrap_or(false);
+        assert!(bend_active, "engine active_path_bend must be active");
+
+        // Drag downward to bend the top segment, then release.
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Moved,
+            doc_pos: [80.0, 50.0],
+            stage_pos: Point::new(80.0, 50.0),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Released(mouse::Button::Left),
+            doc_pos: [80.0, 50.0],
+            stage_pos: Point::new(80.0, 50.0),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        assert!(!app.bending_path_segment);
+        let bent = app.snapshot.vector_knots.first().is_some_and(|k| (k.out_ctrl[1] - 20.0).abs() > 1.0);
+        assert!(bent, "dragging segment with ConvertPoint must bend segment handles");
+    }
 }

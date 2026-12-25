@@ -20,6 +20,138 @@ use crate::snapshot::ActiveDocSummary;
 mod crop;
 pub(crate) mod selection;
 
+fn build_convert_point_options(
+    ws: &PainterState,
+    doc: Option<&ActiveDocSummary>,
+    tr: &dyn Fn(&str) -> String,
+) -> Vec<OptionControlSpec> {
+    let has_doc = doc.is_some();
+    let has_vector = doc.is_some_and(|d| d.has_vector_layer);
+    let can_rasterize = doc.is_some_and(|d| d.can_rasterize);
+    let has_node = has_doc && has_vector && ws.selected_path_node.is_some();
+    let vec_ready = has_doc && has_vector;
+    let can_convert_to_path = has_doc && doc.is_some_and(|d| d.has_live_shape || d.active_text.is_some());
+    let active_vec = doc.and_then(|d| d.active_vector);
+    vec![
+        path_select_scope_dropdown("convert.select_scope", ws.path_select_all_layers, tr),
+        OptionControlSpec::Divider,
+        OptionControlSpec::IconAction {
+            id: "path.mode.sharp".to_string(),
+            icon: IconId::Shape,
+            tooltip: tr("painter.path.mode.sharp"),
+            command_id: "painter.path.setNodeMode".to_string(),
+            params: json!({ "mode": "sharp" }),
+            active: false,
+            enabled: has_node,
+        },
+        OptionControlSpec::IconAction {
+            id: "path.mode.cusp".to_string(),
+            icon: IconId::TransformDistort,
+            tooltip: tr("painter.path.mode.cusp"),
+            command_id: "painter.path.setNodeMode".to_string(),
+            params: json!({ "mode": "cusp" }),
+            active: false,
+            enabled: has_node,
+        },
+        OptionControlSpec::IconAction {
+            id: "path.mode.smooth".to_string(),
+            icon: IconId::Pen,
+            tooltip: tr("painter.path.mode.smooth"),
+            command_id: "painter.path.setNodeMode".to_string(),
+            params: json!({ "mode": "smooth" }),
+            active: false,
+            enabled: has_node,
+        },
+        OptionControlSpec::IconAction {
+            id: "path.mode.symmetric".to_string(),
+            icon: IconId::MirrorHorizontal,
+            tooltip: tr("painter.path.mode.symmetric"),
+            command_id: "painter.path.setNodeMode".to_string(),
+            params: json!({ "mode": "symmetric" }),
+            active: false,
+            enabled: has_node,
+        },
+        OptionControlSpec::Divider,
+        OptionControlSpec::IconAction {
+            id: "path.seg.line".to_string(),
+            icon: IconId::Paths,
+            tooltip: tr("painter.path.segment_to_line"),
+            command_id: "painter.path.segmentToLine".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: has_node,
+        },
+        OptionControlSpec::IconAction {
+            id: "path.seg.curve".to_string(),
+            icon: IconId::CurvaturePen,
+            tooltip: tr("painter.path.segment_to_curve"),
+            command_id: "painter.path.segmentToCurve".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: has_node,
+        },
+        OptionControlSpec::Divider,
+        OptionControlSpec::IconAction {
+            id: "path.convert_to_path".to_string(),
+            icon: IconId::ConvertPoint,
+            tooltip: tr("painter.path.convert_to_path"),
+            command_id: "painter.path.convertToPath".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: can_convert_to_path,
+        },
+        OptionControlSpec::IconAction {
+            id: "path.select_all".to_string(),
+            icon: IconId::SelectAdd,
+            tooltip: tr("painter.path.select_all_nodes"),
+            command_id: "painter.path.selectAll".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: vec_ready,
+        },
+        OptionControlSpec::IconAction {
+            id: "path.deselect".to_string(),
+            icon: IconId::Cancel,
+            tooltip: tr("painter.path.deselect_nodes"),
+            command_id: "painter.path.deselectNodes".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: vec_ready && has_node,
+        },
+        OptionControlSpec::Divider,
+        OptionControlSpec::IconAction {
+            id: "convert.swap_fill_stroke".to_string(),
+            icon: IconId::Swap,
+            tooltip: tr("painter.shape.swap_fill_stroke"),
+            command_id: "painter.shape.swapFillStroke".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: true,
+        },
+        OptionControlSpec::IconAction {
+            id: "convert.to_sel".to_string(),
+            icon: IconId::Marquee,
+            tooltip: tr("painter.pen.to_selection"),
+            command_id: "painter.path.toSelection".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: vec_ready,
+        },
+        OptionControlSpec::IconAction {
+            id: "convert.rasterize".to_string(),
+            icon: IconId::Layers,
+            tooltip: tr("painter.menu.layer.rasterize"),
+            command_id: "painter.layer.rasterize".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: has_doc && can_rasterize,
+        },
+        OptionControlSpec::Divider,
+        vector_color_picker_btn("convert.fill_color", true, ws, active_vec, tr),
+        vector_color_picker_btn("convert.stroke_color", false, ws, active_vec, tr),
+    ]
+}
+
 pub(crate) fn build_options_bar(
     ws: &PainterState,
     retouch: &RetouchState,
@@ -342,7 +474,7 @@ pub(crate) fn build_options_bar(
         PainterTool::CurvaturePen => {
             build_pen_options(ws, has_doc, has_vector, can_rasterize, true, doc.and_then(|d| d.active_vector), tr)
         }
-        PainterTool::AddAnchor | PainterTool::DeleteAnchor | PainterTool::ConvertPoint => {
+        PainterTool::AddAnchor | PainterTool::DeleteAnchor => {
             let vec_ready = has_doc && has_vector;
             vec![
                 OptionControlSpec::IconAction {
@@ -383,6 +515,7 @@ pub(crate) fn build_options_bar(
                 },
             ]
         }
+        PainterTool::ConvertPoint => build_convert_point_options(ws, doc, tr),
         PainterTool::PathSelect => {
             let vec_ready = has_doc && has_vector;
             let can_bool = has_doc && doc.is_some_and(|d| d.can_boolean_vector);

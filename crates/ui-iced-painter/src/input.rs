@@ -192,6 +192,8 @@ impl PainterApp {
                         || self.drag_box.is_some_and(|b| {
                             matches!(b.tool, PainterTool::Move | PainterTool::MarqueeRect | PainterTool::QuickSelect)
                         })
+                        || self.editing_path_node
+                        || self.bending_path_segment
                         || !self.quick_select_draft.points.is_empty()
                         || (!self.lasso_draft.points.is_empty()
                             && (self.snapshot.lasso_mode == LassoMode::Freehand
@@ -1738,7 +1740,7 @@ impl PainterApp {
         }
     }
 
-    /// Photoshop Convert Point tool (`Pen` flyout): drag handle to break tangent; drag anchor for symmetric handles; click anchor for sharp corner.
+    /// Photoshop Convert Point tool (`Pen` flyout): drag handle to break tangent; drag anchor for symmetric handles; click anchor for sharp corner; drag segment to bend directly.
     fn on_convert_point_press(&mut self, ev: StagePointerEvent) {
         let zoom = self.effective_zoom(ev.stage_size).max(0.1);
         let tol = pen_anchor_grab_radius(zoom);
@@ -1756,10 +1758,28 @@ impl PainterApp {
             .ok()
         });
         let kind = hit.as_ref().and_then(|h| h.data.get("kind").and_then(serde_json::Value::as_str)).unwrap_or("none");
+        let hit_lid = hit.as_ref().and_then(|h| h.data.get("layer_id").and_then(serde_json::Value::as_u64));
         let si = hit.as_ref().and_then(|h| h.data.get("subpath_idx").and_then(serde_json::Value::as_u64));
         let ki = hit.as_ref().and_then(|h| h.data.get("knot_idx").and_then(serde_json::Value::as_u64));
         let handle_name =
             hit.as_ref().and_then(|h| h.data.get("handle").and_then(serde_json::Value::as_str)).unwrap_or("anchor");
+        let seg = hit.as_ref().and_then(|h| h.data.get("segment_idx").and_then(serde_json::Value::as_u64));
+        let t = hit.as_ref().and_then(|h| h.data.get("t").and_then(serde_json::Value::as_f64));
+
+        // If ConvertPoint hit another vector layer (under All Layers), switch active layer to it first.
+        if matches!(kind, "node" | "segment" | "handle")
+            && let Some(lid) = hit_lid
+            && self.snapshot.active_doc.as_ref().and_then(|d| d.active_vector.map(|v| v.layer_id)) != Some(lid)
+        {
+            self.exec(
+                "canvas.path.switch_vector_layer",
+                CommandInvocation::new(
+                    "painter.path.selectNode",
+                    serde_json::json!({ "layer_id": lid, "subpath_idx": si, "knot_idx": ki.unwrap_or(0) }),
+                ),
+            );
+        }
+
         if matches!(kind, "handle" | "node") {
             self.exec(
                 "canvas.convert.begin",
@@ -1785,6 +1805,31 @@ impl PainterApp {
             if started {
                 self.editing_path_node = true;
                 self.path_edit_force_break = true;
+                self.last_path_step_at = None;
+                self.last_path_step_pos = Some(ev.doc_pos);
+            }
+        } else if kind == "segment" {
+            self.exec(
+                "canvas.convert.bend_begin",
+                CommandInvocation::new(
+                    "painter.path.bendSegmentBegin",
+                    serde_json::json!({
+                        "subpath_idx": si,
+                        "segment_idx": seg,
+                        "t": t,
+                        "x": ev.doc_pos[0],
+                        "y": ev.doc_pos[1],
+                    }),
+                ),
+            );
+            let started = self
+                .session
+                .lock()
+                .ok()
+                .and_then(|g| g.slot::<PainterState>().ok().map(|ws| ws.active_path_bend.is_some()))
+                .unwrap_or(false);
+            if started {
+                self.bending_path_segment = true;
                 self.last_path_step_at = None;
                 self.last_path_step_pos = Some(ev.doc_pos);
             }
@@ -2115,11 +2160,43 @@ impl PainterApp {
             self.editing_path_node = false;
             let break_smooth = std::mem::take(&mut self.path_edit_force_break) || self.modifiers.alt();
             self.last_path_step_at = None;
-            let params = match self.last_path_step_pos.take() {
-                Some([x, y]) => serde_json::json!({ "x": x, "y": y, "break_smooth": break_smooth }),
-                None => serde_json::json!({}),
+            let end_pos = self.last_path_step_pos.take();
+            let convert_click_target = if self.snapshot.active_tool == PainterTool::ConvertPoint {
+                self.session.lock().ok().and_then(|g| {
+                    let ws = g.slot::<PainterState>().ok()?;
+                    let sess = ws.active_path_edit.as_ref()?;
+                    if sess.handle != photon_painter_engine::PathHandleKind::Convert {
+                        return None;
+                    }
+                    let moved = end_pos.map_or(0.0, |[x, y]| (x - sess.start_pos[0]).hypot(y - sess.start_pos[1]));
+                    (moved < 2.5).then_some((sess.layer_id, sess.subpath_idx, sess.knot_idx))
+                })
+            } else {
+                None
             };
-            self.exec("canvas.path.node_end", CommandInvocation::new("painter.path.moveNodeEnd", params));
+            if let Some((lid, si, ki)) = convert_click_target {
+                self.exec(
+                    "canvas.convert.cancel_click",
+                    CommandInvocation::new("painter.path.moveNodeCancel", serde_json::json!({})),
+                );
+                self.exec(
+                    "canvas.convert.select_clicked",
+                    CommandInvocation::new(
+                        "painter.path.selectNode",
+                        serde_json::json!({ "layer_id": lid, "subpath_idx": si, "knot_idx": ki }),
+                    ),
+                );
+                self.exec(
+                    "canvas.convert.sharp",
+                    CommandInvocation::new("painter.path.setNodeMode", serde_json::json!({ "mode": "sharp" })),
+                );
+            } else {
+                let params = match end_pos {
+                    Some([x, y]) => serde_json::json!({ "x": x, "y": y, "break_smooth": break_smooth }),
+                    None => serde_json::json!({}),
+                };
+                self.exec("canvas.path.node_end", CommandInvocation::new("painter.path.moveNodeEnd", params));
+            }
         }
         if self.bending_path_segment {
             self.bending_path_segment = false;
