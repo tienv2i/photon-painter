@@ -277,7 +277,7 @@ fn restore_transform_target(session: &mut Session, sess: ActiveTransformSession)
     Some((doc.revision, doc_bounds))
 }
 
-fn build_transform_session(session: &Session, args: &Value) -> Result<ActiveTransformSession> {
+fn build_transform_session(session: &mut Session, args: &Value) -> Result<ActiveTransformSession> {
     let target_mode = args.get("target").and_then(Value::as_str).unwrap_or("layer").trim().to_ascii_lowercase();
     let resample = args
         .get("resample")
@@ -303,66 +303,159 @@ fn build_transform_session(session: &Session, args: &Value) -> Result<ActiveTran
         .unwrap_or(TransformAnchor::Center);
     let link_scale = args.get("link_scale").and_then(Value::as_bool).unwrap_or(false);
 
-    let docs = session.slot::<PainterDocumentSlot>()?;
-    let doc = docs.active_doc().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-    let full_bounds = [0.0, 0.0, f64::from(doc.size.width.max(1)), f64::from(doc.size.height.max(1))];
-
-    let (target, src_bounds) = if target_mode == "selection" {
-        let sel = doc
-            .selection
-            .as_ref()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| EngineError::Failed("no active selection to transform".to_string()))?;
-        let rect = sel.bounds().ok_or_else(|| EngineError::Failed("empty selection bounds".to_string()))?;
-        let bounds = [f64::from(rect.x0), f64::from(rect.y0), f64::from(rect.x1), f64::from(rect.y1)];
-        (TransformTarget::SelectionOnly { base: sel.clone() }, bounds)
-    } else {
-        let layer_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
-        let layer = doc.layer(layer_id).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
-        if layer.locked {
-            return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
-        }
-        match &layer.kind {
-            LayerKind::Raster(surf) => {
-                if let Some(sel) = doc.selection.as_ref().filter(|s| !s.is_empty())
-                    && let Some(rect) = sel.bounds()
+    // If an active raster FloatingSelection exists on the target layer, transform its piece
+    // directly over `rest_surface` instead of flattening and punching a hole in the layer below.
+    let mut origin_float = if target_mode != "selection" {
+        let active_doc_layer = {
+            let docs = session.slot::<PainterDocumentSlot>()?;
+            docs.active_doc().and_then(|d| d.active_layer_id.map(|lid| (d.id, lid)))
+        };
+        if let Some((doc_id, layer_id)) = active_doc_layer {
+            let matches_float = session.slot::<PainterState>()?.active_float.as_ref().is_some_and(|fl| {
+                fl.doc_id == doc_id
+                    && fl.layer_id == layer_id
+                    && !fl.mask_only
+                    && fl.rest_surface.is_some()
+                    && fl.piece_surface.is_some()
+            });
+            if matches_float {
+                let mut fl = session.slot_mut::<PainterState>()?.active_float.take();
+                if let Some(ref mut f) = fl
+                    && f.deferred
                 {
-                    let rgba = surf.copy_rect_rgba8(rect, Some(sel));
-                    let floating =
-                        TiledSurface::from_rgba8_offset(rect.x0, rect.y0, rect.width(), rect.height(), &rgba);
-                    let mut cleared_base = surf.clone();
-                    let _ = cleared_base.clear_masked(rect, Some(sel));
-                    let bounds = [f64::from(rect.x0), f64::from(rect.y0), f64::from(rect.x1), f64::from(rect.y1)];
-                    (
-                        TransformTarget::RasterSelection {
-                            layer_id,
-                            start_surface: surf.clone(),
-                            cleared_base,
-                            floating,
-                            start_selection: sel.clone(),
-                        },
-                        bounds,
-                    )
-                } else {
-                    let bounds = compute_surface_bounds(surf).unwrap_or(full_bounds);
-                    (TransformTarget::RasterLayer { layer_id, base: surf.clone() }, bounds)
+                    if let Ok(slot) = session.slot_mut::<PainterDocumentSlot>()
+                        && let Some(doc) = slot.active_doc_mut().filter(|d| d.id == f.doc_id)
+                    {
+                        let _ = f.materialize(doc);
+                    }
+                    f.deferred = false;
+                }
+                fl.map(Box::new)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let build_res: Result<(u64, TransformTarget, [f64; 4])> = (|| {
+        let docs = session.slot::<PainterDocumentSlot>()?;
+        let doc = docs.active_doc().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        let full_bounds = [0.0, 0.0, f64::from(doc.size.width.max(1)), f64::from(doc.size.height.max(1))];
+
+        if let Some(fl) = origin_float.as_deref()
+            && let (Some(rest), Some(piece)) = (fl.rest_surface.as_ref(), fl.piece_surface.as_ref())
+        {
+            let layer =
+                doc.layer(fl.layer_id).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
+            if layer.locked {
+                return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+            }
+            let floating = if fl.offset_x == 0 && fl.offset_y == 0 {
+                piece.clone()
+            } else {
+                piece.translated(fl.offset_x, fl.offset_y, None)
+            };
+            let start_selection = if fl.offset_x == 0 && fl.offset_y == 0 {
+                fl.outline_selection.clone()
+            } else {
+                fl.outline_selection.translated(fl.offset_x, fl.offset_y, doc.size)
+            };
+            let cleared_base = rest.clone();
+            let start_surface = crate::float_selection::composite_surface_over(&cleared_base, &floating);
+            let bounds = compute_surface_bounds(&floating)
+                .or_else(|| {
+                    start_selection
+                        .bounds()
+                        .map(|r| [f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
+                })
+                .unwrap_or(full_bounds);
+            return Ok((
+                doc.id,
+                TransformTarget::RasterSelection {
+                    layer_id: fl.layer_id,
+                    start_surface,
+                    cleared_base,
+                    floating,
+                    start_selection,
+                },
+                bounds,
+            ));
+        }
+
+        let (target, src_bounds) = if target_mode == "selection" {
+            let sel = doc
+                .selection
+                .as_ref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| EngineError::Failed("no active selection to transform".to_string()))?;
+            let rect = sel.bounds().ok_or_else(|| EngineError::Failed("empty selection bounds".to_string()))?;
+            let bounds = [f64::from(rect.x0), f64::from(rect.y0), f64::from(rect.x1), f64::from(rect.y1)];
+            (TransformTarget::SelectionOnly { base: sel.clone() }, bounds)
+        } else {
+            let layer_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
+            let layer = doc.layer(layer_id).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
+            if layer.locked {
+                return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+            }
+            match &layer.kind {
+                LayerKind::Raster(surf) => {
+                    if let Some(sel) = doc.selection.as_ref().filter(|s| !s.is_empty())
+                        && let Some(rect) = sel.bounds()
+                    {
+                        let rgba = surf.copy_rect_rgba8(rect, Some(sel));
+                        let floating =
+                            TiledSurface::from_rgba8_offset(rect.x0, rect.y0, rect.width(), rect.height(), &rgba);
+                        let mut cleared_base = surf.clone();
+                        let _ = cleared_base.clear_masked(rect, Some(sel));
+                        let bounds = [f64::from(rect.x0), f64::from(rect.y0), f64::from(rect.x1), f64::from(rect.y1)];
+                        (
+                            TransformTarget::RasterSelection {
+                                layer_id,
+                                start_surface: surf.clone(),
+                                cleared_base,
+                                floating,
+                                start_selection: sel.clone(),
+                            },
+                            bounds,
+                        )
+                    } else {
+                        let bounds = compute_surface_bounds(surf).unwrap_or(full_bounds);
+                        (TransformTarget::RasterLayer { layer_id, base: surf.clone() }, bounds)
+                    }
+                }
+                LayerKind::Vector(vec_data) => {
+                    let bounds = compute_vector_bounds(vec_data).unwrap_or(full_bounds);
+                    (TransformTarget::VectorLayer { layer_id, base: vec_data.clone() }, bounds)
+                }
+                LayerKind::Text(text_data) => {
+                    let bounds = compute_text_bounds(text_data);
+                    (TransformTarget::TextLayer { layer_id, base: text_data.clone() }, bounds)
+                }
+                other => {
+                    return Err(EngineError::Failed(format!(
+                        "layer `{}` ({}) cannot be transformed",
+                        layer.name,
+                        other.kind_name()
+                    )));
                 }
             }
-            LayerKind::Vector(vec_data) => {
-                let bounds = compute_vector_bounds(vec_data).unwrap_or(full_bounds);
-                (TransformTarget::VectorLayer { layer_id, base: vec_data.clone() }, bounds)
+        };
+        Ok((doc.id, target, src_bounds))
+    })();
+
+    let (doc_id, target, src_bounds) = match build_res {
+        Ok(v) => v,
+        Err(err) => {
+            if let Some(fl) = origin_float.take()
+                && let Ok(ws) = session.slot_mut::<PainterState>()
+            {
+                ws.active_float = Some(*fl);
             }
-            LayerKind::Text(text_data) => {
-                let bounds = compute_text_bounds(text_data);
-                (TransformTarget::TextLayer { layer_id, base: text_data.clone() }, bounds)
-            }
-            other => {
-                return Err(EngineError::Failed(format!(
-                    "layer `{}` ({}) cannot be transformed",
-                    layer.name,
-                    other.kind_name()
-                )));
-            }
+            return Err(err);
         }
     };
 
@@ -376,14 +469,22 @@ fn build_transform_session(session: &Session, args: &Value) -> Result<ActiveTran
         params.warp_mesh = Some(WarpMesh::identity());
     }
     let mut sess = ActiveTransformSession {
-        doc_id: doc.id,
+        doc_id,
         target,
         src_bounds,
         params,
         deferred: false,
         last_applied_bounds: None,
+        origin_float,
     };
-    apply_warp_style_args(&mut sess, args, "painter.transform.begin")?;
+    if let Err(err) = apply_warp_style_args(&mut sess, args, "painter.transform.begin") {
+        if let Some(fl) = sess.origin_float.take()
+            && let Ok(ws) = session.slot_mut::<PainterState>()
+        {
+            ws.active_float = Some(*fl);
+        }
+        return Err(err);
+    }
     Ok(sess)
 }
 
@@ -921,15 +1022,71 @@ pub fn handle_transform_commit(session: &mut Session, args: &Value) -> Result<Va
         sess.deferred = false;
     }
     let op = crate::transform::TransformOperation::from_transform_params(&sess.params, false);
+    let restored_float = if let Some(mut fl) = sess.origin_float.take() {
+        if let TransformTarget::RasterSelection { floating, .. } = &sess.target {
+            let doc_bounds = session
+                .slot::<PainterDocumentSlot>()
+                .ok()
+                .and_then(|d| {
+                    d.active_doc().filter(|doc| doc.id == sess.doc_id).map(|doc| PixelRect::from_size(doc.size))
+                })
+                .unwrap_or(PixelRect::EMPTY);
+            let warped_piece = if sess.params.is_identity() {
+                floating.clone()
+            } else if let Some(matrix) = sess.effective_matrix() {
+                let warp = sess.params.warp_mesh.as_ref();
+                let layer_clip = unclipped_transform_clip(sess.src_bounds, matrix, warp, doc_bounds);
+                transform_surface_warped(floating, sess.src_bounds, matrix, warp, layer_clip, sess.params.resample)
+            } else {
+                floating.clone()
+            };
+            if let Some(ref mut vec_data) = fl.source_vector {
+                if fl.offset_x != 0 || fl.offset_y != 0 {
+                    vec_data.translate(f64::from(fl.offset_x), f64::from(fl.offset_y), Some(doc_bounds));
+                }
+                if !sess.params.is_identity()
+                    && let Some(matrix) = sess.effective_matrix()
+                {
+                    **vec_data = transform_vector_data_warped(
+                        vec_data,
+                        sess.src_bounds,
+                        matrix,
+                        sess.params.warp_mesh.as_ref(),
+                        doc_bounds,
+                    );
+                }
+            }
+            let next_outline = crate::float_selection::selection_from_surface(&warped_piece);
+            let next_bbox = next_outline.bounds();
+            fl.piece_surface = Some(warped_piece);
+            fl.outline_selection = next_outline;
+            fl.offset_x = 0;
+            fl.offset_y = 0;
+            fl.start_bbox = next_bbox;
+            fl.last_bounds = next_bbox;
+            fl.deferred = false;
+            fl.piece_rev = fl.piece_rev.saturating_add(1);
+        }
+        Some(*fl)
+    } else {
+        None
+    };
+    let still_floating = restored_float.is_some();
     if let Ok(ws) = session.slot_mut::<PainterState>() {
         ws.active_smart_guides.clear();
         if !op.is_identity() {
             ws.last_transform_op = Some(op);
         }
+        if let Some(fl) = restored_float {
+            ws.active_float = Some(fl);
+        }
     }
     let mut summary = transform_summary(&sess);
     if let Some(obj) = summary.as_object_mut() {
         obj.insert("committed".to_string(), json!(true));
+        if still_floating {
+            obj.insert("floated".to_string(), json!(true));
+        }
     }
     Ok(summary)
 }
@@ -938,14 +1095,20 @@ pub fn handle_transform_commit(session: &mut Session, args: &Value) -> Result<Va
 pub fn handle_transform_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
     let ws = session.slot_mut::<PainterState>()?;
     ws.active_smart_guides.clear();
-    let Some(sess) = ws.active_transform.take() else {
+    let Some(mut sess) = ws.active_transform.take() else {
         return Ok(json!({ "cancelled": false }));
     };
+    let origin_float = sess.origin_float.take();
     let doc_id = sess.doc_id;
     let src_rect = sess.src_bounds_rect();
     let pad = transform_dirty_pad(&sess);
     let last_applied = sess.last_applied_bounds;
     let restored = restore_transform_target(session, sess);
+    if let Some(fl) = origin_float
+        && let Ok(ws) = session.slot_mut::<PainterState>()
+    {
+        ws.active_float = Some(*fl);
+    }
     if let Some((rev, doc_bounds)) = restored
         && let Some(applied) = last_applied
     {

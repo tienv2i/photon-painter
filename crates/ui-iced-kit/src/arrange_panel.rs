@@ -132,6 +132,14 @@ fn scope_chip<'a>(tokens: ThemeTokens, label: String) -> Element<'a, StudioEvent
 
 /// Renders the shared **Arrange & Grid** panel body (used in both Docked and Floating sidebars).
 pub fn arrange_panel_body<'a>(tokens: ThemeTokens, spec: &'a ArrangePanelSpec) -> Element<'a, StudioEvent> {
+    arrange_panel_body_sized(tokens, spec, None)
+}
+
+pub(crate) fn arrange_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    spec: &'a ArrangePanelSpec,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let align_hdr = row![
         section_title(tokens, &spec.align_title),
         space().width(Length::Fill),
@@ -189,7 +197,7 @@ pub fn arrange_panel_body<'a>(tokens: ThemeTokens, spec: &'a ArrangePanelSpec) -
 
     let grid_section = build_grid_section(tokens, spec);
 
-    scrollable(
+    let scroll = scrollable(
         column![
             align_hdr,
             align_controls,
@@ -207,8 +215,12 @@ pub fn arrange_panel_body<'a>(tokens: ThemeTokens, spec: &'a ArrangePanelSpec) -
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .height(if max_height.is_some() { Length::Shrink } else { Length::Fill });
+    if let Some(max_h) = max_height {
+        container(scroll).width(Length::Fill).max_height(max_h).into()
+    } else {
+        scroll.into()
+    }
 }
 
 fn build_grid_section<'a>(tokens: ThemeTokens, spec: &'a ArrangePanelSpec) -> Element<'a, StudioEvent> {

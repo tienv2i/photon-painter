@@ -131,6 +131,10 @@ pub struct ActiveTransformSession {
     pub deferred: bool,
     /// Clipped integer pixel bounds written to the document by the most recent `apply_transform_to_doc` call.
     pub last_applied_bounds: Option<PixelRect>,
+    /// Active [`crate::float_selection::FloatingSelection`] lifted into this transform session so
+    /// commit updates the floating piece in place (without flattening into the layer underneath)
+    /// and cancel restores it verbatim.
+    pub origin_float: Option<Box<crate::float_selection::FloatingSelection>>,
 }
 
 fn rect_from_f64_bounds(b: [f64; 4]) -> PixelRect {

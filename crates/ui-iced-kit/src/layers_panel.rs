@@ -107,6 +107,15 @@ pub fn layers_panel_body<'a>(
     layers: &'a LayersPanelSpec,
     thumbs: Option<&'a LayerThumbMap>,
 ) -> Element<'a, StudioEvent> {
+    layers_panel_body_sized(tokens, layers, thumbs, None)
+}
+
+pub(crate) fn layers_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    layers: &'a LayersPanelSpec,
+    thumbs: Option<&'a LayerThumbMap>,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let header = layers_header(tokens, layers);
     let mut rows_col = column![].spacing(2).padding([4, 6]).width(Length::Fill);
     for (idx, layer_row) in layers.rows.iter().enumerate() {
@@ -121,14 +130,27 @@ pub fn layers_panel_body<'a>(
     let footer = layers_footer(tokens, layers);
     let has_doc = !layers.rows.is_empty() || layers.active_layer_id.is_some();
 
-    let mut body = column![
-        header,
-        divider(tokens),
-        scrollable(drag::list(rows_col.into(), &layers.rows, tokens.accent)).width(Length::Fill).height(Length::Fill),
-    ]
-    .spacing(0)
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let rows_scroll: Element<'a, StudioEvent> = if let Some(max_h) = max_height {
+        let reserved = if has_doc { 136.0 } else { 96.0 };
+        container(
+            scrollable(drag::list(rows_col.into(), &layers.rows, tokens.accent))
+                .width(Length::Fill)
+                .height(Length::Shrink),
+        )
+        .width(Length::Fill)
+        .max_height(crate::floating_sidebar::compute_flyout_scroll_max_height(max_h, reserved))
+        .into()
+    } else {
+        scrollable(drag::list(rows_col.into(), &layers.rows, tokens.accent))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
+
+    let mut body = column![header, divider(tokens), rows_scroll]
+        .spacing(0)
+        .width(Length::Fill)
+        .height(if max_height.is_some() { Length::Shrink } else { Length::Fill });
 
     if has_doc {
         let bg_row = background_layer_row(tokens, layers);

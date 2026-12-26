@@ -62,6 +62,14 @@ fn with_tip<'a>(
 
 /// Interactive History panel with Document Snapshots header and clickable Undo/Redo rows.
 pub fn history_panel_body<'a>(tokens: ThemeTokens, history: &'a HistoryPanelSpec) -> Element<'a, StudioEvent> {
+    history_panel_body_sized(tokens, history, None)
+}
+
+pub(crate) fn history_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    history: &'a HistoryPanelSpec,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let mut sections = column![].spacing(4).width(Length::Fill);
 
     // Compact Snapshots section (Krita Snapshots / Photoshop History Snapshots)
@@ -150,7 +158,14 @@ pub fn history_panel_body<'a>(tokens: ThemeTokens, history: &'a HistoryPanelSpec
                 .padding(tokens.raw.panel_padding())
                 .width(Length::Fill),
         );
-        return scrollable(sections).width(Length::Fill).height(Length::Fill).into();
+        return if let Some(max_h) = max_height {
+            container(scrollable(sections).width(Length::Fill).height(Length::Shrink))
+                .width(Length::Fill)
+                .max_height(max_h)
+                .into()
+        } else {
+            scrollable(sections).width(Length::Fill).height(Length::Fill).into()
+        };
     }
     let mut list = column![].spacing(2).padding([4, 6]).width(Length::Fill);
     for entry in history.entries.iter().rev() {
@@ -184,7 +199,14 @@ pub fn history_panel_body<'a>(tokens: ThemeTokens, history: &'a HistoryPanelSpec
         list = list.push(btn);
     }
     sections = sections.push(list);
-    scrollable(sections).width(Length::Fill).height(Length::Fill).into()
+    if let Some(max_h) = max_height {
+        container(scrollable(sections).width(Length::Fill).height(Length::Shrink))
+            .width(Length::Fill)
+            .max_height(max_h)
+            .into()
+    } else {
+        scrollable(sections).width(Length::Fill).height(Length::Fill).into()
+    }
 }
 
 /// PhotoCraft-style Channels panel (Composite, Color channels, Masks, Alpha/Spot rows + 4 footer icons).
@@ -193,6 +215,15 @@ pub fn channels_panel_body<'a>(
     channels: &'a ChannelsPanelSpec,
     thumbs: Option<&'a LayerThumbMap>,
 ) -> Element<'a, StudioEvent> {
+    channels_panel_body_sized(tokens, channels, thumbs, None)
+}
+
+pub(crate) fn channels_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    channels: &'a ChannelsPanelSpec,
+    thumbs: Option<&'a LayerThumbMap>,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let mut rows = column![].spacing(2).padding([4, 6]).width(Length::Fill);
     for ch in &channels.channels {
         let thumb = thumbs.and_then(|m| m.get(&ch.id));
@@ -200,10 +231,19 @@ pub fn channels_panel_body<'a>(
     }
     let footer = channels_footer(tokens, channels);
 
-    column![scrollable(rows).width(Length::Fill).height(Length::Fill), divider(tokens), footer,]
+    let scroll_el: Element<'a, StudioEvent> = if let Some(max_h) = max_height {
+        container(scrollable(rows).width(Length::Fill).height(Length::Shrink))
+            .width(Length::Fill)
+            .max_height(crate::floating_sidebar::compute_flyout_scroll_max_height(max_h, 40.0))
+            .into()
+    } else {
+        scrollable(rows).width(Length::Fill).height(Length::Fill).into()
+    };
+
+    column![scroll_el, divider(tokens), footer]
         .spacing(0)
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(if max_height.is_some() { Length::Shrink } else { Length::Fill })
         .into()
 }
 
@@ -419,6 +459,14 @@ fn channels_footer<'a>(tokens: ThemeTokens, channels: &'a ChannelsPanelSpec) -> 
 
 /// Interactive Saved Work Paths panel (Save, Select, Visibility, Fill, Stroke, Make Selection, Delete).
 pub fn paths_panel_body<'a>(tokens: ThemeTokens, paths: &'a PathsPanelSpec) -> Element<'a, StudioEvent> {
+    paths_panel_body_sized(tokens, paths, None)
+}
+
+pub(crate) fn paths_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    paths: &'a PathsPanelSpec,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let mut rows_col = column![].spacing(3).padding([6, 6]).width(Length::Fill);
     if paths.rows.is_empty() {
         rows_col = rows_col.push(
@@ -542,15 +590,32 @@ pub fn paths_panel_body<'a>(tokens: ThemeTokens, paths: &'a PathsPanelSpec) -> E
     .width(Length::Fill)
     .style(move |_| tokens.dialog_header_style());
 
-    column![scrollable(rows_col).width(Length::Fill).height(Length::Fill), divider(tokens), footer]
+    let scroll_el: Element<'a, StudioEvent> = if let Some(max_h) = max_height {
+        container(scrollable(rows_col).width(Length::Fill).height(Length::Shrink))
+            .width(Length::Fill)
+            .max_height(crate::floating_sidebar::compute_flyout_scroll_max_height(max_h, 40.0))
+            .into()
+    } else {
+        scrollable(rows_col).width(Length::Fill).height(Length::Fill).into()
+    };
+
+    column![scroll_el, divider(tokens), footer]
         .spacing(0)
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(if max_height.is_some() { Length::Shrink } else { Length::Fill })
         .into()
 }
 
 /// Interactive Navigator panel with minimap viewport box, zoom slider, and directional pan controls.
 pub fn navigator_panel_body<'a>(tokens: ThemeTokens, nav: &'a NavigatorPanelSpec) -> Element<'a, StudioEvent> {
+    navigator_panel_body_sized(tokens, nav, None)
+}
+
+pub(crate) fn navigator_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    nav: &'a NavigatorPanelSpec,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let has_doc = nav.has_doc;
     let map_w = 212.0_f32;
     let map_h = 120.0_f32;
@@ -712,6 +777,6 @@ pub fn navigator_panel_body<'a>(tokens: ThemeTokens, nav: &'a NavigatorPanelSpec
     container(column![minimap, info, zoom_row, pan_row].spacing(8).width(Length::Fill))
         .padding(tokens.raw.panel_padding())
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(if max_height.is_some() { Length::Shrink } else { Length::Fill })
         .into()
 }

@@ -2973,19 +2973,21 @@ impl PainterApp {
         self.temp_move_cmd = false;
         if self.moving_selection_float {
             self.moving_selection_float = false;
-            let nonzero = self
+            let (keep_float, has_float) = self
                 .session
                 .lock()
                 .ok()
                 .and_then(|g| {
-                    g.slot::<PainterState>()
-                        .ok()
-                        .and_then(|ws| ws.active_float.as_ref().map(|f| f.offset_x != 0 || f.offset_y != 0))
+                    g.slot::<PainterState>().ok().and_then(|ws| {
+                        ws.active_float
+                            .as_ref()
+                            .map(|f| (f.offset_x != 0 || f.offset_y != 0 || f.is_inserted_piece(), true))
+                    })
                 })
-                .unwrap_or(false);
-            if nonzero {
+                .unwrap_or((false, false));
+            if keep_float {
                 self.refresh_snapshot();
-            } else {
+            } else if has_float {
                 self.exec(
                     "canvas.select.float_cancel",
                     CommandInvocation::new("painter.select.floatCancel", serde_json::json!({})),

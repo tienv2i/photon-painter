@@ -13,6 +13,14 @@ use super::rgba;
 
 /// Renders an interactive Studio Swatches grid + `+ Save FG` toolbar button.
 pub fn swatches_panel_body<'a>(tokens: ThemeTokens, spec: &'a SwatchesPanelSpec) -> Element<'a, StudioEvent> {
+    swatches_panel_body_sized(tokens, spec, None)
+}
+
+pub(crate) fn swatches_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    spec: &'a SwatchesPanelSpec,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let fg = spec.active_fg;
     let preview =
         container(space()).width(Length::Fixed(18.0)).height(Length::Fixed(16.0)).style(move |_| container::Style {
@@ -91,11 +99,20 @@ pub fn swatches_panel_body<'a>(tokens: ThemeTokens, spec: &'a SwatchesPanelSpec)
         grid = grid.push(r);
     }
 
-    let body = column![head, scrollable(grid).width(Length::Fill).height(Length::Fill)]
+    let grid_scroll: Element<'a, StudioEvent> = if let Some(max_h) = max_height {
+        container(scrollable(grid).width(Length::Fill).height(Length::Shrink))
+            .width(Length::Fill)
+            .max_height(crate::floating_sidebar::compute_flyout_scroll_max_height(max_h, 48.0))
+            .into()
+    } else {
+        scrollable(grid).width(Length::Fill).height(Length::Fill).into()
+    };
+
+    let body = column![head, grid_scroll]
         .spacing(6)
         .padding(iced::Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 8.0 })
         .width(Length::Fill)
-        .height(Length::Fill);
+        .height(if max_height.is_some() { Length::Shrink } else { Length::Fill });
 
     body.into()
 }

@@ -29,6 +29,14 @@ pub fn brush_stroke_preview<'a>(tokens: ThemeTokens, d: &BrushDynamicsUiSpec) ->
 
 /// Grouped Brush Settings body: sticky preview above a scrollable Tip/Taper/Dynamics section list.
 pub fn brush_settings_panel_body<'a>(tokens: ThemeTokens, d: &BrushDynamicsUiSpec) -> Element<'a, StudioEvent> {
+    brush_settings_panel_body_sized(tokens, d, None)
+}
+
+pub(crate) fn brush_settings_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    d: &BrushDynamicsUiSpec,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let tip = section(
         tokens,
         &d.section_tip_label,
@@ -238,10 +246,23 @@ pub fn brush_settings_panel_body<'a>(tokens: ThemeTokens, d: &BrushDynamicsUiSpe
         ],
     );
     let sections = column![tip, taper, shape, scattering, color].spacing(6).width(Length::Fill);
-    let scroll =
-        scrollable(container(sections).padding([4, 8]).width(Length::Fill)).width(Length::Fill).height(Length::Fill);
+    let scroll: Element<'a, StudioEvent> = if let Some(max_h) = max_height {
+        container(
+            scrollable(container(sections).padding([4, 8]).width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Shrink),
+        )
+        .width(Length::Fill)
+        .max_height(crate::floating_sidebar::compute_flyout_scroll_max_height(max_h, 64.0))
+        .into()
+    } else {
+        scrollable(container(sections).padding([4, 8]).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
     column![container(brush_stroke_preview(tokens, d)).padding([6, 8]).width(Length::Fill), scroll]
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(if max_height.is_some() { Length::Shrink } else { Length::Fill })
         .into()
 }

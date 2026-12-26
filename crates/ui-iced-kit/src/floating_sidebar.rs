@@ -20,6 +20,13 @@ pub fn compute_floating_panel_size(window_size: Size, desired_w: f32) -> (f32, f
     (desired_w.min(max_w), max_h)
 }
 
+/// Computes the inner scrollable max-height inside a shrink-to-fit flyout panel card,
+/// reserving `reserved_chrome_h` px for non-scrolling header/footer chrome.
+#[must_use]
+pub fn compute_flyout_scroll_max_height(panel_max_h: f32, reserved_chrome_h: f32) -> f32 {
+    (panel_max_h - reserved_chrome_h).max(72.0)
+}
+
 fn find_panel_tab<'a>(spec: &'a RightSidebarSpec, id: &str) -> Option<&'a SidebarPanelTab> {
     if let Some(t) = spec.collapsed_icons.iter().find(|t| t.id == id) {
         return Some(t);
@@ -97,9 +104,9 @@ pub fn right_sidebar_overlay<'a, Message: 'a>(
         };
         let (fly_w, fly_max_h) = compute_floating_panel_size(window_size, m.right_flyout_width);
         let card: Element<'a, StudioEvent> = opaque(
-            container(flyout_panel_card_pub(tokens, tab, layer_thumbs, channel_thumbs))
+            container(flyout_panel_card_pub(tokens, tab, layer_thumbs, channel_thumbs, Some(fly_max_h)))
                 .width(Length::Fixed(fly_w))
-                .height(Length::Fill)
+                .height(Length::Shrink)
                 .max_height(fly_max_h)
                 .style(move |_| floating_card_style(tokens)),
         );
@@ -180,9 +187,10 @@ pub fn right_sidebar_overlay<'a, Message: 'a>(
     {
         let (card_w, card_max_h) = compute_floating_panel_size(window_size, m.right_panel_width);
         let card: Element<'a, StudioEvent> = opaque(
-            container(flyout_panel_card_pub(tokens, tab, layer_thumbs, channel_thumbs))
+            container(flyout_panel_card_pub(tokens, tab, layer_thumbs, channel_thumbs, Some(card_max_h)))
                 .width(Length::Fixed(card_w))
-                .height(Length::Fixed(card_max_h))
+                .height(Length::Shrink)
+                .max_height(card_max_h)
                 .style(move |_| floating_card_style(tokens)),
         );
         overlay_row = overlay_row.push(card);
@@ -224,5 +232,11 @@ mod tests {
 
         let (w_tiny, _) = compute_floating_panel_size(Size::new(300.0, 420.0), 280.0);
         assert_eq!(w_tiny, 228.0);
+    }
+
+    #[test]
+    fn flyout_scroll_max_height_reserves_chrome_and_floors_safely() {
+        assert_eq!(compute_flyout_scroll_max_height(400.0, 96.0), 304.0);
+        assert_eq!(compute_flyout_scroll_max_height(120.0, 96.0), 72.0);
     }
 }

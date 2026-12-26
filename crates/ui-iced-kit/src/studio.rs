@@ -15,16 +15,18 @@ use photon_painter_ui_kit::{
 };
 use serde_json::{Value, json};
 
-use crate::arrange_panel::arrange_panel_body;
+use crate::arrange_panel::arrange_panel_body_sized;
 use crate::brush_popover::brush_tip_preview_widget;
-use crate::brush_settings::brush_settings_panel_body;
-use crate::color_picker::{color_panel_body, swatches_panel_body};
+use crate::brush_settings::brush_settings_panel_body_sized;
+use crate::color_picker::{color_panel_body_sized, swatches_panel_body_sized};
 use crate::kit::{divider, icon_button, icon_button_enabled};
-use crate::layers_panel::{LayerThumbMap, layers_panel_body};
+use crate::layers_panel::{LayerThumbMap, layers_panel_body_sized};
 use crate::menu_pin::AnchoredMenuPin;
 use crate::pill::vector_icon_widget;
 use crate::scrubber::CompactScrubber;
-use crate::sidebar_panels::{channels_panel_body, history_panel_body, navigator_panel_body, paths_panel_body};
+use crate::sidebar_panels::{
+    channels_panel_body_sized, history_panel_body_sized, navigator_panel_body_sized, paths_panel_body_sized,
+};
 use crate::theme::ThemeTokens;
 use crate::tool_flyout::ToolSlotTrigger;
 use crate::toolbar_popover::PopoverTriggerWidget;
@@ -2072,7 +2074,7 @@ fn sidebar_group_card<'a>(
         .style(move |_| tokens.dialog_header_style());
 
     let body: Element<'a, StudioEvent> = if let Some(active) = grp.tabs.get(grp.active_tab) {
-        tab_panel_body(tokens, active, [8, 10], layer_thumbs, channel_thumbs)
+        tab_panel_body(tokens, active, [8, 10], layer_thumbs, channel_thumbs, None)
     } else {
         space().into()
     };
@@ -2090,8 +2092,9 @@ pub(crate) fn flyout_panel_card_pub<'a>(
     tab: &'a SidebarPanelTab,
     layer_thumbs: Option<&'a LayerThumbMap>,
     channel_thumbs: Option<&'a LayerThumbMap>,
+    max_height: Option<f32>,
 ) -> Element<'a, StudioEvent> {
-    flyout_panel_card(tokens, tab, layer_thumbs, channel_thumbs)
+    flyout_panel_card(tokens, tab, layer_thumbs, channel_thumbs, max_height)
 }
 
 fn flyout_panel_card<'a>(
@@ -2099,6 +2102,7 @@ fn flyout_panel_card<'a>(
     tab: &'a SidebarPanelTab,
     layer_thumbs: Option<&'a LayerThumbMap>,
     channel_thumbs: Option<&'a LayerThumbMap>,
+    max_height: Option<f32>,
 ) -> Element<'a, StudioEvent> {
     let head = row![
         vector_icon_widget(tab.icon, 14.0, tokens.accent),
@@ -2108,14 +2112,15 @@ fn flyout_panel_card<'a>(
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    let body = tab_panel_body(tokens, tab, [10, 10], layer_thumbs, channel_thumbs);
+    let body_max_h = max_height.map(|mh| (mh - 36.0).max(120.0));
+    let body = tab_panel_body(tokens, tab, [10, 10], layer_thumbs, channel_thumbs, body_max_h);
     column![
         container(head).padding([6, 10]).width(Length::Fill).style(move |_| tokens.dialog_header_style()),
         divider(tokens),
         body,
     ]
     .spacing(0)
-    .height(Length::Fill)
+    .height(if max_height.is_some() { Length::Shrink } else { Length::Fill })
     .into()
 }
 
@@ -2125,29 +2130,30 @@ fn tab_panel_body<'a>(
     pad: [u16; 2],
     layer_thumbs: Option<&'a LayerThumbMap>,
     channel_thumbs: Option<&'a LayerThumbMap>,
+    max_height: Option<f32>,
 ) -> Element<'a, StudioEvent> {
     if let Some(layers) = &tab.layers_panel {
-        layers_panel_body(tokens, layers, layer_thumbs)
+        layers_panel_body_sized(tokens, layers, layer_thumbs, max_height)
     } else if let Some(color) = &tab.color_panel {
-        color_panel_body(tokens, color)
+        color_panel_body_sized(tokens, color, max_height)
     } else if let Some(swatches) = &tab.swatches_panel {
-        swatches_panel_body(tokens, swatches)
+        swatches_panel_body_sized(tokens, swatches, max_height)
     } else if let Some(settings) = &tab.brush_settings_panel {
-        brush_settings_panel_body(tokens, settings)
+        brush_settings_panel_body_sized(tokens, settings, max_height)
     } else if let Some(brushes) = &tab.brushes_panel {
-        brushes_panel_body(tokens, brushes)
+        brushes_panel_body(tokens, brushes, max_height)
     } else if let Some(history) = &tab.history_panel {
-        history_panel_body(tokens, history)
+        history_panel_body_sized(tokens, history, max_height)
     } else if let Some(channels) = &tab.channels_panel {
-        channels_panel_body(tokens, channels, channel_thumbs)
+        channels_panel_body_sized(tokens, channels, channel_thumbs, max_height)
     } else if let Some(paths) = &tab.paths_panel {
-        paths_panel_body(tokens, paths)
+        paths_panel_body_sized(tokens, paths, max_height)
     } else if let Some(navigator) = &tab.navigator_panel {
-        navigator_panel_body(tokens, navigator)
+        navigator_panel_body_sized(tokens, navigator, max_height)
     } else if let Some(arrange) = &tab.arrange_panel {
-        arrange_panel_body(tokens, arrange)
+        arrange_panel_body_sized(tokens, arrange, max_height)
     } else if !tab.controls.is_empty() {
-        properties_controls_body(tokens, tab, pad)
+        properties_controls_body(tokens, tab, pad, max_height)
     } else {
         let mut lines = column![].spacing(6);
         if !tab.histogram_bars.is_empty() {
@@ -2164,6 +2170,7 @@ fn properties_controls_body<'a>(
     tokens: ThemeTokens,
     tab: &'a SidebarPanelTab,
     pad: [u16; 2],
+    max_height: Option<f32>,
 ) -> Element<'a, StudioEvent> {
     let mut col = column![].spacing(6).width(Length::Fill);
     for line in &tab.summary_lines {
@@ -2307,7 +2314,16 @@ fn properties_controls_body<'a>(
             }
         }
     }
-    scrollable(container(col).padding(pad).width(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
+    if let Some(max_h) = max_height {
+        container(
+            scrollable(container(col).padding(pad).width(Length::Fill)).width(Length::Fill).height(Length::Shrink),
+        )
+        .width(Length::Fill)
+        .max_height(max_h)
+        .into()
+    } else {
+        scrollable(container(col).padding(pad).width(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
+    }
 }
 
 fn brush_tip_preview<'a>(
@@ -2530,10 +2546,14 @@ pub(crate) fn brushes_panel_body_pub<'a>(
     tokens: ThemeTokens,
     brushes: &'a BrushesPanelSpec,
 ) -> Element<'a, StudioEvent> {
-    brushes_panel_body(tokens, brushes)
+    brushes_panel_body(tokens, brushes, None)
 }
 
-fn brushes_panel_body<'a>(tokens: ThemeTokens, brushes: &'a BrushesPanelSpec) -> Element<'a, StudioEvent> {
+fn brushes_panel_body<'a>(
+    tokens: ThemeTokens,
+    brushes: &'a BrushesPanelSpec,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let d = &brushes.dynamics;
     let header = row![
         text(brushes.active_summary.clone())
@@ -2591,17 +2611,20 @@ fn brushes_panel_body<'a>(tokens: ThemeTokens, brushes: &'a BrushesPanelSpec) ->
     }
 
     let tag_bar = crate::brush_popover::brush_tag_chips_bar(tokens, &brushes.active_tag, &brushes.tag_chips);
-    let body = column![
-        header,
-        crate::brush_workflow::strip(tokens, &brushes.workflow),
-        tag_bar,
-        divider(tokens),
-        scrollable(list.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Length::Fill)
-    ]
-    .spacing(6)
-    .padding(tokens.raw.panel_padding())
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let list_scroll: Element<'a, StudioEvent> = if let Some(max_h) = max_height {
+        container(scrollable(list.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Length::Shrink))
+            .width(Length::Fill)
+            .max_height(crate::floating_sidebar::compute_flyout_scroll_max_height(max_h, 120.0))
+            .into()
+    } else {
+        scrollable(list.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Length::Fill).into()
+    };
+    let body =
+        column![header, crate::brush_workflow::strip(tokens, &brushes.workflow), tag_bar, divider(tokens), list_scroll]
+            .spacing(6)
+            .padding(tokens.raw.panel_padding())
+            .width(Length::Fill)
+            .height(if max_height.is_some() { Length::Shrink } else { Length::Fill });
     body.into()
 }
 

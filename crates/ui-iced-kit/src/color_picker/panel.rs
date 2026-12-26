@@ -16,6 +16,14 @@ use super::widgets::{GradientTarget, hue_bar, sv_box};
 
 /// Renders the Right Sidebar Color Selector Docker (HSV Color Wheel + Gamut Mask or Classic SV Box + RGB + Recent).
 pub fn color_panel_body<'a>(tokens: ThemeTokens, spec: &'a ColorPanelSpec) -> Element<'a, StudioEvent> {
+    color_panel_body_sized(tokens, spec, None)
+}
+
+pub(crate) fn color_panel_body_sized<'a>(
+    tokens: ThemeTokens,
+    spec: &'a ColorPanelSpec,
+    max_height: Option<f32>,
+) -> Element<'a, StudioEvent> {
     let fg = spec.fg_color;
     let bg = spec.bg_color;
     let target_bg = spec.target_bg;
@@ -61,10 +69,17 @@ pub fn color_panel_body<'a>(tokens: ThemeTokens, spec: &'a ColorPanelSpec) -> El
     }
     content = content.push(r_row).push(g_row).push(b_row);
 
-    container(scrollable(content).width(Length::Fill).height(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    if let Some(max_h) = max_height {
+        container(scrollable(content).width(Length::Fill).height(Length::Shrink))
+            .width(Length::Fill)
+            .max_height(max_h)
+            .into()
+    } else {
+        container(scrollable(content).width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
 }
 
 fn build_mode_gamut_bar<'a>(tokens: ThemeTokens, spec: &'a ColorPanelSpec) -> Element<'a, StudioEvent> {

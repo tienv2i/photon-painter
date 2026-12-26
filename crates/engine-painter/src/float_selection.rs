@@ -71,7 +71,7 @@ fn no_doc() -> EngineError {
     EngineError::Failed("no active document".to_string())
 }
 
-fn composite_surface_over(base: &TiledSurface, piece: &TiledSurface) -> TiledSurface {
+pub(crate) fn composite_surface_over(base: &TiledSurface, piece: &TiledSurface) -> TiledSurface {
     if piece.is_empty() {
         return base.clone();
     }
@@ -156,7 +156,7 @@ fn split_raster_by_selection(
 ///
 /// Equivalent to [`SelectionMask::from_coverage`] over the canvas, but only allocates the tiles
 /// that actually contain floating pixels (no full `width * height` `f32` buffer).
-fn selection_from_surface(piece: &TiledSurface) -> SelectionMask {
+pub(crate) fn selection_from_surface(piece: &TiledSurface) -> SelectionMask {
     let side = TILE_SIZE as i32;
     let mut tiles = BTreeMap::new();
     let mut tight = PixelRect::EMPTY;
@@ -222,6 +222,13 @@ fn split_mask_by_selection(
 }
 
 impl FloatingSelection {
+    /// Returns `true` when this float originated from an inserted object (Shape, Grid, Paste)
+    /// rather than a selection cut/copied from existing layer pixels.
+    #[must_use]
+    pub fn is_inserted_piece(&self) -> bool {
+        self.base_selection.is_empty()
+    }
+
     pub fn begin_from_doc(doc: &PainterDocument, layer_id: u64, copy: bool) -> Result<Self> {
         let sel = doc
             .selection

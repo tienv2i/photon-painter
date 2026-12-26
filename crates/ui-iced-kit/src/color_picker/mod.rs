@@ -11,7 +11,9 @@ mod widgets;
 
 pub use dialog_card::color_picker_dialog_card;
 pub use panel::color_panel_body;
+pub(crate) use panel::color_panel_body_sized;
 pub use swatches::swatches_panel_body;
+pub(crate) use swatches::swatches_panel_body_sized;
 
 pub(super) fn rgba(c: Rgba8) -> Color {
     Color::from_rgba8(c.r, c.g, c.b, c.a as f32 / 255.0)

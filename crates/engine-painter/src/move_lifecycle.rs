@@ -85,7 +85,16 @@ pub(crate) fn cleanup_sessions_on_tool_switch(session: &mut Session, next_tool: 
         ws.crop_rect = None;
         ws.crop_rect_doc_id = None;
     }
-    if prev_tool != next_tool && next_tool != PainterTool::Move {
+    if prev_tool != next_tool
+        && !matches!(
+            next_tool,
+            PainterTool::Move
+                | PainterTool::Hand
+                | PainterTool::Zoom
+                | PainterTool::RotateView
+                | PainterTool::Eyedropper
+        )
+    {
         commit_active_float(session)?;
     }
     if has_move {
@@ -161,7 +170,8 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
         return Ok(());
     }
     // Live vector style edits keep a floating vector object alive so toolbar tweaks apply in place;
-    // `painter.select.delete` handles deleting the floating piece itself without erasing the layer below.
+    // `painter.select.delete` handles deleting the floating piece itself without erasing the layer below;
+    // `painter.edit.copy` / `painter.edit.cut` operate directly on the floating piece.
     if ws.active_move.is_none()
         && matches!(
             id,
@@ -171,6 +181,8 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
                 | "painter.shape.recolor"
                 | "painter.shape.setGradient"
                 | "painter.select.delete"
+                | "painter.edit.copy"
+                | "painter.edit.cut"
         )
     {
         return Ok(());
@@ -211,7 +223,7 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
         "engine.history.redo" => {
             handle_select_float_cancel(session, &json!({}))?;
         }
-        "painter.select.drop" | "painter.select.float" => {}
+        "painter.select.drop" | "painter.select.float" | "painter.transform.begin" => {}
         _ => commit_active_float(session)?,
     }
     Ok(())
@@ -310,6 +322,143 @@ mod tests {
         assert!(s.slot::<PainterState>()?.active_transform.is_some());
         s.execute(CommandInvocation::new("painter.doc.newFromClipboard", json!({})))?;
         assert!(s.slot::<PainterState>()?.active_transform.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn floating_shape_survives_transform_navigation_copy_and_commits_on_deselect() -> Result<()> {
+        let mut s = setup_session()?;
+        // Paint solid blue background across the whole active raster layer.
+        {
+            let slot = s.slot_mut::<crate::doc::PainterDocumentSlot>()?;
+            let doc = slot
+                .active_doc_mut()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+            let lid = doc
+                .active_layer_id
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no layer".into()))?;
+            if let Some(layer) = doc.layer_mut(lid) {
+                layer.kind = crate::doc::LayerKind::Raster(crate::surface::TiledSurface::solid_rect(
+                    crate::geom::PixelRect::new(0, 0, 120, 120),
+                    photon_painter_engine_ui::Rgba8::rgb(0, 0, 255),
+                ));
+            }
+        }
+
+        // Draw a red rectangle shape onto the raster layer -> creates an inserted FloatingSelection.
+        s.execute(CommandInvocation::new(
+            "painter.shape.create",
+            json!({
+                "kind": "rectangle",
+                "x0": 10.0,
+                "y0": 10.0,
+                "x1": 30.0,
+                "y1": 30.0,
+                "fill_enabled": true,
+                "fill_color": [255, 0, 0, 255],
+                "stroke_enabled": false,
+                "target_mode": "auto",
+            }),
+        ))?;
+        assert!(s.slot::<PainterState>()?.active_float.as_ref().is_some_and(|f| f.is_inserted_piece()));
+
+        // Transform the floating shape by translating +40px right: must NOT punch a hole in blue bg
+        // and must remain floating after transform.commit!
+        s.execute(CommandInvocation::new("painter.transform.begin", json!({ "mode": "free_transform" })))?;
+        s.execute(CommandInvocation::new("painter.transform.update", json!({ "tx": 40.0, "ty": 0.0 })))?;
+        s.execute(CommandInvocation::new("painter.transform.commit", json!({})))?;
+        assert!(s.slot::<PainterState>()?.active_float.is_some(), "transform.commit must keep active_float alive");
+
+        {
+            let docs = s.slot::<crate::doc::PainterDocumentSlot>()?;
+            let doc =
+                docs.active_doc().ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+            let crate::doc::LayerKind::Raster(surf) = &doc
+                .active_layer()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no layer".into()))?
+                .kind
+            else {
+                return Err(photon_painter_engine_core::EngineError::Failed("expected raster".into()));
+            };
+            // Original shape spot (20, 20) must still be untouched blue, NOT punched transparent!
+            assert_eq!(surf.read_pixel(20, 20), [0, 0, 255, 255]);
+            // Transformed shape spot (60, 20) must be red.
+            assert_eq!(surf.read_pixel(60, 20), [255, 0, 0, 255]);
+        }
+
+        // Cancel a subsequent transform -> active_float must be restored intact.
+        s.execute(CommandInvocation::new("painter.transform.begin", json!({ "mode": "free_transform" })))?;
+        s.execute(CommandInvocation::new("painter.transform.update", json!({ "tx": 0.0, "ty": 30.0 })))?;
+        s.execute(CommandInvocation::new("painter.transform.cancel", json!({})))?;
+        assert!(s.slot::<PainterState>()?.active_float.is_some(), "transform.cancel must restore active_float");
+
+        // Switching to navigation / sampling tools must keep active_float alive.
+        for tool in ["hand", "zoom", "rotate_view", "eyedropper", "move"] {
+            s.execute(CommandInvocation::new("painter.tool.select", json!({ "tool": tool })))?;
+            assert!(
+                s.slot::<PainterState>()?.active_float.is_some(),
+                "switching to `{tool}` must not flatten active_float"
+            );
+        }
+
+        // Copy reads directly from the floating piece without flattening it.
+        let copy_res = s.execute(CommandInvocation::new("painter.edit.copy", json!({})))?;
+        assert!(copy_res.data["width"].as_u64().unwrap_or(0) >= 18);
+        assert!(s.slot::<PainterState>()?.active_float.is_some());
+
+        // Deselect finally commits/flattens the floating piece into the raster layer.
+        s.execute(CommandInvocation::new("painter.select.deselect", json!({})))?;
+        assert!(s.slot::<PainterState>()?.active_float.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn edit_cut_on_floating_shape_removes_piece_without_punching_layer_below() -> Result<()> {
+        let mut s = setup_session()?;
+        {
+            let slot = s.slot_mut::<crate::doc::PainterDocumentSlot>()?;
+            let doc = slot
+                .active_doc_mut()
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+            let lid = doc
+                .active_layer_id
+                .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no layer".into()))?;
+            if let Some(layer) = doc.layer_mut(lid) {
+                layer.kind = crate::doc::LayerKind::Raster(crate::surface::TiledSurface::solid_rect(
+                    crate::geom::PixelRect::new(0, 0, 120, 120),
+                    photon_painter_engine_ui::Rgba8::rgb(0, 255, 0),
+                ));
+            }
+        }
+
+        s.execute(CommandInvocation::new(
+            "painter.shape.create",
+            json!({
+                "kind": "rectangle",
+                "x0": 15.0,
+                "y0": 15.0,
+                "x1": 35.0,
+                "y1": 35.0,
+                "fill_enabled": true,
+                "fill_color": [255, 0, 0, 255],
+                "stroke_enabled": false,
+                "target_mode": "auto",
+            }),
+        ))?;
+        assert!(s.slot::<PainterState>()?.active_float.is_some());
+
+        s.execute(CommandInvocation::new("painter.edit.cut", json!({})))?;
+        assert!(s.slot::<PainterState>()?.active_float.is_none());
+        assert!(s.slot::<PainterState>()?.clipboard.is_some());
+
+        let docs = s.slot::<crate::doc::PainterDocumentSlot>()?;
+        let doc = docs.active_doc().ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+        let crate::doc::LayerKind::Raster(surf) =
+            &doc.active_layer().ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no layer".into()))?.kind
+        else {
+            return Err(photon_painter_engine_core::EngineError::Failed("expected raster".into()));
+        };
+        assert_eq!(surf.read_pixel(25, 25), [0, 255, 0, 255], "cut on floating shape must restore green layer below");
         Ok(())
     }
 }
