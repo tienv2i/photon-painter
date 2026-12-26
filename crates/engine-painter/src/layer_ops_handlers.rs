@@ -4,12 +4,17 @@
 use photon_painter_engine_core::{EngineError, Result, Session};
 use serde_json::{Value, json};
 
-use crate::doc::{LayerLabelColor, PainterDocumentSlot};
+use crate::doc::{LayerKind, LayerLabelColor, LayerNode, PainterDocument, PainterDocumentSlot};
+use crate::geom::PixelRect;
 use crate::layer_ops::{
-    MovePosition, ReorderAction, add_empty_group, duplicate_layer, flatten_image, group_layers, merge_down,
-    merge_visible, move_layer_relative, rename_layer, reorder_layer, set_all_groups_expanded, set_layer_expanded,
-    set_layer_label_color, set_layer_lock, set_layer_lock_alpha, ungroup_layer,
+    MovePosition, ReorderAction, add_empty_group, duplicate_layer, flatten_image, group_layers,
+    insert_layer_above_active, merge_down, merge_visible, move_layer_relative, rename_layer, reorder_layer,
+    set_all_groups_expanded, set_layer_expanded, set_layer_label_color, set_layer_lock, set_layer_lock_alpha,
+    ungroup_layer,
 };
+use crate::selection::SelectionMask;
+use crate::surface::TiledSurface;
+use crate::tools::PainterState;
 
 fn invalid(command: &str, msg: impl Into<String>) -> EngineError {
     EngineError::InvalidParams { command: command.to_string(), message: msg.into() }
@@ -19,7 +24,92 @@ fn resolve_target_id(args: &Value, active_id: Option<u64>) -> Result<u64> {
     args.get("id").and_then(Value::as_u64).or(active_id).ok_or_else(|| EngineError::Failed("no layer selected".into()))
 }
 
+/// Extracts the active selection from the active Raster layer into a new Raster layer directly above it,
+/// clearing `doc.selection` and selecting the new layer. When `cut == true`, clears the selected pixels
+/// from the source layer as well.
+pub(crate) fn extract_raster_selection_to_new_layer(doc: &mut PainterDocument, cut: bool) -> Result<(u64, PixelRect)> {
+    let active_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".into()))?;
+    let sel = doc
+        .selection
+        .as_ref()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .ok_or_else(|| EngineError::Failed("no active selection".into()))?;
+    let domain = sel
+        .bounds()
+        .map(|b| b.intersect(&PixelRect::from_size(doc.size)))
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| EngineError::Failed("selection is empty".into()))?;
+
+    let (src_locked, rgba) = {
+        let layer = doc.layer(active_id).ok_or_else(|| EngineError::Failed("active layer not found".into()))?;
+        let LayerKind::Raster(surf) = &layer.kind else {
+            return Err(EngineError::Failed(format!("layer `{}` is not a raster layer", layer.name)));
+        };
+        (layer.locked, surf.copy_rect_rgba8(domain, Some(&sel)))
+    };
+    if cut && src_locked {
+        return Err(EngineError::Failed("active layer is locked".into()));
+    }
+    let new_surf = TiledSurface::from_rgba8_offset(domain.x0, domain.y0, domain.width(), domain.height(), &rgba);
+    if new_surf.content_bounds().is_none() {
+        return Err(EngineError::Failed("selected area is empty".into()));
+    }
+    if cut {
+        let surf = doc.raster_surface_mut(active_id).map_err(EngineError::Failed)?;
+        let _ = surf.clear_masked(domain, Some(&sel));
+    }
+    let new_id = doc.alloc_layer_id();
+    let new_layer = LayerNode::new(new_id, format!("Layer {new_id}"), LayerKind::Raster(new_surf));
+    insert_layer_above_active(doc, new_layer);
+    doc.selection = None;
+    doc.active_layer_id = Some(new_id);
+    doc.move_layer_selection.clear();
+    doc.touch();
+    Ok((new_id, domain))
+}
+
+fn layer_via_selection_impl(session: &mut Session, cut: bool) -> Result<Value> {
+    let (doc_id, rev, new_id, domain, layer_count) = {
+        let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".into()))?;
+        let (new_id, domain) = extract_raster_selection_to_new_layer(doc, cut)?;
+        (doc.id, doc.revision, new_id, domain, doc.layers.len())
+    };
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.quick_mask = false;
+        ws.record_dirty(doc_id, rev, Some(domain));
+    }
+    Ok(json!({
+        "layer_id": new_id,
+        "cut": cut,
+        "width": domain.width(),
+        "height": domain.height(),
+        "layer_count": layer_count,
+    }))
+}
+
+/// Copies the selected pixels of the active Raster layer into a new Raster layer (`painter.layer.viaCopy`).
+pub fn handle_layer_via_copy(session: &mut Session, _args: &Value) -> Result<Value> {
+    layer_via_selection_impl(session, false)
+}
+
+/// Cuts the selected pixels of the active Raster layer into a new Raster layer (`painter.layer.viaCut`).
+pub fn handle_layer_via_cut(session: &mut Session, _args: &Value) -> Result<Value> {
+    layer_via_selection_impl(session, true)
+}
+
 pub fn handle_layer_duplicate(session: &mut Session, args: &Value) -> Result<Value> {
+    if args.get("id").is_none() {
+        let use_via_copy = session.slot::<PainterDocumentSlot>()?.active_doc().is_some_and(|doc| {
+            doc.move_layer_ids().len() <= 1
+                && doc.selection.as_ref().is_some_and(|s: &SelectionMask| !s.is_empty())
+                && doc.active_layer().is_some_and(|l| matches!(l.kind, LayerKind::Raster(_)))
+        });
+        if use_via_copy {
+            return handle_layer_via_copy(session, args);
+        }
+    }
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".into()))?;
     if let Some(id) = args.get("id").and_then(Value::as_u64) {

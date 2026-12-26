@@ -130,6 +130,7 @@ pub use selection_extra_handlers::can_reselect;
 pub use selection_stroke_fill::can_fill as can_fill_selection;
 pub mod path_paint_ops;
 pub mod recorder;
+pub mod selection_outline_move;
 #[cfg(test)]
 mod selection_tests;
 pub mod selection_wand;
@@ -227,7 +228,7 @@ pub use effects::{
     InnerShadowEffect, LayerEffects, OuterGlowEffect, StrokeEffect, StrokePosition,
 };
 pub use filters::RgbHistogram256;
-pub use float_selection::{ActiveSelectionMove, FloatingSelection};
+pub use float_selection::FloatingSelection;
 pub use geom::{PixelRect, PixelSize};
 pub use gradient::{
     AlphaStop, GradientKind, GradientMethod, GradientParams, GradientPreset, GradientStop, GradientToolMode, StopColor,
@@ -261,6 +262,7 @@ pub use retouch::{
     ToneRange,
 };
 pub use selection::{SelectOp, SelectionMask};
+pub use selection_outline_move::ActiveSelectionMove;
 pub use selection_wand::{SampleBuffer, magic_wand_mask, quick_select_mask};
 pub use shapes::{LiveShapeSpec, NodeHandleMode, ShapeKind, ShapeStroke, VectorLayerData};
 pub use sidebar_ops::{

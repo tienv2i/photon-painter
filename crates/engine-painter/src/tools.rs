@@ -8,7 +8,7 @@ use photon_painter_engine_ui::{IconId, Rgba8};
 use serde::{Deserialize, Serialize};
 
 use crate::doc::LayerKind;
-use crate::float_selection::{ActiveSelectionMove, FloatingSelection};
+use crate::float_selection::FloatingSelection;
 use crate::geom::PixelRect;
 use crate::gradient::{AlphaStop, GradientKind, GradientMethod, GradientPreset, GradientStop, GradientToolMode};
 use crate::gradient_presets::{GradientPresetDef, default_gradient_presets};
@@ -16,6 +16,7 @@ use crate::inline_text::ActiveInlineTextSession;
 use crate::mask::{ActiveLayerMaskStroke, LayerMask};
 use crate::paint::{ActiveStrokeSession, BrushBlendMode, BrushTipShape};
 use crate::quick_mask::ActiveMaskStroke;
+use crate::selection_outline_move::ActiveSelectionMove;
 use crate::shapes::{ShapeKind, VectorKnot, VectorLayerData};
 use crate::surface::TiledSurface;
 use crate::text::TextAlign;

@@ -1377,6 +1377,8 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     ("painter.transform.cancel", "Cancel", "Hủy"),
     // Step 3.2: Full Layer Management
     ("painter.menu.layer.duplicate", "Duplicate Layer", "Nhân đôi lớp"),
+    ("painter.menu.layer.via_copy", "Layer via Copy", "Tạo lớp từ vùng sao chép"),
+    ("painter.menu.layer.via_cut", "Layer via Cut", "Tạo lớp từ vùng cắt"),
     ("painter.menu.layer.merge_down", "Merge Down", "Gộp xuống lớp dưới"),
     ("painter.menu.layer.merge_visible", "Merge Visible", "Gộp các lớp đang hiện"),
     ("painter.menu.layer.flatten", "Flatten Image", "Làm phẳng ảnh"),

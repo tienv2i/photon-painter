@@ -2,7 +2,7 @@ use photon_painter_engine_core::registry::{CommandSpec, always_enabled};
 use serde_json::json;
 
 use super::{cmd, cmd_schema, has_active_doc};
-use crate::{float_selection, handlers, selection_extra_handlers, selection_handlers};
+use crate::{float_selection, handlers, selection_extra_handlers, selection_handlers, selection_outline_move};
 
 pub(super) fn commands() -> Vec<CommandSpec> {
     let radius_schema = |min: f64, max: f64, default: f64| {
@@ -513,7 +513,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "properties": { "preview": { "type": "boolean" } }
             }),
             has_active_doc,
-            float_selection::handle_select_outline_move_begin,
+            selection_outline_move::handle_select_outline_move_begin,
             false,
         ),
         cmd_schema(
@@ -529,7 +529,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 }
             }),
             has_active_doc,
-            float_selection::handle_select_outline_move_step,
+            selection_outline_move::handle_select_outline_move_step,
             false,
         ),
         cmd(
@@ -537,7 +537,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             "Move Selection",
             "Commit selection outline drag as one Undo step",
             has_active_doc,
-            float_selection::handle_select_outline_move_end,
+            selection_outline_move::handle_select_outline_move_end,
             true,
         ),
         cmd(
@@ -545,7 +545,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             "Cancel Selection Outline Drag",
             "Restore selection outline before drag",
             has_active_doc,
-            float_selection::handle_select_outline_move_cancel,
+            selection_outline_move::handle_select_outline_move_cancel,
             false,
         ),
     ]

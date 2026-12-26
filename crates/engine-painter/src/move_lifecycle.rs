@@ -10,13 +10,14 @@ use photon_painter_engine_core::{Result, Session};
 use serde_json::json;
 
 use crate::PainterState;
-use crate::float_selection::{commit_active_float, handle_select_float_cancel, handle_select_outline_move_cancel};
+use crate::float_selection::{commit_active_float, handle_select_float_cancel};
 use crate::inline_text_handlers::handle_inline_text_commit;
 use crate::live_corner_handlers::handle_shape_corner_drag_cancel;
 use crate::paint_handlers::handle_stroke_cancel;
 use crate::path_edit_handlers::handle_path_move_node_cancel;
 use crate::path_multi_ops::{handle_path_bend_cancel, handle_path_move_nodes_cancel};
 use crate::selection_handlers::{handle_layer_move_cancel, handle_layer_move_end};
+use crate::selection_outline_move::handle_select_outline_move_cancel;
 use crate::tools::PainterTool;
 use crate::transform_handlers::{handle_transform_cancel, handle_transform_commit};
 use crate::vector_handlers::handle_pen_cancel;

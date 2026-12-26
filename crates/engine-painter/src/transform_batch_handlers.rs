@@ -7,9 +7,11 @@ use photon_painter_engine_ui::{
 };
 use serde_json::{Value, json};
 
-use crate::doc::PainterDocumentSlot;
+use crate::doc::{LayerKind, LayerNode, PainterDocumentSlot};
 use crate::geom::PixelRect;
-use crate::layer_ops::{duplicate_layer, group_layers};
+use crate::layer_ops::{duplicate_layer, group_layers, insert_layer_above_active};
+use crate::layer_ops_handlers::extract_raster_selection_to_new_layer;
+use crate::surface::TiledSurface;
 use crate::tools::{PainterState, TransformBatchPreviewSession};
 use crate::transform::{
     StepRepeatPivotMode, TransformAnchor, TransformOperation, TransformResample, any_layer_locked,
@@ -193,39 +195,57 @@ fn apply_op_per_object(
             return Err(EngineError::Failed("no active layer to transform".to_string()));
         }
 
-        // Pre-validate every target before creating any duplicates so errors leave zero side effects.
-        let mut valid_targets: Vec<(u64, [f64; 4])> = Vec::with_capacity(target_ids.len());
-        for &id in &target_ids {
-            let layer = doc.layer(id).ok_or_else(|| EngineError::Failed(format!("layer {id} not found")))?;
-            if any_layer_locked(layer) {
-                return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
-            }
-            let bounds = compute_layer_bounds(layer)
-                .ok_or_else(|| EngineError::Failed(format!("layer `{}` is empty", layer.name)))?;
-            valid_targets.push((id, bounds));
-        }
+        let raster_sel_active = target_ids.len() == 1
+            && doc.selection.as_ref().is_some_and(|s| !s.is_empty())
+            && doc.layer(target_ids[0]).is_some_and(|l| matches!(l.kind, LayerKind::Raster(_)));
 
-        let mut applied_ids = Vec::with_capacity(valid_targets.len());
-        if duplicate {
-            for (src_id, src_bounds) in &valid_targets {
-                let new_id = duplicate_layer(doc, *src_id).map_err(EngineError::Failed)?;
-                let pivot = op.anchor.point_in_bounds(*src_bounds);
-                let params = op.to_params(pivot);
-                if let Some(layer) = doc.layer_mut(new_id) {
-                    apply_affine_to_layer_node(layer, &params, *src_bounds, doc_size, dpi, fonts_loaded);
-                }
-                applied_ids.push(new_id);
+        let mut applied_ids = Vec::with_capacity(target_ids.len());
+        if raster_sel_active {
+            let (new_id, _) = extract_raster_selection_to_new_layer(doc, !duplicate)?;
+            let src_bounds = doc
+                .layer(new_id)
+                .and_then(compute_layer_bounds)
+                .ok_or_else(|| EngineError::Failed("selected area is empty".to_string()))?;
+            let pivot = op.anchor.point_in_bounds(src_bounds);
+            let params = op.to_params(pivot);
+            if let Some(layer) = doc.layer_mut(new_id) {
+                apply_affine_to_layer_node(layer, &params, src_bounds, doc_size, dpi, fonts_loaded);
             }
-            doc.active_layer_id = applied_ids.first().copied();
-            doc.move_layer_selection = if applied_ids.len() > 1 { applied_ids.clone() } else { Vec::new() };
+            applied_ids.push(new_id);
         } else {
-            for (id, src_bounds) in &valid_targets {
-                let pivot = op.anchor.point_in_bounds(*src_bounds);
-                let params = op.to_params(pivot);
-                if let Some(layer) = doc.layer_mut(*id) {
-                    apply_affine_to_layer_node(layer, &params, *src_bounds, doc_size, dpi, fonts_loaded);
+            // Pre-validate every target before creating any duplicates so errors leave zero side effects.
+            let mut valid_targets: Vec<(u64, [f64; 4])> = Vec::with_capacity(target_ids.len());
+            for &id in &target_ids {
+                let layer = doc.layer(id).ok_or_else(|| EngineError::Failed(format!("layer {id} not found")))?;
+                if any_layer_locked(layer) {
+                    return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
                 }
-                applied_ids.push(*id);
+                let bounds = compute_layer_bounds(layer)
+                    .ok_or_else(|| EngineError::Failed(format!("layer `{}` is empty", layer.name)))?;
+                valid_targets.push((id, bounds));
+            }
+
+            if duplicate {
+                for (src_id, src_bounds) in &valid_targets {
+                    let new_id = duplicate_layer(doc, *src_id).map_err(EngineError::Failed)?;
+                    let pivot = op.anchor.point_in_bounds(*src_bounds);
+                    let params = op.to_params(pivot);
+                    if let Some(layer) = doc.layer_mut(new_id) {
+                        apply_affine_to_layer_node(layer, &params, *src_bounds, doc_size, dpi, fonts_loaded);
+                    }
+                    applied_ids.push(new_id);
+                }
+                doc.active_layer_id = applied_ids.first().copied();
+                doc.move_layer_selection = if applied_ids.len() > 1 { applied_ids.clone() } else { Vec::new() };
+            } else {
+                for (id, src_bounds) in &valid_targets {
+                    let pivot = op.anchor.point_in_bounds(*src_bounds);
+                    let params = op.to_params(pivot);
+                    if let Some(layer) = doc.layer_mut(*id) {
+                        apply_affine_to_layer_node(layer, &params, *src_bounds, doc_size, dpi, fonts_loaded);
+                    }
+                    applied_ids.push(*id);
+                }
             }
         }
 
@@ -552,41 +572,79 @@ fn apply_step_repeat(session: &mut Session, args: &Value, cmd: &str, record_hist
             return Err(EngineError::Failed("no active layer to transform".to_string()));
         }
 
-        let mut valid_targets: Vec<(u64, [f64; 4])> = Vec::with_capacity(target_ids.len());
-        let mut combined_bounds: Option<[f64; 4]> = None;
-        for &id in &target_ids {
-            let layer = doc.layer(id).ok_or_else(|| EngineError::Failed(format!("layer {id} not found")))?;
-            if any_layer_locked(layer) {
-                return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
-            }
-            let bounds = compute_layer_bounds(layer)
-                .ok_or_else(|| EngineError::Failed(format!("layer `{}` is empty", layer.name)))?;
-            combined_bounds = Some(match combined_bounds {
-                Some([x0, y0, x1, y1]) => [x0.min(bounds[0]), y0.min(bounds[1]), x1.max(bounds[2]), y1.max(bounds[3])],
-                None => bounds,
-            });
-            valid_targets.push((id, bounds));
-        }
+        let raster_sel_source = if target_ids.len() == 1
+            && let Some(sel) = doc.selection.as_ref().filter(|s| !s.is_empty()).cloned()
+            && let Some(layer) = doc.layer(target_ids[0])
+            && let LayerKind::Raster(surf) = &layer.kind
+        {
+            let domain = sel
+                .bounds()
+                .map(|b| b.intersect(&doc_bounds))
+                .filter(|r| !r.is_empty())
+                .ok_or_else(|| EngineError::Failed("selection is empty".to_string()))?;
+            let rgba = surf.copy_rect_rgba8(domain, Some(&sel));
+            let piece = TiledSurface::from_rgba8_offset(domain.x0, domain.y0, domain.width(), domain.height(), &rgba);
+            let pb = piece.content_bounds().ok_or_else(|| EngineError::Failed("selected area is empty".to_string()))?;
+            Some((piece, [f64::from(pb.x0), f64::from(pb.y0), f64::from(pb.x1), f64::from(pb.y1)]))
+        } else {
+            None
+        };
 
-        let selection_pivot = combined_bounds
-            .map(|b| op.anchor.point_in_bounds(b))
-            .unwrap_or([f64::from(doc_size.width) * 0.5, f64::from(doc_size.height) * 0.5]);
-
-        let mut created_ids = Vec::with_capacity(valid_targets.len() * (copies as usize));
-        for step_op in &step_ops {
-            for (src_id, src_bounds) in &valid_targets {
-                // Always duplicate directly from pristine source to avoid cumulative raster resampling blur.
-                let new_id = duplicate_layer(doc, *src_id).map_err(EngineError::Failed)?;
+        let mut created_ids = Vec::with_capacity(target_ids.len() * (copies as usize));
+        if let Some((piece, src_bounds)) = raster_sel_source {
+            let selection_pivot = op.anchor.point_in_bounds(src_bounds);
+            for step_op in &step_ops {
+                let new_id = doc.alloc_layer_id();
+                let mut node = LayerNode::new(new_id, format!("Layer {new_id}"), LayerKind::Raster(piece.clone()));
                 let pivot = match pivot_mode {
-                    StepRepeatPivotMode::ObjectAnchor => op.anchor.point_in_bounds(*src_bounds),
+                    StepRepeatPivotMode::ObjectAnchor => op.anchor.point_in_bounds(src_bounds),
                     StepRepeatPivotMode::SelectionCenter => selection_pivot,
                     StepRepeatPivotMode::Custom => [pivot_x, pivot_y],
                 };
                 let params = step_op.to_params(pivot);
-                if let Some(layer) = doc.layer_mut(new_id) {
-                    apply_affine_to_layer_node(layer, &params, *src_bounds, doc_size, dpi, fonts_loaded);
-                }
+                apply_affine_to_layer_node(&mut node, &params, src_bounds, doc_size, dpi, fonts_loaded);
+                insert_layer_above_active(doc, node);
                 created_ids.push(new_id);
+            }
+            doc.selection = None;
+        } else {
+            let mut valid_targets: Vec<(u64, [f64; 4])> = Vec::with_capacity(target_ids.len());
+            let mut combined_bounds: Option<[f64; 4]> = None;
+            for &id in &target_ids {
+                let layer = doc.layer(id).ok_or_else(|| EngineError::Failed(format!("layer {id} not found")))?;
+                if any_layer_locked(layer) {
+                    return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+                }
+                let bounds = compute_layer_bounds(layer)
+                    .ok_or_else(|| EngineError::Failed(format!("layer `{}` is empty", layer.name)))?;
+                combined_bounds = Some(match combined_bounds {
+                    Some([x0, y0, x1, y1]) => {
+                        [x0.min(bounds[0]), y0.min(bounds[1]), x1.max(bounds[2]), y1.max(bounds[3])]
+                    }
+                    None => bounds,
+                });
+                valid_targets.push((id, bounds));
+            }
+
+            let selection_pivot = combined_bounds
+                .map(|b| op.anchor.point_in_bounds(b))
+                .unwrap_or([f64::from(doc_size.width) * 0.5, f64::from(doc_size.height) * 0.5]);
+
+            for step_op in &step_ops {
+                for (src_id, src_bounds) in &valid_targets {
+                    // Always duplicate directly from pristine source to avoid cumulative raster resampling blur.
+                    let new_id = duplicate_layer(doc, *src_id).map_err(EngineError::Failed)?;
+                    let pivot = match pivot_mode {
+                        StepRepeatPivotMode::ObjectAnchor => op.anchor.point_in_bounds(*src_bounds),
+                        StepRepeatPivotMode::SelectionCenter => selection_pivot,
+                        StepRepeatPivotMode::Custom => [pivot_x, pivot_y],
+                    };
+                    let params = step_op.to_params(pivot);
+                    if let Some(layer) = doc.layer_mut(new_id) {
+                        apply_affine_to_layer_node(layer, &params, *src_bounds, doc_size, dpi, fonts_loaded);
+                    }
+                    created_ids.push(new_id);
+                }
             }
         }
 

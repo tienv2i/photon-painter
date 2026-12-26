@@ -503,3 +503,83 @@ fn step_repeat_dialog_dynamic_pivot_disable_and_cancel_rollback() -> Result<(), 
     assert_eq!(s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)), count_start);
     Ok(())
 }
+
+#[test]
+fn layer_via_copy_cut_ctrl_j_and_selection_aware_transform_repeat() -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = test_session()?;
+    let base_id = active_layer_id(&s)?;
+    // Fill base layer with red pixels across [0..100, 0..100].
+    {
+        let slot = s.slot_mut::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc_mut().ok_or("no doc")?;
+        if let Some(layer) = doc.layer_mut(base_id) {
+            layer.kind =
+                LayerKind::Raster(TiledSurface::solid_rect(PixelRect::new(0, 0, 100, 100), Rgba8::rgb(220, 30, 30)));
+        }
+    }
+
+    // 1. Select [10..30, 10..30] and run Ctrl+J (`painter.layer.duplicate`) -> delegates to Layer via Copy!
+    s.execute(CommandInvocation::new("painter.select.rect", json!({ "x": 10, "y": 10, "width": 20, "height": 20 })))?;
+    let dup_out = s.execute(CommandInvocation::new("painter.layer.duplicate", json!({})))?;
+    assert_eq!(dup_out.data["cut"], json!(false));
+    let copy_id = active_layer_id(&s)?;
+    assert_ne!(copy_id, base_id);
+    {
+        let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or("no doc")?;
+        assert!(doc.selection.is_none(), "viaCopy must clear selection");
+        let LayerKind::Raster(src) = &doc.layer(base_id).ok_or("missing base")?.kind else {
+            return Err("expected raster".into());
+        };
+        assert_eq!(src.read_pixel(20, 20), [220, 30, 30, 255], "viaCopy must leave source intact");
+        let LayerKind::Raster(copied) = &doc.layer(copy_id).ok_or("missing copy")?.kind else {
+            return Err("expected raster".into());
+        };
+        assert_eq!(copied.read_pixel(20, 20), [220, 30, 30, 255]);
+        assert_eq!(copied.read_pixel(5, 5), [0, 0, 0, 0]);
+    }
+    s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+    assert_eq!(active_layer_id(&s)?, base_id);
+
+    // 2. `painter.layer.viaCut` clears selected region from source and puts pixels on new layer.
+    s.execute(CommandInvocation::new("painter.select.rect", json!({ "x": 10, "y": 10, "width": 20, "height": 20 })))?;
+    let cut_out = s.execute(CommandInvocation::new("painter.layer.viaCut", json!({})))?;
+    assert_eq!(cut_out.data["cut"], json!(true));
+    let cut_id = active_layer_id(&s)?;
+    {
+        let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or("no doc")?;
+        let LayerKind::Raster(src) = &doc.layer(base_id).ok_or("missing base")?.kind else {
+            return Err("expected raster".into());
+        };
+        assert_eq!(src.read_pixel(20, 20), [0, 0, 0, 0], "viaCut must clear hole in source");
+        let LayerKind::Raster(cut_surf) = &doc.layer(cut_id).ok_or("missing cut")?.kind else {
+            return Err("expected raster".into());
+        };
+        assert_eq!(cut_surf.read_pixel(20, 20), [220, 30, 30, 255]);
+    }
+    s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+
+    // 3. Selection-aware `painter.transform.each` (Apply to Duplicate) + Smart Repeat `{}` on selection!
+    s.execute(CommandInvocation::new("painter.select.rect", json!({ "x": 10, "y": 10, "width": 20, "height": 20 })))?;
+    s.execute(CommandInvocation::new("painter.transform.each", json!({ "tx": 40.0, "ty": 0.0, "duplicate": true })))?;
+    let moved_id = active_layer_id(&s)?;
+    assert_ne!(moved_id, base_id);
+    assert!((layer_bounds_by_id(&s, moved_id)?[0] - 50.0).abs() < 1.5);
+    // Smart Repeat `{}` repeats duplicate +40px -> new layer at x=90!
+    let rep = s.execute(CommandInvocation::new("painter.transform.repeat", json!({})))?;
+    assert_eq!(rep.data["duplicate"], json!(true));
+    let rep_id = active_layer_id(&s)?;
+    assert!((layer_bounds_by_id(&s, rep_id)?[0] - 90.0).abs() < 1.5);
+
+    // 4. Selection-aware `painter.transform.stepRepeat` extracts only selected pixels for all copies.
+    s.execute(CommandInvocation::new("painter.layer.select", json!({ "id": base_id })))?;
+    s.execute(CommandInvocation::new("painter.select.rect", json!({ "x": 10, "y": 10, "width": 20, "height": 20 })))?;
+    let sr = s.execute(CommandInvocation::new(
+        "painter.transform.stepRepeat",
+        json!({ "copies": 3, "tx": 25.0, "ty": 0.0, "group_result": false }),
+    ))?;
+    assert_eq!(sr.data["created_ids"].as_array().map(Vec::len), Some(3));
+    let first_sr = sr.data["created_ids"][0].as_u64().ok_or("missing sr id")?;
+    let b = layer_bounds_by_id(&s, first_sr)?;
+    assert!((b[2] - b[0] - 20.0).abs() < 2.0, "stepRepeat on selection must copy only 20px width, got {b:?}");
+    Ok(())
+}
