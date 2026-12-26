@@ -359,12 +359,28 @@ pub(crate) fn cmd_dialog_press_button(s: &mut Session, params: &Value) -> Result
 
     match s.execute(CommandInvocation::new(btn.command_id.clone(), payload)) {
         Ok(out) => {
-            if btn.close_on_success {
+            let post_preview = if btn.close_on_success {
                 let ui = s.slot_mut::<UiState>()?;
                 if let Ok(idx) = ui.find_dialog_index(Some(id)) {
                     ui.dialogs.remove(idx);
                     ui.bump_revision();
                 }
+                None
+            } else if btn.command_id != "ui.dialog.reset" {
+                let ui = s.slot::<UiState>()?;
+                ui.find_dialog_index(Some(id)).ok().and_then(|idx| {
+                    let d = &ui.dialogs[idx];
+                    d.live_preview.then(|| d.preview_command.clone()).flatten().map(|cmd| {
+                        let map: serde_json::Map<String, Value> =
+                            d.fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                        (cmd, Value::Object(map))
+                    })
+                })
+            } else {
+                None
+            };
+            if let Some((cmd_id, preview_payload)) = post_preview {
+                let _ = s.execute(CommandInvocation::new(cmd_id, preview_payload));
             }
             Ok(json!({ "dialog_id": id, "button_id": btn.id, "result": out.data }))
         }

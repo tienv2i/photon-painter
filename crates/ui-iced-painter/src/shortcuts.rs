@@ -1179,7 +1179,7 @@ fn doc_modifier_shortcut(ch: &str, shift: bool, alt: bool) -> Option<(&'static s
         ("v", true, false) => ("painter.edit.pasteInPlace", serde_json::json!({})),
         ("v", _, _) => ("painter.edit.paste", serde_json::json!({})),
         ("t", true, true) => ("painter.transform.repeat", serde_json::json!({ "duplicate": true })),
-        ("t", true, false) => ("painter.transform.repeat", serde_json::json!({ "duplicate": false })),
+        ("t", true, false) => ("painter.transform.repeat", serde_json::json!({})),
         ("t", _, _) => ("painter.transform.begin", serde_json::json!({})),
         _ => return None,
     };

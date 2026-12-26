@@ -1,13 +1,16 @@
 //! Command handlers for `Repeat Last Transform`, `Transform Each`, and `Step and Repeat` (`L2`, zero GUI).
 
 use photon_painter_engine_core::{CommandInvocation, EngineError, Result, Session};
-use photon_painter_engine_ui::{DialogChoice, DialogFieldKind, DialogFieldSpec};
+use photon_painter_engine_ui::{
+    ButtonVariant, DialogButton, DialogButtonSlot, DialogChoice, DialogFieldGroupKind, DialogFieldGroupSpec,
+    DialogFieldKind, DialogFieldSpec, NumericFieldStyle, UiState,
+};
 use serde_json::{Value, json};
 
 use crate::doc::PainterDocumentSlot;
 use crate::geom::PixelRect;
 use crate::layer_ops::{duplicate_layer, group_layers};
-use crate::tools::PainterState;
+use crate::tools::{PainterState, TransformBatchPreviewSession};
 use crate::transform::{
     StepRepeatPivotMode, TransformAnchor, TransformOperation, TransformResample, any_layer_locked,
     apply_affine_to_layer_node, collect_top_selected_layer_ids, compute_layer_bounds,
@@ -95,7 +98,88 @@ pub(crate) fn anchor_dialog_grid() -> Box<[DialogChoice; 9]> {
     }))
 }
 
-fn apply_op_per_object(session: &mut Session, op: TransformOperation, duplicate: bool) -> Result<Value> {
+fn capture_batch_preview_session(session: &mut Session, kind: &str) {
+    let snap = session.slot::<PainterDocumentSlot>().ok().and_then(|slot| {
+        let doc = slot.active_doc()?;
+        Some(TransformBatchPreviewSession {
+            doc_id: doc.id,
+            kind: kind.to_string(),
+            layers: doc.layers.clone(),
+            active_layer_id: doc.active_layer_id,
+            move_layer_selection: doc.move_layer_selection.clone(),
+            selection: doc.selection.clone(),
+        })
+    });
+    if let Ok(ws) = session.slot_mut::<PainterState>() {
+        ws.active_transform_batch_preview = snap;
+    }
+}
+
+fn restore_batch_preview_session(session: &mut Session, keep_snapshot: bool) -> bool {
+    let snap = match session.slot_mut::<PainterState>() {
+        Ok(ws) => {
+            if keep_snapshot {
+                ws.active_transform_batch_preview.clone()
+            } else {
+                ws.active_transform_batch_preview.take()
+            }
+        }
+        Err(_) => None,
+    };
+    let Some(snap) = snap else {
+        return false;
+    };
+    let dirty_info = session.slot_mut::<PainterDocumentSlot>().ok().and_then(|slot| {
+        let doc = slot.active_doc_mut().filter(|d| d.id == snap.doc_id)?;
+        doc.layers = snap.layers;
+        doc.active_layer_id = snap.active_layer_id;
+        doc.move_layer_selection = snap.move_layer_selection;
+        doc.selection = snap.selection;
+        doc.touch();
+        Some((doc.id, doc.revision, PixelRect::from_size(doc.size)))
+    });
+    if let Some((doc_id, rev, bounds)) = dirty_info
+        && let Ok(ws) = session.slot_mut::<PainterState>()
+    {
+        ws.record_dirty(doc_id, rev, Some(bounds));
+        return true;
+    }
+    false
+}
+
+fn sync_step_repeat_pivot_fields(session: &mut Session, mode: StepRepeatPivotMode) {
+    let Ok(ui) = session.slot_mut::<UiState>() else {
+        return;
+    };
+    let is_custom = mode == StepRepeatPivotMode::Custom;
+    let mut changed = false;
+    for dlg in &mut ui.dialogs {
+        if dlg.kind != "painter.transform.stepRepeat" {
+            continue;
+        }
+        for spec in &mut dlg.field_specs {
+            let next = match spec.key.as_str() {
+                "pivot_x" | "pivot_y" => !is_custom,
+                "anchor" => is_custom,
+                _ => continue,
+            };
+            if spec.disabled != next {
+                spec.disabled = next;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        ui.bump_revision();
+    }
+}
+
+fn apply_op_per_object(
+    session: &mut Session,
+    op: TransformOperation,
+    duplicate: bool,
+    record_history: bool,
+) -> Result<Value> {
     let (doc_id, rev, doc_bounds, applied_ids) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let fonts_loaded = slot.fonts.system_loaded;
@@ -151,7 +235,7 @@ fn apply_op_per_object(session: &mut Session, op: TransformOperation, duplicate:
 
     let ws = session.slot_mut::<PainterState>()?;
     ws.record_dirty(doc_id, rev, Some(doc_bounds));
-    if !op.is_identity() {
+    if record_history && !op.is_identity() {
         ws.last_transform_op = Some(TransformOperation { with_copy: duplicate, ..op });
     }
 
@@ -168,6 +252,9 @@ fn apply_op_per_object(session: &mut Session, op: TransformOperation, duplicate:
 }
 
 /// Repeats the most recent [`TransformOperation`] in-place or on duplicated copies (1 Undo step).
+///
+/// When `duplicate` is omitted (Smart Repeat), inherits `last_op.with_copy` so `Ctrl+Shift+T`
+/// seamlessly repeats both in-place transforms and `Apply to Duplicate` operations.
 pub fn handle_transform_repeat(session: &mut Session, args: &Value) -> Result<Value> {
     let last_op = session
         .slot::<PainterState>()?
@@ -179,33 +266,116 @@ pub fn handle_transform_repeat(session: &mut Session, args: &Value) -> Result<Va
         None => last_op.with_copy,
         Some(v) => v.as_bool().ok_or_else(|| invalid("painter.transform.repeat", "`duplicate` must be a boolean"))?,
     };
-    apply_op_per_object(session, last_op, duplicate)
+    apply_op_per_object(session, last_op, duplicate, true)
 }
 
 /// Applies the same affine operation independently to each selected layer around its own pivot (1 Undo step).
 pub fn handle_transform_each(session: &mut Session, args: &Value) -> Result<Value> {
     let (op, duplicate) = parse_transform_operation(args, "painter.transform.each")?;
-    apply_op_per_object(session, op, duplicate)
+    let keep_preview = parse_bool_arg(args, "keep_preview_session", false, "painter.transform.each")?;
+    let _ = restore_batch_preview_session(session, false);
+    let out = apply_op_per_object(session, op, duplicate, true)?;
+    if keep_preview && duplicate {
+        // Re-baseline preview session to the committed duplicate state without mutating `doc`,
+        // so `Session::execute` captures 1 clean Undo snapshot before `cmd_dialog_press_button`
+        // re-triggers `painter.transform.batchPreview`.
+        capture_batch_preview_session(session, "painter.transform.each");
+    }
+    Ok(out)
 }
 
-/// Opens the shared `Transform Each` dialog (`ui.dialog.open`).
-pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Result<Value> {
-    let num = |key: &str, label: &str, lkey: &str, min: f64, max: f64, step: f64| DialogFieldSpec {
+fn num_field(
+    key: &str,
+    label: &str,
+    lkey: &str,
+    range: [f64; 3],
+    unit: Option<&str>,
+    style: NumericFieldStyle,
+) -> DialogFieldSpec {
+    DialogFieldSpec {
         key: key.to_string(),
         label: label.to_string(),
         label_key: Some(lkey.to_string()),
-        kind: DialogFieldKind::Number { min, max, step },
+        kind: DialogFieldKind::Number { min: range[0], max: range[1], step: range[2] },
         disabled: false,
-        ..Default::default()
-    };
+        unit: unit.map(str::to_string),
+        numeric_style: style,
+    }
+}
+
+fn generic_group(id: &str, label: &str, label_key: &str, fields: &[&str]) -> DialogFieldGroupSpec {
+    DialogFieldGroupSpec {
+        id: id.to_string(),
+        label: label.to_string(),
+        label_key: Some(label_key.to_string()),
+        kind: DialogFieldGroupKind::Generic,
+        fields: fields.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+/// Opens the shared `Transform Each` dialog (`ui.dialog.open`) with `WidgetCard` groups,
+/// live preview, Reset, and CorelDRAW-style `Apply to Duplicate`.
+pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Result<Value> {
+    let _ = restore_batch_preview_session(session, false);
+    capture_batch_preview_session(session, "painter.transform.each");
+
     let field_specs = vec![
-        num("tx", "Move X (px)", "painter.dialog.transform.tx", -2000.0, 2000.0, 1.0),
-        num("ty", "Move Y (px)", "painter.dialog.transform.ty", -2000.0, 2000.0, 1.0),
-        num("scale_x", "Scale X (%)", "painter.dialog.transform.scale_x", 1.0, 1000.0, 5.0),
-        num("scale_y", "Scale Y (%)", "painter.dialog.transform.scale_y", 1.0, 1000.0, 5.0),
-        num("rotation_deg", "Rotation (°)", "painter.dialog.transform.rotation", -360.0, 360.0, 5.0),
-        num("skew_x_deg", "Skew X (°)", "painter.dialog.transform.skew_x", -85.0, 85.0, 1.0),
-        num("skew_y_deg", "Skew Y (°)", "painter.dialog.transform.skew_y", -85.0, 85.0, 1.0),
+        num_field(
+            "tx",
+            "Move X",
+            "painter.dialog.transform.tx",
+            [-2000.0, 2000.0, 1.0],
+            Some("px"),
+            NumericFieldStyle::InlineInput,
+        ),
+        num_field(
+            "ty",
+            "Move Y",
+            "painter.dialog.transform.ty",
+            [-2000.0, 2000.0, 1.0],
+            Some("px"),
+            NumericFieldStyle::InlineInput,
+        ),
+        num_field(
+            "scale_x",
+            "Scale X",
+            "painter.dialog.transform.scale_x",
+            [1.0, 400.0, 5.0],
+            Some("%"),
+            NumericFieldStyle::SliderStepper,
+        ),
+        num_field(
+            "scale_y",
+            "Scale Y",
+            "painter.dialog.transform.scale_y",
+            [1.0, 400.0, 5.0],
+            Some("%"),
+            NumericFieldStyle::SliderStepper,
+        ),
+        num_field(
+            "rotation_deg",
+            "Rotation",
+            "painter.dialog.transform.rotation",
+            [-360.0, 360.0, 5.0],
+            Some("°"),
+            NumericFieldStyle::SliderStepper,
+        ),
+        num_field(
+            "skew_x_deg",
+            "Skew X",
+            "painter.dialog.transform.skew_x",
+            [-85.0, 85.0, 1.0],
+            Some("°"),
+            NumericFieldStyle::SliderStepper,
+        ),
+        num_field(
+            "skew_y_deg",
+            "Skew Y",
+            "painter.dialog.transform.skew_y",
+            [-85.0, 85.0, 1.0],
+            Some("°"),
+            NumericFieldStyle::SliderStepper,
+        ),
         DialogFieldSpec {
             key: "anchor".to_string(),
             label: "Anchor".to_string(),
@@ -230,13 +400,71 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             disabled: false,
             ..Default::default()
         },
-        DialogFieldSpec {
-            key: "duplicate".to_string(),
-            label: "Transform Copy".to_string(),
-            label_key: Some("painter.dialog.transform.duplicate".to_string()),
-            kind: DialogFieldKind::Toggle,
-            disabled: false,
-            ..Default::default()
+    ];
+    let field_groups = vec![
+        generic_group(
+            "position_scale",
+            "Position & Scale",
+            "painter.dialog.transform.group.position_scale",
+            &["tx", "ty", "scale_x", "scale_y"],
+        ),
+        generic_group(
+            "rotation_skew",
+            "Rotation & Skew",
+            "painter.dialog.transform.group.rotation_skew",
+            &["rotation_deg", "skew_x_deg", "skew_y_deg"],
+        ),
+        generic_group(
+            "pivot_options",
+            "Pivot & Options",
+            "painter.dialog.transform.group.pivot_options",
+            &["anchor", "flip_h", "flip_v"],
+        ),
+    ];
+    let buttons = vec![
+        DialogButton {
+            id: "reset".to_string(),
+            label: "Reset".to_string(),
+            label_key: Some("ui.button.reset".to_string()),
+            command_id: "ui.dialog.reset".to_string(),
+            params: json!({}),
+            use_dialog_fields: false,
+            close_on_success: false,
+            variant: ButtonVariant::Secondary,
+            slot: DialogButtonSlot::Left,
+        },
+        DialogButton {
+            id: "cancel".to_string(),
+            label: "Cancel".to_string(),
+            label_key: Some("ui.button.cancel".to_string()),
+            command_id: "ui.dialog.cancel".to_string(),
+            params: json!({}),
+            use_dialog_fields: false,
+            close_on_success: true,
+            variant: ButtonVariant::Secondary,
+            slot: DialogButtonSlot::Right,
+        },
+        DialogButton {
+            id: "apply_duplicate".to_string(),
+            label: "Apply to Duplicate".to_string(),
+            label_key: Some("painter.dialog.transform.apply_duplicate".to_string()),
+            command_id: "painter.transform.each".to_string(),
+            params: json!({ "duplicate": true, "keep_preview_session": true }),
+            use_dialog_fields: true,
+            close_on_success: false,
+            variant: ButtonVariant::Secondary,
+            slot: DialogButtonSlot::Right,
+        },
+        DialogButton {
+            id: "confirm".to_string(),
+            label: "OK".to_string(),
+            label_key: Some("ui.button.ok".to_string()),
+            command_id: "painter.transform.each".to_string(),
+            params: json!({ "duplicate": false }),
+            use_dialog_fields: true,
+            close_on_success: true,
+            variant: ButtonVariant::Primary,
+            slot: DialogButtonSlot::Right,
         },
     ];
     let open_args = json!({
@@ -244,6 +472,11 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
         "title": "Transform Each",
         "title_key": "painter.dialog.transform.each_title",
         "confirm_command": "painter.transform.each",
+        "preview_command": "painter.transform.batchPreview",
+        "cancel_command": "painter.transform.batchCancel",
+        "preferred_width": 460.0,
+        "show_live_preview": true,
+        "live_preview": true,
         "fields": {
             "tx": 0.0,
             "ty": 0.0,
@@ -255,9 +488,10 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             "anchor": "center",
             "flip_h": false,
             "flip_v": false,
-            "duplicate": false,
         },
         "field_specs": field_specs,
+        "field_groups": field_groups,
+        "buttons": buttons,
     });
     session.execute(CommandInvocation::new("ui.dialog.open", open_args)).map(|o| o.data)
 }
@@ -277,26 +511,32 @@ fn parse_copies_arg(args: &Value, command: &str) -> Result<u32> {
     Ok(raw as u32)
 }
 
-/// Generates a progressive series of `1..=200` transformed copies directly from the source layer(s) (1 Undo step).
-pub fn handle_transform_step_repeat(session: &mut Session, args: &Value) -> Result<Value> {
-    const CMD: &str = "painter.transform.stepRepeat";
-    let copies = parse_copies_arg(args, CMD)?;
-    let (op, _) = parse_transform_operation(args, CMD)?;
+fn parse_step_repeat_args(
+    args: &Value,
+    cmd: &str,
+) -> Result<(u32, TransformOperation, StepRepeatPivotMode, [f64; 2], bool)> {
+    let copies = parse_copies_arg(args, cmd)?;
+    let (op, _) = parse_transform_operation(args, cmd)?;
     let pivot_mode = match args.get("pivot_mode") {
         None => StepRepeatPivotMode::ObjectAnchor,
         Some(v) => {
-            let raw = v.as_str().ok_or_else(|| invalid(CMD, "`pivot_mode` must be a string"))?;
-            StepRepeatPivotMode::from_id(raw).ok_or_else(|| invalid(CMD, format!("unknown pivot_mode `{raw}`")))?
+            let raw = v.as_str().ok_or_else(|| invalid(cmd, "`pivot_mode` must be a string"))?;
+            StepRepeatPivotMode::from_id(raw).ok_or_else(|| invalid(cmd, format!("unknown pivot_mode `{raw}`")))?
         }
     };
-    let pivot_x = parse_finite_f64(args, "pivot_x", 0.0, CMD)?;
-    let pivot_y = parse_finite_f64(args, "pivot_y", 0.0, CMD)?;
-    let group_result = parse_bool_arg(args, "group_result", copies > 1, CMD)?;
+    let pivot_x = parse_finite_f64(args, "pivot_x", 0.0, cmd)?;
+    let pivot_y = parse_finite_f64(args, "pivot_y", 0.0, cmd)?;
+    let group_result = parse_bool_arg(args, "group_result", copies > 1, cmd)?;
+    Ok((copies, op, pivot_mode, [pivot_x, pivot_y], group_result))
+}
+
+fn apply_step_repeat(session: &mut Session, args: &Value, cmd: &str, record_history: bool) -> Result<Value> {
+    let (copies, op, pivot_mode, [pivot_x, pivot_y], group_result) = parse_step_repeat_args(args, cmd)?;
 
     // Pre-validate every progressive step so out-of-range scales/translations fail before mutating the document.
     let mut step_ops = Vec::with_capacity(copies as usize);
     for step in 1..=copies {
-        step_ops.push(op.step_n(step).map_err(|m| invalid(CMD, format!("step {step}: {m}")))?);
+        step_ops.push(op.step_n(step).map_err(|m| invalid(cmd, format!("step {step}: {m}")))?);
     }
 
     let (doc_id, rev, doc_bounds, created_ids, group_id) = {
@@ -367,7 +607,7 @@ pub fn handle_transform_step_repeat(session: &mut Session, args: &Value) -> Resu
 
     let ws = session.slot_mut::<PainterState>()?;
     ws.record_dirty(doc_id, rev, Some(doc_bounds));
-    if !op.is_identity() {
+    if record_history && !op.is_identity() {
         ws.last_transform_op = Some(TransformOperation { with_copy: true, ..op });
     }
 
@@ -379,29 +619,128 @@ pub fn handle_transform_step_repeat(session: &mut Session, args: &Value) -> Resu
     }))
 }
 
-/// Opens the shared `Step and Repeat` dialog (`ui.dialog.open`).
+/// Generates a progressive series of `1..=200` transformed copies directly from the source layer(s) (1 Undo step).
+pub fn handle_transform_step_repeat(session: &mut Session, args: &Value) -> Result<Value> {
+    let _ = restore_batch_preview_session(session, false);
+    apply_step_repeat(session, args, "painter.transform.stepRepeat", true)
+}
+
+/// Non-undoable live preview for `Transform Each` and `Step and Repeat`.
+pub fn handle_transform_batch_preview(session: &mut Session, args: &Value) -> Result<Value> {
+    let kind = session.slot::<PainterState>()?.active_transform_batch_preview.as_ref().map(|s| s.kind.clone());
+    let Some(kind) = kind else {
+        return Ok(json!({ "previewed": false }));
+    };
+
+    if kind == "painter.transform.stepRepeat" {
+        if let Some(raw) = args.get("pivot_mode").and_then(Value::as_str)
+            && let Some(mode) = StepRepeatPivotMode::from_id(raw)
+        {
+            sync_step_repeat_pivot_fields(session, mode);
+        }
+        let _ = restore_batch_preview_session(session, true);
+        let ok = apply_step_repeat(session, args, "painter.transform.batchPreview", false).is_ok();
+        return Ok(json!({ "previewed": ok, "kind": kind }));
+    }
+
+    let _ = restore_batch_preview_session(session, true);
+    let Ok((op, _)) = parse_transform_operation(args, "painter.transform.batchPreview") else {
+        return Ok(json!({ "previewed": false, "kind": kind }));
+    };
+    if op.is_identity() {
+        return Ok(json!({ "previewed": true, "kind": kind }));
+    }
+    let ok = apply_op_per_object(session, op, false, false).is_ok();
+    Ok(json!({ "previewed": ok, "kind": kind }))
+}
+
+/// Restores the pre-dialog document baseline when canceling or toggling Live Preview off.
+pub fn handle_transform_batch_cancel(session: &mut Session, args: &Value) -> Result<Value> {
+    let keep = parse_bool_arg(args, "keep_snapshot", false, "painter.transform.batchCancel")?;
+    let restored = restore_batch_preview_session(session, keep);
+    Ok(json!({ "restored": restored, "keep_snapshot": keep }))
+}
+
+/// Opens the shared `Step and Repeat` dialog (`ui.dialog.open`) with `WidgetCard` groups,
+/// live preview, Reset, and dynamic `pivot_mode` field disabling.
 pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result<Value> {
+    let _ = restore_batch_preview_session(session, false);
+    capture_batch_preview_session(session, "painter.transform.stepRepeat");
+
     let (cx, cy) = session
         .slot::<PainterDocumentSlot>()
         .ok()
         .and_then(|s| s.active_doc())
         .map_or((256.0, 256.0), |d| (f64::from(d.size.width) * 0.5, f64::from(d.size.height) * 0.5));
-    let num = |key: &str, label: &str, lkey: &str, min: f64, max: f64, step: f64| DialogFieldSpec {
-        key: key.to_string(),
-        label: label.to_string(),
-        label_key: Some(lkey.to_string()),
-        kind: DialogFieldKind::Number { min, max, step },
-        disabled: false,
-        ..Default::default()
-    };
     let opt = |val: &str, key: &str| DialogChoice { value: val.to_string(), label: key.to_string() };
+    let mut pivot_x = num_field(
+        "pivot_x",
+        "Pivot X",
+        "painter.dialog.transform.pivot_x",
+        [-8192.0, 8192.0, 10.0],
+        Some("px"),
+        NumericFieldStyle::InlineInput,
+    );
+    pivot_x.disabled = true;
+    let mut pivot_y = num_field(
+        "pivot_y",
+        "Pivot Y",
+        "painter.dialog.transform.pivot_y",
+        [-8192.0, 8192.0, 10.0],
+        Some("px"),
+        NumericFieldStyle::InlineInput,
+    );
+    pivot_y.disabled = true;
+
     let field_specs = vec![
-        num("copies", "Copies", "painter.dialog.transform.copies", 1.0, f64::from(MAX_STEP_REPEAT_COPIES), 1.0),
-        num("tx", "Offset X (px)", "painter.dialog.transform.tx", -2000.0, 2000.0, 5.0),
-        num("ty", "Offset Y (px)", "painter.dialog.transform.ty", -2000.0, 2000.0, 5.0),
-        num("scale_x", "Scale X (%)", "painter.dialog.transform.scale_x", 1.0, 1000.0, 5.0),
-        num("scale_y", "Scale Y (%)", "painter.dialog.transform.scale_y", 1.0, 1000.0, 5.0),
-        num("rotation_deg", "Rotation (°)", "painter.dialog.transform.rotation", -360.0, 360.0, 5.0),
+        num_field(
+            "copies",
+            "Copies",
+            "painter.dialog.transform.copies",
+            [1.0, f64::from(MAX_STEP_REPEAT_COPIES), 1.0],
+            None,
+            NumericFieldStyle::InlineInput,
+        ),
+        num_field(
+            "tx",
+            "Move X",
+            "painter.dialog.transform.tx",
+            [-2000.0, 2000.0, 5.0],
+            Some("px"),
+            NumericFieldStyle::InlineInput,
+        ),
+        num_field(
+            "ty",
+            "Move Y",
+            "painter.dialog.transform.ty",
+            [-2000.0, 2000.0, 5.0],
+            Some("px"),
+            NumericFieldStyle::InlineInput,
+        ),
+        num_field(
+            "scale_x",
+            "Scale X",
+            "painter.dialog.transform.scale_x",
+            [1.0, 400.0, 5.0],
+            Some("%"),
+            NumericFieldStyle::SliderStepper,
+        ),
+        num_field(
+            "scale_y",
+            "Scale Y",
+            "painter.dialog.transform.scale_y",
+            [1.0, 400.0, 5.0],
+            Some("%"),
+            NumericFieldStyle::SliderStepper,
+        ),
+        num_field(
+            "rotation_deg",
+            "Rotation",
+            "painter.dialog.transform.rotation",
+            [-360.0, 360.0, 5.0],
+            Some("°"),
+            NumericFieldStyle::SliderStepper,
+        ),
         DialogFieldSpec {
             key: "pivot_mode".to_string(),
             label: "Pivot Mode".to_string(),
@@ -416,8 +755,8 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
             disabled: false,
             ..Default::default()
         },
-        num("pivot_x", "Pivot X (px)", "painter.dialog.transform.pivot_x", -8192.0, 8192.0, 10.0),
-        num("pivot_y", "Pivot Y (px)", "painter.dialog.transform.pivot_y", -8192.0, 8192.0, 10.0),
+        pivot_x,
+        pivot_y,
         DialogFieldSpec {
             key: "anchor".to_string(),
             label: "Anchor".to_string(),
@@ -435,25 +774,90 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
             ..Default::default()
         },
     ];
+    let field_groups = vec![
+        generic_group(
+            "repeat_offset",
+            "Repeat & Offset",
+            "painter.dialog.transform.group.repeat_offset",
+            &["copies", "tx", "ty"],
+        ),
+        generic_group(
+            "scale_rotation",
+            "Scale & Rotation",
+            "painter.dialog.transform.group.scale_rotation",
+            &["scale_x", "scale_y", "rotation_deg"],
+        ),
+        generic_group(
+            "pivot_output",
+            "Pivot & Output",
+            "painter.dialog.transform.group.pivot_output",
+            &["pivot_mode", "pivot_x", "pivot_y", "anchor", "group_result"],
+        ),
+    ];
+    let buttons = vec![
+        DialogButton {
+            id: "reset".to_string(),
+            label: "Reset".to_string(),
+            label_key: Some("ui.button.reset".to_string()),
+            command_id: "ui.dialog.reset".to_string(),
+            params: json!({}),
+            use_dialog_fields: false,
+            close_on_success: false,
+            variant: ButtonVariant::Secondary,
+            slot: DialogButtonSlot::Left,
+        },
+        DialogButton {
+            id: "cancel".to_string(),
+            label: "Cancel".to_string(),
+            label_key: Some("ui.button.cancel".to_string()),
+            command_id: "ui.dialog.cancel".to_string(),
+            params: json!({}),
+            use_dialog_fields: false,
+            close_on_success: true,
+            variant: ButtonVariant::Secondary,
+            slot: DialogButtonSlot::Right,
+        },
+        DialogButton {
+            id: "confirm".to_string(),
+            label: "OK".to_string(),
+            label_key: Some("ui.button.ok".to_string()),
+            command_id: "painter.transform.stepRepeat".to_string(),
+            params: json!({}),
+            use_dialog_fields: true,
+            close_on_success: true,
+            variant: ButtonVariant::Primary,
+            slot: DialogButtonSlot::Right,
+        },
+    ];
+    let initial_fields = json!({
+        "copies": 5.0,
+        "tx": 24.0,
+        "ty": 0.0,
+        "scale_x": 100.0,
+        "scale_y": 100.0,
+        "rotation_deg": 0.0,
+        "pivot_mode": "object_anchor",
+        "pivot_x": cx.round(),
+        "pivot_y": cy.round(),
+        "anchor": "center",
+        "group_result": true,
+    });
     let open_args = json!({
         "kind": "painter.transform.stepRepeat",
         "title": "Step and Repeat",
         "title_key": "painter.dialog.transform.step_repeat_title",
         "confirm_command": "painter.transform.stepRepeat",
-        "fields": {
-            "copies": 5.0,
-            "tx": 24.0,
-            "ty": 0.0,
-            "scale_x": 100.0,
-            "scale_y": 100.0,
-            "rotation_deg": 0.0,
-            "pivot_mode": "object_anchor",
-            "pivot_x": cx.round(),
-            "pivot_y": cy.round(),
-            "anchor": "center",
-            "group_result": true,
-        },
+        "preview_command": "painter.transform.batchPreview",
+        "cancel_command": "painter.transform.batchCancel",
+        "preferred_width": 460.0,
+        "show_live_preview": true,
+        "live_preview": true,
+        "fields": initial_fields,
         "field_specs": field_specs,
+        "field_groups": field_groups,
+        "buttons": buttons,
     });
-    session.execute(CommandInvocation::new("ui.dialog.open", open_args)).map(|o| o.data)
+    let out = session.execute(CommandInvocation::new("ui.dialog.open", open_args)).map(|o| o.data)?;
+    let _ = handle_transform_batch_preview(session, &initial_fields);
+    Ok(out)
 }

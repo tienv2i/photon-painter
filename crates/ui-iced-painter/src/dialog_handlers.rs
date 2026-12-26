@@ -245,6 +245,7 @@ impl PainterApp {
             d.preview_command.as_deref() == Some("painter.filter.preview")
                 || d.preview_command.as_deref() == Some("painter.effects.preview")
                 || d.preview_command.as_deref() == Some("painter.path.blend.preview")
+                || d.preview_command.as_deref() == Some("painter.transform.batchPreview")
                 || d.kind == "painter.select.refineEdge"
                 || d.kind == "painter.select.colorRange"
                 || d.kind == "painter.layer.removeBackground"
@@ -264,6 +265,7 @@ impl PainterApp {
             let syncs = dlg.preview_command.as_deref() == Some("painter.filter.preview")
                 || dlg.preview_command.as_deref() == Some("painter.effects.preview")
                 || dlg.preview_command.as_deref() == Some("painter.path.blend.preview")
+                || dlg.preview_command.as_deref() == Some("painter.transform.batchPreview")
                 || dlg.kind == "painter.layer.removeBackground";
             let gpu_tone = crate::tone_dialog_handlers::is_gpu_tone_modal_kind(&dlg.kind) && dlg.live_preview;
             // Navigating a dialog only changes which existing controls are visible.

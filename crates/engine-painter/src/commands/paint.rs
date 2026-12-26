@@ -764,7 +764,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.transform.repeat",
             "Repeat Last Transform",
-            "Repeat the most recent transform operation in-place or on duplicated copies",
+            "Repeat the most recent transform operation; omits duplicate to inherit last op copy/in-place mode (Smart Repeat) or pass duplicate explicitly",
             json!({
                 "type": "object",
                 "properties": {
@@ -799,6 +799,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "flip_h": { "type": "boolean" },
                     "flip_v": { "type": "boolean" },
                     "duplicate": { "type": "boolean" },
+                    "keep_preview_session": { "type": "boolean" },
                     "anchor": {
                         "type": "string",
                         "enum": ["top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"]
@@ -856,6 +857,52 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             json!({ "type": "object", "properties": {} }),
             has_active_doc,
             transform_batch_handlers::handle_dialog_step_repeat,
+            false,
+        ),
+        cmd_schema(
+            "painter.transform.batchPreview",
+            "Transform Batch Live Preview",
+            "Non-undoable live preview for Transform Each and Step and Repeat dialogs",
+            json!({
+                "type": "object",
+                "properties": {
+                    "copies": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "tx": { "type": "number" },
+                    "ty": { "type": "number" },
+                    "scale_x": { "type": "number" },
+                    "scale_y": { "type": "number" },
+                    "rotation_deg": { "type": "number" },
+                    "skew_x_deg": { "type": "number" },
+                    "skew_y_deg": { "type": "number" },
+                    "flip_h": { "type": "boolean" },
+                    "flip_v": { "type": "boolean" },
+                    "pivot_mode": { "type": "string", "enum": ["object_anchor", "selection_center", "custom"] },
+                    "pivot_x": { "type": "number" },
+                    "pivot_y": { "type": "number" },
+                    "anchor": {
+                        "type": "string",
+                        "enum": ["top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right"]
+                    },
+                    "resample": { "type": "string", "enum": ["nearest", "bilinear", "bicubic"] },
+                    "group_result": { "type": "boolean" }
+                }
+            }),
+            has_active_doc,
+            transform_batch_handlers::handle_transform_batch_preview,
+            false,
+        ),
+        cmd_schema(
+            "painter.transform.batchCancel",
+            "Cancel Transform Batch Preview",
+            "Restore the pre-dialog document baseline when canceling or disabling live preview on Transform Each / Step and Repeat",
+            json!({
+                "type": "object",
+                "properties": {
+                    "keep_snapshot": { "type": "boolean" }
+                }
+            }),
+            has_active_doc,
+            transform_batch_handlers::handle_transform_batch_cancel,
             false,
         ),
     ]

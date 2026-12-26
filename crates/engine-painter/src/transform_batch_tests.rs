@@ -373,3 +373,133 @@ fn step_and_repeat_row_circle_spiral_validation_and_single_undo() -> Result<(), 
     );
     Ok(())
 }
+
+fn active_layer_id(s: &Session) -> Result<u64, Box<dyn std::error::Error>> {
+    Ok(s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.active_layer_id).ok_or("no active layer")?)
+}
+
+fn layer_bounds_by_id(s: &Session, id: u64) -> Result<[f64; 4], Box<dyn std::error::Error>> {
+    let slot = s.slot::<PainterDocumentSlot>()?;
+    let doc = slot.active_doc().ok_or("no active doc")?;
+    let layer = doc.layer(id).ok_or("layer not found")?;
+    Ok(compute_layer_bounds(layer).ok_or("layer has no bounds")?)
+}
+
+#[test]
+fn transform_each_apply_to_duplicate_live_preview_undo_and_smart_repeat() -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = test_session()?;
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rect", "x0": 20.0, "y0": 20.0, "x1": 60.0, "y1": 60.0, "fill_color": [200, 50, 50, 255] }),
+    ))?;
+    let base_id = active_layer_id(&s)?;
+    let count_start = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers));
+
+    // Open Transform Each dialog: verify 3 WidgetCard groups, preferred_width, live preview, Apply to Duplicate button, no duplicate field.
+    let dlg = s.execute(CommandInvocation::new("painter.dialog.transform.each", json!({})))?;
+    assert_eq!(dlg.data["preferred_width"], json!(460.0));
+    assert_eq!(dlg.data["show_live_preview"], json!(true));
+    assert_eq!(dlg.data["live_preview"], json!(true));
+    assert_eq!(dlg.data["field_groups"].as_array().map(Vec::len), Some(3));
+    let field_keys: Vec<&str> = dlg.data["field_specs"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|f| f["key"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(!field_keys.contains(&"duplicate"), "duplicate toggle must be replaced by Apply to Duplicate button");
+
+    // Set tx=40 -> live preview moves base_id to x=60 without creating a new layer.
+    s.execute(CommandInvocation::new("ui.dialog.setField", json!({ "field": "tx", "value": 40.0 })))?;
+    let preview_b = layer_bounds_by_id(&s, base_id)?;
+    assert!((preview_b[0] - 60.0).abs() < 1.5, "live preview should move rect to x=60, got {preview_b:?}");
+
+    // Press Apply to Duplicate #1 -> dialog stays open, base_id stays at x=20, copy1 created at x=60, live preview moves copy1 to x=100.
+    s.execute(CommandInvocation::new("ui.dialog.pressButton", json!({ "button_id": "apply_duplicate" })))?;
+    let copy1_id = active_layer_id(&s)?;
+    assert_ne!(copy1_id, base_id);
+    assert!((layer_bounds_by_id(&s, base_id)?[0] - 20.0).abs() < 1.5, "base layer must remain untouched at x=20");
+    assert!(
+        (layer_bounds_by_id(&s, copy1_id)?[0] - 100.0).abs() < 1.5,
+        "post-commit live preview should show next step at x=100"
+    );
+
+    // Press Apply to Duplicate #2 -> copy1 stays at x=60, copy2 created at x=100.
+    s.execute(CommandInvocation::new("ui.dialog.pressButton", json!({ "button_id": "apply_duplicate" })))?;
+    let copy2_id = active_layer_id(&s)?;
+    assert_ne!(copy2_id, copy1_id);
+    assert!((layer_bounds_by_id(&s, copy1_id)?[0] - 60.0).abs() < 1.5, "copy1 must stay at x=60");
+
+    // Cancel dialog -> discards only uncommitted preview on copy2, keeping both committed copies cleanly!
+    s.execute(CommandInvocation::new("ui.dialog.cancel", json!({})))?;
+    assert!((layer_bounds_by_id(&s, copy2_id)?[0] - 100.0).abs() < 1.5, "copy2 must settle at committed x=100");
+    assert_eq!(
+        s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)),
+        count_start + 2
+    );
+
+    // Smart Repeat (omitting `duplicate`): inherits `with_copy = true` from Apply to Duplicate -> creates copy3 at x=140!
+    let rep = s.execute(CommandInvocation::new("painter.transform.repeat", json!({})))?;
+    assert_eq!(rep.data["duplicate"], json!(true));
+    let copy3_id = active_layer_id(&s)?;
+    assert_ne!(copy3_id, copy2_id);
+    assert!((layer_bounds_by_id(&s, copy3_id)?[0] - 140.0).abs() < 1.5);
+
+    // Explicit `duplicate: false` still overrides Smart Repeat and transforms in-place.
+    let rep_in_place = s.execute(CommandInvocation::new("painter.transform.repeat", json!({ "duplicate": false })))?;
+    assert_eq!(rep_in_place.data["duplicate"], json!(false));
+    assert_eq!(active_layer_id(&s)?, copy3_id);
+    assert!((layer_bounds_by_id(&s, copy3_id)?[0] - 180.0).abs() < 1.5);
+
+    // Next Smart Repeat `{}` now inherits `with_copy = false` (in-place).
+    let rep_again = s.execute(CommandInvocation::new("painter.transform.repeat", json!({})))?;
+    assert_eq!(rep_again.data["duplicate"], json!(false));
+    assert_eq!(active_layer_id(&s)?, copy3_id);
+
+    // Undo unwinds cleanly step by step back to base.
+    for _ in 0..5 {
+        s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+    }
+    assert_eq!(s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)), count_start);
+    assert!((layer_bounds_by_id(&s, base_id)?[0] - 20.0).abs() < 1.5);
+    Ok(())
+}
+
+#[test]
+fn step_repeat_dialog_dynamic_pivot_disable_and_cancel_rollback() -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = test_session()?;
+    s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rect", "x0": 20.0, "y0": 20.0, "x1": 60.0, "y1": 60.0, "fill_color": [50, 120, 220, 255] }),
+    ))?;
+    let count_start = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers));
+
+    let dlg = s.execute(CommandInvocation::new("painter.dialog.transform.stepRepeat", json!({})))?;
+    assert_eq!(dlg.data["preferred_width"], json!(460.0));
+    assert_eq!(dlg.data["field_groups"].as_array().map(Vec::len), Some(3));
+    assert_eq!(dlg.data["live_preview"], json!(true));
+    // Initial live preview created 5 copies.
+    assert!(
+        s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)) >= count_start + 5
+    );
+
+    // Initially pivot_mode = object_anchor -> pivot_x/y disabled, anchor enabled.
+    let ui = s.slot::<photon_painter_engine_ui::UiState>()?;
+    let d = ui.dialogs.last().ok_or("missing dialog")?;
+    let is_disabled = |k: &str| d.field_specs.iter().find(|f| f.key == k).map(|f| f.disabled);
+    assert_eq!(is_disabled("pivot_x"), Some(true));
+    assert_eq!(is_disabled("pivot_y"), Some(true));
+    assert_eq!(is_disabled("anchor"), Some(false));
+
+    // Switch pivot_mode to custom -> pivot_x/y enabled, anchor disabled.
+    s.execute(CommandInvocation::new("ui.dialog.setField", json!({ "field": "pivot_mode", "value": "custom" })))?;
+    let ui = s.slot::<photon_painter_engine_ui::UiState>()?;
+    let d = ui.dialogs.last().ok_or("missing dialog")?;
+    let is_disabled = |k: &str| d.field_specs.iter().find(|f| f.key == k).map(|f| f.disabled);
+    assert_eq!(is_disabled("pivot_x"), Some(false));
+    assert_eq!(is_disabled("pivot_y"), Some(false));
+    assert_eq!(is_disabled("anchor"), Some(true));
+
+    // Cancel rolls back live preview cleanly to original layer count.
+    s.execute(CommandInvocation::new("ui.dialog.cancel", json!({})))?;
+    assert_eq!(s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| count_all_layers(&d.layers)), count_start);
+    Ok(())
+}

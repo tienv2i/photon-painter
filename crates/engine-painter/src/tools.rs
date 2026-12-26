@@ -1773,6 +1773,9 @@ pub struct PainterState {
     /// Most recent committed affine transform operation for `Repeat Last Transform`.
     #[serde(default)]
     pub last_transform_op: Option<crate::transform::TransformOperation>,
+    /// Pre-dialog document baseline for live `Transform Each` / `Step and Repeat` preview & cancel rollback.
+    #[serde(skip)]
+    pub active_transform_batch_preview: Option<TransformBatchPreviewSession>,
     #[serde(skip)]
     pub active_inline_text: Option<ActiveInlineTextSession>,
     #[serde(skip)]
@@ -1918,6 +1921,17 @@ fn default_color_selector_mode() -> String {
 
 fn default_gamut_mask() -> String {
     "none".to_string()
+}
+
+/// Pre-dialog document snapshot for live `Transform Each` / `Step and Repeat` preview and cancel rollback.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformBatchPreviewSession {
+    pub doc_id: u64,
+    pub kind: String,
+    pub layers: Vec<crate::doc::LayerNode>,
+    pub active_layer_id: Option<u64>,
+    pub move_layer_selection: Vec<u64>,
+    pub selection: Option<crate::selection::SelectionMask>,
 }
 
 /// Pre-dialog snapshot of a layer's blending and effects state for `Layer Style` Live Preview,
@@ -2172,6 +2186,7 @@ impl Default for PainterState {
             active_pen: None,
             active_transform: None,
             last_transform_op: None,
+            active_transform_batch_preview: None,
             active_inline_text: None,
             clipboard: None,
             last_dirty_doc_id: 0,

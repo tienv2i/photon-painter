@@ -379,7 +379,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                                 "painter.menu.edit.transform_repeat",
                                 "Ctrl+Shift+T",
                                 "painter.transform.repeat",
-                                json!({ "duplicate": false }),
+                                json!({}),
                                 has_doc && flags.has_transform_history,
                             ),
                             act(
