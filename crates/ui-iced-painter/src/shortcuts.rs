@@ -734,19 +734,14 @@ impl PainterApp {
         }
         let is_move = self.snapshot.active_tool == PainterTool::Move || mods.command();
         if is_move {
-            if self.active_doc_has_raster_selection() {
-                let cmd = if mods.alt() { "painter.layer.viaCopy" } else { "painter.layer.viaCut" };
-                if self
-                    .exec_with_output("key.nudge.extract_sel", CommandInvocation::new(cmd, serde_json::json!({})))
-                    .is_none()
-                {
-                    return;
-                }
+            let mut params = serde_json::json!({ "dx": dx, "dy": dy, "snap": false });
+            if self.active_doc_has_raster_selection()
+                && let Some(map) = params.as_object_mut()
+            {
+                let extract = if mods.alt() { "copy" } else { "cut" };
+                map.insert("extract_selection".to_string(), serde_json::json!(extract));
             }
-            self.exec(
-                "key.nudge.layer",
-                CommandInvocation::new("painter.layer.move", serde_json::json!({ "dx": dx, "dy": dy, "snap": false })),
-            );
+            self.exec("key.nudge.layer", CommandInvocation::new("painter.layer.move", params));
         } else if matches!(
             self.snapshot.active_tool,
             PainterTool::MarqueeRect | PainterTool::Lasso | PainterTool::QuickSelect | PainterTool::SelectionBrush

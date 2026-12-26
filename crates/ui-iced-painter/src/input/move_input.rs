@@ -1,21 +1,12 @@
-//! Move tool pointer gestures (Layer-first: raster selection drag runs `viaCut`/`viaCopy` + GPU layer move).
+//! Move tool pointer gestures (Krita 3-mode Move + atomic raster selection extraction).
 
 use photon_painter_engine::painter::LayerKind;
-use photon_painter_engine::{CommandInvocation, PainterDocumentSlot, PainterState, PainterTool};
+use photon_painter_engine::{CommandInvocation, MoveMode, PainterDocumentSlot, PainterState, PainterTool};
 use photon_painter_ui_iced_kit::StagePointerEvent;
 use photon_painter_ui_kit::{TransformHandle, hit_test_transform_handle};
 
 use super::{TransformDragState, constrain_move_delta};
 use crate::PainterApp;
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct MoveCtrlPending {
-    pub(crate) start_doc: [f64; 2],
-    pub(crate) start_stage: iced::Point,
-    pub(crate) inside_box: bool,
-    pub(crate) alt: bool,
-    pub(crate) stage_size: iced::Size,
-}
 
 impl PainterApp {
     pub(crate) fn move_pick_tolerance(&self, stage_size: iced::Size) -> f64 {
@@ -68,8 +59,36 @@ impl PainterApp {
             && !guard.slot::<PainterState>().is_ok_and(|ws| ws.quick_mask)
     }
 
+    fn pick_or_start_marquee(&mut self, ev: StagePointerEvent, tol: f64, toggle: bool, target: Option<&str>) -> bool {
+        let mut params = serde_json::json!({
+            "x": ev.doc_pos[0],
+            "y": ev.doc_pos[1],
+            "tol": tol,
+            "toggle": toggle,
+        });
+        if let Some(t) = target
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert("target".to_string(), serde_json::json!(t));
+        }
+        let hit = self.exec_with_output("canvas.move.pick", CommandInvocation::new("painter.layer.pickAt", params));
+        if hit.is_none_or(|result| result["layer_id"].is_null()) {
+            self.drag_box = Some(super::selection::DragBox {
+                tool: PainterTool::Move,
+                start: ev.doc_pos,
+                end: ev.doc_pos,
+                op: if toggle {
+                    photon_painter_engine::SelectOp::Add
+                } else {
+                    photon_painter_engine::SelectOp::Replace
+                },
+            });
+            return false;
+        }
+        true
+    }
+
     pub(super) fn begin_move_gesture(&mut self, ev: StagePointerEvent) {
-        self.move_ctrl_pending = None;
         if self.begin_move_transform(ev) {
             return;
         }
@@ -84,47 +103,71 @@ impl PainterApp {
             self.move_float_copy = self.modifiers.alt();
             return;
         }
-        if self.modifiers.command() {
-            self.move_ctrl_pending = Some(MoveCtrlPending {
-                start_doc: ev.doc_pos,
-                start_stage: ev.stage_pos,
-                inside_box: self.point_in_move_box(ev.doc_pos, ev.stage_size),
-                alt: self.modifiers.alt(),
-                stage_size: ev.stage_size,
-            });
-            return;
-        }
-        let inside_box = self.point_in_move_box(ev.doc_pos, ev.stage_size);
-        if (self.modifiers.shift() || !inside_box) && self.snapshot.move_auto_select {
-            let tol = self.move_pick_tolerance(ev.stage_size);
+        let tol = self.move_pick_tolerance(ev.stage_size);
+        if self.modifiers.command() && self.modifiers.alt() {
             let hit = self.exec_with_output(
-                "canvas.move.pick",
+                "canvas.move.cycle_pick",
                 CommandInvocation::new(
                     "painter.layer.pickAt",
                     serde_json::json!({
                         "x": ev.doc_pos[0],
                         "y": ev.doc_pos[1],
                         "tol": tol,
-                        "toggle": self.modifiers.shift(),
+                        "toggle": false,
+                        "cycle": true,
                     }),
                 ),
             );
-            if hit.is_none_or(|result| result["layer_id"].is_null()) {
-                self.drag_box = Some(super::selection::DragBox {
-                    tool: PainterTool::Move,
-                    start: ev.doc_pos,
-                    end: ev.doc_pos,
-                    op: if self.modifiers.shift() {
-                        photon_painter_engine::SelectOp::Add
-                    } else {
-                        photon_painter_engine::SelectOp::Replace
-                    },
-                });
-                return;
+            if hit.is_some_and(|result| !result["layer_id"].is_null()) {
+                self.move_start_doc_pos = Some(ev.doc_pos);
+                self.move_float_copy = false;
+            }
+            return;
+        }
+        let shift_pick = self.modifiers.shift() && !self.modifiers.alt();
+        match self.snapshot.move_mode {
+            MoveMode::CurrentLayer => {
+                if self.modifiers.command() {
+                    if self.pick_or_start_marquee(ev, tol, self.modifiers.shift(), Some("layer")) {
+                        self.move_start_doc_pos = Some(ev.doc_pos);
+                        self.move_float_copy = false;
+                    }
+                    return;
+                }
+                if shift_pick {
+                    let _ = self.exec_with_output(
+                        "canvas.move.shift_pick",
+                        CommandInvocation::new(
+                            "painter.layer.pickAt",
+                            serde_json::json!({
+                                "x": ev.doc_pos[0],
+                                "y": ev.doc_pos[1],
+                                "tol": tol,
+                                "toggle": true,
+                            }),
+                        ),
+                    );
+                    self.move_start_doc_pos = Some(ev.doc_pos);
+                    self.move_float_copy = false;
+                    return;
+                }
+                self.move_start_doc_pos = Some(ev.doc_pos);
+                self.move_float_copy = self.modifiers.alt();
+            }
+            MoveMode::ContentLayer | MoveMode::WholeGroup => {
+                if self.modifiers.command() {
+                    self.move_start_doc_pos = Some(ev.doc_pos);
+                    self.move_float_copy = false;
+                    return;
+                }
+                let inside_box = self.point_in_move_box(ev.doc_pos, ev.stage_size);
+                if (shift_pick || !inside_box) && !self.pick_or_start_marquee(ev, tol, shift_pick, None) {
+                    return;
+                }
+                self.move_start_doc_pos = Some(ev.doc_pos);
+                self.move_float_copy = self.modifiers.alt();
             }
         }
-        self.move_start_doc_pos = Some(ev.doc_pos);
-        self.move_float_copy = self.modifiers.alt();
     }
 
     pub(super) fn begin_move_transform(&mut self, ev: StagePointerEvent) -> bool {
@@ -156,28 +199,6 @@ impl PainterApp {
         true
     }
 
-    pub(super) fn step_move_ctrl_pending(&mut self, ev: StagePointerEvent) -> bool {
-        let Some(pending) = self.move_ctrl_pending else {
-            return false;
-        };
-        if ev.stage_pos.distance(pending.start_stage) >= 4.0 {
-            self.move_ctrl_pending = None;
-            if pending.inside_box && !pending.alt {
-                self.move_start_doc_pos = Some(pending.start_doc);
-                self.move_float_copy = self.modifiers.alt();
-                self.handle_move_drag(pending.start_doc, ev.doc_pos);
-            } else {
-                self.drag_box = Some(super::selection::DragBox {
-                    tool: PainterTool::Move,
-                    start: pending.start_doc,
-                    end: ev.doc_pos,
-                    op: photon_painter_engine::SelectOp::Add,
-                });
-            }
-        }
-        true
-    }
-
     pub(super) fn handle_move_drag(&mut self, start: [f64; 2], doc_pos: [f64; 2]) {
         let (dx, dy) = if self.modifiers.shift() {
             constrain_move_delta(doc_pos[0] - start[0], doc_pos[1] - start[1])
@@ -188,21 +209,14 @@ impl PainterApp {
             if dx.hypot(dy) < 1.0 {
                 return;
             }
-            let mut duplicate = self.move_float_copy;
-            if self.active_doc_has_raster_selection() {
-                let cmd = if duplicate { "painter.layer.viaCopy" } else { "painter.layer.viaCut" };
-                let extracted = self
-                    .exec_with_output("canvas.move.extract_sel", CommandInvocation::new(cmd, serde_json::json!({})));
-                if extracted.is_none() {
-                    self.move_start_doc_pos = None;
-                    return;
-                }
-                duplicate = false;
-            }
-            self.exec(
-                "canvas.move.begin",
-                CommandInvocation::new("painter.layer.moveBegin", serde_json::json!({ "duplicate": duplicate })),
-            );
+            let duplicate = self.move_float_copy;
+            let params = if self.active_doc_has_raster_selection() {
+                let extract = if duplicate { "copy" } else { "cut" };
+                serde_json::json!({ "duplicate": false, "extract_selection": extract })
+            } else {
+                serde_json::json!({ "duplicate": duplicate })
+            };
+            self.exec("canvas.move.begin", CommandInvocation::new("painter.layer.moveBegin", params));
             let started = self
                 .session
                 .lock()

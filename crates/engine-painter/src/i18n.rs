@@ -1543,6 +1543,17 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     ("painter.menu.view.mirror_h", "Mirror Canvas Horizontally", "Lật gương khung nhìn ngang"),
     ("painter.menu.view.reset_view", "Reset View", "Đặt lại toàn bộ khung nhìn"),
     // Move Tool Options & Layer Align
+    ("painter.move.mode.current_layer", "Current Layer", "Layer hiện tại"),
+    ("painter.move.mode.content_layer", "Layer with Content", "Layer có nội dung"),
+    ("painter.move.mode.whole_group", "Whole Group", "Cả nhóm"),
+    (
+        "painter.move.mode_tip",
+        "Move mode: current layer, layer with content, or whole group",
+        "Chế độ di chuyển: layer hiện tại, layer có nội dung hoặc cả nhóm",
+    ),
+    ("painter.move.pos_x", "X", "X"),
+    ("painter.move.pos_y", "Y", "Y"),
+    ("painter.cmd.layer.set_position", "Move Layer To Position", "Di chuyển layer tới toạ độ"),
     ("painter.move.auto_select", "Auto-Select", "Tự chọn lớp"),
     (
         "painter.move.auto_select_tip",

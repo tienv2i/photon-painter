@@ -8,7 +8,7 @@ use crate::geom::PixelRect;
 use crate::mask::LayerEditTarget;
 use crate::selection::SelectionMask;
 use crate::selection_handlers::{any_descendant_locked, layer_content_bounds, translate_layer_from_base};
-use crate::tools::{MoveAutoTarget, PainterState};
+use crate::tools::{MoveAutoTarget, MoveMode, PainterState};
 
 fn invalid(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::InvalidParams { command: cmd.to_string(), message: msg.into() }
@@ -48,17 +48,48 @@ impl AlignMode {
 
 pub fn handle_move_options_set(session: &mut Session, args: &Value) -> Result<Value> {
     let ws = session.slot_mut::<PainterState>()?;
+    let mut legacy_updated = false;
     if let Some(auto) = args.get("auto_select").and_then(Value::as_bool) {
         ws.move_auto_select = auto;
+        legacy_updated = true;
     }
     if let Some(raw_target) = args.get("target").and_then(Value::as_str) {
         ws.move_auto_target = MoveAutoTarget::from_id(raw_target)
             .ok_or_else(|| invalid("painter.move.options.set", format!("unknown target `{raw_target}`")))?;
+        legacy_updated = true;
+    }
+    if legacy_updated {
+        ws.move_mode = if !ws.move_auto_select {
+            MoveMode::CurrentLayer
+        } else if ws.move_auto_target == MoveAutoTarget::Group {
+            MoveMode::WholeGroup
+        } else {
+            MoveMode::ContentLayer
+        };
+    }
+    if let Some(raw_mode) = args.get("mode").and_then(Value::as_str) {
+        let mode = MoveMode::from_id(raw_mode)
+            .ok_or_else(|| invalid("painter.move.options.set", format!("unknown mode `{raw_mode}`")))?;
+        ws.move_mode = mode;
+        match mode {
+            MoveMode::CurrentLayer => {
+                ws.move_auto_select = false;
+            }
+            MoveMode::ContentLayer => {
+                ws.move_auto_select = true;
+                ws.move_auto_target = MoveAutoTarget::Layer;
+            }
+            MoveMode::WholeGroup => {
+                ws.move_auto_select = true;
+                ws.move_auto_target = MoveAutoTarget::Group;
+            }
+        }
     }
     if let Some(show_tf) = args.get("show_transform").and_then(Value::as_bool) {
         ws.move_show_transform = show_tf;
     }
     Ok(json!({
+        "mode": ws.move_mode.id(),
         "auto_select": ws.move_auto_select,
         "target": ws.move_auto_target.id(),
         "show_transform": ws.move_show_transform,
@@ -385,6 +416,58 @@ pub fn handle_layer_align(session: &mut Session, args: &Value) -> Result<Value> 
         doc.touch();
     }
     Ok(json!({ "layer_id": primary, "dx": primary_delta.0, "dy": primary_delta.1, "offsets": offsets }))
+}
+
+/// Moves selected layer(s) so their combined content bounding box top-left aligns to `(x, y)`.
+pub fn handle_layer_set_position(session: &mut Session, args: &Value) -> Result<Value> {
+    let parse_coord = |key: &str| -> Result<Option<f64>> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => match v.as_f64() {
+                Some(n) if n.is_finite() => Ok(Some(n)),
+                _ => Err(invalid("painter.layer.setPosition", format!("`{key}` must be a finite number"))),
+            },
+        }
+    };
+    let target_x = parse_coord("x")?;
+    let target_y = parse_coord("y")?;
+    if target_x.is_none() && target_y.is_none() {
+        return Err(invalid("painter.layer.setPosition", "expected numeric `x` and/or `y`"));
+    }
+    let allow_snap = match args.get("snap") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| invalid("painter.layer.setPosition", "`snap` must be a boolean"))?,
+    };
+    let (bbox, layer_id) = {
+        let slot = session.slot::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc().ok_or_else(no_doc)?;
+        let layer_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".into()))?;
+        let doc_bounds = PixelRect::from_size(doc.size);
+        let bbox = doc
+            .move_layer_ids()
+            .iter()
+            .filter_map(|&id| {
+                let layer = doc.layer(id)?;
+                let mask_only = doc.edit_target == LayerEditTarget::Mask && layer.mask.is_some();
+                crate::selection_handlers::layer_content_bounds_in_doc(layer, mask_only, doc_bounds)
+            })
+            .reduce(|a, b| a.union(&b))
+            .ok_or_else(|| EngineError::Failed("active layer has no content bounds".into()))?;
+        (bbox, layer_id)
+    };
+    let dx = target_x.map_or(0.0, |tx| tx - f64::from(bbox.x0));
+    let dy = target_y.map_or(0.0, |ty| ty - f64::from(bbox.y0));
+    let moved =
+        crate::selection_handlers::handle_layer_move(session, &json!({ "dx": dx, "dy": dy, "snap": allow_snap }))?;
+    let actual_dx = moved.get("dx").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let actual_dy = moved.get("dy").and_then(Value::as_i64).unwrap_or(0) as i32;
+    Ok(json!({
+        "layer_id": layer_id,
+        "x": bbox.x0 + actual_dx,
+        "y": bbox.y0 + actual_dy,
+        "dx": actual_dx,
+        "dy": actual_dy,
+    }))
 }
 
 /// Computes the normalized bounding box of selected Move targets.

@@ -572,6 +572,35 @@ pub fn hash_rgba8_payload(width: u32, height: u32, rgba: &[u8]) -> u64 {
     hash
 }
 
+/// 3-mode Krita Move Tool behavior (`CurrentLayer` | `ContentLayer` | `WholeGroup`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveMode {
+    #[default]
+    CurrentLayer,
+    ContentLayer,
+    WholeGroup,
+}
+
+impl MoveMode {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::CurrentLayer => "current_layer",
+            Self::ContentLayer => "content_layer",
+            Self::WholeGroup => "whole_group",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "current_layer" | "current" => Some(Self::CurrentLayer),
+            "content_layer" | "content" | "layer" => Some(Self::ContentLayer),
+            "whole_group" | "group" => Some(Self::WholeGroup),
+            _ => None,
+        }
+    }
+}
+
 /// Auto-Select target mode for the Move tool (`Layer` vs `Group`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -607,6 +636,18 @@ pub struct MoveLayerBase {
     pub mask_only: bool,
 }
 
+/// Pre-extraction document snapshot restored when cancelling a selection-extract Move drag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreExtractMoveSnapshot {
+    pub layers: Vec<crate::doc::LayerNode>,
+    pub active_layer_id: Option<u64>,
+    pub move_layer_selection: Vec<u64>,
+    pub selection: Option<crate::selection::SelectionMask>,
+    pub edit_target: crate::mask::LayerEditTarget,
+    pub dirty: bool,
+    pub revision: u64,
+}
+
 /// Live in-progress layer drag state committed as one atomic Undo step on release.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveMoveSession {
@@ -626,6 +667,7 @@ pub struct ActiveMoveSession {
     pub last_eff_dx: f64,
     pub last_eff_dy: f64,
     pub deferred: bool,
+    pub pre_extract_doc: Option<PreExtractMoveSnapshot>,
 }
 
 /// Existing vector subpath that a resumed Pen session should replace on commit.
@@ -1699,7 +1741,9 @@ pub struct PainterState {
     pub selection_anti_alias: bool,
     #[serde(default)]
     pub quick_select_sample_all: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
+    pub move_mode: MoveMode,
+    #[serde(default)]
     pub move_auto_select: bool,
     #[serde(default)]
     pub move_auto_target: MoveAutoTarget,
@@ -2150,7 +2194,8 @@ impl Default for PainterState {
             quick_select_contiguous: true,
             selection_anti_alias: true,
             quick_select_sample_all: false,
-            move_auto_select: true,
+            move_mode: MoveMode::CurrentLayer,
+            move_auto_select: false,
             move_auto_target: MoveAutoTarget::Layer,
             move_show_transform: false,
             transform_live_preview: true,

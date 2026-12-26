@@ -978,10 +978,16 @@ fn build_move_options(
     doc: Option<&ActiveDocSummary>,
     tr: &dyn Fn(&str) -> String,
 ) -> Vec<OptionControlSpec> {
-    let target_opts = vec![
-        ("layer".to_string(), tr("painter.move.target.layer")),
-        ("group".to_string(), tr("painter.move.target.group")),
+    let mode_opts = vec![
+        ("current_layer".to_string(), tr("painter.move.mode.current_layer")),
+        ("content_layer".to_string(), tr("painter.move.mode.content_layer")),
+        ("whole_group".to_string(), tr("painter.move.mode.whole_group")),
     ];
+    let pos_xy = doc.and_then(|d| d.move_pos_xy);
+    let has_pos = pos_xy.is_some();
+    let [raw_x, raw_y] = pos_xy.unwrap_or([0.0, 0.0]);
+    let pos_x = raw_x.round() + 0.0;
+    let pos_y = raw_y.round() + 0.0;
     let transform_modes = [
         ("move.free_transform", TransformMode::FreeTransform, IconId::FreeTransform, "painter.move.free_transform_tip"),
         ("move.transform.skew", TransformMode::Skew, IconId::TransformSkew, "painter.transform.mode.skew"),
@@ -1010,24 +1016,35 @@ fn build_move_options(
     let can_align = doc.is_some();
     let can_distribute = doc.is_some_and(|d| d.move_layer_count >= 2);
     let mut controls = vec![
-        OptionControlSpec::Toggle {
-            id: "move.auto_select".to_string(),
-            label: tr("painter.move.auto_select"),
+        OptionControlSpec::Dropdown {
+            id: "move.mode".to_string(),
+            selected: ws.move_mode.id().to_string(),
+            options: mode_opts,
+            width: 148.0,
             command_id: "painter.move.options.set".to_string(),
-            params: json!({ "auto_select": !ws.move_auto_select }),
-            checked: ws.move_auto_select,
+            param_key: "mode".to_string(),
+            tooltip: tr("painter.move.mode_tip"),
             enabled: true,
         },
-        OptionControlSpec::Dropdown {
-            id: "move.target".to_string(),
-            selected: ws.move_auto_target.id().to_string(),
-            options: target_opts,
-            width: 92.0,
-            command_id: "painter.move.options.set".to_string(),
-            param_key: "target".to_string(),
-            tooltip: tr("painter.move.auto_select_tip"),
-            enabled: ws.move_auto_select,
-        },
+        OptionControlSpec::Divider,
+        sized_scrubber(
+            "move.pos_x",
+            tr("painter.move.pos_x"),
+            format!("{pos_x:.0} px"),
+            (pos_x, -16384.0, 16384.0, 1.0),
+            92.0,
+            ("painter.layer.setPosition", "x"),
+            has_pos,
+        ),
+        sized_scrubber(
+            "move.pos_y",
+            tr("painter.move.pos_y"),
+            format!("{pos_y:.0} px"),
+            (pos_y, -16384.0, 16384.0, 1.0),
+            92.0,
+            ("painter.layer.setPosition", "y"),
+            has_pos,
+        ),
         OptionControlSpec::Divider,
     ];
     for (id, mode, icon, tip_key) in transform_modes {

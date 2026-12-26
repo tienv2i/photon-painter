@@ -21,7 +21,7 @@ pub use photon_painter_engine_painter::{
     GradientStop, GradientToolMode, Guide, Homography, ImageResizeMode, ImageSizePreview, InlineTextMode,
     LORA_768_PRESETS, LORA_1024_PRESETS, LassoMode, LayerEditTarget, LayerEffects, LayerKind, LayerLabelColor,
     LayerMask, LayerNode, LazyFontCatalog, MAX_DPI, MAX_RECENT_FILES, MarqueeMode, MemoryStats, ModelValues,
-    MoveAutoTarget, MovePosition, NewDocumentDraft, NewDocumentModalState, PAPER_PRESETS, PainterDocument,
+    MoveAutoTarget, MoveMode, MovePosition, NewDocumentDraft, NewDocumentModalState, PAPER_PRESETS, PainterDocument,
     PainterDocumentSlot, PainterHistoryStore, PainterState, PainterTool, PathHandleKind, PathOp, PixelRect,
     PresetCategory, RATIO_PRESETS, Rasterizer, RecentEntry, ResampleFilter, ResolvedCharStyle, RgbHistogram256,
     RightSidebarMode, STANDARD_SIZE_PRESETS, SavedDocumentPreset, SavedPath, ScreenMode, SelectOp, SelectedPathNode,

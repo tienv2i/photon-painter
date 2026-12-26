@@ -112,17 +112,26 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "properties": {
                     "dx": { "type": "number" },
                     "dy": { "type": "number" },
-                    "snap": { "type": "boolean" }
+                    "snap": { "type": "boolean" },
+                    "extract_selection": { "type": "string", "enum": ["cut", "copy"] }
                 }
             }),
             has_active_doc,
             selection_handlers::handle_layer_move,
             true,
         ),
-        cmd(
+        cmd_schema(
             "painter.layer.moveBegin",
             "Begin Layer Move",
             "Start interactive raster layer drag",
+            json!({
+                "type": "object",
+                "properties": {
+                    "duplicate": { "type": "boolean" },
+                    "extract_selection": { "type": "string", "enum": ["cut", "copy"] },
+                    "preview": { "type": "boolean" }
+                }
+            }),
             has_active_doc,
             selection_handlers::handle_layer_move_begin,
             false,
@@ -859,10 +868,11 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.move.options.set",
             "Move Options",
-            "Configure Move tool Auto-Select, target mode, and Show Transform Controls",
+            "Configure Move tool mode (current_layer/content_layer/whole_group), Auto-Select, target mode, and Show Transform Controls",
             json!({
                 "type": "object",
                 "properties": {
+                    "mode": { "type": "string", "enum": ["current_layer", "content_layer", "whole_group"] },
                     "auto_select": { "type": "boolean" },
                     "target": { "type": "string", "enum": ["layer", "group"] },
                     "show_transform": { "type": "boolean" }
@@ -919,6 +929,22 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             has_active_doc,
             move_ops::handle_layer_select_rect,
             false,
+        ),
+        cmd_schema(
+            "painter.layer.setPosition",
+            "Set Layer Position",
+            "Move selected layer(s) so their combined top-left bounding box aligns to exact (x, y) coordinates",
+            json!({
+                "type": "object",
+                "properties": {
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "snap": { "type": "boolean" }
+                }
+            }),
+            has_active_doc,
+            move_ops::handle_layer_set_position,
+            true,
         ),
         cmd_schema(
             "painter.layer.align",

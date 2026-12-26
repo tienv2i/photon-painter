@@ -47,6 +47,7 @@ pub struct ActiveDocSummary {
     pub layer_count: usize,
     pub move_layer_count: usize,
     pub move_transformable: bool,
+    pub move_pos_xy: Option<[f32; 2]>,
     pub active_layer_name: String,
     pub revision: u64,
     pub zoom_override: Option<f32>,
@@ -296,6 +297,7 @@ pub struct PainterSnapshot {
     pub canvas_control_scheme: photon_painter_engine::CanvasControlScheme,
     pub shortcut_overrides: std::collections::BTreeMap<String, String>,
     pub krita_canvas_mode: bool,
+    pub move_mode: photon_painter_engine::MoveMode,
     pub move_auto_select: bool,
     pub move_selection_box_uv: Option<[f32; 4]>,
     pub move_show_transform_box_uv: Option<[f32; 4]>,
@@ -522,7 +524,8 @@ impl Default for PainterSnapshot {
             canvas_control_scheme: photon_painter_engine::CanvasControlScheme::Krita,
             shortcut_overrides: std::collections::BTreeMap::new(),
             krita_canvas_mode: true,
-            move_auto_select: true,
+            move_mode: photon_painter_engine::MoveMode::CurrentLayer,
+            move_auto_select: false,
             move_selection_box_uv: None,
             move_show_transform_box_uv: None,
             fit_zoom_hint: 1.0,
@@ -737,6 +740,19 @@ impl PainterSnapshot {
             let has_selected_live_shape = selected_vector_ids.iter().any(
                 |&id| matches!(doc.layer(id).map(|l| &l.kind), Some(LayerKind::Vector(d)) if d.live_shape.is_some()),
             );
+            let move_pos_uv = if let Some(mv) = ws.active_move.as_ref().filter(|m| m.doc_id == doc.id)
+                && let Some(bounds) = mv.last_bounds
+            {
+                Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(doc, bounds))
+            } else {
+                let is_raster = active_layer.is_some_and(|l| matches!(l.kind, LayerKind::Raster(_)));
+                if is_raster && let Some(sel_bounds) = doc.selection.as_ref().and_then(|s| s.bounds()) {
+                    Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(doc, sel_bounds))
+                } else {
+                    photon_painter_engine::painter::move_ops::active_layer_bounds_uv(doc)
+                }
+            };
+            let move_pos_xy = move_pos_uv.map(|uv| [uv[0] * doc.size.width as f32, uv[1] * doc.size.height as f32]);
             ActiveDocSummary {
                 id: doc.id,
                 title: doc.title.clone(),
@@ -745,6 +761,7 @@ impl PainterSnapshot {
                 height: doc.size.height,
                 dpi: doc.dpi,
                 move_transformable: doc_selection_transformable(doc),
+                move_pos_xy,
                 move_layer_count: doc.move_layer_ids().iter().filter(|&&id| doc.layer(id).is_some()).count(),
                 layer_count: doc.total_layer_count(),
                 active_layer_name: doc.active_layer().map_or_else(|| "-".to_string(), |l| l.name.clone()),
@@ -1371,6 +1388,7 @@ impl PainterSnapshot {
             canvas_control_scheme: ui.canvas_control_scheme,
             shortcut_overrides: ui.shortcut_overrides.clone(),
             krita_canvas_mode: ui.krita_canvas_mode,
+            move_mode: ws.move_mode,
             move_auto_select: ws.move_auto_select,
             move_selection_box_uv,
             move_show_transform_box_uv,

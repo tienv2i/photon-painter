@@ -8,7 +8,42 @@ use crate::geom::PixelRect;
 use crate::mask::{LayerEditTarget, LayerMask};
 use crate::sidebar_ops::{DEFAULT_SNAP_THRESHOLD_PX, snap_coord_to_guides};
 use crate::smart_guides::{SnapMode, guides_json, rect_bounds, snap_doc_bounds};
-use crate::tools::{ActiveMoveSession, MoveLayerBase, PainterState};
+use crate::tools::{ActiveMoveSession, MoveLayerBase, PainterState, PreExtractMoveSnapshot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExtractSelectionMode {
+    Cut,
+    Copy,
+}
+
+fn parse_extract_selection(args: &Value, cmd: &str) -> Result<Option<ExtractSelectionMode>> {
+    let Some(val) = args.get("extract_selection") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let raw = val.as_str().ok_or_else(|| EngineError::InvalidParams {
+        command: cmd.into(),
+        message: "`extract_selection` must be \"cut\" or \"copy\"".into(),
+    })?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cut" => Ok(Some(ExtractSelectionMode::Cut)),
+        "copy" => Ok(Some(ExtractSelectionMode::Copy)),
+        other => Err(EngineError::InvalidParams {
+            command: cmd.into(),
+            message: format!("unknown extract_selection mode `{other}`"),
+        }),
+    }
+}
+
+fn can_extract_raster_selection(doc: &crate::PainterDocument, quick_mask: bool) -> bool {
+    !quick_mask
+        && doc.edit_target == LayerEditTarget::Content
+        && doc.move_layer_ids().len() <= 1
+        && doc.selection.as_ref().is_some_and(|s| !s.is_empty())
+        && doc.active_layer().is_some_and(|l| matches!(l.kind, LayerKind::Raster(_)) && !l.locked && l.visible)
+}
 
 pub(crate) fn any_descendant_locked(layer: &LayerNode) -> bool {
     if layer.locked {
@@ -245,10 +280,18 @@ pub fn handle_layer_move(session: &mut Session, args: &Value) -> Result<Value> {
         })?,
         None => true,
     };
+    let extract_mode = parse_extract_selection(args, "painter.layer.move")?;
+    let quick_mask = session.slot::<PainterState>().is_ok_and(|ws| ws.quick_mask);
     let snap_mode = if allow_snap { SnapMode::from_session(session) } else { SnapMode::default() };
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let fonts_loaded = slot.fonts.system_loaded;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+    if let Some(mode) = extract_mode
+        && can_extract_raster_selection(doc, quick_mask)
+    {
+        let _ =
+            crate::layer_ops_handlers::extract_raster_selection_to_new_layer(doc, mode == ExtractSelectionMode::Cut)?;
+    }
     let layer_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".into()))?;
     let layers = collect_move_bases(doc)?;
     let moving_ids: Vec<u64> = layers.iter().map(|b| b.id).collect();
@@ -333,9 +376,31 @@ fn move_bounds(doc: &crate::PainterDocument, bases: &[MoveLayerBase]) -> Option<
 pub fn handle_layer_move_begin(session: &mut Session, args: &Value) -> Result<Value> {
     let _ = handle_layer_move_cancel(session, &json!({}));
     let duplicate = args.get("duplicate").and_then(Value::as_bool).unwrap_or(false);
+    let extract_mode = parse_extract_selection(args, "painter.layer.moveBegin")?;
+    let quick_mask = session.slot::<PainterState>().is_ok_and(|ws| ws.quick_mask);
     let mv = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        let pre_extract_doc = if let Some(mode) = extract_mode
+            && can_extract_raster_selection(doc, quick_mask)
+        {
+            let snap = PreExtractMoveSnapshot {
+                layers: doc.layers.clone(),
+                active_layer_id: doc.active_layer_id,
+                move_layer_selection: doc.move_layer_selection.clone(),
+                selection: doc.selection.clone(),
+                edit_target: doc.edit_target,
+                dirty: doc.dirty,
+                revision: doc.revision,
+            };
+            let _ = crate::layer_ops_handlers::extract_raster_selection_to_new_layer(
+                doc,
+                mode == ExtractSelectionMode::Cut,
+            )?;
+            Some(snap)
+        } else {
+            None
+        };
         let orig_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
         let orig_rev = doc.revision;
         let orig_dirty = doc.dirty;
@@ -343,7 +408,7 @@ pub fn handle_layer_move_begin(session: &mut Session, args: &Value) -> Result<Va
         let mut layers = collect_move_bases(doc)?;
         let original_selection = doc.move_layer_selection.clone();
         let start_bbox = move_bounds(doc, &layers);
-        if duplicate {
+        if duplicate && pre_extract_doc.is_none() {
             for base in &mut layers {
                 let new_id = crate::layer_ops::duplicate_layer(doc, base.id).map_err(EngineError::Failed)?;
                 base.duplicated_from = Some(base.id);
@@ -374,6 +439,7 @@ pub fn handle_layer_move_begin(session: &mut Session, args: &Value) -> Result<Va
             last_eff_dx: 0.0,
             last_eff_dy: 0.0,
             deferred: false,
+            pre_extract_doc,
         }
     };
     let layer_id = mv.layer_id;
@@ -563,6 +629,16 @@ pub fn handle_layer_move_cancel(session: &mut Session, _args: &Value) -> Result<
     if let Ok(slot) = session.slot_mut::<PainterDocumentSlot>()
         && let Some(doc) = slot.documents.iter_mut().find(|d| d.id == mv.doc_id)
     {
+        if let Some(snap) = mv.pre_extract_doc {
+            doc.layers = snap.layers;
+            doc.active_layer_id = snap.active_layer_id;
+            doc.move_layer_selection = snap.move_layer_selection;
+            doc.selection = snap.selection;
+            doc.set_edit_target(snap.edit_target);
+            doc.dirty = snap.dirty;
+            doc.revision = snap.revision;
+            return Ok(json!({ "cancelled": true }));
+        }
         let primary = mv.layers.first().and_then(|base| base.duplicated_from).unwrap_or(mv.layer_id);
         for base in mv.layers {
             if base.duplicated_from.is_some() {

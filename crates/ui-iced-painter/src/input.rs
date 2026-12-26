@@ -395,7 +395,6 @@ impl PainterApp {
         self.last_path_step_pos = None;
         self.selection_outline_start_doc_pos = None;
         self.move_start_doc_pos = None;
-        self.move_ctrl_pending = None;
         self.temp_move_cmd = false;
         self.move_float_copy = false;
         self.drag_box = None;
@@ -1194,7 +1193,7 @@ impl PainterApp {
             );
         } else if self.dragging_pen_handle {
             self.on_pen_handle_drag(ev);
-        } else if self.step_path_gesture(ev) || self.step_move_ctrl_pending(ev) {
+        } else if self.step_path_gesture(ev) {
         } else if let Some(start) = self.move_start_doc_pos {
             self.handle_move_drag(start, ev.doc_pos);
         } else if let Some(selection_drag) = self.selection_outline_start_doc_pos {
@@ -2401,7 +2400,7 @@ impl PainterApp {
                             "painter.layer.selectRect",
                             serde_json::json!({
                                 "x0": a[0], "y0": a[1], "x1": b[0], "y1": b[1],
-                                "add": self.modifiers.shift() || self.modifiers.command(),
+                                "add": op == photon_painter_engine::SelectOp::Add,
                             }),
                         ),
                     );
@@ -2837,22 +2836,6 @@ impl PainterApp {
     }
 
     fn finish_left_move_and_outline_drags(&mut self) {
-        if let Some(pending) = self.move_ctrl_pending.take() {
-            let tol = self.move_pick_tolerance(pending.stage_size);
-            self.exec(
-                "canvas.move.ctrl_pick",
-                CommandInvocation::new(
-                    "painter.layer.pickAt",
-                    serde_json::json!({
-                        "x": pending.start_doc[0],
-                        "y": pending.start_doc[1],
-                        "tol": tol,
-                        "toggle": !pending.alt,
-                        "cycle": pending.alt,
-                    }),
-                ),
-            );
-        }
         self.move_start_doc_pos = None;
         self.move_float_copy = false;
         self.temp_move_cmd = false;

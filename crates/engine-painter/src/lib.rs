@@ -290,9 +290,9 @@ pub use tone::{
     smooth_pencil_curve,
 };
 pub use tools::{
-    BrushPreset, ClipboardBuffer, LassoMode, MarqueeMode, MoveAutoTarget, PainterState, PainterTool, PathEditSubMode,
-    PathHandleKind, RightSidebarMode, ScreenMode, SelectedPathNode, SwatchColor, TOOL_SECTIONS, TOOL_SECTIONS_KRITA,
-    WorkspacePreset, default_brush_presets, hash_rgba8_payload,
+    BrushPreset, ClipboardBuffer, LassoMode, MarqueeMode, MoveAutoTarget, MoveMode, PainterState, PainterTool,
+    PathEditSubMode, PathHandleKind, RightSidebarMode, ScreenMode, SelectedPathNode, SwatchColor, TOOL_SECTIONS,
+    TOOL_SECTIONS_KRITA, WorkspacePreset, default_brush_presets, hash_rgba8_payload,
 };
 pub use tools::{MarqueeStyle, OutlineFillMode, WandToolMode};
 pub use transform::{
@@ -367,6 +367,9 @@ fn init_painter_ui(session: &mut Session) -> Result<()> {
 
 #[cfg(test)]
 mod wave1_tests;
+
+#[cfg(test)]
+mod wave2_tests;
 
 #[cfg(test)]
 mod brush_workflow_tests;

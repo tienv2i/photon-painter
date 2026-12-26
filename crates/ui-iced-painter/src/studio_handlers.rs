@@ -1159,7 +1159,6 @@ impl PainterApp {
         self.move_start_doc_pos = None;
         self.move_float_copy = false;
         self.temp_move_cmd = false;
-        self.move_ctrl_pending = None;
         self.selection_outline_start_doc_pos = None;
         self.editing_path_node = false;
         self.dragging_live_corner = false;

@@ -270,7 +270,6 @@ struct PainterApp {
     dragging_guide: Option<GuideDragState>,
     dragging_symmetry_center: bool,
     blend_widget_drag: Option<(photon_painter_engine::painter::BlendWidgetGeometry, &'static str, f64)>,
-    move_ctrl_pending: Option<input::move_input::MoveCtrlPending>,
     drag_box: Option<input::selection::DragBox>,
     brush_preview: Option<(photon_painter_engine::painter::brush_material::BrushPreview, iced::widget::image::Handle)>,
     scratch_handle: Option<(u64, iced::widget::image::Handle)>,
@@ -510,7 +509,6 @@ impl PainterApp {
             dragging_guide: None,
             dragging_symmetry_center: false,
             blend_widget_drag: None,
-            move_ctrl_pending: None,
             drag_box: None,
             brush_preview: None,
             scratch_handle: None,
@@ -4592,6 +4590,214 @@ mod tests {
             stage_size,
         });
         assert!(app.drag_box.is_some_and(|b| b.tool == PainterTool::MarqueeRect));
+    }
+
+    #[test]
+    fn move_mode_current_layer_default_and_ctrl_invert_pick_behavior() {
+        use iced::{Point, Size, keyboard, mouse};
+        use photon_painter_engine::{MoveMode, PixelRect, Rgba8};
+        use photon_painter_ui_iced_kit::{StagePointerEvent, StagePointerKind};
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec(
+            "d.new",
+            CommandInvocation::new("painter.doc.new", json!({ "width": 128, "height": 128, "transparent": true })),
+        );
+        fill_active_test_rect(&session, PixelRect::new(10, 10, 30, 30), Rgba8::rgb(220, 40, 40));
+        let l1_id =
+            session.lock().ok().and_then(|g| g.slot::<PainterDocumentSlot>().ok()?.active_doc()?.active_layer_id);
+
+        app.exec("l2.add", CommandInvocation::new("painter.layer.add", json!({ "name": "Layer 2" })));
+        fill_active_test_rect(&session, PixelRect::new(80, 80, 100, 100), Rgba8::rgb(40, 180, 90));
+        let l2_id =
+            session.lock().ok().and_then(|g| g.slot::<PainterDocumentSlot>().ok()?.active_doc()?.active_layer_id);
+        assert_ne!(l1_id, l2_id);
+
+        app.exec("t.move", CommandInvocation::new("painter.tool.select", json!({ "tool": "move" })));
+        assert_eq!(app.snapshot.move_mode, MoveMode::CurrentLayer);
+
+        let stage_size = Size::new(1000.0, 800.0);
+        // 1. Default CurrentLayer: dragging over Layer 1's pixels moves active Layer 2 without jumping to Layer 1.
+        for (kind, pos) in [
+            (StagePointerKind::Pressed(mouse::Button::Left), [20.0, 20.0]),
+            (StagePointerKind::Moved, [30.0, 20.0]),
+            (StagePointerKind::Released(mouse::Button::Left), [30.0, 20.0]),
+        ] {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind,
+                doc_pos: pos,
+                stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+                stage_size,
+            });
+        }
+        let active_after_plain =
+            session.lock().ok().and_then(|g| g.slot::<PainterDocumentSlot>().ok()?.active_doc()?.active_layer_id);
+        assert_eq!(active_after_plain, l2_id);
+        assert_eq!(app.snapshot.active_doc.as_ref().and_then(|d| d.move_pos_xy), Some([90.0, 80.0]));
+
+        // 2. Ctrl+Drag in CurrentLayer temporarily picks Layer 1 under cursor and moves it.
+        app.modifiers = keyboard::Modifiers::COMMAND;
+        for (kind, pos) in [
+            (StagePointerKind::Pressed(mouse::Button::Left), [20.0, 20.0]),
+            (StagePointerKind::Moved, [25.0, 20.0]),
+            (StagePointerKind::Released(mouse::Button::Left), [25.0, 20.0]),
+        ] {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind,
+                doc_pos: pos,
+                stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+                stage_size,
+            });
+        }
+        app.modifiers = keyboard::Modifiers::empty();
+        let active_after_ctrl =
+            session.lock().ok().and_then(|g| g.slot::<PainterDocumentSlot>().ok()?.active_doc()?.active_layer_id);
+        assert_eq!(active_after_ctrl, l1_id);
+        assert_eq!(app.snapshot.active_doc.as_ref().and_then(|d| d.move_pos_xy), Some([15.0, 10.0]));
+
+        // 3. In ContentLayer mode, Ctrl+Drag temporarily behaves like CurrentLayer (moves Layer 1 even on Layer 2 pixels).
+        app.exec("m.content", CommandInvocation::new("painter.move.options.set", json!({ "mode": "content_layer" })));
+        assert_eq!(app.snapshot.move_mode, MoveMode::ContentLayer);
+        app.modifiers = keyboard::Modifiers::COMMAND;
+        for (kind, pos) in [
+            (StagePointerKind::Pressed(mouse::Button::Left), [95.0, 85.0]),
+            (StagePointerKind::Moved, [100.0, 85.0]),
+            (StagePointerKind::Released(mouse::Button::Left), [100.0, 85.0]),
+        ] {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind,
+                doc_pos: pos,
+                stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+                stage_size,
+            });
+        }
+        app.modifiers = keyboard::Modifiers::empty();
+        let active_after_content_ctrl =
+            session.lock().ok().and_then(|g| g.slot::<PainterDocumentSlot>().ok()?.active_doc()?.active_layer_id);
+        assert_eq!(active_after_content_ctrl, l1_id);
+        assert_eq!(app.snapshot.active_doc.as_ref().and_then(|d| d.move_pos_xy), Some([20.0, 10.0]));
+    }
+
+    #[test]
+    fn move_raster_selection_drag_single_undo_restores_uncut_layer_and_selection() {
+        use iced::{Point, Size, keyboard, mouse};
+        use photon_painter_engine::{LayerKind, PixelRect};
+        use photon_painter_ui_iced_kit::{StagePointerEvent, StagePointerKind};
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec(
+            "d.new",
+            CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64, "bg_preset": "white" })),
+        );
+        app.exec(
+            "s.rect",
+            CommandInvocation::new("painter.select.rect", json!({ "x0": 8, "y0": 8, "x1": 24, "y1": 24 })),
+        );
+        app.exec("t.move", CommandInvocation::new("painter.tool.select", json!({ "tool": "move" })));
+        let hist_before = session.lock().ok().map_or(0, |g| g.history_entries().len());
+
+        let stage_size = Size::new(1000.0, 800.0);
+        for (kind, pos) in [
+            (StagePointerKind::Pressed(mouse::Button::Left), [12.0, 12.0]),
+            (StagePointerKind::Moved, [22.0, 12.0]),
+            (StagePointerKind::Released(mouse::Button::Left), [22.0, 12.0]),
+        ] {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind,
+                doc_pos: pos,
+                stage_pos: Point::new(400.0 + pos[0] as f32, 300.0),
+                stage_size,
+            });
+        }
+        assert_eq!(session.lock().ok().map_or(0, |g| g.history_entries().len()), hist_before + 1);
+
+        // Single Ctrl+Z must atomically restore original uncut layer AND the original selection!
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("z".into()), keyboard::Modifiers::COMMAND);
+        let restored = session.lock().ok().and_then(|g| {
+            let doc = g.slot::<PainterDocumentSlot>().ok()?.active_doc()?;
+            let px = match &doc.layers.first()?.kind {
+                LayerKind::Raster(s) => s.read_pixel(10, 10),
+                _ => return None,
+            };
+            let sel = doc.selection.as_ref().and_then(|s| s.bounds());
+            Some((doc.layers.len(), px, sel))
+        });
+        assert_eq!(restored, Some((1, [255, 255, 255, 255], Some(PixelRect::new(8, 8, 24, 24)))));
+    }
+
+    #[test]
+    fn move_options_bar_exposes_mode_and_xy_scrubbers_with_resolved_en_vi_labels() {
+        use photon_painter_engine::{PixelRect, Rgba8};
+        use photon_painter_ui_kit::OptionControlSpec;
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec(
+            "d.new",
+            CommandInvocation::new("painter.doc.new", json!({ "width": 128, "height": 128, "transparent": true })),
+        );
+        fill_active_test_rect(&session, PixelRect::new(12, 24, 44, 56), Rgba8::rgb(40, 120, 220));
+        app.exec("t.move", CommandInvocation::new("painter.tool.select", json!({ "tool": "move" })));
+
+        for locale in ["en", "vi"] {
+            app.exec("loc", CommandInvocation::new("ui.locale.set", json!({ "locale": locale })));
+            let controls = &app.snapshot.options_bar.controls;
+            let mode_dd = controls.iter().find_map(|c| match c {
+                OptionControlSpec::Dropdown {
+                    id, selected, options, command_id, param_key, tooltip, enabled, ..
+                } if id == "move.mode" => Some((selected, options, command_id, param_key, tooltip, *enabled)),
+                _ => None,
+            });
+            assert!(mode_dd.is_some_and(|(selected, options, cmd, param, tip, enabled)| {
+                enabled
+                    && selected == "current_layer"
+                    && cmd == "painter.move.options.set"
+                    && param == "mode"
+                    && !tip.is_empty()
+                    && !tip.starts_with("painter.")
+                    && options.len() == 3
+                    && options.iter().all(|(_, lbl)| !lbl.is_empty() && !lbl.starts_with("painter."))
+            }));
+
+            let pos_x = controls.iter().find_map(|c| match c {
+                OptionControlSpec::Scrubber { id, label, value, command_id, param_key, enabled, .. }
+                    if id == "move.pos_x" =>
+                {
+                    Some((label, *value, command_id, param_key, *enabled))
+                }
+                _ => None,
+            });
+            let pos_y = controls.iter().find_map(|c| match c {
+                OptionControlSpec::Scrubber { id, label, value, command_id, param_key, enabled, .. }
+                    if id == "move.pos_y" =>
+                {
+                    Some((label, *value, command_id, param_key, *enabled))
+                }
+                _ => None,
+            });
+            assert!(pos_x.is_some_and(|(lbl, val, cmd, param, enabled)| {
+                enabled
+                    && !lbl.is_empty()
+                    && !lbl.starts_with("painter.")
+                    && (val - 12.0).abs() < 0.5
+                    && cmd == "painter.layer.setPosition"
+                    && param == "x"
+            }));
+            assert!(pos_y.is_some_and(|(lbl, val, cmd, param, enabled)| {
+                enabled
+                    && !lbl.is_empty()
+                    && !lbl.starts_with("painter.")
+                    && (val - 24.0).abs() < 0.5
+                    && cmd == "painter.layer.setPosition"
+                    && param == "y"
+            }));
+        }
+
+        // Executing painter.layer.setPosition updates move_pos_xy in the snapshot.
+        app.exec("move.pos", CommandInvocation::new("painter.layer.setPosition", json!({ "x": 30.0, "y": 40.0 })));
+        assert_eq!(app.snapshot.active_doc.as_ref().and_then(|d| d.move_pos_xy), Some([30.0, 40.0]));
     }
 
     #[test]
