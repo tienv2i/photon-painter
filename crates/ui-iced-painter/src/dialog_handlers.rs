@@ -646,6 +646,23 @@ impl PainterApp {
         }
     }
 
+    /// Hot-path command execution for interactive Eyedropper press/drag: updates only FG/BG
+    /// swatches without rebuilding menus, sidebar, layer thumbnails, or histogram.
+    pub(crate) fn exec_eyedrop_hot(&mut self, control_id: &str, cmd: CommandInvocation) {
+        if let Ok(mut guard) = self.session.lock() {
+            let src = CommandSource::Gui { window_id: "win:1".to_string(), control_id: control_id.to_string() };
+            match guard.execute_from(src, cmd) {
+                Ok(_) => self.status_message = None,
+                Err(err) => self.status_message = Some(err.to_string()),
+            }
+            self.snapshot.status_message = self.status_message.clone();
+            if let Ok(ws) = guard.slot::<PainterState>() {
+                self.snapshot.tool_rail.fg_color = ws.fg_color;
+                self.snapshot.tool_rail.bg_color = ws.bg_color;
+            }
+        }
+    }
+
     /// Hot-path command execution for continuous view gestures (pan, zoom, scroll-zoom, rotate):
     /// updates only the active document's view transform (and options bar for Zoom/Hand/RotateView
     /// tools) without rebuilding MenuBar, Sidebar, thumbnails, histogram, or GPU caches.

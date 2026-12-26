@@ -699,7 +699,7 @@ impl PainterApp {
         let ctrl_color_pick = is_ctrl_color_pick_tool(self.snapshot.active_tool);
         if ctrl_color_pick && self.modifiers.command() && !self.modifiers.alt() && !self.modifiers.shift() {
             self.eyedropping = true;
-            self.exec(
+            self.exec_eyedrop_hot(
                 "canvas.eyedrop",
                 CommandInvocation::new(
                     "painter.tool.eyedrop",
@@ -729,7 +729,7 @@ impl PainterApp {
                 // Krita: Ctrl/Alt+Left-click samples color.
                 if self.modifiers.alt() || self.modifiers.command() {
                     self.eyedropping = true;
-                    self.exec(
+                    self.exec_eyedrop_hot(
                         "canvas.eyedrop",
                         CommandInvocation::new(
                             "painter.tool.eyedrop",
@@ -768,7 +768,7 @@ impl PainterApp {
             PainterTool::VectorBrush => {
                 if self.modifiers.alt() || self.modifiers.command() {
                     self.eyedropping = true;
-                    self.exec(
+                    self.exec_eyedrop_hot(
                         "canvas.eyedrop",
                         CommandInvocation::new(
                             "painter.tool.eyedrop",
@@ -917,7 +917,7 @@ impl PainterApp {
                     );
                 } else {
                     let target = if self.modifiers.alt() { "bg" } else { "fg" };
-                    self.exec(
+                    self.exec_eyedrop_hot(
                         "canvas.eyedrop",
                         CommandInvocation::new(
                             "painter.tool.eyedrop",
@@ -929,7 +929,7 @@ impl PainterApp {
             PainterTool::Zoom => {
                 let fit_zoom = self.compute_fit_zoom(ev.stage_size);
                 let delta = if self.modifiers.alt() { -120.0 } else { 120.0 };
-                self.exec(
+                self.exec_view_only(
                     "canvas.zoom",
                     CommandInvocation::new(
                         "painter.view.zoomStep",
@@ -1337,7 +1337,7 @@ impl PainterApp {
             );
         } else {
             let target = if self.modifiers.alt() { "bg" } else { "fg" };
-            self.exec(
+            self.exec_eyedrop_hot(
                 "canvas.eyedrop.drag",
                 CommandInvocation::new(
                     "painter.tool.eyedrop",
@@ -1525,7 +1525,7 @@ impl PainterApp {
                 return;
             }
             let single_corner = self.modifiers.alt() || !self.snapshot.shape_corners_linked;
-            self.exec(
+            self.exec_stroke_move(
                 "canvas.shape.corner_begin",
                 CommandInvocation::new(
                     "painter.shape.cornerDragBegin",
@@ -1602,7 +1602,7 @@ impl PainterApp {
                 ),
             );
             if !self.modifiers.shift() {
-                self.exec(
+                self.exec_stroke_move(
                     "canvas.path.subpath_move_begin",
                     CommandInvocation::new(
                         "painter.path.moveNodesBegin",
@@ -2012,7 +2012,7 @@ impl PainterApp {
                 })
                 .unwrap_or(false);
             if in_multi {
-                self.exec(
+                self.exec_stroke_move(
                     "canvas.path.multi_begin",
                     CommandInvocation::new(
                         "painter.path.moveNodesBegin",
@@ -2033,7 +2033,7 @@ impl PainterApp {
                 }
             }
             let convert = self.modifiers.alt() && scheme.path_alt_converts_handle();
-            self.exec(
+            self.exec_stroke_move(
                 "canvas.path.node_begin",
                 CommandInvocation::new(
                     "painter.path.moveNodeBegin",
@@ -2076,7 +2076,7 @@ impl PainterApp {
                     ),
                 );
             } else {
-                self.exec(
+                self.exec_stroke_move(
                     "canvas.path.bend_begin",
                     CommandInvocation::new(
                         "painter.path.bendSegmentBegin",
@@ -2379,7 +2379,10 @@ impl PainterApp {
         self.vector_erasing = false;
         self.zooming_drag = None;
         self.rotating_view = false;
-        self.eyedropping = false;
+        let was_eyedropping = std::mem::take(&mut self.eyedropping);
+        if was_eyedropping && self.snapshot.color_picker.is_none() {
+            self.refresh_snapshot();
+        }
         if let Some(br) = self.resizing_brush.take() {
             self.finish_brush_resize(br);
             return Task::none();
@@ -2618,7 +2621,7 @@ impl PainterApp {
 
     fn begin_retouch_stroke(&mut self, tool: &str, doc_pos: [f64; 2]) {
         self.retouching = true;
-        self.exec(
+        self.exec_stroke_move(
             "canvas.retouch.begin",
             CommandInvocation::new(
                 "painter.retouch.begin",

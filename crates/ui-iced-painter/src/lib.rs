@@ -4498,7 +4498,7 @@ mod tests {
         assert!(app.gpu_cache.as_ref().is_some_and(|c| {
             c.transform_preview
                 .as_ref()
-                .is_some_and(|tp| tp.moving_width <= 2050 && tp.moving_height <= 2050 && !tp.below_tiles.is_empty())
+                .is_some_and(|tp| tp.moving_width <= 2050 && tp.moving_height <= 2050 && tp.below_tiles.is_empty())
         }));
     }
 

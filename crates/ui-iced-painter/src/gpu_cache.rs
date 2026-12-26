@@ -1554,7 +1554,7 @@ fn build_below_above_preview_for_ids(
         return None;
     }
     let has_below = has_visible_layer(&below_layers);
-    let (below_overview, below_tiles) = if !has_below && !want_below_tiles {
+    let (below_overview, below_tiles) = if !has_below {
         let (bw, bh) = preview_dimensions_for_max_edge(w, h, MAX_LIVE_PREVIEW_EDGE);
         let pixel_count = (bw as usize).saturating_mul(bh as usize);
         let mut below_ds = vec![0u8; pixel_count * 4];
@@ -1676,7 +1676,7 @@ pub(crate) fn sync_path_edit_preview(
         c.vector_edit_preview.as_ref().is_none_or(|vp| vp.doc_id != doc.id || vp.layer_id != edit_layer_id);
     if needs_build {
         let Some((below_overview, below_tiles, above_quads, _)) =
-            build_below_above_preview_for_ids(doc, &[edit_layer_id], None, true)
+            build_below_above_preview_for_ids(doc, &[edit_layer_id], None, false)
         else {
             return;
         };
