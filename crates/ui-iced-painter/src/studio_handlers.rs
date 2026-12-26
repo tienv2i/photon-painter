@@ -480,7 +480,6 @@ impl PainterApp {
                 let defer = self.painting
                     || self.retouching
                     || self.moving_layer
-                    || self.moving_selection_float
                     || self.moving_selection_outline
                     || self.transform_drag.is_some()
                     || self.drag_box.is_some()
@@ -1156,7 +1155,6 @@ impl PainterApp {
         self.eyedropping = false;
         self.moving_layer = false;
         self.moving_layer_gpu_preview = false;
-        self.moving_selection_float = false;
         self.moving_selection_outline = false;
         self.move_start_doc_pos = None;
         self.move_float_copy = false;
@@ -1230,12 +1228,6 @@ impl PainterApp {
             self.exec("transform.commit", CommandInvocation::new("painter.transform.commit", serde_json::json!({})));
             return;
         }
-        if self.snapshot.has_floating_selection {
-            self.moving_selection_float = false;
-            self.move_start_doc_pos = None;
-            self.exec("session.float.drop", CommandInvocation::new("painter.select.drop", serde_json::json!({})));
-            return;
-        }
         if self.crop_draft.is_some() {
             self.commit_active_crop();
         } else if self.snapshot.active_tool == PainterTool::Lasso
@@ -1276,17 +1268,6 @@ impl PainterApp {
             self.transform_drag = None;
             self.transform_interactive_cpu = false;
             self.exec("transform.cancel", CommandInvocation::new("painter.transform.cancel", serde_json::json!({})));
-            return;
-        }
-        if self.moving_selection_float || self.snapshot.has_floating_selection {
-            self.moving_selection_float = false;
-            self.move_start_doc_pos = None;
-            self.move_float_copy = false;
-            self.temp_move_cmd = false;
-            self.exec(
-                "session.float_cancel",
-                CommandInvocation::new("painter.select.floatCancel", serde_json::json!({})),
-            );
             return;
         }
         let had_crop = self.crop_draft.take().is_some();

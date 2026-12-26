@@ -10,7 +10,6 @@ use photon_painter_engine_core::{Result, Session};
 use serde_json::json;
 
 use crate::PainterState;
-use crate::float_selection::{commit_active_float, handle_select_float_cancel};
 use crate::inline_text_handlers::handle_inline_text_commit;
 use crate::live_corner_handlers::handle_shape_corner_drag_cancel;
 use crate::paint_handlers::handle_stroke_cancel;
@@ -61,7 +60,7 @@ fn cancel_transient_edit_sessions(session: &mut Session) -> Result<()> {
 /// and cleanly cancels/clears unfinished drafts (`Pen`, `Crop`, path/node drags, strokes)
 /// so two tools never leave overlapping sessions active on the canvas.
 pub(crate) fn cleanup_sessions_on_tool_switch(session: &mut Session, next_tool: PainterTool) -> Result<()> {
-    let (prev_tool, has_transform, has_inline_text, has_pen, has_move) = {
+    let (_prev_tool, has_transform, has_inline_text, has_pen, has_move) = {
         let ws = session.slot::<PainterState>()?;
         (
             ws.active_tool,
@@ -85,18 +84,6 @@ pub(crate) fn cleanup_sessions_on_tool_switch(session: &mut Session, next_tool: 
         let ws = session.slot_mut::<PainterState>()?;
         ws.crop_rect = None;
         ws.crop_rect_doc_id = None;
-    }
-    if prev_tool != next_tool
-        && !matches!(
-            next_tool,
-            PainterTool::Move
-                | PainterTool::Hand
-                | PainterTool::Zoom
-                | PainterTool::RotateView
-                | PainterTool::Eyedropper
-        )
-    {
-        commit_active_float(session)?;
     }
     if has_move {
         let _ = handle_layer_move_cancel(session, &json!({}));
@@ -167,25 +154,7 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
     }
 
     let ws = session.slot::<PainterState>()?;
-    if ws.active_float.is_none() && ws.active_move.is_none() {
-        return Ok(());
-    }
-    // Live vector style edits keep a floating vector object alive so toolbar tweaks apply in place;
-    // `painter.select.delete` handles deleting the floating piece itself without erasing the layer below;
-    // `painter.edit.copy` / `painter.edit.cut` operate directly on the floating piece.
-    if ws.active_move.is_none()
-        && matches!(
-            id,
-            "painter.shape.set"
-                | "painter.shape.updateLive"
-                | "painter.shape.swapFillStroke"
-                | "painter.shape.recolor"
-                | "painter.shape.setGradient"
-                | "painter.select.delete"
-                | "painter.edit.copy"
-                | "painter.edit.cut"
-        )
-    {
+    if ws.active_move.is_none() {
         return Ok(());
     }
     let changes_document = command.undoable
@@ -197,7 +166,6 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
                 | "painter.transform.begin"
                 | "painter.layer.moveBegin"
                 | "painter.select.outlineMoveBegin"
-                | "painter.select.float"
                 | "painter.pen.begin"
                 | "painter.pen.addPoint"
                 | "painter.text.inline.begin"
@@ -219,13 +187,6 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
         } else {
             handle_layer_move_end(session, &json!({}))?;
         }
-    }
-    match id {
-        "engine.history.redo" => {
-            handle_select_float_cancel(session, &json!({}))?;
-        }
-        "painter.select.drop" | "painter.select.float" | "painter.transform.begin" => {}
-        _ => commit_active_float(session)?,
     }
     Ok(())
 }
@@ -303,20 +264,8 @@ mod tests {
     }
 
     #[test]
-    fn doc_new_and_new_from_clipboard_commit_active_float_and_transform() -> Result<()> {
+    fn doc_new_from_clipboard_clears_active_transform() -> Result<()> {
         let mut s = setup_session()?;
-        s.execute(CommandInvocation::new(
-            "painter.select.rect",
-            json!({ "x": 10, "y": 10, "width": 20, "height": 20 }),
-        ))?;
-        s.execute(CommandInvocation::new("painter.select.float", json!({ "dx": 5, "dy": 5 })))?;
-        assert!(s.slot::<PainterState>()?.active_float.is_some());
-
-        // Creating a blank new doc must drop/clear active_float from the previous doc.
-        s.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 48, "height": 48 })))?;
-        assert!(s.slot::<PainterState>()?.active_float.is_none());
-
-        // Prepare clipboard and float again, then create doc from clipboard.
         let rgba = vec![255u8; 4 * 4 * 4];
         s.execute(CommandInvocation::new("painter.clipboard.set", json!({ "width": 4, "height": 4, "rgba": rgba })))?;
         s.execute(CommandInvocation::new("painter.transform.begin", json!({ "mode": "free_transform" })))?;

@@ -513,12 +513,6 @@ impl PainterApp {
                 self.pen_options_dirty = false;
                 self.refresh_snapshot();
             }
-        } else if self.moving_selection_float || self.snapshot.has_floating_selection {
-            self.moving_selection_float = false;
-            self.move_start_doc_pos = None;
-            self.move_float_copy = false;
-            self.temp_move_cmd = false;
-            self.exec("key.delete.float", CommandInvocation::new("painter.select.delete", serde_json::json!({})));
         } else if self.snapshot.active_doc.as_ref().is_some_and(|d| d.has_selection) {
             self.exec("key.delete", CommandInvocation::new("painter.select.delete", serde_json::json!({})));
         } else if matches!(
@@ -609,12 +603,6 @@ impl PainterApp {
             self.vector_brush_last_move = None;
             self.width_drag = None;
             self.vector_erasing = false;
-        } else if self.moving_selection_float || self.snapshot.has_floating_selection {
-            self.moving_selection_float = false;
-            self.move_start_doc_pos = None;
-            self.move_float_copy = false;
-            self.temp_move_cmd = false;
-            self.exec("key.escape.float", CommandInvocation::new("painter.select.floatCancel", serde_json::json!({})));
         } else if self.moving_selection_outline || self.selection_outline_start_doc_pos.is_some() {
             self.moving_selection_outline = false;
             self.selection_outline_start_doc_pos = None;
@@ -742,23 +730,19 @@ impl PainterApp {
         }
         let is_move = self.snapshot.active_tool == PainterTool::Move || mods.command();
         if is_move {
-            if self.active_doc_has_selection_float() {
-                self.exec(
-                    "key.nudge.float",
-                    CommandInvocation::new(
-                        "painter.select.float",
-                        serde_json::json!({ "dx": dx, "dy": dy, "copy": mods.alt() && !self.snapshot.has_floating_selection, "snap": false }),
-                    ),
-                );
-            } else {
-                self.exec(
-                    "key.nudge.layer",
-                    CommandInvocation::new(
-                        "painter.layer.move",
-                        serde_json::json!({ "dx": dx, "dy": dy, "snap": false }),
-                    ),
-                );
+            if self.active_doc_has_raster_selection() {
+                let cmd = if mods.alt() { "painter.layer.viaCopy" } else { "painter.layer.viaCut" };
+                if self
+                    .exec_with_output("key.nudge.extract_sel", CommandInvocation::new(cmd, serde_json::json!({})))
+                    .is_none()
+                {
+                    return;
+                }
             }
+            self.exec(
+                "key.nudge.layer",
+                CommandInvocation::new("painter.layer.move", serde_json::json!({ "dx": dx, "dy": dy, "snap": false })),
+            );
         } else if matches!(
             self.snapshot.active_tool,
             PainterTool::MarqueeRect | PainterTool::Lasso | PainterTool::QuickSelect | PainterTool::SelectionBrush
@@ -1144,6 +1128,7 @@ fn doc_modifier_shortcut(ch: &str, shift: bool, alt: bool) -> Option<(&'static s
         ("d", true, true) => ("painter.dialog.transform.each", serde_json::json!({})),
         ("d", true, false) => ("painter.select.reselect", serde_json::json!({})),
         ("d", _, _) => ("painter.select.deselect", serde_json::json!({})),
+        ("j", true, false) => ("painter.layer.viaCut", serde_json::json!({})),
         ("j", _, _) => ("painter.layer.duplicate", serde_json::json!({})),
         ("e", true, _) => ("painter.layer.mergeVisible", serde_json::json!({})),
         ("e", _, _) => ("painter.layer.mergeDown", serde_json::json!({})),

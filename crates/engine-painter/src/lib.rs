@@ -46,7 +46,6 @@ pub mod filters;
 pub mod filters_pack;
 #[cfg(test)]
 mod filters_pack_tests;
-pub mod float_selection;
 pub mod gemini_dewatermark;
 pub mod geom;
 pub mod gpl;
@@ -228,7 +227,6 @@ pub use effects::{
     InnerShadowEffect, LayerEffects, OuterGlowEffect, StrokeEffect, StrokePosition,
 };
 pub use filters::RgbHistogram256;
-pub use float_selection::FloatingSelection;
 pub use geom::{PixelRect, PixelSize};
 pub use gradient::{
     AlphaStop, GradientKind, GradientMethod, GradientParams, GradientPreset, GradientStop, GradientToolMode, StopColor,

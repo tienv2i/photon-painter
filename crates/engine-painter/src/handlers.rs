@@ -620,9 +620,6 @@ pub fn handle_layer_select(session: &mut Session, args: &Value) -> Result<Value>
     let id =
         args.get("id").and_then(Value::as_u64).ok_or_else(|| invalid("painter.layer.select", "missing layer `id`"))?;
     let mode = args.get("mode").and_then(Value::as_str).unwrap_or("replace");
-    if session.slot::<PainterDocumentSlot>()?.active_doc().and_then(|doc| doc.active_layer_id) != Some(id) {
-        crate::float_selection::commit_active_float(session)?;
-    }
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
     let Some(layer) = doc.layer(id) else {

@@ -327,7 +327,6 @@ fn shape_and_pen_auto_mode_float_on_raster_and_create_vector_on_vector_layer() -
     ))?;
     assert_eq!(shape_res.data["floated"], json!(false));
     assert_ne!(shape_res.data["layer_id"], json!(raster_id));
-    assert!(s.slot::<crate::tools::PainterState>()?.active_float.is_none());
 
     // 2. Subsequent Grid, Pen, and VectorBrush all reuse the active Vector Layer without spawning extra top-level layers.
     let top_after_shape = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| d.layers.len());

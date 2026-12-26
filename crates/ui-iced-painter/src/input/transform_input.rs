@@ -423,7 +423,6 @@ mod tests {
             params,
             deferred: false,
             last_applied_bounds: None,
-            origin_float: None,
         }
     }
 

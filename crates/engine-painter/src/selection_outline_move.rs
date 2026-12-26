@@ -154,3 +154,17 @@ pub fn handle_select_outline_move_cancel(session: &mut Session, _args: &Value) -
     }
     Ok(json!({ "cancelled": false }))
 }
+
+pub fn handle_select_translate(session: &mut Session, args: &Value) -> Result<Value> {
+    let dx = args.get("dx").and_then(Value::as_f64).unwrap_or(0.0).round() as i32;
+    let dy = args.get("dy").and_then(Value::as_f64).unwrap_or(0.0).round() as i32;
+    let slot = session.slot_mut::<PainterDocumentSlot>()?;
+    let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
+    let Some(sel) = doc.selection.as_ref().filter(|s| !s.is_empty()) else {
+        return Err(EngineError::Failed("no active selection".to_string()));
+    };
+    let next = sel.translated(dx, dy, doc.size);
+    doc.selection = (!next.is_empty()).then_some(next);
+    doc.touch_selection();
+    Ok(json!({ "dx": dx, "dy": dy, "active": doc.selection.is_some() }))
+}

@@ -2,7 +2,7 @@ use photon_painter_engine_core::registry::{CommandSpec, always_enabled};
 use serde_json::json;
 
 use super::{cmd, cmd_schema, has_active_doc};
-use crate::{float_selection, handlers, selection_extra_handlers, selection_handlers, selection_outline_move};
+use crate::{handlers, selection_extra_handlers, selection_handlers, selection_outline_move};
 
 pub(super) fn commands() -> Vec<CommandSpec> {
     let radius_schema = |min: f64, max: f64, default: f64| {
@@ -455,41 +455,6 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             false,
         ),
         cmd_schema(
-            "painter.select.float",
-            "Float Selection",
-            "Cut or copy selected pixels into a live floating offset",
-            json!({
-                "type": "object",
-                "properties": {
-                    "dx": { "type": "number" },
-                    "dy": { "type": "number" },
-                    "copy": { "type": "boolean" },
-                    "absolute": { "type": "boolean" },
-                    "preview": { "type": "boolean" },
-                    "snap": { "type": "boolean" }
-                }
-            }),
-            has_active_doc,
-            float_selection::handle_select_float,
-            false,
-        ),
-        cmd(
-            "painter.select.drop",
-            "Drop Floating Selection",
-            "Commit floating selection pixels into active layer as one Undo step",
-            has_active_doc,
-            float_selection::handle_select_drop,
-            true,
-        ),
-        cmd(
-            "painter.select.floatCancel",
-            "Cancel Floating Selection",
-            "Restore layer pixels and selection before floating drag",
-            has_active_doc,
-            float_selection::handle_select_float_cancel,
-            false,
-        ),
-        cmd_schema(
             "painter.select.translate",
             "Move Selection",
             "Translate active selection outline without altering layer pixels",
@@ -501,7 +466,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 }
             }),
             has_active_doc,
-            float_selection::handle_select_translate,
+            selection_outline_move::handle_select_translate,
             true,
         ),
         cmd_schema(

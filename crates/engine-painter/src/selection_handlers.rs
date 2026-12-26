@@ -62,7 +62,6 @@ fn selection_summary(sel: Option<&SelectionMask>) -> Value {
 }
 
 pub fn handle_select_all(session: &mut Session, _args: &Value) -> Result<Value> {
-    crate::float_selection::commit_active_float(session)?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
     doc.set_selection(Some(SelectionMask::select_all(doc.size)), true);
@@ -70,7 +69,6 @@ pub fn handle_select_all(session: &mut Session, _args: &Value) -> Result<Value> 
 }
 
 pub fn handle_select_deselect(session: &mut Session, _args: &Value) -> Result<Value> {
-    crate::float_selection::commit_active_float(session)?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
     doc.set_selection(None, true);
@@ -78,7 +76,6 @@ pub fn handle_select_deselect(session: &mut Session, _args: &Value) -> Result<Va
 }
 
 pub fn handle_select_invert(session: &mut Session, _args: &Value) -> Result<Value> {
-    crate::float_selection::commit_active_float(session)?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
     let inverted = match &doc.selection {
@@ -160,9 +157,6 @@ fn apply_shape_selection(
 }
 
 pub fn handle_select_delete(session: &mut Session, _args: &Value) -> Result<Value> {
-    if let Some(res) = crate::float_selection::delete_active_float(session)? {
-        return Ok(res);
-    }
     let (doc_id, dirty, revision) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;

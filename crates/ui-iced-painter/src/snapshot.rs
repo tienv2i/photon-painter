@@ -295,7 +295,6 @@ pub struct PainterSnapshot {
     pub canvas_control_scheme: photon_painter_engine::CanvasControlScheme,
     pub shortcut_overrides: std::collections::BTreeMap<String, String>,
     pub krita_canvas_mode: bool,
-    pub has_floating_selection: bool,
     pub move_auto_select: bool,
     pub move_selection_box_uv: Option<[f32; 4]>,
     pub move_show_transform_box_uv: Option<[f32; 4]>,
@@ -522,7 +521,6 @@ impl Default for PainterSnapshot {
             canvas_control_scheme: photon_painter_engine::CanvasControlScheme::Krita,
             shortcut_overrides: std::collections::BTreeMap::new(),
             krita_canvas_mode: true,
-            has_floating_selection: false,
             move_auto_select: true,
             move_selection_box_uv: None,
             move_show_transform_box_uv: None,
@@ -572,13 +570,10 @@ fn deferred_move_offsets(
     if !doc_visible {
         return None;
     }
-    if let Some(mv) = ws.active_selection_move.as_ref().filter(|m| m.deferred && Some(m.doc_id) == active_id) {
-        return Some((mv.last_ix, mv.last_iy, mv.start_bbox));
-    }
-    ws.active_float
+    ws.active_selection_move
         .as_ref()
-        .filter(|f| f.deferred && !f.mask_only && Some(f.doc_id) == active_id)
-        .map(|f| (f.offset_x, f.offset_y, f.start_bbox))
+        .filter(|m| m.deferred && Some(m.doc_id) == active_id)
+        .map(|mv| (mv.last_ix, mv.last_iy, mv.start_bbox))
 }
 
 fn active_snapped_bounds(
@@ -836,7 +831,6 @@ impl PainterSnapshot {
                 move_show_transform: ws.move_show_transform,
                 transform_live_preview: ws.transform_live_preview,
                 has_transform_history: ws.last_transform_op.is_some(),
-                has_floating_selection: ws.active_float.as_ref().is_some_and(|f| Some(f.doc_id) == docs.active_id),
                 can_distribute: active_doc.as_ref().is_some_and(|doc| doc.move_layer_count >= 2),
                 has_doc: doc_visible,
                 can_undo: session.can_undo(),
@@ -1141,12 +1135,6 @@ impl PainterSnapshot {
             };
         let move_selection_box_uv = if doc_visible && ws.active_transform.is_none() {
             docs.active_doc().and_then(|d| {
-                if let Some(fl) = ws.active_float.as_ref().filter(|f| f.doc_id == d.id) {
-                    let bounds = fl.start_bbox.map(|b| b.translate(fl.offset_x, fl.offset_y)).or(fl.last_bounds);
-                    if let Some(b) = bounds {
-                        return Some(photon_painter_engine::painter::move_ops::layer_bounds_uv(d, b));
-                    }
-                }
                 if ws.active_tool != PainterTool::Move {
                     return None;
                 }
@@ -1369,8 +1357,6 @@ impl PainterSnapshot {
             canvas_control_scheme: ui.canvas_control_scheme,
             shortcut_overrides: ui.shortcut_overrides.clone(),
             krita_canvas_mode: ui.krita_canvas_mode,
-            has_floating_selection: doc_visible
-                && ws.active_float.as_ref().is_some_and(|f| Some(f.doc_id) == docs.active_id),
             move_auto_select: ws.move_auto_select,
             move_selection_box_uv,
             move_show_transform_box_uv,

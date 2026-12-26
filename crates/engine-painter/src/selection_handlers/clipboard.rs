@@ -71,31 +71,7 @@ fn copy_active_region(session: &Session, require_raster: bool) -> Result<(u64, u
     Ok((doc.id, layer_id, domain, clip))
 }
 
-fn copy_active_float_piece(session: &Session) -> Option<(PixelRect, ClipboardBuffer)> {
-    let active_doc_id = session.slot::<PainterDocumentSlot>().ok()?.active_id?;
-    let ws = session.slot::<PainterState>().ok()?;
-    let fl = ws.active_float.as_ref().filter(|f| f.doc_id == active_doc_id && !f.mask_only)?;
-    let piece = fl.piece_surface.as_ref()?;
-    let shifted = if fl.offset_x == 0 && fl.offset_y == 0 {
-        piece.clone()
-    } else {
-        piece.translated(fl.offset_x, fl.offset_y, None)
-    };
-    let domain = shifted.content_bounds()?;
-    if domain.is_empty() {
-        return None;
-    }
-    let rgba = shifted.copy_rect_rgba8(domain, None);
-    let clip = ClipboardBuffer::new(domain.width(), domain.height(), domain.x0, domain.y0, rgba, false);
-    Some((domain, clip))
-}
-
 pub fn handle_edit_copy(session: &mut Session, _args: &Value) -> Result<Value> {
-    if let Some((domain, clip)) = copy_active_float_piece(session) {
-        let (w, h) = (clip.width, clip.height);
-        session.slot_mut::<PainterState>()?.clipboard = Some(clip);
-        return Ok(json!({ "width": w, "height": h, "x": domain.x0, "y": domain.y0 }));
-    }
     let (_, _, domain, clip) = copy_active_region(session, false)?;
     let (w, h) = (clip.width, clip.height);
     session.slot_mut::<PainterState>()?.clipboard = Some(clip);
@@ -118,12 +94,6 @@ pub fn handle_edit_copy_merged(session: &mut Session, _args: &Value) -> Result<V
 }
 
 pub fn handle_edit_cut(session: &mut Session, _args: &Value) -> Result<Value> {
-    if let Some((_domain, clip)) = copy_active_float_piece(session) {
-        let (w, h) = (clip.width, clip.height);
-        session.slot_mut::<PainterState>()?.clipboard = Some(clip);
-        let _ = crate::float_selection::delete_active_float(session)?;
-        return Ok(json!({ "width": w, "height": h, "cleared": true }));
-    }
     let (doc_id, layer_id, domain, clip) = copy_active_region(session, true)?;
     let (w, h) = (clip.width, clip.height);
     session.slot_mut::<PainterState>()?.clipboard = Some(clip);

@@ -128,9 +128,6 @@ pub fn handle_select_quick(session: &mut Session, args: &Value) -> Result<Value>
     let dh = doc.size.height as f32;
     let all_off_canvas = pts.iter().all(|&[px, py]| px < 0.0 || py < 0.0 || px >= dw || py >= dh);
     if all_off_canvas {
-        crate::float_selection::commit_active_float(session)?;
-        let slot = session.slot_mut::<PainterDocumentSlot>()?;
-        let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
         doc.set_selection(None, true);
         return Ok(selection_result(None));
     }
@@ -145,7 +142,6 @@ fn apply_modify(
     session: &mut Session,
     f: impl FnOnce(&SelectionMask, crate::geom::PixelSize) -> SelectionMask,
 ) -> Result<Value> {
-    crate::float_selection::commit_active_float(session)?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
     let Some(cur) = doc.selection.as_ref().filter(|m| !m.is_empty()) else {

@@ -365,20 +365,6 @@ mod tests {
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].x0, 20);
         assert_eq!(targets[0].x1, 60);
-
-        // Moving selected pixels (float) does NOT snap to other layers' smart-guide edges.
-        s.execute(CommandInvocation::new("painter.view.toggleSmartGuides", json!({ "enabled": true })))?;
-        s.execute(CommandInvocation::new(
-            "painter.select.rect",
-            json!({ "x": 100, "y": 100, "width": 40, "height": 40 }),
-        ))?;
-        let floated = s.execute(CommandInvocation::new(
-            "painter.select.float",
-            json!({ "dx": -77, "dy": -77, "absolute": true, "preview": true }),
-        ))?;
-        assert_eq!(floated.data["dx"], json!(-77));
-        assert_eq!(floated.data["dy"], json!(-77));
-        assert!(s.slot::<PainterState>()?.active_smart_guides.is_empty());
         Ok(())
     }
 
@@ -421,19 +407,8 @@ mod tests {
         assert_eq!(nudged.data["dx"], json!(1));
         assert_eq!(nudged.data["dy"], json!(0));
 
-        // Floating selection nudge with snap:false also bypasses guide snapping.
-        s.execute(CommandInvocation::new(
-            "painter.select.rect",
-            json!({ "x": 101, "y": 100, "width": 40, "height": 40 }),
-        ))?;
-        let float_nudged =
-            s.execute(CommandInvocation::new("painter.select.float", json!({ "dx": 1, "dy": 0, "snap": false })))?;
-        assert_eq!(float_nudged.data["dx"], json!(1));
-        s.execute(CommandInvocation::new("painter.select.floatCancel", json!({})))?;
-
         // Non-boolean params must be rejected.
         assert!(s.execute(CommandInvocation::new("painter.layer.move", json!({ "dx": 1, "snap": "no" }))).is_err());
-        assert!(s.execute(CommandInvocation::new("painter.select.float", json!({ "dx": 1, "snap": 0 }))).is_err());
         assert!(s.execute(CommandInvocation::new("painter.view.toggleSnap", json!({ "enabled": "no" }))).is_err());
         assert!(s.execute(CommandInvocation::new("painter.view.toggleGuides", json!({ "enabled": 1 }))).is_err());
         assert!(s.execute(CommandInvocation::new("painter.view.toggleRulers", json!({ "enabled": "yes" }))).is_err());

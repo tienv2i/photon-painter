@@ -1,6 +1,6 @@
-//! Move tool pointer gestures and floating selection offsets.
+//! Move tool pointer gestures (Layer-first: raster selection drag runs `viaCut`/`viaCopy` + GPU layer move).
 
-use photon_painter_engine::painter::float_selection::should_float_selected_pixels;
+use photon_painter_engine::painter::LayerKind;
 use photon_painter_engine::{CommandInvocation, PainterDocumentSlot, PainterState, PainterTool};
 use photon_painter_ui_iced_kit::StagePointerEvent;
 use photon_painter_ui_kit::{TransformHandle, hit_test_transform_handle};
@@ -45,7 +45,10 @@ impl PainterApp {
         let margin = self.move_pick_tolerance(stage_size);
         doc_pos[0] >= x0 - margin && doc_pos[0] <= x1 + margin && doc_pos[1] >= y0 - margin && doc_pos[1] <= y1 + margin
     }
-    pub(crate) fn active_doc_has_selection_float(&self) -> bool {
+
+    /// Returns `true` when a single active Raster layer has a non-empty `doc.selection`
+    /// (so Move drag / nudge automatically extracts the selected pixels via Cut or Copy).
+    pub(crate) fn active_doc_has_raster_selection(&self) -> bool {
         let Ok(guard) = self.session.lock() else {
             return false;
         };
@@ -58,9 +61,11 @@ impl PainterApp {
         let Some(layer) = doc.active_layer() else {
             return false;
         };
-        guard.slot::<PainterState>().is_ok_and(|ws| {
-            ws.active_float.as_ref().is_some_and(|float| float.doc_id == doc.id && float.layer_id == layer.id)
-        }) || (doc.move_layer_ids().len() == 1 && should_float_selected_pixels(doc, layer))
+        doc.move_layer_ids().len() == 1
+            && doc.selection.as_ref().is_some_and(|s| !s.is_empty())
+            && matches!(layer.kind, LayerKind::Raster(_))
+            && !doc.is_editing_mask()
+            && !guard.slot::<PainterState>().is_ok_and(|ws| ws.quick_mask)
     }
 
     pub(super) fn begin_move_gesture(&mut self, ev: StagePointerEvent) {
@@ -68,24 +73,15 @@ impl PainterApp {
         if self.begin_move_transform(ev) {
             return;
         }
-        if !self.active_doc_has_selection_float()
+        if !self.active_doc_has_raster_selection()
             && self.take_canvas_double_click(PainterTool::Move, &ev)
             && self.try_drill_move_to_path_select(ev)
         {
             return;
         }
-        if self.active_doc_has_selection_float() {
-            let has_live_float = self.snapshot.has_floating_selection;
-            if has_live_float && !self.point_inside_active_float_or_selection(ev.doc_pos, ev.stage_size) {
-                self.exec("move.float.commit", CommandInvocation::new("painter.select.drop", serde_json::json!({})));
-                self.exec(
-                    "move.float.deselect",
-                    CommandInvocation::new("painter.select.deselect", serde_json::json!({})),
-                );
-                return;
-            }
+        if self.active_doc_has_raster_selection() {
             self.move_start_doc_pos = Some(ev.doc_pos);
-            self.capture_float_origin();
+            self.move_float_copy = self.modifiers.alt();
             return;
         }
         if self.modifiers.command() {
@@ -124,7 +120,7 @@ impl PainterApp {
             }
         }
         self.move_start_doc_pos = Some(ev.doc_pos);
-        self.capture_float_origin();
+        self.move_float_copy = self.modifiers.alt();
     }
 
     fn begin_move_transform(&mut self, ev: StagePointerEvent) -> bool {
@@ -156,17 +152,6 @@ impl PainterApp {
         true
     }
 
-    pub(super) fn capture_float_origin(&mut self) {
-        let float = self.session.lock().ok().and_then(|guard| {
-            let active_doc = guard.slot::<PainterDocumentSlot>().ok()?.active_doc()?;
-            let float = guard.slot::<PainterState>().ok()?.active_float.as_ref()?;
-            (float.doc_id == active_doc.id && active_doc.active_layer_id == Some(float.layer_id))
-                .then_some([float.offset_x, float.offset_y])
-        });
-        self.move_float_origin = float.unwrap_or([0, 0]);
-        self.move_float_copy = self.modifiers.alt() && float.is_none();
-    }
-
     pub(super) fn step_move_ctrl_pending(&mut self, ev: StagePointerEvent) -> bool {
         let Some(pending) = self.move_ctrl_pending else {
             return false;
@@ -175,7 +160,7 @@ impl PainterApp {
             self.move_ctrl_pending = None;
             if pending.inside_box && !pending.alt {
                 self.move_start_doc_pos = Some(pending.start_doc);
-                self.capture_float_origin();
+                self.move_float_copy = self.modifiers.alt();
                 self.handle_move_drag(pending.start_doc, ev.doc_pos);
             } else {
                 self.drag_box = Some(super::selection::DragBox {
@@ -195,35 +180,21 @@ impl PainterApp {
         } else {
             (doc_pos[0] - start[0], doc_pos[1] - start[1])
         };
-        if !self.moving_layer && !self.moving_selection_float {
+        if !self.moving_layer {
             if dx.hypot(dy) < 1.0 {
                 return;
             }
-            if self.active_doc_has_selection_float() {
-                let copy = self.move_float_copy;
-                let preview = self.can_preview_selection_float();
-                self.exec_stroke_move(
-                    "canvas.select.float",
-                    CommandInvocation::new(
-                        "painter.select.float",
-                        serde_json::json!({ "dx": dx + f64::from(self.move_float_origin[0]), "dy": dy + f64::from(self.move_float_origin[1]), "copy": copy, "absolute": true, "preview": preview }),
-                    ),
-                );
-                let started = self
-                    .session
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.slot::<PainterState>().ok().map(|ws| ws.active_float.is_some()))
-                    .unwrap_or(false);
-                if started {
-                    self.moving_selection_float = true;
-                    self.move_float_copy = false;
-                } else {
+            let mut duplicate = self.move_float_copy;
+            if self.active_doc_has_raster_selection() {
+                let cmd = if duplicate { "painter.layer.viaCopy" } else { "painter.layer.viaCut" };
+                let extracted = self
+                    .exec_with_output("canvas.move.extract_sel", CommandInvocation::new(cmd, serde_json::json!({})));
+                if extracted.is_none() {
                     self.move_start_doc_pos = None;
+                    return;
                 }
-                return;
+                duplicate = false;
             }
-            let duplicate = self.move_float_copy;
             self.exec(
                 "canvas.move.begin",
                 CommandInvocation::new("painter.layer.moveBegin", serde_json::json!({ "duplicate": duplicate })),
@@ -249,15 +220,6 @@ impl PainterApp {
             } else {
                 self.move_start_doc_pos = None;
             }
-        } else if self.moving_selection_float {
-            let preview = self.can_preview_selection_float();
-            self.exec_stroke_move(
-                "canvas.select.float",
-                CommandInvocation::new(
-                    "painter.select.float",
-                    serde_json::json!({ "dx": dx + f64::from(self.move_float_origin[0]), "dy": dy + f64::from(self.move_float_origin[1]), "absolute": true, "preview": preview }),
-                ),
-            );
         } else {
             let preview = self.moving_layer_gpu_preview;
             self.exec_stroke_move(
@@ -285,27 +247,5 @@ impl PainterApp {
         };
         let moving_ids: Vec<u64> = mv.layers.iter().map(|l| l.id).collect();
         mv.doc_id == doc.id && crate::gpu_cache::can_gpu_move_preview_ids(doc, &moving_ids)
-    }
-
-    fn can_preview_selection_float(&self) -> bool {
-        let Ok(guard) = self.session.lock() else {
-            return false;
-        };
-        let Ok(docs) = guard.slot::<PainterDocumentSlot>() else {
-            return false;
-        };
-        let Ok(ws) = guard.slot::<PainterState>() else {
-            return false;
-        };
-        let Some(doc) = docs.active_doc() else {
-            return false;
-        };
-        if ws.quick_mask {
-            return false;
-        }
-        match ws.active_float.as_ref() {
-            Some(fl) => fl.doc_id == doc.id && fl.deferred && crate::gpu_cache::can_gpu_float_preview(doc, fl),
-            None => crate::gpu_cache::can_gpu_float_preview_doc(doc),
-        }
     }
 }

@@ -690,7 +690,7 @@ impl PainterApp {
         {
             self.temp_move_cmd = true;
             self.move_start_doc_pos = Some(ev.doc_pos);
-            self.capture_float_origin();
+            self.move_float_copy = self.modifiers.alt();
             return Task::none();
         }
         match self.snapshot.active_tool {
@@ -1130,17 +1130,8 @@ impl PainterApp {
         }
     }
 
-    fn handle_floating_selection_before_vector_press(&mut self, ev: StagePointerEvent) -> bool {
-        if !self.snapshot.has_floating_selection {
-            return false;
-        }
-        if self.point_inside_active_float_or_selection(ev.doc_pos, ev.stage_size) {
-            self.begin_move_gesture(ev);
-            return true;
-        }
-        self.exec("vector.float.commit", CommandInvocation::new("painter.select.drop", serde_json::json!({})));
-        self.exec("vector.float.deselect", CommandInvocation::new("painter.select.deselect", serde_json::json!({})));
-        true
+    fn handle_floating_selection_before_vector_press(&mut self, _ev: StagePointerEvent) -> bool {
+        false
     }
 
     fn on_stage_move_inner(&mut self, ev: StagePointerEvent) -> Task<PainterMsg> {
@@ -2867,29 +2858,6 @@ impl PainterApp {
         (pad_w / w).min(pad_h / h).clamp(0.05, 4.0)
     }
 
-    pub(crate) fn point_inside_active_float_or_selection(&self, doc_pos: [f64; 2], stage_size: iced::Size) -> bool {
-        if self.point_in_move_box(doc_pos, stage_size) {
-            return true;
-        }
-        let Ok(guard) = self.session.lock() else {
-            return false;
-        };
-        let Ok(docs) = guard.slot::<PainterDocumentSlot>() else {
-            return false;
-        };
-        let Some(doc) = docs.active_doc() else {
-            return false;
-        };
-        let (ox, oy) = guard
-            .slot::<PainterState>()
-            .ok()
-            .and_then(|ws| ws.active_float.as_ref().filter(|f| f.doc_id == doc.id && f.deferred))
-            .map_or((0, 0), |f| (f.offset_x, f.offset_y));
-        let px = (doc_pos[0] - f64::from(ox)).floor() as i32;
-        let py = (doc_pos[1] - f64::from(oy)).floor() as i32;
-        doc.selection.as_ref().is_some_and(|s| s.byte_at(px, py) > 0)
-    }
-
     pub(crate) fn point_inside_selection(&self, doc_pos: [f64; 2]) -> bool {
         let Ok(guard) = self.session.lock() else {
             return false;
@@ -2965,29 +2933,6 @@ impl PainterApp {
         self.move_start_doc_pos = None;
         self.move_float_copy = false;
         self.temp_move_cmd = false;
-        if self.moving_selection_float {
-            self.moving_selection_float = false;
-            let (keep_float, has_float) = self
-                .session
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g.slot::<PainterState>().ok().and_then(|ws| {
-                        ws.active_float
-                            .as_ref()
-                            .map(|f| (f.offset_x != 0 || f.offset_y != 0 || f.is_inserted_piece(), true))
-                    })
-                })
-                .unwrap_or((false, false));
-            if keep_float {
-                self.refresh_snapshot();
-            } else if has_float {
-                self.exec(
-                    "canvas.select.float_cancel",
-                    CommandInvocation::new("painter.select.floatCancel", serde_json::json!({})),
-                );
-            }
-        }
         if self.moving_layer {
             self.moving_layer = false;
             let nonzero = self

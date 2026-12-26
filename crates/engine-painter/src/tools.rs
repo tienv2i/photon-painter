@@ -8,7 +8,6 @@ use photon_painter_engine_ui::{IconId, Rgba8};
 use serde::{Deserialize, Serialize};
 
 use crate::doc::LayerKind;
-use crate::float_selection::FloatingSelection;
 use crate::geom::PixelRect;
 use crate::gradient::{AlphaStop, GradientKind, GradientMethod, GradientPreset, GradientStop, GradientToolMode};
 use crate::gradient_presets::{GradientPresetDef, default_gradient_presets};
@@ -1739,8 +1738,6 @@ pub struct PainterState {
     #[serde(skip)]
     pub active_move: Option<ActiveMoveSession>,
     #[serde(skip)]
-    pub active_float: Option<FloatingSelection>,
-    #[serde(skip)]
     pub active_selection_move: Option<ActiveSelectionMove>,
     #[serde(skip)]
     pub active_filter: Option<ActiveFilterSession>,
@@ -2172,7 +2169,6 @@ impl Default for PainterState {
             active_mask_stroke: None,
             active_layer_mask_stroke: None,
             active_move: None,
-            active_float: None,
             active_selection_move: None,
             active_filter: None,
             active_liquify: None,
