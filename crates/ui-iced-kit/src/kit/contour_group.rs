@@ -89,23 +89,31 @@ fn generic_group<'a>(
                     companion_toggles.push(t);
                 }
             }
+            let anchor_h = 3.0 * photon_painter_ui_kit::dialog::ANCHOR_CELL_SIZE + 4.0;
             let anchor_color = if field.disabled { tokens.text_muted.scale_alpha(0.55) } else { tokens.text_muted };
-            let anchor_label = text(field.label.clone())
-                .size(metrics.label_font_size)
-                .color(anchor_color)
-                .wrapping(text::Wrapping::None);
+            let anchor_label = container(
+                text(field.label.clone())
+                    .size(metrics.label_font_size)
+                    .line_height(1.0)
+                    .color(anchor_color)
+                    .wrapping(text::Wrapping::None),
+            )
+            .height(Length::Fixed(anchor_h))
+            .align_y(Alignment::Center);
             let anchor_ctrl = super::typed_field(tokens, window_id, dialog_id, field, metrics, toggle_labels, false);
-            let left_col = row![anchor_label, anchor_ctrl].spacing(10).align_y(Alignment::Center);
+            let left_col = row![anchor_label, space::horizontal(), anchor_ctrl]
+                .spacing(10)
+                .width(Length::FillPortion(1))
+                .align_y(Alignment::Center);
 
-            let v_div =
-                container(space::vertical()).width(Length::Fixed(1.0)).height(Length::Fixed(64.0)).style(move |_| {
-                    iced::widget::container::Style {
-                        background: Some(tokens.border.into()),
-                        ..iced::widget::container::Style::default()
-                    }
-                });
+            let v_div = container(space::vertical()).width(Length::Fixed(1.0)).height(Length::Fixed(anchor_h)).style(
+                move |_| iced::widget::container::Style {
+                    background: Some(tokens.border.into()),
+                    ..iced::widget::container::Style::default()
+                },
+            );
 
-            let mut right_col = column![].spacing(10).width(Length::Fill);
+            let mut right_col = column![].spacing(14).width(Length::Fill);
             for toggle in companion_toggles {
                 right_col = right_col.push(super::labeled_dialog_field(
                     tokens,
@@ -117,8 +125,12 @@ fn generic_group<'a>(
                     false,
                 ));
             }
+            let right_box = container(right_col)
+                .width(Length::FillPortion(1))
+                .height(Length::Fixed(anchor_h))
+                .align_y(Alignment::Center);
             body =
-                body.push(row![left_col, v_div, right_col].spacing(14).width(Length::Fill).align_y(Alignment::Center));
+                body.push(row![left_col, v_div, right_box].spacing(14).width(Length::Fill).align_y(Alignment::Center));
             continue;
         }
         let lw = if field.uses_inline_slider_stepper() { inline_slider_w } else { None };
