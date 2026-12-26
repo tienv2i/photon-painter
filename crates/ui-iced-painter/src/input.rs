@@ -70,6 +70,22 @@ fn is_brush_resize_tool(tool: PainterTool) -> bool {
     )
 }
 
+pub(crate) const fn is_ctrl_color_pick_tool(tool: PainterTool) -> bool {
+    matches!(
+        tool,
+        PainterTool::Brush
+            | PainterTool::VectorBrush
+            | PainterTool::Eraser
+            | PainterTool::FillBucket
+            | PainterTool::OutlineFill
+            | PainterTool::Gradient
+            | PainterTool::CloneStamp
+            | PainterTool::SpotHealing
+            | PainterTool::Blur
+            | PainterTool::Dodge
+    )
+}
+
 pub(crate) mod selection;
 #[cfg(test)]
 mod touch_tests;
@@ -622,11 +638,35 @@ impl PainterApp {
             );
             return Task::none();
         }
-        if btn == mouse::Button::Right && is_brush_resize_tool(self.snapshot.active_tool) {
-            if self.modifiers.alt() && !self.modifiers.command() && !self.modifiers.shift() {
-                self.begin_brush_resize(ev.stage_pos, true);
-                return Task::none();
-            }
+        if btn == mouse::Button::Right && self.magnetic_lasso.is_active() {
+            self.magnetic_lasso = Default::default();
+            return Task::none();
+        }
+        if btn == mouse::Button::Right
+            && self.snapshot.active_tool == PainterTool::Lasso
+            && self.snapshot.lasso_mode == LassoMode::Polygonal
+            && !self.lasso_draft.points.is_empty()
+        {
+            self.lasso_draft.clear();
+            return Task::none();
+        }
+        if btn == mouse::Button::Right
+            && is_brush_resize_tool(self.snapshot.active_tool)
+            && self.modifiers.alt()
+            && !self.modifiers.command()
+            && !self.modifiers.shift()
+        {
+            self.begin_brush_resize(ev.stage_pos, true);
+            return Task::none();
+        }
+        if btn == mouse::Button::Right
+            && !self.painting
+            && !self.retouching
+            && !self.moving_layer
+            && !self.panning
+            && !self.rotating_view
+            && self.drag_box.is_none()
+        {
             let on_pasteboard = self.snapshot.active_doc.as_ref().is_some_and(|doc| {
                 let [dx, dy] = ev.doc_pos;
                 dx.is_finite()
@@ -640,18 +680,6 @@ impl PainterApp {
             }
             self.brush_picker_anchor = Some(self.last_pointer.unwrap_or(ev.stage_pos));
             self.snapshot.brush_picker_anchor = self.brush_picker_anchor;
-            return Task::none();
-        }
-        if btn == mouse::Button::Right && self.magnetic_lasso.is_active() {
-            self.magnetic_lasso = Default::default();
-            return Task::none();
-        }
-        if btn == mouse::Button::Right
-            && self.snapshot.active_tool == PainterTool::Lasso
-            && self.snapshot.lasso_mode == LassoMode::Polygonal
-            && !self.lasso_draft.points.is_empty()
-        {
-            self.lasso_draft.clear();
             return Task::none();
         }
         if btn != mouse::Button::Left {
@@ -668,8 +696,18 @@ impl PainterApp {
             self.begin_brush_resize(ev.stage_pos, self.modifiers.command());
             return Task::none();
         }
-        let ctrl_color_pick =
-            matches!(self.snapshot.active_tool, PainterTool::Brush | PainterTool::VectorBrush | PainterTool::Eraser);
+        let ctrl_color_pick = is_ctrl_color_pick_tool(self.snapshot.active_tool);
+        if ctrl_color_pick && self.modifiers.command() && !self.modifiers.alt() && !self.modifiers.shift() {
+            self.eyedropping = true;
+            self.exec(
+                "canvas.eyedrop",
+                CommandInvocation::new(
+                    "painter.tool.eyedrop",
+                    serde_json::json!({ "x": ev.doc_pos[0], "y": ev.doc_pos[1] }),
+                ),
+            );
+            return Task::none();
+        }
         let polygonal_lasso_active = self.snapshot.active_tool == PainterTool::Lasso
             && self.snapshot.lasso_mode == LassoMode::Polygonal
             && !self.lasso_draft.points.is_empty();

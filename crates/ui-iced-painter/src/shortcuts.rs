@@ -548,6 +548,17 @@ impl PainterApp {
         if self.close_toolbar_popover() {
             return;
         }
+        if self.brush_picker_anchor.is_some() || self.snapshot.popup_palette_open {
+            self.brush_picker_anchor = None;
+            self.snapshot.brush_picker_anchor = None;
+            if self.snapshot.popup_palette_open {
+                self.exec(
+                    "key.esc.popup_palette",
+                    CommandInvocation::new("painter.view.popupPalette", serde_json::json!({ "open": false })),
+                );
+            }
+            return;
+        }
         if self.snapshot.active_tool == PainterTool::DirectSelect
             && self.snapshot.path_edit_mode != photon_painter_engine::painter::PathEditSubMode::Select
         {
@@ -646,15 +657,6 @@ impl PainterApp {
         } else if self.renaming_layer.is_some() {
             self.renaming_layer = None;
             self.refresh_snapshot();
-        } else if self.brush_picker_anchor.is_some() || self.snapshot.popup_palette_open {
-            self.brush_picker_anchor = None;
-            self.snapshot.brush_picker_anchor = None;
-            if self.snapshot.popup_palette_open {
-                self.exec(
-                    "key.esc.popup_palette",
-                    CommandInvocation::new("painter.view.popupPalette", serde_json::json!({ "open": false })),
-                );
-            }
         } else if self.open_tool_flyout_id.is_some() {
             self.open_tool_flyout_id = None;
             self.open_tool_flyout_anchor = None;

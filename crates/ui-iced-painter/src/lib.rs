@@ -745,6 +745,7 @@ impl PainterApp {
     fn is_eyedropper_hover(&self) -> bool {
         let dragging = self.painting
             || self.vector_erasing
+            || self.retouching
             || !self.vector_brush_draft.is_empty()
             || self.drag_box.is_some()
             || self.gradient_canvas_drag.is_some();
@@ -764,7 +765,9 @@ impl PainterApp {
             );
         let ctrl_eyedrop = self.snapshot.canvas_control_scheme.ctrl_picks_color_on_brush()
             && self.modifiers.command()
-            && matches!(tool, PainterTool::Brush | PainterTool::VectorBrush | PainterTool::Eraser);
+            && !self.modifiers.alt()
+            && !self.modifiers.shift()
+            && crate::input::is_ctrl_color_pick_tool(tool);
         alt_eyedrop || ctrl_eyedrop
     }
 
@@ -7302,5 +7305,159 @@ mod tests {
         app.exec("tf.upd", CommandInvocation::new("painter.transform.update", json!({ "tx": 15.0, "preview": true })));
         app.exec("tf.commit", CommandInvocation::new("painter.transform.commit", json!({})));
         assert!(app.snapshot.transform_overlay.is_none());
+    }
+
+    #[test]
+    fn wave4_ctrl_left_click_samples_color_and_shows_eyedropper_across_paint_fill_retouch_tools() {
+        use iced::{Point, Size, keyboard, mouse};
+        use photon_painter_engine::painter::retouch::RetouchState;
+        use photon_painter_ui_iced_kit::{StagePointerEvent, StagePointerKind};
+        use photon_painter_ui_kit::{ToolCursorBadge, ToolCursorGlyph, ToolCursorSpec};
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1200.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })));
+        app.exec("fg.set", CommandInvocation::new("painter.colors.set", json!({ "color": [20, 180, 90, 255] })));
+        app.exec("fill.init", CommandInvocation::new("painter.tool.fill", json!({ "x": 32.0, "y": 32.0 })));
+
+        for tool in ["fill_bucket", "gradient", "clone_stamp", "blur", "dodge", "brush", "eraser"] {
+            app.exec("tool.sel", CommandInvocation::new("painter.tool.select", json!({ "tool": tool })));
+            app.exec("fg.reset", CommandInvocation::new("painter.colors.set", json!({ "color": [0, 0, 0, 255] })));
+            app.modifiers = keyboard::Modifiers::COMMAND;
+
+            let ov = app.compute_cursor_override();
+            assert_eq!(ov, Some(mouse::Interaction::Crosshair), "Ctrl hover override for {tool}");
+            assert_eq!(
+                app.compute_tool_cursor(ov),
+                Some(ToolCursorSpec::new(ToolCursorGlyph::Eyedropper, ToolCursorBadge::None)),
+                "Ctrl hover eyedropper glyph for {tool}"
+            );
+
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Pressed(mouse::Button::Left),
+                doc_pos: [32.0, 32.0],
+                stage_pos: Point::new(400.0, 300.0),
+                stage_size: Size::new(800.0, 600.0),
+            });
+            assert!(app.eyedropping, "Ctrl+Left-click should enter eyedropping on {tool}");
+            assert!(!app.temp_move_cmd, "Ctrl+Left-click must not temp-move on {tool}");
+            assert!(!app.painting && !app.retouching && app.drag_box.is_none(), "must not paint/drag on {tool}");
+            let fg = session.lock().ok().and_then(|g| {
+                g.slot::<PainterState>().ok().map(|ws| [ws.fg_color.r, ws.fg_color.g, ws.fg_color.b, ws.fg_color.a])
+            });
+            assert_eq!(fg, Some([20, 180, 90, 255]), "Ctrl+Left-click should sample green on {tool}");
+
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Released(mouse::Button::Left),
+                doc_pos: [32.0, 32.0],
+                stage_pos: Point::new(400.0, 300.0),
+                stage_size: Size::new(800.0, 600.0),
+            });
+            assert!(!app.eyedropping);
+        }
+
+        // Preserve Alt+Click clone source setting on CloneStamp.
+        app.exec("tool.clone", CommandInvocation::new("painter.tool.select", json!({ "tool": "clone_stamp" })));
+        app.modifiers = keyboard::Modifiers::ALT;
+        let ov = app.compute_cursor_override();
+        assert_eq!(ov, Some(mouse::Interaction::Crosshair));
+        assert_eq!(
+            app.compute_tool_cursor(ov),
+            Some(ToolCursorSpec::new(ToolCursorGlyph::CloneTarget, ToolCursorBadge::None))
+        );
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Pressed(mouse::Button::Left),
+            doc_pos: [12.0, 24.0],
+            stage_pos: Point::new(350.0, 280.0),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        assert!(!app.eyedropping, "Alt+Click on CloneStamp must not eyedrop");
+        let clone_source = session.lock().ok().and_then(|g| g.slot::<RetouchState>().ok().and_then(|r| r.clone_source));
+        assert_eq!(clone_source, Some([12.0, 24.0]));
+        app.modifiers = keyboard::Modifiers::empty();
+    }
+
+    #[test]
+    fn wave4_v_enters_brush_line_b_returns_freehand_e_toggles_eraser_mode() {
+        use iced::keyboard;
+        use photon_painter_engine::painter::raster_geometry::Geometry;
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1200.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })));
+        app.exec("tool.move", CommandInvocation::new("painter.tool.select", json!({ "tool": "move" })));
+
+        // V switches to Brush + Line geometry.
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("v".into()), keyboard::Modifiers::empty());
+        assert_eq!(app.snapshot.active_tool, PainterTool::Brush);
+        assert_eq!(app.snapshot.geometry, Geometry::Line);
+
+        // B while already on Brush in Line geometry returns cleanly to Freehand.
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("b".into()), keyboard::Modifiers::empty());
+        assert_eq!(app.snapshot.active_tool, PainterTool::Brush);
+        assert_eq!(app.snapshot.geometry, Geometry::Freehand);
+
+        // E toggles Brush Eraser Mode on and off cleanly.
+        assert!(!app.snapshot.brush_eraser_mode);
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("e".into()), keyboard::Modifiers::empty());
+        assert_eq!(app.snapshot.active_tool, PainterTool::Brush);
+        assert!(app.snapshot.brush_eraser_mode);
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("e".into()), keyboard::Modifiers::empty());
+        assert_eq!(app.snapshot.active_tool, PainterTool::Brush);
+        assert!(!app.snapshot.brush_eraser_mode);
+    }
+
+    #[test]
+    fn wave4_right_click_opens_popup_palette_isolated_and_escape_or_outside_closes() {
+        use iced::{Point, Size, keyboard, mouse};
+        use photon_painter_ui_iced_kit::{StagePointerEvent, StagePointerKind, StudioEvent};
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1200.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })));
+        app.exec(
+            "sel.rect",
+            CommandInvocation::new("painter.select.rect", json!({ "x": 10, "y": 10, "width": 20, "height": 20 })),
+        );
+        let hist_before = session.lock().ok().map_or(0, |g| g.history_entries().len());
+
+        for tool in ["brush", "fill_bucket", "gradient", "move", "marquee_rect", "lasso", "quick_select"] {
+            app.exec("tool.sel", CommandInvocation::new("painter.tool.select", json!({ "tool": tool })));
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Pressed(mouse::Button::Right),
+                doc_pos: [32.0, 32.0],
+                stage_pos: Point::new(400.0, 300.0),
+                stage_size: Size::new(800.0, 600.0),
+            });
+            assert!(app.brush_picker_anchor.is_some(), "right-click should open Pop-up Palette on {tool}");
+            assert!(app.snapshot.brush_picker_anchor.is_some(), "snapshot anchor should open on {tool}");
+            assert!(!app.painting && !app.moving_layer && app.drag_box.is_none(), "no mutation on {tool}");
+            assert_eq!(
+                session.lock().ok().map_or(0, |g| g.history_entries().len()),
+                hist_before,
+                "right-click must not mutate history on {tool}"
+            );
+            assert!(
+                app.snapshot.active_doc.as_ref().is_some_and(|d| d.has_selection),
+                "right-click must preserve selection on {tool}"
+            );
+
+            let _ = app
+                .handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty());
+            assert!(app.brush_picker_anchor.is_none(), "Escape should close Pop-up Palette on {tool}");
+            assert!(app.snapshot.brush_picker_anchor.is_none());
+        }
+
+        // Outside click closes Pop-up Palette cleanly.
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Pressed(mouse::Button::Right),
+            doc_pos: [32.0, 32.0],
+            stage_pos: Point::new(400.0, 300.0),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        assert!(app.brush_picker_anchor.is_some());
+        let _ = app.handle_studio_event(StudioEvent::CloseBrushPicker);
+        assert!(app.brush_picker_anchor.is_none());
+        assert!(app.snapshot.brush_picker_anchor.is_none());
     }
 }
