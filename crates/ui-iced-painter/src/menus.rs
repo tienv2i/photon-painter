@@ -1408,7 +1408,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     act(
                         "filter.camera_raw",
                         "painter.menu.filter.camera_raw",
-                        "Shift+Ctrl+A",
+                        "",
                         "painter.filter.cameraRaw.open",
                         json!({}),
                         has_doc,
@@ -1972,11 +1972,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     MenuBarModel::check(
                         "view.wrap_around",
                         tr("painter.menu.view.wrap_around"),
-                        match flags.canvas_control_scheme {
-                            photon_painter_engine::CanvasControlScheme::Krita => "W",
-                            photon_painter_engine::CanvasControlScheme::Hybrid => "Shift+W",
-                            photon_painter_engine::CanvasControlScheme::Photoshop => "",
-                        },
+                        "W",
                         "painter.view.toggleWrapAround",
                         json!({}),
                         has_doc,
@@ -2010,7 +2006,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     act(
                         "view.screen_mode",
                         "painter.menu.view.screen_mode",
-                        "F",
+                        "F11",
                         "painter.view.cycleScreenMode",
                         json!({}),
                         true,

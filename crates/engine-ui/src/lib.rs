@@ -741,13 +741,16 @@ pub enum CanvasControlScheme {
 
 impl CanvasControlScheme {
     pub const fn v_draws_brush_line(self) -> bool {
-        matches!(self, Self::Krita)
+        let _ = self;
+        true
     }
     pub const fn quick_brush_slot(self, ctrl: bool, alt: bool) -> bool {
-        matches!(self, Self::Krita | Self::Photoshop | Self::Hybrid) && ctrl && alt
+        let _ = self;
+        ctrl && alt
     }
     pub const fn plain_geometry_press(self, shift: bool, ctrl: bool, alt: bool) -> bool {
-        matches!(self, Self::Krita | Self::Photoshop | Self::Hybrid) && !shift && !ctrl && !alt
+        let _ = self;
+        !shift && !ctrl && !alt
     }
 
     pub const ALL: &'static [Self] = &[Self::Photoshop, Self::Krita, Self::Hybrid];
@@ -762,9 +765,7 @@ impl CanvasControlScheme {
 
     pub fn from_id(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "photoshop" | "ps" | "photocraft" => Some(Self::Photoshop),
-            "krita" => Some(Self::Krita),
-            "hybrid" | "blended" | "mixed" => Some(Self::Hybrid),
+            "photoshop" | "ps" | "photocraft" | "krita" | "hybrid" | "blended" | "mixed" => Some(Self::Krita),
             _ => None,
         }
     }
@@ -777,46 +778,58 @@ impl CanvasControlScheme {
         }
     }
 
-    /// Plain scroll wheel zooms the canvas (Krita & Hybrid). In pure Photoshop, plain scroll pans vertically.
+    /// Plain scroll wheel zooms the canvas (unified Krita Paint standard).
     pub const fn scroll_zooms_by_default(self) -> bool {
-        matches!(self, Self::Krita | Self::Hybrid)
+        let _ = self;
+        true
     }
 
     /// `Shift+Space+Left-Drag` and `Shift+Middle-Drag` rotate the canvas interactively.
     pub const fn allows_space_rotate_drag(self) -> bool {
-        matches!(self, Self::Krita | Self::Hybrid)
+        let _ = self;
+        true
     }
 
     /// `Shift+Left-Drag` resizes the active brush interactively on the canvas.
     pub const fn allows_shift_drag_resize(self) -> bool {
-        matches!(self, Self::Krita | Self::Hybrid)
+        let _ = self;
+        true
     }
 
-    /// `Ctrl+Left-Click` on Brush/Eraser samples color (pure Krita); otherwise `Ctrl+Drag` temporarily moves layers.
+    /// `Ctrl+Left-Click` on painting tools samples color (unified Krita Paint standard).
     pub const fn ctrl_picks_color_on_brush(self) -> bool {
-        matches!(self, Self::Krita)
+        let _ = self;
+        true
     }
 
-    /// Number keys `1/2/4/5/6` control Zoom/Rotate (pure Krita); otherwise `1..0` set brush opacity `10%..100%`.
+    /// Number keys `1/2/4/5/6` control Zoom/Rotate (unified Krita Paint standard).
     pub const fn krita_view_number_keys(self) -> bool {
-        matches!(self, Self::Krita)
+        let _ = self;
+        true
     }
 
-    /// `M` mirrors the canvas view (pure Krita); otherwise `M` selects Marquee.
+    /// `M` mirrors the canvas view (unified Krita Paint standard).
     pub const fn m_key_mirrors_canvas(self) -> bool {
-        matches!(self, Self::Krita)
+        let _ = self;
+        true
     }
 
-    /// `W` toggles Krita Wrap-Around Mode (pure Krita); in `Hybrid`, `Shift+W` toggles Wrap-Around Mode
-    /// while plain `W` selects Magic Wand.
+    /// `W` toggles Krita Wrap-Around Mode (unified Krita Paint standard).
     pub const fn w_key_toggles_wrap_around(self) -> bool {
-        matches!(self, Self::Krita)
+        let _ = self;
+        true
     }
 
-    /// Plain `E` toggles Krita-style eraser mode on the active brush (keeping its tip/dynamics)
-    /// instead of switching to the separate Eraser tool.
+    /// Plain `E` toggles Krita-style eraser mode on the active brush (keeping its tip/dynamics).
     pub const fn e_key_toggles_eraser_mode(self) -> bool {
-        matches!(self, Self::Krita)
+        let _ = self;
+        true
+    }
+
+    /// Plain `T` selects the Move tool (`Shift+T` selects Type, `Ctrl+T` starts Free Transform).
+    pub const fn t_selects_move_tool(self) -> bool {
+        let _ = self;
+        true
     }
 
     /// `Alt` breaks Pen handle symmetry (cusp) or collapses the live anchor, identically in all schemes.
@@ -1429,13 +1442,24 @@ mod pen_scheme_tests {
     }
 
     #[test]
-    fn wrap_around_shortcut_respects_all_three_schemes() {
-        assert!(CanvasControlScheme::Krita.w_key_toggles_wrap_around());
-        assert!(!CanvasControlScheme::Photoshop.w_key_toggles_wrap_around());
-        assert!(!CanvasControlScheme::Hybrid.w_key_toggles_wrap_around());
-        assert!(CanvasControlScheme::Krita.e_key_toggles_eraser_mode());
-        assert!(!CanvasControlScheme::Photoshop.e_key_toggles_eraser_mode());
-        assert!(!CanvasControlScheme::Hybrid.e_key_toggles_eraser_mode());
+    fn unified_krita_predicates_and_legacy_from_id_normalization() {
+        for raw in ["photoshop", "ps", "photocraft", "hybrid", "blended", "mixed", "krita", "KRITA"] {
+            assert_eq!(CanvasControlScheme::from_id(raw), Some(CanvasControlScheme::Krita), "raw={raw}");
+        }
+        assert_eq!(CanvasControlScheme::from_id("unknown"), None);
+
+        for &scheme in CanvasControlScheme::ALL {
+            assert!(scheme.scroll_zooms_by_default());
+            assert!(scheme.allows_space_rotate_drag());
+            assert!(scheme.allows_shift_drag_resize());
+            assert!(scheme.ctrl_picks_color_on_brush());
+            assert!(scheme.krita_view_number_keys());
+            assert!(scheme.m_key_mirrors_canvas());
+            assert!(scheme.w_key_toggles_wrap_around());
+            assert!(scheme.e_key_toggles_eraser_mode());
+            assert!(scheme.v_draws_brush_line());
+            assert!(scheme.t_selects_move_tool());
+        }
     }
 
     #[test]

@@ -2,9 +2,9 @@
 
 use photon_painter_engine::painter::{BlurBrushMode, RetouchState, ToneMode};
 use photon_painter_engine::{
-    AdjustmentData, BlendMode, CanvasControlScheme, ChannelMask, ChannelTarget, ColorMode, IconId, LassoMode,
-    LayerEditTarget, LayerKind, LayerNode, MarqueeMode, PainterDocument, PainterDocumentSlot, PainterState,
-    PainterTool, RgbHistogram256, Rgba8, ScreenMode, TOOL_SECTIONS, flatten_document,
+    AdjustmentData, BlendMode, ChannelMask, ChannelTarget, ColorMode, IconId, LassoMode, LayerEditTarget, LayerKind,
+    LayerNode, MarqueeMode, PainterDocument, PainterDocumentSlot, PainterState, PainterTool, RgbHistogram256, Rgba8,
+    ScreenMode, TOOL_SECTIONS, flatten_document,
 };
 use photon_painter_ui_kit::{
     ArrangeActionSpec, ArrangePanelSpec, BrushDynamicsUiSpec, BrushPresetEntrySpec, BrushesPanelSpec, ChannelRowKind,
@@ -19,16 +19,50 @@ fn tool_item(id: &str, sub: Option<&str>, icon: IconId, label: String, shortcut:
     ToolItemSpec { id: id.to_string(), label, shortcut: shortcut.to_string(), icon, sub_mode: sub.map(str::to_string) }
 }
 
+fn krita_tool_shortcut(t: PainterTool) -> &'static str {
+    match t {
+        PainterTool::Move => "T",
+        PainterTool::Type => "Shift+T",
+        PainterTool::FillBucket => "F",
+        PainterTool::OutlineFill => "Shift+F",
+        PainterTool::Gradient => "G",
+        PainterTool::Brush => "B",
+        PainterTool::VectorBrush => "Shift+B",
+        PainterTool::Eraser => "Shift+E",
+        PainterTool::MarqueeRect => "Shift+M",
+        PainterTool::QuickSelect => "Shift+W",
+        PainterTool::SelectionBrush => "",
+        PainterTool::Crop => "C",
+        PainterTool::PathSelect => "A",
+        PainterTool::DirectSelect | PainterTool::Blend => "Shift+A",
+        PainterTool::Pen => "P",
+        PainterTool::CurvaturePen
+        | PainterTool::Width
+        | PainterTool::AddAnchor
+        | PainterTool::DeleteAnchor
+        | PainterTool::ConvertPoint => "Shift+P",
+        PainterTool::Shape => "U",
+        PainterTool::Lasso => "L",
+        PainterTool::Eyedropper => "I",
+        PainterTool::Hand => "H",
+        PainterTool::RotateView => "R",
+        PainterTool::Zoom => "Z",
+        PainterTool::CloneStamp => "S",
+        PainterTool::SpotHealing => "J",
+        PainterTool::Blur => "",
+        PainterTool::Dodge => "O",
+    }
+}
+
 fn build_tool_slot(
     t: PainterTool,
     ws: &PainterState,
     retouch: &RetouchState,
-    scheme: CanvasControlScheme,
     tr: &dyn Fn(&str) -> String,
 ) -> ToolSlotSpec {
     match t {
         PainterTool::MarqueeRect => {
-            let sc = if scheme.m_key_mirrors_canvas() { "" } else { "M" };
+            let sc = "Shift+M";
             let items = vec![
                 tool_item("marquee_rect", Some("rect"), IconId::Marquee, tr("painter.tool.marquee"), sc),
                 tool_item(
@@ -57,7 +91,7 @@ fn build_tool_slot(
         }
         PainterTool::QuickSelect => {
             use photon_painter_engine::WandToolMode;
-            let wand_key = if scheme.w_key_toggles_wrap_around() { "" } else { "W" };
+            let wand_key = "Shift+W";
             let items = vec![
                 tool_item(
                     "quick_select",
@@ -126,13 +160,7 @@ fn build_tool_slot(
             ToolSlotSpec { active: ws.active_tool == t, active_item: items[idx].clone(), group_items: items }
         }
         PainterTool::Move => {
-            let item = tool_item(
-                "move",
-                None,
-                IconId::Move,
-                tr("painter.tool.move"),
-                if scheme.v_draws_brush_line() { "" } else { "V" },
-            );
+            let item = tool_item("move", None, IconId::Move, tr("painter.tool.move"), "T");
             ToolSlotSpec { active: ws.active_tool == t, active_item: item.clone(), group_items: vec![item] }
         }
         PainterTool::Pen => {
@@ -224,8 +252,8 @@ fn build_tool_slot(
         }
         PainterTool::FillBucket => {
             let items = vec![
-                tool_item("fill_bucket", None, IconId::Fill, tr("painter.tool.fill"), "G"),
-                tool_item("outline_fill", None, IconId::OutlineFill, tr("painter.tool.outline_fill"), ""),
+                tool_item("fill_bucket", None, IconId::Fill, tr("painter.tool.fill"), "F"),
+                tool_item("outline_fill", None, IconId::OutlineFill, tr("painter.tool.outline_fill"), "Shift+F"),
             ];
             let idx = usize::from(ws.active_tool == PainterTool::OutlineFill);
             ToolSlotSpec {
@@ -264,7 +292,7 @@ fn build_tool_slot(
             }
         }
         _ => {
-            let item = tool_item(t.id(), None, t.icon(), tr(t.label_key()), t.shortcut());
+            let item = tool_item(t.id(), None, t.icon(), tr(t.label_key()), krita_tool_shortcut(t));
             ToolSlotSpec { active: t == ws.active_tool, active_item: item.clone(), group_items: vec![item] }
         }
     }
@@ -324,26 +352,21 @@ fn build_transform_slot(ws: &PainterState, tr: &dyn Fn(&str) -> String) -> ToolS
     ToolSlotSpec { active: ws.active_transform.is_some(), active_item: items[idx].clone(), group_items: items }
 }
 
-pub(crate) fn build_tool_rail(
-    ws: &PainterState,
-    retouch: &RetouchState,
-    scheme: CanvasControlScheme,
-    tr: &dyn Fn(&str) -> String,
-) -> ToolRailSpec {
+pub(crate) fn build_tool_rail(ws: &PainterState, retouch: &RetouchState, tr: &dyn Fn(&str) -> String) -> ToolRailSpec {
     let transform_active = ws.active_transform.is_some();
     let sections = TOOL_SECTIONS
         .iter()
         .map(|sec| {
             let mut slots = Vec::with_capacity(sec.len() + 1);
             for &t in *sec {
-                let mut slot = build_tool_slot(t, ws, retouch, scheme, tr);
+                if t == PainterTool::Move {
+                    slots.push(build_transform_slot(ws, tr));
+                }
+                let mut slot = build_tool_slot(t, ws, retouch, tr);
                 if transform_active {
                     slot.active = false;
                 }
                 slots.push(slot);
-                if t == PainterTool::Move {
-                    slots.push(build_transform_slot(ws, tr));
-                }
             }
             ToolSectionSpec { slots }
         })

@@ -316,25 +316,14 @@ pub fn view<'a>(
             PainterMsg::Studio,
         )
     } else if let Some(anchor) = snap.brush_picker_anchor {
-        if snap.canvas_control_scheme == photon_painter_engine::CanvasControlScheme::Photoshop {
-            studio::brush_picker_overlay(
-                tokens,
-                root.into(),
-                anchor,
-                &snap.brushes_spec,
-                window_size,
-                PainterMsg::Studio,
-            )
-        } else {
-            photon_painter_ui_iced_kit::popup_palette_overlay(
-                tokens,
-                root.into(),
-                anchor,
-                &snap.popup_palette,
-                window_size,
-                PainterMsg::Studio,
-            )
-        }
+        photon_painter_ui_iced_kit::popup_palette_overlay(
+            tokens,
+            root.into(),
+            anchor,
+            &snap.popup_palette,
+            window_size,
+            PainterMsg::Studio,
+        )
     } else if snap.popup_palette_open {
         let center = Point::new(window_size.width * 0.5, window_size.height * 0.5);
         photon_painter_ui_iced_kit::popup_palette_overlay(

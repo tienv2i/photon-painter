@@ -434,6 +434,10 @@ impl PainterApp {
                     self.exec("key.f7", CommandInvocation::new("painter.view.toggleSidebar", serde_json::json!({})));
                     return Task::none();
                 }
+                keyboard::key::Named::F11 if !self.snapshot.splash_open => {
+                    self.exec("key.f11", CommandInvocation::new("painter.view.cycleScreenMode", serde_json::json!({})));
+                    return Task::none();
+                }
                 keyboard::key::Named::Tab if !self.snapshot.splash_open || modifiers.command() => {
                     return self.handle_tab_shortcut(modifiers);
                 }
@@ -840,6 +844,7 @@ fn physical_code_to_key(code: keyboard::key::Code) -> Option<keyboard::Key> {
         Code::F5 => return Some(keyboard::Key::Named(Named::F5)),
         Code::F6 => return Some(keyboard::Key::Named(Named::F6)),
         Code::F7 => return Some(keyboard::Key::Named(Named::F7)),
+        Code::F11 => return Some(keyboard::Key::Named(Named::F11)),
         Code::ArrowUp => return Some(keyboard::Key::Named(Named::ArrowUp)),
         Code::ArrowDown => return Some(keyboard::Key::Named(Named::ArrowDown)),
         Code::ArrowLeft => return Some(keyboard::Key::Named(Named::ArrowLeft)),
@@ -856,86 +861,29 @@ pub(crate) fn shortcut_command(
     has_doc: bool,
     splash_open: bool,
 ) -> Option<CommandInvocation> {
-    shortcut_command_with_mode(key, mods, has_doc, splash_open, false)
+    shortcut_command_with_scheme(key, mods, has_doc, splash_open, photon_painter_engine::CanvasControlScheme::Krita)
 }
 
-pub(crate) fn shortcut_command_with_mode(
-    key: &keyboard::Key,
-    mods: keyboard::Modifiers,
-    has_doc: bool,
-    splash_open: bool,
-    krita_mode: bool,
-) -> Option<CommandInvocation> {
-    let scheme = if krita_mode {
-        photon_painter_engine::CanvasControlScheme::Krita
-    } else {
-        photon_painter_engine::CanvasControlScheme::Photoshop
-    };
-    shortcut_command_with_scheme(key, mods, has_doc, splash_open, scheme)
-}
-
-fn view_or_opacity_shortcut(
-    ch: &str,
-    mods: keyboard::Modifiers,
-    has_doc: bool,
-    scheme: photon_painter_engine::CanvasControlScheme,
-) -> Option<CommandInvocation> {
-    if scheme.krita_view_number_keys() && has_doc {
-        match ch {
-            "1" => return Some(CommandInvocation::new("painter.view.zoomReset", serde_json::json!({ "fit": false }))),
-            "2" => return Some(CommandInvocation::new("painter.view.zoomReset", serde_json::json!({ "fit": true }))),
-            "4" => {
-                return Some(CommandInvocation::new(
-                    "painter.view.rotate",
-                    serde_json::json!({ "delta_deg": -15.0, "respect_mirror": true }),
-                ));
-            }
-            "5" => return Some(CommandInvocation::new("painter.view.rotate.reset", serde_json::json!({}))),
-            "6" => {
-                return Some(CommandInvocation::new(
-                    "painter.view.rotate",
-                    serde_json::json!({ "delta_deg": 15.0, "respect_mirror": true }),
-                ));
-            }
-            _ => {}
-        }
+fn view_shortcut(ch: &str, mods: keyboard::Modifiers, has_doc: bool) -> Option<CommandInvocation> {
+    if !has_doc || mods.shift() {
+        return None;
     }
-    if has_doc && ch == "m" {
-        if scheme.m_key_mirrors_canvas() && !mods.shift() {
-            return Some(CommandInvocation::new("painter.view.toggleMirror", serde_json::json!({})));
-        }
-        if scheme == photon_painter_engine::CanvasControlScheme::Hybrid && mods.shift() {
-            return Some(CommandInvocation::new("painter.view.toggleMirror", serde_json::json!({})));
-        }
+    match ch {
+        "1" => Some(CommandInvocation::new("painter.view.zoomReset", serde_json::json!({ "fit": false }))),
+        "2" => Some(CommandInvocation::new("painter.view.zoomReset", serde_json::json!({ "fit": true }))),
+        "4" => Some(CommandInvocation::new(
+            "painter.view.rotate",
+            serde_json::json!({ "delta_deg": -15.0, "respect_mirror": true }),
+        )),
+        "5" => Some(CommandInvocation::new("painter.view.rotate.reset", serde_json::json!({}))),
+        "6" => Some(CommandInvocation::new(
+            "painter.view.rotate",
+            serde_json::json!({ "delta_deg": 15.0, "respect_mirror": true }),
+        )),
+        "m" => Some(CommandInvocation::new("painter.view.toggleMirror", serde_json::json!({}))),
+        "w" => Some(CommandInvocation::new("painter.view.toggleWrapAround", serde_json::json!({}))),
+        _ => None,
     }
-    if has_doc && ch == "w" {
-        if scheme.w_key_toggles_wrap_around() && !mods.shift() {
-            return Some(CommandInvocation::new("painter.view.toggleWrapAround", serde_json::json!({})));
-        }
-        if scheme == photon_painter_engine::CanvasControlScheme::Hybrid && mods.shift() {
-            return Some(CommandInvocation::new("painter.view.toggleWrapAround", serde_json::json!({})));
-        }
-    }
-    if !scheme.krita_view_number_keys() && has_doc {
-        let pct = match ch {
-            "1" | "!" => Some(10.0),
-            "2" | "@" => Some(20.0),
-            "3" | "#" => Some(30.0),
-            "4" | "$" => Some(40.0),
-            "5" | "%" => Some(50.0),
-            "6" | "^" => Some(60.0),
-            "7" | "&" => Some(70.0),
-            "8" | "*" => Some(80.0),
-            "9" | "(" => Some(90.0),
-            "0" | ")" => Some(100.0),
-            _ => None,
-        };
-        if let Some(val) = pct {
-            let key = if mods.shift() { "flow" } else { "opacity" };
-            return Some(CommandInvocation::new("painter.brush.set", serde_json::json!({ key: val })));
-        }
-    }
-    None
 }
 
 // Ctrl+Alt+digits also address channels. Keep that mapping outside the raster brush tools.
@@ -968,7 +916,7 @@ pub(crate) fn shortcut_command_with_scheme(
     mods: keyboard::Modifiers,
     has_doc: bool,
     splash_open: bool,
-    scheme: photon_painter_engine::CanvasControlScheme,
+    _scheme: photon_painter_engine::CanvasControlScheme,
 ) -> Option<CommandInvocation> {
     let ch = match key.as_ref() {
         keyboard::Key::Character(c) => c.to_ascii_lowercase(),
@@ -980,7 +928,7 @@ pub(crate) fn shortcut_command_with_scheme(
     if splash_open {
         return None;
     }
-    // PhotoCraft #4911: Alt+Shift+, / Alt+Shift+. rotate canvas view by ±15° (respecting mirror).
+    // Alt+Shift+, / Alt+Shift+. rotate canvas view by ±15° (respecting mirror).
     if mods.alt() && mods.shift() && has_doc {
         return match ch.as_str() {
             "," | "<" => Some(CommandInvocation::new(
@@ -1000,7 +948,7 @@ pub(crate) fn shortcut_command_with_scheme(
         }
         return None;
     }
-    if let Some(cmd) = view_or_opacity_shortcut(&ch, mods, has_doc, scheme) {
+    if let Some(cmd) = view_shortcut(&ch, mods, has_doc) {
         return Some(cmd);
     }
     match ch.as_str() {
@@ -1018,11 +966,13 @@ pub(crate) fn shortcut_command_with_scheme(
         "x" => Some(CommandInvocation::new("painter.colors.swap", serde_json::json!({}))),
         "d" => Some(CommandInvocation::new("painter.colors.reset", serde_json::json!({}))),
         "q" => Some(CommandInvocation::new("painter.select.quick_mask.toggle", serde_json::json!({}))),
-        "f" => Some(CommandInvocation::new("painter.view.cycleScreenMode", serde_json::json!({}))),
-        "v" if has_doc && scheme.v_draws_brush_line() && !mods.shift() => {
-            Some(CommandInvocation::new("painter.brush.geometry", serde_json::json!({"kind":"line"})))
+        "f" if mods.shift() => {
+            Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "outline_fill" })))
         }
-        "v" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "move" }))),
+        "f" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "fill_bucket" }))),
+        "v" if has_doc && !mods.shift() => {
+            Some(CommandInvocation::new("painter.brush.geometry", serde_json::json!({ "kind": "line" })))
+        }
         "m" | "l" | "w" | "o" if mods.shift() => {
             let tool = match ch.as_str() {
                 "m" => "marquee_rect",
@@ -1032,9 +982,7 @@ pub(crate) fn shortcut_command_with_scheme(
             };
             Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": tool, "cycle": true })))
         }
-        "m" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "marquee_rect" }))),
         "l" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "lasso" }))),
-        "w" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "quick_select" }))),
         "c" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "crop" }))),
         "j" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "spot_healing" }))),
         "b" if mods.shift() => {
@@ -1042,21 +990,21 @@ pub(crate) fn shortcut_command_with_scheme(
         }
         "b" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "brush" }))),
         "s" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "clone_stamp" }))),
-        "e" if scheme.e_key_toggles_eraser_mode() => {
-            Some(CommandInvocation::new("painter.brush.toggleEraserMode", serde_json::json!({})))
+        "e" if mods.shift() => {
+            Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "eraser" })))
         }
-        "e" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "eraser" }))),
-        "g" if mods.shift() => {
-            Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "gradient" })))
-        }
-        "g" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "fill_bucket" }))),
+        "e" => Some(CommandInvocation::new("painter.brush.toggleEraserMode", serde_json::json!({}))),
+        "g" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "gradient" }))),
         "o" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "dodge" }))),
         "i" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "eyedropper" }))),
         "p" if mods.shift() => {
             Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "pen", "cycle": true })))
         }
         "p" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "pen" }))),
-        "t" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "type" }))),
+        "t" if mods.shift() => {
+            Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "type" })))
+        }
+        "t" => Some(CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "move" }))),
         "a" if mods.shift() => Some(CommandInvocation::new(
             "painter.tool.select",
             serde_json::json!({ "tool": "path_select", "cycle": true }),
@@ -1123,7 +1071,7 @@ fn doc_modifier_shortcut(ch: &str, shift: bool, alt: bool) -> Option<(&'static s
         ("9", _, _) => ("painter.channels.target", serde_json::json!({ "target": "alpha", "index": 3 })),
         ("\\", _, _) => ("painter.channels.target", serde_json::json!({ "target": "mask" })),
         ("h", false, false) => ("painter.view.toggleSelectionEdges", serde_json::json!({})),
-        ("a", true, false) => ("painter.filter.cameraRaw.open", serde_json::json!({})),
+        ("a", true, false) => ("painter.select.deselect", serde_json::json!({})),
         ("a", _, _) => ("painter.select.all", serde_json::json!({})),
         ("d", true, true) => ("painter.dialog.transform.each", serde_json::json!({})),
         ("d", true, false) => ("painter.select.reselect", serde_json::json!({})),
@@ -1255,11 +1203,7 @@ mod shape_shortcut_tests {
                 }
             }
             let v = resolve("v", keyboard::Modifiers::empty());
-            if scheme == CanvasControlScheme::Krita {
-                assert!(v.is_some_and(|c| c.params["kind"] == "line"));
-            } else {
-                assert!(v.is_some_and(|c| c.params["tool"] == "move"));
-            }
+            assert!(v.is_some_and(|c| c.id == "painter.brush.geometry" && c.params["kind"] == "line"));
             assert!(scheme.plain_geometry_press(false, false, false));
             assert!(!scheme.plain_geometry_press(true, false, false));
             assert!(!scheme.plain_geometry_press(false, true, false));
@@ -1398,16 +1342,26 @@ mod shape_shortcut_tests {
             .map(|c| c.id),
             Some("painter.view.toggleSnap".into())
         );
-        // Shift+5 sets Brush Flow to 50% in Photoshop / Hybrid schemes.
-        let flow = shortcut_command_with_scheme(
-            &keyboard::Key::Character("5".into()),
-            keyboard::Modifiers::SHIFT,
-            true,
-            false,
-            CanvasControlScheme::Photoshop,
+        // Unified Krita standard: 1/2/4/5/6 control view zoom/rotation, Ctrl+Shift+A deselects.
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("1".into()), keyboard::Modifiers::NONE, true, false)
+                .map(|c| (c.id, c.params["fit"].clone())),
+            Some(("painter.view.zoomReset".into(), serde_json::json!(false)))
         );
-        assert_eq!(flow.as_ref().map(|c| c.id.as_str()), Some("painter.brush.set"));
-        assert_eq!(flow.as_ref().map(|c| &c.params["flow"]), Some(&serde_json::json!(50.0)));
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("2".into()), keyboard::Modifiers::NONE, true, false)
+                .map(|c| (c.id, c.params["fit"].clone())),
+            Some(("painter.view.zoomReset".into(), serde_json::json!(true)))
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("5".into()), keyboard::Modifiers::NONE, true, false)
+                .map(|c| c.id),
+            Some("painter.view.rotate.reset".into())
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("a".into()), ctrl_shift, true, false).map(|c| c.id),
+            Some("painter.select.deselect".into())
+        );
     }
 
     #[test]
@@ -1421,21 +1375,87 @@ mod shape_shortcut_tests {
     }
 
     #[test]
-    fn e_key_toggles_eraser_mode_in_krita_and_selects_eraser_in_ps_hybrid() {
-        use photon_painter_engine::CanvasControlScheme;
+    fn unified_krita_tool_and_view_shortcuts_resolve() {
         let none = keyboard::Modifiers::empty();
-        let krita = shortcut_command_with_scheme(
-            &keyboard::Key::Character("e".into()),
-            none,
-            true,
-            false,
-            CanvasControlScheme::Krita,
+        let shift = keyboard::Modifiers::SHIFT;
+        let ctrl = keyboard::Modifiers::COMMAND;
+
+        // T = Move, Shift+T = Type, Ctrl+T = Free Transform
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("t".into()), none, true, false)
+                .map(|c| (c.id, c.params["tool"].clone())),
+            Some(("painter.tool.select".into(), serde_json::json!("move")))
         );
-        assert_eq!(krita.as_ref().map(|c| c.id.as_str()), Some("painter.brush.toggleEraserMode"));
-        for scheme in [CanvasControlScheme::Photoshop, CanvasControlScheme::Hybrid] {
-            let cmd = shortcut_command_with_scheme(&keyboard::Key::Character("e".into()), none, true, false, scheme);
-            assert_eq!(cmd.as_ref().map(|c| c.id.as_str()), Some("painter.tool.select"));
-            assert_eq!(cmd.as_ref().map(|c| &c.params["tool"]), Some(&serde_json::json!("eraser")));
-        }
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("t".into()), shift, true, false)
+                .map(|c| (c.id, c.params["tool"].clone())),
+            Some(("painter.tool.select".into(), serde_json::json!("type")))
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("t".into()), ctrl, true, false).map(|c| c.id),
+            Some("painter.transform.begin".into())
+        );
+
+        // F = Fill Bucket, Shift+F = Outline Fill, G = Gradient
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("f".into()), none, true, false)
+                .map(|c| (c.id, c.params["tool"].clone())),
+            Some(("painter.tool.select".into(), serde_json::json!("fill_bucket")))
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("f".into()), shift, true, false)
+                .map(|c| (c.id, c.params["tool"].clone())),
+            Some(("painter.tool.select".into(), serde_json::json!("outline_fill")))
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("g".into()), none, true, false)
+                .map(|c| (c.id, c.params["tool"].clone())),
+            Some(("painter.tool.select".into(), serde_json::json!("gradient")))
+        );
+
+        // E = Toggle Eraser Mode, Shift+E = Eraser tool
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("e".into()), none, true, false).map(|c| c.id),
+            Some("painter.brush.toggleEraserMode".into())
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("e".into()), shift, true, false)
+                .map(|c| (c.id, c.params["tool"].clone())),
+            Some(("painter.tool.select".into(), serde_json::json!("eraser")))
+        );
+
+        // M = Mirror, Shift+M = Marquee cycle; W = Wrap-Around, Shift+W = Quick Select cycle
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("m".into()), none, true, false).map(|c| c.id),
+            Some("painter.view.toggleMirror".into())
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("m".into()), shift, true, false).map(|c| (
+                c.id,
+                c.params["tool"].clone(),
+                c.params["cycle"].clone()
+            )),
+            Some(("painter.tool.select".into(), serde_json::json!("marquee_rect"), serde_json::json!(true)))
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("w".into()), none, true, false).map(|c| c.id),
+            Some("painter.view.toggleWrapAround".into())
+        );
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("w".into()), shift, true, false).map(|c| (
+                c.id,
+                c.params["tool"].clone(),
+                c.params["cycle"].clone()
+            )),
+            Some(("painter.tool.select".into(), serde_json::json!("quick_select"), serde_json::json!(true)))
+        );
+
+        // V = Brush Line (when doc open; no-op without doc)
+        assert_eq!(
+            shortcut_command(&keyboard::Key::Character("v".into()), none, true, false)
+                .map(|c| (c.id, c.params["kind"].clone())),
+            Some(("painter.brush.geometry".into(), serde_json::json!("line")))
+        );
+        assert!(shortcut_command(&keyboard::Key::Character("v".into()), none, false, false).is_none());
     }
 }

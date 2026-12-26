@@ -1178,7 +1178,7 @@ impl PainterSnapshot {
         let snapped_bounds = active_snapped_bounds(doc_visible, ws, docs.active_id, deferred_offsets);
         let snap_active = snapped_bounds.is_some() && ws.snap_enabled && ws.show_guides;
         let guides = build_stage_guides(doc_visible, docs.active_doc(), ws, snap_active, snapped_bounds);
-        let tool_rail = build_tool_rail(ws, retouch, ui.canvas_control_scheme, &tr);
+        let tool_rail = build_tool_rail(ws, retouch, &tr);
         let brushes_spec = crate::sidebar_snapshot::build_brushes_spec(ws, &tr);
         let right_sidebar =
             build_right_sidebar(docs, ws, &session.history_entries(), cache_hints.histogram, brushes_spec.clone(), &tr);

@@ -439,7 +439,7 @@ mod tests {
         };
         assert_eq!(ids.len(), 3);
 
-        for scheme in [CanvasControlScheme::Photoshop, CanvasControlScheme::Krita, CanvasControlScheme::Hybrid] {
+        for &scheme in CanvasControlScheme::ALL {
             app.snapshot.canvas_control_scheme = scheme;
             app.pending_tab_bar_scroll = None;
             let _ = app.handle_key_shortcut(Key::Character("1".into()), Modifiers::ALT);

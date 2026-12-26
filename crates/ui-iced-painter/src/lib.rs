@@ -3050,7 +3050,7 @@ mod tests {
 
         // 1. Shortcuts W/J/S/O/R/Q resolve to expected commands.
         for (ch, expected_id) in [
-            ("w", "painter.tool.select"),
+            ("w", "painter.view.toggleWrapAround"),
             ("j", "painter.tool.select"),
             ("s", "painter.tool.select"),
             ("o", "painter.tool.select"),
@@ -3263,85 +3263,34 @@ mod tests {
         app.exec("t.new", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 100 })));
         app.exec("t.brush", CommandInvocation::new("painter.tool.select", json!({ "tool": "brush" })));
 
-        // 0. Default is Krita mode (`krita_canvas_mode == true`); disable it to verify PhotoCraft mode:
-        //    M -> Marquee, Alt+Shift+. -> Rotate Right 15°, Shift+Left-drag does NOT resize brush.
+        // 0. Unified Krita standard: M -> Mirror, Shift+M -> Marquee, 4 -> Rotate -15°, Alt+Shift+. -> Rotate +15°.
         assert!(app.snapshot.krita_canvas_mode);
-        app.exec("t.photocraft", CommandInvocation::new("settings.apply", json!({ "krita_canvas_mode": false })));
-        assert!(!app.snapshot.krita_canvas_mode);
-        let m_photocraft = crate::shortcuts::shortcut_command_with_mode(
-            &keyboard::Key::Character("m".into()),
-            keyboard::Modifiers::empty(),
-            true,
-            false,
-            false,
-        );
-        assert_eq!(m_photocraft.as_ref().map(|c| c.id.as_str()), Some("painter.tool.select"));
-        let rot_photocraft = crate::shortcuts::shortcut_command_with_mode(
+        let rot_alt_shift = crate::shortcuts::shortcut_command(
             &keyboard::Key::Character(".".into()),
             keyboard::Modifiers::ALT | keyboard::Modifiers::SHIFT,
             true,
             false,
-            false,
         );
-        assert_eq!(rot_photocraft.as_ref().map(|c| c.id.as_str()), Some("painter.view.rotate"));
-
-        let start_brush_pc = session
-            .lock()
-            .ok()
-            .and_then(|g| g.slot::<photon_painter_engine::PainterState>().ok().map(|w| w.brush_size))
-            .unwrap_or(0.0);
-        app.modifiers = keyboard::Modifiers::SHIFT;
-        let _ = app.handle_stage_pointer(StagePointerEvent {
-            kind: StagePointerKind::Pressed(mouse::Button::Left),
-            doc_pos: [100.0, 50.0],
-            stage_pos: Point::new(500.0, 400.0),
-            stage_size: Size::new(1000.0, 800.0),
-        });
-        let _ = app.handle_stage_pointer(StagePointerEvent {
-            kind: StagePointerKind::Moved,
-            doc_pos: [120.0, 50.0],
-            stage_pos: Point::new(550.0, 400.0),
-            stage_size: Size::new(1000.0, 800.0),
-        });
-        let _ = app.handle_stage_pointer(StagePointerEvent {
-            kind: StagePointerKind::Released(mouse::Button::Left),
-            doc_pos: [120.0, 50.0],
-            stage_pos: Point::new(550.0, 400.0),
-            stage_size: Size::new(1000.0, 800.0),
-        });
-        app.modifiers = keyboard::Modifiers::empty();
-        let after_brush_pc = session
-            .lock()
-            .ok()
-            .and_then(|g| g.slot::<photon_painter_engine::PainterState>().ok().map(|w| w.brush_size))
-            .unwrap_or(0.0);
-        assert!((after_brush_pc - start_brush_pc).abs() < 1e-3);
-
-        // Enable Krita canvas mode via Settings
-        app.exec("t.krita", CommandInvocation::new("settings.apply", json!({ "krita_canvas_mode": true })));
-        assert!(app.snapshot.krita_canvas_mode);
-        let m_krita = crate::shortcuts::shortcut_command_with_mode(
+        assert_eq!(rot_alt_shift.as_ref().map(|c| c.id.as_str()), Some("painter.view.rotate"));
+        let m_krita = crate::shortcuts::shortcut_command(
             &keyboard::Key::Character("m".into()),
             keyboard::Modifiers::empty(),
             true,
             false,
-            true,
         );
         assert_eq!(m_krita.as_ref().map(|c| c.id.as_str()), Some("painter.view.toggleMirror"));
-        let shift_m_krita = crate::shortcuts::shortcut_command_with_mode(
+        let shift_m_krita = crate::shortcuts::shortcut_command(
             &keyboard::Key::Character("m".into()),
             keyboard::Modifiers::SHIFT,
             true,
             false,
-            true,
         );
         assert_eq!(shift_m_krita.as_ref().map(|c| c.id.as_str()), Some("painter.tool.select"));
-        let key4_krita = crate::shortcuts::shortcut_command_with_mode(
+        let key4_krita = crate::shortcuts::shortcut_command(
             &keyboard::Key::Character("4".into()),
             keyboard::Modifiers::empty(),
             true,
             false,
-            true,
         );
         assert_eq!(key4_krita.as_ref().map(|c| c.id.as_str()), Some("painter.view.rotate"));
 
@@ -3516,27 +3465,15 @@ mod tests {
         assert_eq!(find_slot(&app.snapshot, "brush").map(|s| s.group_items.len()), Some(2));
         assert_eq!(find_slot(&app.snapshot, "eraser").map(|s| s.group_items.len()), Some(1));
         assert_eq!(find_slot(&app.snapshot, "shape").map(|s| s.group_items.len()), Some(8));
-        // Switching canvas controls preserves the first slot.
+        // Krita Toolbox order: first slot is PathSelect (Select Shapes).
         let first_id = |snap: &PainterSnapshot| snap.tool_rail.sections[0].slots[0].active_item.id.clone();
-        assert_eq!(first_id(&app.snapshot), "move");
-        if let Ok(mut g) = session.lock()
-            && let Ok(ui) = g.slot_mut::<photon_painter_engine::UiState>()
-        {
-            ui.canvas_control_scheme = photon_painter_engine::CanvasControlScheme::Photoshop;
-        }
-        app.refresh_snapshot();
-        assert_eq!(first_id(&app.snapshot), "move");
-        if let Ok(mut g) = session.lock()
-            && let Ok(ui) = g.slot_mut::<photon_painter_engine::UiState>()
-        {
-            ui.canvas_control_scheme = photon_painter_engine::CanvasControlScheme::Krita;
-        }
-        app.refresh_snapshot();
+        assert_eq!(first_id(&app.snapshot), "path_select");
 
-        // 2. PathSelect icon != Move icon; Gradient shortcut == "Shift+G".
+        // 2. PathSelect icon != Move icon; Krita shortcuts: FillBucket == "F", Gradient == "G", Move == "T".
         assert_ne!(PainterTool::PathSelect.icon(), PainterTool::Move.icon());
-        assert_eq!(PainterTool::FillBucket.shortcut(), "G");
-        assert_eq!(PainterTool::Gradient.shortcut(), "Shift+G");
+        assert_eq!(find_slot(&app.snapshot, "fill_bucket").map(|s| s.active_item.shortcut), Some("F".to_string()));
+        assert_eq!(find_slot(&app.snapshot, "gradient").map(|s| s.active_item.shortcut), Some("G".to_string()));
+        assert_eq!(find_slot(&app.snapshot, "move").map(|s| s.active_item.shortcut), Some("T".to_string()));
 
         // 3. Flyout open/select/Escape lifecycle.
         let _ = app.handle_studio_event(StudioEvent::ToggleToolFlyout(Some("blur".to_string())));
@@ -3683,12 +3620,11 @@ mod tests {
         });
         assert_eq!(sel_bounds2, Some(photon_painter_engine::PixelRect::new(18, 18, 34, 34)));
 
-        // 3. Ctrl/Cmd + Drag from Brush tool extracts raster selection via Cut and moves it on a new layer.
+        // 3. Ctrl/Cmd + Drag from a non-paint tool (e.g. Marquee) extracts raster selection via Cut and moves it on a new layer.
         app.exec(
-            "test.pc",
-            CommandInvocation::new("settings.apply", serde_json::json!({ "krita_canvas_mode": false })),
+            "test.marquee",
+            CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "marquee_rect" })),
         );
-        app.exec("test.brush", CommandInvocation::new("painter.tool.select", serde_json::json!({ "tool": "brush" })));
         app.modifiers = keyboard::Modifiers::CTRL;
         let _ = app.handle_stage_pointer(StagePointerEvent {
             kind: StagePointerKind::Pressed(mouse::Button::Left),
@@ -4803,8 +4739,6 @@ mod tests {
         app.exec("b.init", CommandInvocation::new("painter.brush.set", json!({ "size": 30.0, "hardness": 50.0 })));
 
         assert!(app.snapshot.krita_canvas_mode);
-        app.exec("t.photocraft", CommandInvocation::new("settings.apply", json!({ "krita_canvas_mode": false })));
-        assert!(!app.snapshot.krita_canvas_mode);
         app.modifiers = keyboard::Modifiers::ALT;
         let _ = app.handle_stage_pointer(StagePointerEvent {
             kind: StagePointerKind::Pressed(mouse::Button::Right),
@@ -5144,7 +5078,7 @@ mod tests {
     }
 
     #[test]
-    fn canvas_control_schemes_separate_photoshop_krita_and_hybrid() {
+    fn unified_krita_canvas_controls_scroll_resize_and_shortcuts() {
         use iced::{Point, Size, keyboard, mouse};
         use photon_painter_engine::{CanvasControlScheme, PainterState};
         use photon_painter_ui_iced_kit::{StagePointerEvent, StagePointerKind};
@@ -5154,7 +5088,7 @@ mod tests {
         app.exec("d.new", CommandInvocation::new("painter.doc.new", json!({ "width": 400, "height": 400 })));
         app.exec("t.brush", CommandInvocation::new("painter.tool.select", json!({ "tool": "brush" })));
 
-        // 1. Default is Krita: plain scroll zooms; M mirrors; 5 resets rotation.
+        // 1. Unified Krita standard: plain scroll zooms; Ctrl+Scroll pans vertically; Shift+Scroll pans horizontally.
         assert_eq!(app.snapshot.canvas_control_scheme, CanvasControlScheme::Krita);
         let scroll_ev = StagePointerEvent {
             kind: StagePointerKind::Scrolled(mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 }),
@@ -5165,56 +5099,25 @@ mod tests {
         let _ = app.handle_stage_pointer(scroll_ev);
         assert!(app.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override).is_some());
 
-        // 2. Pure Photoshop: plain scroll pans vertically without changing zoom; Alt+Scroll zooms; M=Marquee, 5=50% opacity.
-        app.exec("s.ps", CommandInvocation::new("settings.apply", json!({ "canvas_control_scheme": "photoshop" })));
-        assert_eq!(app.snapshot.canvas_control_scheme, CanvasControlScheme::Photoshop);
-        let zoom_before = app.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override);
         let pan_before = app.snapshot.active_doc.as_ref().map_or([0.0, 0.0], |d| d.pan);
-        let _ = app.handle_stage_pointer(scroll_ev);
-        assert_eq!(app.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override), zoom_before);
-        assert!(
-            (app.snapshot.active_doc.as_ref().map_or(0.0, |d| d.pan[1]) - pan_before[1]).abs() > 1.0,
-            "Photoshop plain scroll should pan vertically"
-        );
-        app.modifiers = keyboard::Modifiers::ALT;
+        app.modifiers = keyboard::Modifiers::COMMAND;
         let _ = app.handle_stage_pointer(scroll_ev);
         app.modifiers = keyboard::Modifiers::empty();
-        assert_ne!(
-            app.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override),
-            zoom_before,
-            "Photoshop Alt+Scroll should zoom"
-        );
-        assert_eq!(
-            crate::shortcuts::shortcut_command_with_scheme(
-                &keyboard::Key::Character("5".into()),
-                keyboard::Modifiers::empty(),
-                true,
-                false,
-                CanvasControlScheme::Photoshop,
-            )
-            .as_ref()
-            .map(|c| c.id.as_str()),
-            Some("painter.brush.set")
+        assert!(
+            (app.snapshot.active_doc.as_ref().map_or(0.0, |d| d.pan[1]) - pan_before[1]).abs() > 1.0,
+            "Ctrl+Scroll should pan vertically"
         );
 
-        // 3. Hybrid: plain scroll zooms; M=Marquee, Shift+M=Mirror, 5=Opacity; Shift+Drag resizes brush; Ctrl+Press temp-moves.
-        app.exec("s.hyb", CommandInvocation::new("settings.apply", json!({ "canvas_control_scheme": "hybrid" })));
-        assert_eq!(app.snapshot.canvas_control_scheme, CanvasControlScheme::Hybrid);
-        let zoom_hyb_before = app.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override);
+        let pan_before_x = app.snapshot.active_doc.as_ref().map_or([0.0, 0.0], |d| d.pan);
+        app.modifiers = keyboard::Modifiers::SHIFT;
         let _ = app.handle_stage_pointer(scroll_ev);
-        assert_ne!(app.snapshot.active_doc.as_ref().and_then(|d| d.zoom_override), zoom_hyb_before);
-        assert_eq!(
-            crate::shortcuts::shortcut_command_with_scheme(
-                &keyboard::Key::Character("m".into()),
-                keyboard::Modifiers::SHIFT,
-                true,
-                false,
-                CanvasControlScheme::Hybrid,
-            )
-            .as_ref()
-            .map(|c| c.id.as_str()),
-            Some("painter.view.toggleMirror")
+        app.modifiers = keyboard::Modifiers::empty();
+        assert!(
+            (app.snapshot.active_doc.as_ref().map_or(0.0, |d| d.pan[0]) - pan_before_x[0]).abs() > 1.0,
+            "Shift+Scroll should pan horizontally"
         );
+
+        // 2. Shift+Left-Drag resizes brush on canvas.
         app.exec("b.sz", CommandInvocation::new("painter.brush.set", json!({ "size": 20.0 })));
         app.modifiers = keyboard::Modifiers::SHIFT;
         let _ = app.handle_stage_pointer(StagePointerEvent {
@@ -5238,7 +5141,7 @@ mod tests {
         app.modifiers = keyboard::Modifiers::empty();
         let after_size =
             session.lock().ok().and_then(|g| g.slot::<PainterState>().ok().map(|ws| ws.brush_size)).unwrap_or(0.0);
-        assert!(after_size > 30.0, "Hybrid Shift+Left-Drag should resize brush, got {after_size}");
+        assert!(after_size > 30.0, "Krita Shift+Left-Drag should resize brush, got {after_size}");
     }
 
     #[test]
@@ -5384,28 +5287,16 @@ mod tests {
             .and_then(|g| g.slot::<photon_painter_engine::painter::RetouchState>().ok().map(|r| r.dodge_mode));
         assert_eq!(mode_after, Some(photon_painter_engine::painter::ToneMode::Burn));
 
-        // ToolRail Marquee shortcut reflects CanvasControlScheme ("" in Krita, "M" in Photoshop/Hybrid).
-        for (scheme, expected_sc) in [
-            (CanvasControlScheme::Krita, ""),
-            (CanvasControlScheme::Photoshop, "M"),
-            (CanvasControlScheme::Hybrid, "M"),
-        ] {
-            if let Ok(mut g) = session.lock()
-                && let Ok(ui) = g.slot_mut::<UiState>()
-            {
-                ui.canvas_control_scheme = scheme;
-            }
-            app.refresh_snapshot();
-            let marquee_sc = app
-                .snapshot
-                .tool_rail
-                .sections
-                .iter()
-                .flat_map(|s| s.slots.iter())
-                .find(|slot| slot.active_item.id == "marquee_rect")
-                .map(|slot| slot.active_item.shortcut.as_str());
-            assert_eq!(marquee_sc, Some(expected_sc), "scheme {scheme:?}");
-        }
+        // ToolRail Marquee shortcut follows the unified Krita standard ("Shift+M").
+        let marquee_sc = app
+            .snapshot
+            .tool_rail
+            .sections
+            .iter()
+            .flat_map(|s| s.slots.iter())
+            .find(|slot| slot.active_item.id == "marquee_rect")
+            .map(|slot| slot.active_item.shortcut.as_str());
+        assert_eq!(marquee_sc, Some("Shift+M"));
     }
 
     #[test]
@@ -6953,7 +6844,7 @@ mod tests {
 
         // Ctrl Eyedropper hover on Brush/Eraser respects CanvasControlScheme::ctrl_picks_color_on_brush.
         app.modifiers = keyboard::Modifiers::COMMAND;
-        for scheme in [CanvasControlScheme::Krita, CanvasControlScheme::Photoshop, CanvasControlScheme::Hybrid] {
+        for &scheme in CanvasControlScheme::ALL {
             app.snapshot.canvas_control_scheme = scheme;
             let expected = scheme.ctrl_picks_color_on_brush().then_some(mouse::Interaction::Crosshair);
             app.snapshot.active_tool = PainterTool::Brush;
@@ -7101,8 +6992,6 @@ mod tests {
             app.compute_tool_cursor(app.compute_cursor_override()),
             Some(ToolCursorSpec::new(ToolCursorGlyph::Eyedropper, ToolCursorBadge::None))
         );
-        app.snapshot.canvas_control_scheme = CanvasControlScheme::Photoshop;
-        assert_eq!(app.compute_tool_cursor(app.compute_cursor_override()), None);
 
         app.snapshot.active_tool = PainterTool::CloneStamp;
         app.modifiers = keyboard::Modifiers::empty();

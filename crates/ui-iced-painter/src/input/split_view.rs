@@ -144,15 +144,7 @@ impl PainterApp {
                 true
             }
             SplitScrollAction::Pan => {
-                let (px, py) = if scheme.scroll_zooms_by_default() {
-                    if self.modifiers.command() { (0.0, dy) } else { (dy, 0.0) }
-                } else if self.modifiers.command() {
-                    (dy, 0.0)
-                } else if self.modifiers.shift() {
-                    (dx * 3.0, dy * 3.0)
-                } else {
-                    (dx, dy)
-                };
+                let (px, py) = if self.modifiers.command() { (0.0, dy) } else { (dy, 0.0) };
                 self.snapshot.split_view.pan[0] += px;
                 self.snapshot.split_view.pan[1] += py;
                 true
@@ -180,19 +172,17 @@ mod tests {
     use super::{SplitScrollAction, classify_split_scroll, starts_split_rotate};
 
     #[test]
-    fn split_scroll_respects_all_three_schemes() {
+    fn split_scroll_follows_unified_krita_standard() {
         assert_eq!(classify_split_scroll(CanvasControlScheme::Krita, false, false, false), SplitScrollAction::Zoom);
-        assert_eq!(classify_split_scroll(CanvasControlScheme::Hybrid, false, false, false), SplitScrollAction::Zoom);
-        assert_eq!(classify_split_scroll(CanvasControlScheme::Photoshop, false, false, false), SplitScrollAction::Pan);
-        assert_eq!(classify_split_scroll(CanvasControlScheme::Photoshop, true, false, false), SplitScrollAction::Zoom);
+        assert_eq!(classify_split_scroll(CanvasControlScheme::Krita, true, false, false), SplitScrollAction::Zoom);
         assert_eq!(classify_split_scroll(CanvasControlScheme::Krita, false, true, false), SplitScrollAction::Pan);
+        assert_eq!(classify_split_scroll(CanvasControlScheme::Krita, false, false, true), SplitScrollAction::Pan);
     }
 
     #[test]
-    fn split_rotate_respects_all_three_schemes() {
+    fn split_rotate_follows_unified_krita_standard() {
         assert!(starts_split_rotate(CanvasControlScheme::Krita, mouse::Button::Middle, true, false));
-        assert!(starts_split_rotate(CanvasControlScheme::Hybrid, mouse::Button::Left, true, true));
-        assert!(!starts_split_rotate(CanvasControlScheme::Photoshop, mouse::Button::Middle, true, false));
+        assert!(starts_split_rotate(CanvasControlScheme::Krita, mouse::Button::Left, true, true));
         assert!(!starts_split_rotate(CanvasControlScheme::Krita, mouse::Button::Left, true, false));
     }
 }

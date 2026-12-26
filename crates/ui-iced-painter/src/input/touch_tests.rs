@@ -73,7 +73,7 @@ fn touch_transform_updates_camera_hot_path_in_all_control_schemes() {
             CommandInvocation::new("settings.apply", json!({ "canvas_control_scheme": scheme.id() })),
         );
         app.exec("test.reset", CommandInvocation::new("painter.view.resetAll", json!({})));
-        assert_eq!(app.snapshot.canvas_control_scheme, *scheme);
+        assert_eq!(app.snapshot.canvas_control_scheme, CanvasControlScheme::Krita);
 
         // Pivot at stage center keeps anchored zoom from perturbing the asserted pan delta.
         pointer(

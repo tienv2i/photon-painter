@@ -244,28 +244,28 @@ impl PainterTool {
     }
 }
 
-/// PhotoCraft tool-rail divider grouping (`TOOL_SECTIONS` parity, shared by all control schemes).
+/// Canonical Krita Toolbox 5-group layout (21 tools here; `L6` inserts `Transform` beside `Move` for 22 slots).
 pub const TOOL_SECTIONS: &[&[PainterTool]] = &[
-    &[PainterTool::Move],
+    // 1. Vector & Text (`PathSelect` flyout hosts `DirectSelect` & `Blend`)
+    &[PainterTool::PathSelect, PainterTool::Type, PainterTool::Pen, PainterTool::Shape],
+    // 2. Paint & Fill
     &[
-        PainterTool::MarqueeRect,
-        PainterTool::Lasso,
-        PainterTool::QuickSelect,
-        PainterTool::Crop,
-        PainterTool::Eyedropper,
-    ],
-    &[
-        PainterTool::SpotHealing,
         PainterTool::Brush,
-        PainterTool::CloneStamp,
         PainterTool::Eraser,
-        PainterTool::Gradient,
         PainterTool::FillBucket,
+        PainterTool::Gradient,
+        PainterTool::Eyedropper,
+        PainterTool::CloneStamp,
+        PainterTool::SpotHealing,
         PainterTool::Blur,
         PainterTool::Dodge,
     ],
-    &[PainterTool::Pen, PainterTool::Type, PainterTool::PathSelect, PainterTool::Shape],
-    &[PainterTool::Hand, PainterTool::RotateView, PainterTool::Zoom],
+    // 3. Transform & Move (`L6` inserts `Transform` next to `Move`)
+    &[PainterTool::Move, PainterTool::Crop],
+    // 4. Navigation
+    &[PainterTool::Zoom, PainterTool::Hand, PainterTool::RotateView],
+    // 5. Selection (`QuickSelect` flyout hosts `MagicWand`, `SimilarColor`, `ObjectSelection`, `SelectionBrush`)
+    &[PainterTool::MarqueeRect, PainterTool::Lasso, PainterTool::QuickSelect],
 ];
 
 /// Compatibility alias for clients that selected a layout by control scheme.

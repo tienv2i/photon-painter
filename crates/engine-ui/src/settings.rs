@@ -208,11 +208,15 @@ impl AppSettings {
     }
 
     /// Reads settings from `path`, returning defaults if missing or malformed.
+    /// Legacy `canvas_control_scheme` / `krita_canvas_mode` values are normalized to the unified Krita standard.
     pub fn load_from(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let mut loaded: Self = serde_json::from_str(&raw).unwrap_or_default();
+        loaded.canvas_control_scheme = crate::CanvasControlScheme::Krita;
+        loaded.krita_canvas_mode = true;
+        loaded
     }
 
     /// Reads settings from [`AppSettings::default_path`].
@@ -279,8 +283,8 @@ pub fn attach_storage(session: &mut Session, path: Option<PathBuf>, boot_backend
         ui.auto_hide_toolbar = loaded.auto_hide_toolbar;
         ui.show_viewer_controls = loaded.show_viewer_controls;
         ui.show_status_bar = loaded.show_status_bar;
-        ui.canvas_control_scheme = loaded.canvas_control_scheme;
-        ui.krita_canvas_mode = loaded.canvas_control_scheme == crate::CanvasControlScheme::Krita;
+        ui.canvas_control_scheme = crate::CanvasControlScheme::Krita;
+        ui.krita_canvas_mode = true;
         ui.shortcut_overrides = loaded.shortcut_overrides;
         ui.checkerboard_style = loaded.checkerboard_style;
         ui.checkerboard_size = loaded.checkerboard_size;
@@ -992,22 +996,6 @@ fn build_settings_dialog_schema(
 
     let mut extra_tabs = Vec::new();
     if scope == SettingsScope::Painter {
-        field_specs.push(DialogFieldSpec {
-            key: "canvas_control_scheme".to_string(),
-            label: "Canvas Controls".to_string(),
-            label_key: Some("ui.settings.canvas_control_scheme".to_string()),
-            kind: DialogFieldKind::LocalizedSelect {
-                options: crate::CanvasControlScheme::ALL
-                    .iter()
-                    .map(|s| DialogChoice { value: s.id().to_string(), label: s.label_key().to_string() })
-                    .collect(),
-            },
-            disabled: false,
-            ..Default::default()
-        });
-        general_keys.push("canvas_control_scheme".to_string());
-        fields.insert("canvas_control_scheme".to_string(), json!(settings.canvas_control_scheme.id()));
-        reset_fields.insert("canvas_control_scheme".to_string(), json!(defaults.canvas_control_scheme.id()));
         extra_tabs = build_painter_extra_tabs(settings, defaults, &mut field_specs, &mut fields, &mut reset_fields);
     }
 
@@ -1044,8 +1032,8 @@ impl SettingsSlotSnapshot {
         settings.auto_hide_toolbar = ui.auto_hide_toolbar;
         settings.show_viewer_controls = ui.show_viewer_controls;
         settings.show_status_bar = ui.show_status_bar;
-        settings.canvas_control_scheme = ui.canvas_control_scheme;
-        settings.krita_canvas_mode = ui.canvas_control_scheme == crate::CanvasControlScheme::Krita;
+        settings.canvas_control_scheme = crate::CanvasControlScheme::Krita;
+        settings.krita_canvas_mode = true;
         settings.shortcut_overrides = ui.shortcut_overrides.clone();
         settings.checkerboard_style = ui.checkerboard_style;
         settings.checkerboard_size = ui.checkerboard_size;
@@ -1138,9 +1126,9 @@ fn apply_settings_to_ui(
     if let Some(v) = p.show_status_bar {
         ui.show_status_bar = v;
     }
-    if let Some(sc) = enums.scheme {
-        ui.canvas_control_scheme = sc;
-        ui.krita_canvas_mode = sc == crate::CanvasControlScheme::Krita;
+    if enums.scheme.is_some() {
+        ui.canvas_control_scheme = crate::CanvasControlScheme::Krita;
+        ui.krita_canvas_mode = true;
     }
     if let Some(v) = enums.checker_style {
         ui.checkerboard_style = v;
@@ -1186,10 +1174,8 @@ fn cmd_settings_apply(s: &mut Session, params: &Value) -> Result<Value> {
         "canvas_control_scheme",
         crate::CanvasControlScheme::from_id,
     )? {
-        Some(sc) => Some(sc),
-        None => p
-            .krita_canvas_mode
-            .map(|k| if k { crate::CanvasControlScheme::Krita } else { crate::CanvasControlScheme::Photoshop }),
+        Some(_) => Some(crate::CanvasControlScheme::Krita),
+        None => p.krita_canvas_mode.map(|_| crate::CanvasControlScheme::Krita),
     };
     let enums = ParsedEnums {
         scheme: parsed_scheme,
@@ -1302,13 +1288,11 @@ fn cmd_settings_preview(s: &mut Session, params: &Value) -> Result<Value> {
     if let Some(v) = p.show_status_bar {
         ui.show_status_bar = v;
     }
-    if let Some(sc) = p.canvas_control_scheme.as_deref().and_then(crate::CanvasControlScheme::from_id) {
-        ui.canvas_control_scheme = sc;
-        ui.krita_canvas_mode = sc == crate::CanvasControlScheme::Krita;
-    } else if let Some(v) = p.krita_canvas_mode {
-        ui.canvas_control_scheme =
-            if v { crate::CanvasControlScheme::Krita } else { crate::CanvasControlScheme::Photoshop };
-        ui.krita_canvas_mode = v;
+    if p.canvas_control_scheme.as_deref().and_then(crate::CanvasControlScheme::from_id).is_some()
+        || p.krita_canvas_mode.is_some()
+    {
+        ui.canvas_control_scheme = crate::CanvasControlScheme::Krita;
+        ui.krita_canvas_mode = true;
     }
     if let Some(v) = p.checkerboard_style.as_deref().and_then(CheckerboardStyle::from_id) {
         ui.checkerboard_style = v;
@@ -1335,8 +1319,8 @@ fn cmd_settings_cancel(s: &mut Session, _: &Value) -> Result<Value> {
     ui.auto_hide_toolbar = saved.auto_hide_toolbar;
     ui.show_viewer_controls = saved.show_viewer_controls;
     ui.show_status_bar = saved.show_status_bar;
-    ui.canvas_control_scheme = saved.canvas_control_scheme;
-    ui.krita_canvas_mode = saved.canvas_control_scheme == crate::CanvasControlScheme::Krita;
+    ui.canvas_control_scheme = crate::CanvasControlScheme::Krita;
+    ui.krita_canvas_mode = true;
     ui.shortcut_overrides = saved.shortcut_overrides;
     ui.checkerboard_style = saved.checkerboard_style;
     ui.checkerboard_size = saved.checkerboard_size;
@@ -1468,8 +1452,8 @@ mod tests {
             auto_hide_toolbar: false,
             show_viewer_controls: true,
             show_status_bar: false,
-            canvas_control_scheme: crate::CanvasControlScheme::Hybrid,
-            krita_canvas_mode: false,
+            canvas_control_scheme: crate::CanvasControlScheme::Krita,
+            krita_canvas_mode: true,
             shortcut_overrides: BTreeMap::from([("shortcut.tool.brush".to_string(), "Alt+B".to_string())]),
             checkerboard_style: CheckerboardStyle::Light,
             checkerboard_size: CheckerboardSize::Large,
@@ -1508,7 +1492,7 @@ mod tests {
         let specs = out.data.get("field_specs").and_then(Value::as_array).ok_or("missing field_specs")?;
         let keys: Vec<&str> = specs.iter().filter_map(|f| f.get("key").and_then(Value::as_str)).collect();
         assert!(!keys.contains(&"viewer_backend"));
-        assert!(keys.contains(&"canvas_control_scheme"));
+        assert!(!keys.contains(&"canvas_control_scheme"));
         assert!(keys.contains(&"shortcut.tool.brush"));
         assert!(keys.contains(&"shortcut.layer.inherit_alpha"));
         assert!(keys.contains(&"checkerboard_style"));
@@ -1541,6 +1525,45 @@ mod tests {
         assert!(
             session.execute(CommandInvocation::new("settings.apply", json!({ "checkerboard_style": "neon" }))).is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_canvas_control_scheme_normalizes_to_krita() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("photon_painter_legacy_scheme_{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("settings.json");
+
+        for legacy in ["photoshop", "hybrid"] {
+            fs::write(&path, format!(r#"{{ "canvas_control_scheme": "{legacy}", "krita_canvas_mode": false }}"#))?;
+            let loaded = AppSettings::load_from(&path);
+            assert_eq!(loaded.canvas_control_scheme, crate::CanvasControlScheme::Krita);
+            assert!(loaded.krita_canvas_mode);
+        }
+
+        let mut install = photon_painter_engine_core::registry::Install::new();
+        crate::register(&mut install);
+        let mut session = Session::from_install(install);
+
+        let _ = session.execute(CommandInvocation::new(
+            "settings.apply",
+            json!({ "canvas_control_scheme": "photoshop", "krita_canvas_mode": false }),
+        ))?;
+        assert_eq!(session.slot::<UiState>()?.canvas_control_scheme, crate::CanvasControlScheme::Krita);
+        assert!(session.slot::<UiState>()?.krita_canvas_mode);
+        assert_eq!(session.slot::<SettingsSlot>()?.settings.canvas_control_scheme, crate::CanvasControlScheme::Krita);
+
+        let _ =
+            session.execute(CommandInvocation::new("settings.apply", json!({ "canvas_control_scheme": "hybrid" })))?;
+        assert_eq!(session.slot::<UiState>()?.canvas_control_scheme, crate::CanvasControlScheme::Krita);
+
+        assert!(
+            session
+                .execute(CommandInvocation::new("settings.apply", json!({ "canvas_control_scheme": "invalid_scheme" })))
+                .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
