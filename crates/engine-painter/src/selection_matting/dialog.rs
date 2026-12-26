@@ -76,5 +76,6 @@ fn field(key: &str, label: &str, kind: DialogFieldKind) -> DialogFieldSpec {
         label_key: Some(label.to_string()),
         kind,
         disabled: false,
+        ..Default::default()
     }
 }

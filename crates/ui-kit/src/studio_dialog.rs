@@ -318,6 +318,8 @@ fn resolve_field_model(
         label,
         kind,
         disabled: spec.disabled,
+        unit: spec.unit.clone(),
+        numeric_style: spec.numeric_style,
         text_value,
         bool_value,
         number_value,
@@ -402,6 +404,7 @@ mod tests {
                 label_key: Some("test.size".into()),
                 kind: DialogFieldKind::Number { min: 1.0, max: 500.0, step: 1.0 },
                 disabled: false,
+                ..Default::default()
             }],
         });
         st.fields.insert("size".into(), json!(80.0));

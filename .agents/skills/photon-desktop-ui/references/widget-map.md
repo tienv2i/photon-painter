@@ -49,6 +49,7 @@ Check this table before instantiating any raw `iced::widget::*` in `L6` (`ui-ice
 | Control | Symbol |
 | :--- | :--- |
 | Compact numeric scrubber (`82–96 px` toolbar, `Fill` panel) | `scrubber::CompactScrubber` |
+| Dialog numeric controls (2-row Slider Stepper / 1-row Inline Input) | `kit::numeric_slider_stepper_field`, `kit::numeric_inline_field` (driven by `DialogFieldSpec::{unit, numeric_style}`) |
 | Toggle pill (`34×18 px`), divider, segmented group, anchor grid | `kit::toggle_control`, `kit::divider`, `kit::segmented_group`, `kit::anchor_grid` |
 | Live histogram widget | `studio_histogram::studio_histogram_widget` |
 | Curves / Levels graph widget | `tone_graph::curves_graph_widget`, `tone_graph::levels_graph_widget` |

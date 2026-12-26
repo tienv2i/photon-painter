@@ -524,6 +524,7 @@ fn dialog_field(key: &str, label: &str, label_key: &str, kind: DialogFieldKind) 
         label_key: Some(label_key.to_string()),
         kind,
         disabled: false,
+        ..Default::default()
     }
 }
 

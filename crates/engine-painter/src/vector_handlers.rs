@@ -1535,6 +1535,7 @@ pub fn handle_dialog_type(session: &mut Session, args: &Value) -> Result<Value> 
             label_key: Some("painter.type.body".to_string()),
             kind: DialogFieldKind::Text,
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "family".to_string(),
@@ -1542,6 +1543,7 @@ pub fn handle_dialog_type(session: &mut Session, args: &Value) -> Result<Value> 
             label_key: Some("painter.type.family".to_string()),
             kind: DialogFieldKind::Select { options: families },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "size_pt".to_string(),
@@ -1549,6 +1551,7 @@ pub fn handle_dialog_type(session: &mut Session, args: &Value) -> Result<Value> 
             label_key: Some("painter.type.size".to_string()),
             kind: DialogFieldKind::Number { min: 6.0, max: 200.0, step: 1.0 },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "align".to_string(),
@@ -1562,6 +1565,7 @@ pub fn handle_dialog_type(session: &mut Session, args: &Value) -> Result<Value> 
                 ],
             },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "x".to_string(),
@@ -1569,6 +1573,7 @@ pub fn handle_dialog_type(session: &mut Session, args: &Value) -> Result<Value> 
             label_key: Some("painter.type.x".to_string()),
             kind: DialogFieldKind::Number { min: 0.0, max: 32_768.0, step: 1.0 },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "y".to_string(),
@@ -1576,6 +1581,7 @@ pub fn handle_dialog_type(session: &mut Session, args: &Value) -> Result<Value> 
             label_key: Some("painter.type.y".to_string()),
             kind: DialogFieldKind::Number { min: 0.0, max: 32_768.0, step: 1.0 },
             disabled: false,
+            ..Default::default()
         },
     ];
     let buttons = vec![

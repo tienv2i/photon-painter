@@ -397,6 +397,7 @@ impl CameraRawSession {
                     ],
                 },
                 disabled: false,
+                ..Default::default()
             },
             num_spec("brush_size", "painter.liquify.brush_size", 1.0, 2000.0, 1.0),
             num_spec("brush_feather", "painter.camera_raw.brush_feather", 0.0, 100.0, 1.0),
@@ -505,6 +506,7 @@ fn num_spec(key: &str, label_key: &str, min: f64, max: f64, step: f64) -> Dialog
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Number { min, max, step },
         disabled: false,
+        ..Default::default()
     }
 }
 

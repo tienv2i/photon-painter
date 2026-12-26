@@ -219,6 +219,7 @@ fn open_unsaved_dialog(session: &mut Session, dirty: &[(u64, String)]) -> Result
                 label_key: Some("painter.unsaved.doc_label".to_string()),
                 kind: DialogFieldKind::Info,
                 disabled: false,
+                ..Default::default()
             },
             DialogFieldSpec {
                 key: "message".to_string(),
@@ -226,6 +227,7 @@ fn open_unsaved_dialog(session: &mut Session, dirty: &[(u64, String)]) -> Result
                 label_key: None,
                 kind: DialogFieldKind::Info,
                 disabled: false,
+                ..Default::default()
             },
         ];
         (specs, json!({ "doc": doc_title, "message": msg }))
@@ -241,6 +243,7 @@ fn open_unsaved_dialog(session: &mut Session, dirty: &[(u64, String)]) -> Result
                 label_key: Some("painter.unsaved.count_label".to_string()),
                 kind: DialogFieldKind::Info,
                 disabled: false,
+                ..Default::default()
             },
             DialogFieldSpec {
                 key: "message".to_string(),
@@ -248,6 +251,7 @@ fn open_unsaved_dialog(session: &mut Session, dirty: &[(u64, String)]) -> Result
                 label_key: None,
                 kind: DialogFieldKind::Info,
                 disabled: false,
+                ..Default::default()
             },
         ];
         (specs, json!({ "docs": summary, "message": msg }))
@@ -1719,6 +1723,7 @@ pub fn handle_dialog_about(session: &mut Session, _args: &Value) -> Result<Value
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Info,
         disabled: false,
+        ..Default::default()
     };
     let field_specs = vec![
         info_spec("app", "Application", "painter.about.app"),

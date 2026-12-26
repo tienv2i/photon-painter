@@ -15,6 +15,7 @@ fn toggle_spec(key: &str, label: &str, label_key: &str) -> DialogFieldSpec {
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Toggle,
         disabled: false,
+        ..Default::default()
     }
 }
 
@@ -30,6 +31,7 @@ fn choice_spec(key: &str, label: &str, label_key: &str, choices: Vec<(&str, &str
                 .collect(),
         },
         disabled: false,
+        ..Default::default()
     }
 }
 
@@ -234,6 +236,7 @@ fn text_spec(key: &str, label: &str, label_key: &str) -> DialogFieldSpec {
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Text,
         disabled: false,
+        ..Default::default()
     }
 }
 

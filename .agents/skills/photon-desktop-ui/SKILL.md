@@ -49,3 +49,17 @@ and [references/widget-map.md](./references/widget-map.md).
 5. **Close the loop**:
    - Run `photon-dialog-verify` after any dialog/menu/popover/i18n edit.
    - Run `cargo xtask ci` before committing.
+
+## Collapsible WidgetCard headers
+
+- WidgetCards that support collapse MUST place the toggle button at the trailing edge of the header.
+- Use an upward chevron (`ChevronUp`) while the card body is collapsed.
+- Use a right-facing chevron (`ChevronRight`) while the card body is expanded.
+- Keep the title and toggle aligned in the same header row, preserve the card divider, and hide only the body when collapsed.
+- Reuse the shared `widget_card_collapsible` primitive and a stable state key for every equivalent sidebar card.
+
+## Standardized Dialog Numeric Controls
+
+- **Slider Stepper (2-row)** (`NumericFieldStyle::SliderStepper`, default via `Auto` when `max - min <= 1000.0`) for bounded parameters (`Rotation`, `Scale`, `Skew`, `Opacity`, `Blur`…): Row 1 `Label ... < [editable] > [unit]` (`22×22 px` Ghost `ChevronLeft`/`ChevronRight` + editable input + optional `unit`), Row 2 full-width slider (`kit::numeric_slider_stepper_field`).
+- **Inline Numeric Input (1-row)** (`NumericFieldStyle::InlineInput`, default via `Auto` when `max - min > 1000.0`) for coordinates / wide-range inputs (`Offset X/Y`, `Pivot X/Y`, `Copies`, `Width/Height`…): single row `Label ... [editable][unit]` (`kit::numeric_inline_field`).
+- Declare `unit` (`"px"`, `"%"`, `"°"`) and `numeric_style` on `DialogFieldSpec` (`L1`) so `DialogViewModel` (`L4`) and `kit` / `WidgetCard` generic groups (`L5`) render them consistently without duplicating labels.

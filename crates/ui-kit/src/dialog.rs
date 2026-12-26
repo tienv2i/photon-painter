@@ -1,7 +1,8 @@
 //! Shared modal dialog metrics & view-model builder (`L4`, zero GUI).
 
 use photon_painter_engine_ui::{
-    ButtonVariant, DesignTokens, DialogButtonSlot, DialogFieldGroupKind, DialogFieldKind, DialogState, UiState,
+    ButtonVariant, DesignTokens, DialogButtonSlot, DialogFieldGroupKind, DialogFieldKind, DialogState,
+    NumericFieldStyle, UiState,
 };
 use serde_json::Value;
 
@@ -120,17 +121,37 @@ pub struct DialogFieldModel {
     pub label: String,
     pub kind: DialogFieldKind,
     pub disabled: bool,
+    pub unit: Option<String>,
+    pub numeric_style: NumericFieldStyle,
     pub text_value: String,
     pub bool_value: bool,
     pub number_value: f64,
 }
 
 impl DialogFieldModel {
+    /// Returns `true` when a [`DialogFieldKind::Number`] field should render as a 2-row
+    /// Slider Stepper (`Label ... < [editable] > [unit]` + full-width slider).
+    #[must_use]
+    pub fn uses_slider_stepper(&self) -> bool {
+        let DialogFieldKind::Number { min, max, .. } = self.kind else {
+            return false;
+        };
+        if max <= min {
+            return false;
+        }
+        match self.numeric_style {
+            NumericFieldStyle::SliderStepper => true,
+            NumericFieldStyle::InlineInput => false,
+            NumericFieldStyle::Auto => max - min <= 1000.0,
+        }
+    }
+
     /// Returns `true` when the control should sit on the same horizontal row as its label:
-    /// toggles and segmented groups with `<= 2` options or `3` concise (`<= 14` chars) options.
+    /// toggles, color swatches, inline numeric inputs, and concise segmented groups.
     pub fn is_inline_row(&self) -> bool {
         match &self.kind {
             DialogFieldKind::Toggle | DialogFieldKind::Color { .. } => true,
+            DialogFieldKind::Number { .. } => !self.uses_slider_stepper(),
             DialogFieldKind::Select { options } => {
                 options.len() <= 2 || (options.len() == 3 && options.iter().all(|o| o.chars().count() <= 14))
             }
@@ -336,6 +357,8 @@ impl DialogViewModel {
                     label: spec.label,
                     kind: spec.kind,
                     disabled,
+                    unit: spec.unit,
+                    numeric_style: spec.numeric_style,
                     text_value,
                     bool_value,
                     number_value,
@@ -468,6 +491,8 @@ mod tests {
                 label: label.into(),
                 kind: DialogFieldKind::Number { min: 0.0, max: 100.0, step: 1.0 },
                 disabled: false,
+                unit: None,
+                numeric_style: NumericFieldStyle::Auto,
                 text_value: "34".into(),
                 bool_value: false,
                 number_value: 34.0,
@@ -759,6 +784,93 @@ mod tests {
         let metrics = DialogMetrics::from_tokens(&DesignTokens::from_mode(photon_painter_engine_ui::UiThemeMode::Dark));
         let clamped = metrics.clamp_offset([1000.0, 800.0], [500.0, 400.0], [999.0, -999.0]);
         assert_eq!(clamped, [234.0, -184.0]);
+    }
+
+    #[test]
+    fn numeric_field_style_and_unit_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+        use photon_painter_engine_ui::{DialogFieldSpec, NumericFieldStyle};
+        use std::collections::BTreeMap;
+
+        let ui = UiState::default();
+        let dialog = DialogState {
+            id: 77,
+            kind: "test.numeric".into(),
+            title: "Numeric".into(),
+            title_key: None,
+            confirm_command: "test.ok".into(),
+            preview_command: None,
+            cancel_command: None,
+            fields: BTreeMap::from([
+                ("rot".into(), serde_json::json!(45.0)),
+                ("offset_x".into(), serde_json::json!(120.0)),
+                ("copies".into(), serde_json::json!(5.0)),
+                ("wide_slider".into(), serde_json::json!(500.0)),
+            ]),
+            reset_fields: BTreeMap::new(),
+            field_specs: vec![
+                DialogFieldSpec {
+                    key: "rot".into(),
+                    label: "Rotation".into(),
+                    kind: DialogFieldKind::Number { min: -360.0, max: 360.0, step: 5.0 },
+                    unit: Some("°".into()),
+                    numeric_style: NumericFieldStyle::Auto,
+                    ..Default::default()
+                },
+                DialogFieldSpec {
+                    key: "offset_x".into(),
+                    label: "Offset X".into(),
+                    kind: DialogFieldKind::Number { min: -2000.0, max: 2000.0, step: 1.0 },
+                    unit: Some("px".into()),
+                    numeric_style: NumericFieldStyle::Auto,
+                    ..Default::default()
+                },
+                DialogFieldSpec {
+                    key: "copies".into(),
+                    label: "Copies".into(),
+                    kind: DialogFieldKind::Number { min: 1.0, max: 200.0, step: 1.0 },
+                    unit: None,
+                    numeric_style: NumericFieldStyle::InlineInput,
+                    ..Default::default()
+                },
+                DialogFieldSpec {
+                    key: "wide_slider".into(),
+                    label: "Wide".into(),
+                    kind: DialogFieldKind::Number { min: 0.0, max: 5000.0, step: 10.0 },
+                    unit: Some("%".into()),
+                    numeric_style: NumericFieldStyle::SliderStepper,
+                    ..Default::default()
+                },
+            ],
+            tabs: Vec::new(),
+            tab_placement: photon_painter_engine_ui::DialogTabPlacement::Top,
+            preferred_width: None,
+            field_groups: Vec::new(),
+            active_tab: None,
+            buttons: Vec::new(),
+            error: None,
+            progress: None,
+            show_live_preview: false,
+            live_preview: false,
+        };
+
+        let model = DialogViewModel::from_dialog(&ui, &dialog);
+        assert_eq!(model.fields.len(), 4);
+        assert!(model.fields[0].uses_slider_stepper());
+        assert!(!model.fields[0].is_inline_row());
+        assert_eq!(model.fields[0].unit.as_deref(), Some("°"));
+
+        assert!(!model.fields[1].uses_slider_stepper());
+        assert!(model.fields[1].is_inline_row());
+        assert_eq!(model.fields[1].unit.as_deref(), Some("px"));
+
+        assert!(!model.fields[2].uses_slider_stepper());
+        assert!(model.fields[2].is_inline_row());
+        assert_eq!(model.fields[2].unit, None);
+
+        assert!(model.fields[3].uses_slider_stepper());
+        assert!(!model.fields[3].is_inline_row());
+        assert_eq!(model.fields[3].unit.as_deref(), Some("%"));
+        Ok(())
     }
 
     #[test]

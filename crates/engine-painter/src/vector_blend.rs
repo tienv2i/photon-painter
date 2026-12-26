@@ -488,6 +488,7 @@ pub fn handle_dialog_path_blend(session: &mut Session, _args: &Value) -> Result<
                 ],
             },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "steps".to_string(),
@@ -495,6 +496,7 @@ pub fn handle_dialog_path_blend(session: &mut Session, _args: &Value) -> Result<
             label_key: Some("painter.dialog.path.blend_steps".to_string()),
             kind: DialogFieldKind::Number { min: 1.0, max: 1000.0, step: 1.0 },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "distance".to_string(),
@@ -502,6 +504,7 @@ pub fn handle_dialog_path_blend(session: &mut Session, _args: &Value) -> Result<
             label_key: Some("painter.dialog.path.blend_distance".to_string()),
             kind: DialogFieldKind::Number { min: 1.0, max: 500.0, step: 1.0 },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "orientation".to_string(),
@@ -514,6 +517,7 @@ pub fn handle_dialog_path_blend(session: &mut Session, _args: &Value) -> Result<
                 ],
             },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "easing_type".to_string(),
@@ -528,6 +532,7 @@ pub fn handle_dialog_path_blend(session: &mut Session, _args: &Value) -> Result<
                 ],
             },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "ramp".to_string(),
@@ -535,6 +540,7 @@ pub fn handle_dialog_path_blend(session: &mut Session, _args: &Value) -> Result<
             label_key: Some("painter.dialog.path.blend_ramp".to_string()),
             kind: DialogFieldKind::Number { min: 0.0, max: 100.0, step: 5.0 },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "color_shift".to_string(),
@@ -542,6 +548,7 @@ pub fn handle_dialog_path_blend(session: &mut Session, _args: &Value) -> Result<
             label_key: Some("painter.dialog.path.blend_color_shift".to_string()),
             kind: DialogFieldKind::Number { min: -100.0, max: 100.0, step: 5.0 },
             disabled: false,
+            ..Default::default()
         },
     ];
     let confirm_cmd = if is_edit { "painter.path.blend.options" } else { "painter.path.blend" };

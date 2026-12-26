@@ -306,7 +306,14 @@ fn dialog_buttons() -> Vec<DialogButton> {
 }
 
 fn field_spec(key: &str, label_key: &str, kind: DialogFieldKind) -> DialogFieldSpec {
-    DialogFieldSpec { key: key.into(), label: String::new(), label_key: Some(label_key.into()), kind, disabled: false }
+    DialogFieldSpec {
+        key: key.into(),
+        label: String::new(),
+        label_key: Some(label_key.into()),
+        kind,
+        disabled: false,
+        ..Default::default()
+    }
 }
 
 /// Opens the Remove Background modal dialog and starts an async background preview job.

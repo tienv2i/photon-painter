@@ -601,6 +601,7 @@ fn toggle_spec(key: &str, label: &str, label_key: &str) -> DialogFieldSpec {
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Toggle,
         disabled: false,
+        ..Default::default()
     }
 }
 
@@ -611,6 +612,7 @@ fn num_spec(key: &str, label: &str, label_key: &str, min: f64, max: f64, step: f
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Number { min, max, step },
         disabled: false,
+        ..Default::default()
     }
 }
 
@@ -621,6 +623,7 @@ fn color_spec(key: &str, label: &str, label_key: &str) -> DialogFieldSpec {
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Color { picker_command: picker::ID.to_owned() },
         disabled: false,
+        ..Default::default()
     }
 }
 
@@ -871,6 +874,7 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
             label_key: Some("painter.brush.blend_mode".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: blending::blend_mode_choices(is_group) },
             disabled: false,
+            ..Default::default()
         },
         num_spec("opacity_percent", "Opacity (%)", "painter.options.opacity", 0.0, 100.0, 1.0),
         num_spec("fill_opacity_percent", "Fill Opacity (%)", "painter.fx.fill_opacity", 0.0, 100.0, 1.0),
@@ -893,6 +897,7 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 ],
             },
             disabled: false,
+            ..Default::default()
         },
         toggle_spec("adv_mask_hides_fx", "Layer Mask Hides Effects", "painter.fx.mask_hides_effects"),
         toggle_spec("adv_blend_interior", "Blend Interior Effects as Group", "painter.fx.blend_interior"),
@@ -926,6 +931,7 @@ pub fn handle_effects_dialog_open(session: &mut Session, args: &Value) -> Result
                 ],
             },
             disabled: false,
+            ..Default::default()
         },
         toggle_spec("co_enabled", "Enable Color Overlay", "painter.fx.enable"),
         color_spec("co_color", "Color (#RRGGBB)", "painter.fx.color"),

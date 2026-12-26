@@ -372,8 +372,21 @@ impl std::fmt::Display for DialogChoice {
     }
 }
 
+/// Visual layout style for [`DialogFieldKind::Number`] fields in modal dialogs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NumericFieldStyle {
+    /// Automatic: uses `SliderStepper` when `max > min && (max - min) <= 1000.0`, otherwise `InlineInput`.
+    #[default]
+    Auto,
+    /// 2-row control: `Label ... < [editable] > [unit]` above a full-width slider.
+    SliderStepper,
+    /// 1-row inline numeric input: `Label ... [editable][unit]`.
+    InlineInput,
+}
+
 /// Typed field schema descriptor inside [`DialogState`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DialogFieldSpec {
     pub key: String,
     pub label: String,
@@ -383,6 +396,28 @@ pub struct DialogFieldSpec {
     pub kind: DialogFieldKind,
     #[serde(default)]
     pub disabled: bool,
+    /// Optional unit suffix displayed beside numeric inputs (e.g. `"px"`, `"%"`, `"°"`).
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// Visual layout style for [`DialogFieldKind::Number`] fields.
+    #[serde(default)]
+    pub numeric_style: NumericFieldStyle,
+}
+
+impl DialogFieldSpec {
+    /// Attaches a display unit suffix (e.g. `"px"`, `"%"`, `"°"`) to this field.
+    #[must_use]
+    pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = Some(unit.into());
+        self
+    }
+
+    /// Overrides the numeric layout style (`SliderStepper` vs `InlineInput`).
+    #[must_use]
+    pub const fn with_numeric_style(mut self, style: NumericFieldStyle) -> Self {
+        self.numeric_style = style;
+        self
+    }
 }
 
 /// Footer alignment slot for a [`DialogButton`].
@@ -546,6 +581,8 @@ impl DialogState {
                     label_key: None,
                     kind: DialogFieldKind::Text,
                     disabled: false,
+                    unit: None,
+                    numeric_style: NumericFieldStyle::Auto,
                 })
                 .collect();
         }
@@ -557,6 +594,8 @@ impl DialogState {
                 label_key: f.label_key.clone(),
                 kind: f.kind.localized(i18n, locale),
                 disabled: f.disabled,
+                unit: f.unit.clone(),
+                numeric_style: f.numeric_style,
             })
             .collect()
     }
@@ -1160,6 +1199,12 @@ fn dialog_and_window_specs() -> Vec<CommandSpec> {
                     "title": { "type": "string" },
                     "confirm_command": { "type": "string" },
                     "fields": { "type": "object" },
+                    "field_specs": { "type": "array", "items": {"type":"object","required":["key","label"], "properties":{
+                        "key":{"type":"string"},"label":{"type":"string"},"label_key":{"type":"string"},
+                        "kind":{"type":"object"},"disabled":{"type":"boolean"},
+                        "unit":{"type":"string"},
+                        "numeric_style":{"type":"string","enum":["auto","slider_stepper","inline_input"],"default":"auto"}
+                    }}},
                     "tabs": { "type": "array", "items": {"type":"object","required":["id","label"], "properties":{
                         "id":{"type":"string"},"label":{"type":"string"},"label_key":{"type":"string"},
                         "fields":{"type":"array","items":{"type":"string"}}

@@ -49,6 +49,12 @@ Every UI surface must conform to one of 4 patterns:
 
 Use **WidgetCard** for a related group of controls in a settings panel, drawer, dialog or popover. Keep the title entirely inside the card. Avoid fieldsets, legends that interrupt the outline, and repeated parent titles.
 
+### Standard Dialog Numeric Controls (`NumericFieldStyle`)
+
+- **Slider Stepper (2-row)** (`NumericFieldStyle::SliderStepper`, or `Auto` when `max - min <= 1000.0`) for bounded parameters (`Rotation`, `Scale`, `Skew`, `Opacity`, `Blur`…): Row 1 `Label ... < [editable] > [unit]` (`22×22 px` Ghost `IconId::ChevronLeft`/`ChevronRight` + editable input + optional `unit`), Row 2 full-width slider (`kit::numeric_slider_stepper_field`).
+- **Inline Numeric Input (1-row)** (`NumericFieldStyle::InlineInput`, or `Auto` when `max - min > 1000.0`) for coordinates & wide-range counts (`Offset X/Y`, `Pivot X/Y`, `Copies`, `Width/Height`…): single row `Label ... [editable][unit]` (`kit::numeric_inline_field`).
+- `DialogFieldGroupKind::Generic` renders full labeled rows inside `WidgetCard` via the shared `labeled_dialog_field` helper without duplicating labels.
+
 ```text
 ┌───────────────────────────────────┐
 │  Title   Badge             Action │

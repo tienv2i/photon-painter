@@ -131,6 +131,7 @@ fn num_field(key: &str, label: &str, label_key: &str, max: f64) -> DialogFieldSp
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Number { min: 1.0, max, step: 1.0 },
         disabled: false,
+        ..Default::default()
     }
 }
 
@@ -167,6 +168,7 @@ pub fn handle_dialog_image_size(session: &mut Session, _args: &Value) -> Result<
             label_key: Some("painter.resize.mode".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: mode_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "filter".to_string(),
@@ -174,6 +176,7 @@ pub fn handle_dialog_image_size(session: &mut Session, _args: &Value) -> Result<
             label_key: Some("painter.resize.filter".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: filter_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "bg_choice".to_string(),
@@ -181,6 +184,7 @@ pub fn handle_dialog_image_size(session: &mut Session, _args: &Value) -> Result<
             label_key: Some("painter.dialog.bg_fill".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: bg_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "bg_color".to_string(),
@@ -188,6 +192,7 @@ pub fn handle_dialog_image_size(session: &mut Session, _args: &Value) -> Result<
             label_key: Some("painter.dialog.bg_color".to_string()),
             kind: DialogFieldKind::Text,
             disabled: false,
+            ..Default::default()
         },
     ];
     session.execute(photon_painter_engine_core::CommandInvocation::new(
@@ -241,6 +246,7 @@ pub fn handle_dialog_canvas_size(session: &mut Session, _args: &Value) -> Result
                 })),
             },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "bg_choice".to_string(),
@@ -248,6 +254,7 @@ pub fn handle_dialog_canvas_size(session: &mut Session, _args: &Value) -> Result
             label_key: Some("painter.dialog.bg_fill".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: bg_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "bg_color".to_string(),
@@ -255,6 +262,7 @@ pub fn handle_dialog_canvas_size(session: &mut Session, _args: &Value) -> Result
             label_key: Some("painter.dialog.bg_color".to_string()),
             kind: DialogFieldKind::Text,
             disabled: false,
+            ..Default::default()
         },
     ];
     session.execute(photon_painter_engine_core::CommandInvocation::new(

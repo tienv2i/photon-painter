@@ -196,6 +196,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
         label_key: Some(lkey.to_string()),
         kind: DialogFieldKind::Number { min, max, step },
         disabled: false,
+        ..Default::default()
     };
     let field_specs = vec![
         num("tx", "Move X (px)", "painter.dialog.transform.tx", -2000.0, 2000.0, 1.0),
@@ -211,6 +212,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             label_key: Some("painter.dialog.transform.anchor".to_string()),
             kind: DialogFieldKind::AnchorGrid { options: anchor_dialog_grid() },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "flip_h".to_string(),
@@ -218,6 +220,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             label_key: Some("painter.dialog.transform.flip_h".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "flip_v".to_string(),
@@ -225,6 +228,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             label_key: Some("painter.dialog.transform.flip_v".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "duplicate".to_string(),
@@ -232,6 +236,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             label_key: Some("painter.dialog.transform.duplicate".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
     ];
     let open_args = json!({
@@ -387,6 +392,7 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
         label_key: Some(lkey.to_string()),
         kind: DialogFieldKind::Number { min, max, step },
         disabled: false,
+        ..Default::default()
     };
     let opt = |val: &str, key: &str| DialogChoice { value: val.to_string(), label: key.to_string() };
     let field_specs = vec![
@@ -408,6 +414,7 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
                 ],
             },
             disabled: false,
+            ..Default::default()
         },
         num("pivot_x", "Pivot X (px)", "painter.dialog.transform.pivot_x", -8192.0, 8192.0, 10.0),
         num("pivot_y", "Pivot Y (px)", "painter.dialog.transform.pivot_y", -8192.0, 8192.0, 10.0),
@@ -417,6 +424,7 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
             label_key: Some("painter.dialog.transform.anchor".to_string()),
             kind: DialogFieldKind::AnchorGrid { options: anchor_dialog_grid() },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "group_result".to_string(),
@@ -424,6 +432,7 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
             label_key: Some("painter.dialog.transform.group_result".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
     ];
     let open_args = json!({

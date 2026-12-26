@@ -200,6 +200,7 @@ fn open_modify_dialog(session: &mut Session, spec: ModifyDialogSpec) -> Result<V
         label_key: Some("painter.dialog.radius_px".to_string()),
         kind: DialogFieldKind::Number { min: spec.min, max: spec.max, step: spec.step },
         disabled: false,
+        ..Default::default()
     }];
     session.execute(CommandInvocation::new(
         "ui.dialog.open",

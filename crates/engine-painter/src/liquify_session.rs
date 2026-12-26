@@ -384,6 +384,7 @@ fn num_spec(key: &str, label_key: &str, min: f64, max: f64, step: f64) -> Dialog
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Number { min, max, step },
         disabled: false,
+        ..Default::default()
     }
 }
 
@@ -394,5 +395,6 @@ fn toggle_spec(key: &str, label_key: &str) -> DialogFieldSpec {
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Toggle,
         disabled: false,
+        ..Default::default()
     }
 }

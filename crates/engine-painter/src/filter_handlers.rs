@@ -515,6 +515,7 @@ pub(crate) fn num_spec(key: &str, label: &str, label_key: &str, min: f64, max: f
         label_key: Some(label_key.to_string()),
         kind: DialogFieldKind::Number { min, max, step },
         disabled: false,
+        ..Default::default()
     }
 }
 
@@ -804,6 +805,7 @@ pub fn handle_dialog_color_balance(session: &mut Session, _args: &Value) -> Resu
                 label_key: Some("painter.adjust.preserve_luma".to_string()),
                 kind: DialogFieldKind::Toggle,
                 disabled: false,
+                ..Default::default()
             },
         ],
     )

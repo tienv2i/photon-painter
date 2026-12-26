@@ -317,6 +317,7 @@ pub fn handle_open_swatch_name(session: &mut Session, args: &Value) -> Result<Va
                 label_key: Some("painter.colorPicker.swatch_name".to_string()),
                 kind: DialogFieldKind::Text,
                 disabled: false,
+                ..Default::default()
             }],
             "buttons": swatch_name_buttons(),
         }),

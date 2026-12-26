@@ -125,6 +125,7 @@ pub(crate) fn field_specs() -> Vec<DialogFieldSpec> {
             label_key: Some("painter.fx.contour".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: kind_options() },
             disabled: false,
+            ..Default::default()
         });
         specs.push(super::toggle_spec(&format!("{pfx}_contour_aa"), "Anti-aliased", "painter.fx.anti_aliased"));
         specs.push(super::num_spec(&format!("{pfx}_contour_range"), "Range (%)", "painter.fx.range", 0.0, 100.0, 1.0));

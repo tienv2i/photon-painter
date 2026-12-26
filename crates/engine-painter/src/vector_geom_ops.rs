@@ -232,6 +232,7 @@ pub fn handle_dialog_path_offset(session: &mut Session, _args: &Value) -> Result
         label_key: Some("painter.dialog.path.offset_distance".to_string()),
         kind: DialogFieldKind::Number { min: -500.0, max: 500.0, step: 1.0 },
         disabled: false,
+        ..Default::default()
     }];
     session.execute(CommandInvocation::new(
         "ui.dialog.open",

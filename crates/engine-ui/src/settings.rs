@@ -630,6 +630,7 @@ fn appearance_field_specs(
             label_key: Some("ui.settings.theme".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: theme_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "ui_font".to_string(),
@@ -637,6 +638,7 @@ fn appearance_field_specs(
             label_key: Some("ui.settings.font".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: font_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "font_size".to_string(),
@@ -644,6 +646,7 @@ fn appearance_field_specs(
             label_key: Some("ui.settings.font_size".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: font_size_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "icon_size".to_string(),
@@ -651,6 +654,7 @@ fn appearance_field_specs(
             label_key: Some("ui.settings.icon_size".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: icon_size_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "ui_scale".to_string(),
@@ -658,6 +662,7 @@ fn appearance_field_specs(
             label_key: Some("ui.settings.ui_scale".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: scale_choices },
             disabled: false,
+            ..Default::default()
         },
     ];
     let keys = vec![
@@ -707,6 +712,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.checker_style".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: checker_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "checkerboard_size".to_string(),
@@ -714,6 +720,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.checker_size".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: checker_size_choices },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "default_show_rulers".to_string(),
@@ -721,6 +728,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.default_show_rulers".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "default_show_grid".to_string(),
@@ -728,6 +736,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.default_show_grid".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "default_pixel_grid".to_string(),
@@ -735,6 +744,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.default_pixel_grid".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "default_snap_enabled".to_string(),
@@ -742,6 +752,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.default_snap_enabled".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "max_history_steps".to_string(),
@@ -749,6 +760,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.max_history_steps".to_string()),
             kind: DialogFieldKind::Number { min: MIN_HISTORY_STEPS as f64, max: MAX_HISTORY_STEPS as f64, step: 10.0 },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "autosave_enabled".to_string(),
@@ -756,6 +768,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.autosave_enabled".to_string()),
             kind: DialogFieldKind::Toggle,
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "autosave_interval_secs".to_string(),
@@ -763,6 +776,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.autosave_interval_secs".to_string()),
             kind: DialogFieldKind::Number { min: MIN_AUTOSAVE_SECS as f64, max: MAX_AUTOSAVE_SECS as f64, step: 15.0 },
             disabled: false,
+            ..Default::default()
         },
         DialogFieldSpec {
             key: "ai_warmup_policy".to_string(),
@@ -770,6 +784,7 @@ fn build_painter_extra_tabs(
             label_key: Some("ui.settings.ai_warmup_policy".to_string()),
             kind: DialogFieldKind::LocalizedSelect { options: warmup_choices },
             disabled: false,
+            ..Default::default()
         },
     ]);
 
@@ -804,6 +819,7 @@ fn build_painter_extra_tabs(
             label_key: Some(sc.label_key.to_string()),
             kind: DialogFieldKind::Text,
             disabled: false,
+            ..Default::default()
         });
         shortcut_keys.push(sc.action_id.to_string());
         fields.insert(sc.action_id.to_string(), json!(active_val));
@@ -886,6 +902,7 @@ fn build_settings_dialog_schema(
                 label_key: Some("ui.settings.backend".to_string()),
                 kind: DialogFieldKind::LocalizedSelect { options: backend_choices },
                 disabled: false,
+                ..Default::default()
             },
             DialogFieldSpec {
                 key: "restart_note".to_string(),
@@ -893,6 +910,7 @@ fn build_settings_dialog_schema(
                 label_key: None,
                 kind: DialogFieldKind::Info,
                 disabled: true,
+                ..Default::default()
             },
             DialogFieldSpec {
                 key: "startup_fit".to_string(),
@@ -900,6 +918,7 @@ fn build_settings_dialog_schema(
                 label_key: Some("ui.settings.startup_fit".to_string()),
                 kind: DialogFieldKind::LocalizedSelect { options: startup_fit_choices },
                 disabled: false,
+                ..Default::default()
             },
         ]);
         general_keys.extend(["viewer_backend".to_string(), "restart_note".to_string(), "startup_fit".to_string()]);
@@ -921,6 +940,7 @@ fn build_settings_dialog_schema(
         label_key: Some("ui.settings.locale".to_string()),
         kind: DialogFieldKind::LocalizedSelect { options: locale_choices },
         disabled: false,
+        ..Default::default()
     });
     general_keys.push("locale".to_string());
     fields.insert("locale".to_string(), json!(settings.locale.code()));
@@ -938,6 +958,7 @@ fn build_settings_dialog_schema(
                 label_key: Some("ui.settings.auto_hide_toolbar".to_string()),
                 kind: DialogFieldKind::Toggle,
                 disabled: false,
+                ..Default::default()
             },
             DialogFieldSpec {
                 key: "show_viewer_controls".to_string(),
@@ -945,6 +966,7 @@ fn build_settings_dialog_schema(
                 label_key: Some("ui.settings.show_viewer_controls".to_string()),
                 kind: DialogFieldKind::Toggle,
                 disabled: false,
+                ..Default::default()
             },
             DialogFieldSpec {
                 key: "show_status_bar".to_string(),
@@ -952,6 +974,7 @@ fn build_settings_dialog_schema(
                 label_key: Some("ui.settings.show_status_bar".to_string()),
                 kind: DialogFieldKind::Toggle,
                 disabled: false,
+                ..Default::default()
             },
         ]);
         general_keys.extend([
@@ -980,6 +1003,7 @@ fn build_settings_dialog_schema(
                     .collect(),
             },
             disabled: false,
+            ..Default::default()
         });
         general_keys.push("canvas_control_scheme".to_string());
         fields.insert("canvas_control_scheme".to_string(), json!(settings.canvas_control_scheme.id()));
@@ -993,6 +1017,7 @@ fn build_settings_dialog_schema(
         label_key: Some("ui.settings.debug.ime_input".to_string()),
         kind: DialogFieldKind::Text,
         disabled: false,
+        ..Default::default()
     });
     field_specs.push(DialogFieldSpec {
         key: "debug_config_path".to_string(),
@@ -1000,6 +1025,7 @@ fn build_settings_dialog_schema(
         label_key: Some("ui.settings.debug.config_path".to_string()),
         kind: DialogFieldKind::Info,
         disabled: true,
+        ..Default::default()
     });
     fields.insert("debug_ime_input".to_string(), json!(""));
     reset_fields.insert("debug_ime_input".to_string(), json!(""));

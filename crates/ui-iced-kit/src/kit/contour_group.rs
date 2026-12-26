@@ -68,7 +68,15 @@ fn generic_group<'a>(
         .spacing(8)
         .width(Length::Fill);
     for field in group.fields {
-        body = body.push(super::typed_field(tokens, window_id, dialog_id, field, metrics, toggle_labels, false));
+        body = body.push(super::labeled_dialog_field(
+            tokens,
+            [window_id, dialog_id],
+            field,
+            metrics,
+            toggle_labels,
+            None,
+            false,
+        ));
     }
     group_frame(tokens, body)
 }

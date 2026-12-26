@@ -28,7 +28,9 @@ mod anchor_grid;
 mod contour_group;
 mod dialog_color;
 mod dialog_navigation;
+mod numeric_field;
 pub use anchor_grid::anchor_grid;
+pub use numeric_field::{numeric_inline_field, numeric_slider_stepper_field};
 
 /// Renders a themed toolbar/action button strictly bound to a registered `control_id`.
 pub fn action_button<'a>(
@@ -346,7 +348,10 @@ fn typed_field<'a>(
             control.into()
         }
         DialogFieldKind::Number { min, max, step } => {
-            let use_slider = (force_slider || max - min <= 1000.0) && max > min;
+            if !force_slider && !field.uses_slider_stepper() {
+                return numeric_inline_field(tokens, window_id, dialog_id, field, metrics);
+            }
+            let use_slider = (force_slider || field.uses_slider_stepper()) && max > min;
             let placeholder = fld.clone();
             let mut ti = text_input(&placeholder, &field.text_value)
                 .width(if use_slider { Length::Fixed(64.0) } else { Length::Fill })
@@ -1269,6 +1274,59 @@ fn dialog_progress_widget<'a>(
     .into()
 }
 
+pub(super) fn labeled_dialog_field<'a>(
+    tokens: ThemeTokens,
+    ids: [u64; 2],
+    field: DialogFieldModel,
+    metrics: DialogMetrics,
+    toggle_labels: [&str; 2],
+    label_width: Option<f32>,
+    vertical: bool,
+) -> Element<'a, KitEvent> {
+    let [window_id, dialog_id] = ids;
+    if !vertical && field.uses_slider_stepper() {
+        return numeric_slider_stepper_field(tokens, window_id, dialog_id, field, metrics);
+    }
+    let numeric_vertical = vertical && matches!(field.kind, DialogFieldKind::Number { .. });
+    let is_inline_num = !vertical && matches!(field.kind, DialogFieldKind::Number { .. });
+    let label = if numeric_vertical { format!("{}:", field.label) } else { field.label.clone() };
+    let is_toggle = matches!(field.kind, DialogFieldKind::Toggle);
+    let label_color = if field.disabled { tokens.text_muted.scale_alpha(0.55) } else { tokens.text_muted };
+    let inline = numeric_vertical || is_inline_num || field.is_inline_row() || label_width.is_some();
+    let control = typed_field(tokens, window_id, dialog_id, field, metrics, toggle_labels, numeric_vertical);
+    if is_inline_num {
+        return row![
+            text(label).size(metrics.label_font_size).color(label_color).wrapping(text::Wrapping::None),
+            space::horizontal(),
+            control,
+        ]
+        .spacing(10)
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .into();
+    }
+    if inline {
+        let lbl_elem: Element<'a, KitEvent> = if let Some(w) = label_width {
+            container(text(label).size(metrics.label_font_size).color(label_color).wrapping(text::Wrapping::None))
+                .width(Length::Fixed(w))
+                .into()
+        } else {
+            text(label).size(metrics.label_font_size).color(label_color).wrapping(text::Wrapping::None).into()
+        };
+        let mut r = row![lbl_elem].spacing(10).width(Length::Fill).align_y(Alignment::Center);
+        if is_toggle || label_width.is_none() {
+            r = r.push(space::horizontal());
+        }
+        r.push(control).into()
+    } else if label.trim().is_empty() {
+        control
+    } else {
+        column![text(label).size(metrics.label_font_size).color(label_color), control]
+            .spacing(metrics.field_spacing)
+            .into()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_dialog_body<'a>(
     tokens: ThemeTokens,
@@ -1291,33 +1349,16 @@ fn build_dialog_body<'a>(
             body = body.push(dialog_tools(tokens, options, tools, &field.text_value, [window_id, dialog_id]));
             continue;
         }
-        let numeric = vertical && matches!(field.kind, DialogFieldKind::Number { .. });
-        let label = if numeric { format!("{}:", field.label) } else { field.label.clone() };
-        let inline = numeric || field.is_inline_row() || compact_label_width.is_some();
-        let is_toggle = matches!(field.kind, DialogFieldKind::Toggle);
-        let control = typed_field(tokens, window_id, dialog_id, field, metrics, toggle_labels, numeric);
-        if inline {
-            let mut r = row![
-                container(
-                    text(label).size(metrics.label_font_size).color(tokens.text_muted).wrapping(text::Wrapping::None)
-                )
-                .width(Length::Fixed(label_width)),
-            ]
-            .spacing(10)
-            .width(Length::Fill)
-            .align_y(Alignment::Center);
-            if is_toggle {
-                r = r.push(space::horizontal());
-            }
-            body = body.push(r.push(control));
-        } else if label.trim().is_empty() {
-            body = body.push(control);
-        } else {
-            body = body.push(
-                column![text(label).size(metrics.label_font_size).color(tokens.text_muted), control]
-                    .spacing(metrics.field_spacing),
-            );
-        }
+        let fixed_w = (vertical || compact_label_width.is_some() || field.is_inline_row()).then_some(label_width);
+        body = body.push(labeled_dialog_field(
+            tokens,
+            [window_id, dialog_id],
+            field,
+            metrics,
+            toggle_labels,
+            fixed_w,
+            vertical,
+        ));
     }
     for group in groups {
         if let Some(widget) = contour_group::render_group(tokens, window_id, dialog_id, group, metrics, toggle_labels) {
