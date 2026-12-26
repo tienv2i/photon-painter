@@ -1251,15 +1251,9 @@ impl PainterApp {
             self.pen_options_dirty = false;
             let curve = self.snapshot.active_tool == PainterTool::CurvaturePen;
             let invocation = if close_pen_closed {
-                CommandInvocation::new(
-                    "painter.pen.close",
-                    serde_json::json!({ "closed": true, "curve": curve, "target_mode": "auto" }),
-                )
+                CommandInvocation::new("painter.pen.close", serde_json::json!({ "closed": true, "curve": curve }))
             } else {
-                CommandInvocation::new(
-                    "painter.pen.finishOpen",
-                    serde_json::json!({ "curve": curve, "target_mode": "auto" }),
-                )
+                CommandInvocation::new("painter.pen.finishOpen", serde_json::json!({ "curve": curve }))
             };
             self.exec("pen.commit", invocation);
         }

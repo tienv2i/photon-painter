@@ -20,7 +20,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
         cmd_schema(
             "painter.shape.create",
             "Create Shape Layer",
-            "Rasterize a parametric vector shape onto a new or active Vector layer (or float-rasterize onto a Raster layer with target_mode=auto/raster_float)",
+            "Rasterize a parametric vector shape onto the active or a new Vector layer",
             json!({
                 "type": "object",
                 "required": ["x0", "y0", "x1", "y1"],
@@ -30,7 +30,6 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "x1": { "type": "number", "description": "Shape bounds right X in document pixels" },
                     "y1": { "type": "number", "description": "Shape bounds bottom Y in document pixels" },
                     "kind": { "type": "string", "enum": ["rectangle", "rounded_rect", "ellipse", "polygon", "star", "triangle", "line", "grid"], "description": "Primitive kind; defaults to the active Shape tool kind" },
-                    "target_mode": { "type": "string", "enum": ["vector", "auto", "raster_float"], "description": "vector (default): create/append a Vector layer; auto: Vector layer if active layer is Vector else float-rasterize onto active Raster layer; raster_float: always float-rasterize onto active Raster layer" },
                     "add_to_active": { "type": "boolean", "description": "Append the subpath to the active Vector layer instead of creating a new one" },
                     "fill_enabled": { "type": "boolean" },
                     "fill_color": { "type": ["array", "string"], "description": "Fill color as [r, g, b, a] RGBA8 or \"#RRGGBB\" hex string" },
@@ -724,8 +723,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "closed": { "type": "boolean" },
                     "curve": { "type": "boolean" },
                     "curve_mode": { "type": "string", "enum": ["centripetal", "b_spline"] },
-                    "points": { "type": "array" },
-                    "target_mode": { "type": "string", "enum": ["auto", "vector", "raster_float"], "default": "vector" }
+                    "points": { "type": "array" }
                 }
             }),
             has_active_doc,
@@ -740,8 +738,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "type": "object",
                 "properties": {
                     "curve": { "type": "boolean" },
-                    "curve_mode": { "type": "string", "enum": ["centripetal", "b_spline"] },
-                    "target_mode": { "type": "string", "enum": ["auto", "vector", "raster_float"], "default": "vector" }
+                    "curve_mode": { "type": "string", "enum": ["centripetal", "b_spline"] }
                 }
             }),
             has_active_doc,

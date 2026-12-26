@@ -286,10 +286,7 @@ impl PainterApp {
             } else if self.snapshot.pen_knots.len() >= 2 {
                 self.dragging_pen_handle = false;
                 self.pen_options_dirty = false;
-                self.exec(
-                    "pen.commit",
-                    CommandInvocation::new("painter.pen.finishOpen", serde_json::json!({ "target_mode": "auto" })),
-                );
+                self.exec("pen.commit", CommandInvocation::new("painter.pen.finishOpen", serde_json::json!({})));
             }
             return;
         }
@@ -346,10 +343,7 @@ impl PainterApp {
             self.pen_options_dirty = false;
             self.exec(
                 "canvas.pen.close",
-                CommandInvocation::new(
-                    "painter.pen.close",
-                    serde_json::json!({ "closed": true, "curve": curve, "target_mode": "auto" }),
-                ),
+                CommandInvocation::new("painter.pen.close", serde_json::json!({ "closed": true, "curve": curve })),
             );
         } else {
             let prev_len = self.snapshot.pen_knots.len();
@@ -2458,7 +2452,7 @@ impl PainterApp {
                         "canvas.shape",
                         CommandInvocation::new(
                             "painter.shape.create",
-                            serde_json::json!({ "x0": sa[0], "y0": sa[1], "x1": sb[0], "y1": sb[1], "target_mode": "auto" }),
+                            serde_json::json!({ "x0": sa[0], "y0": sa[1], "x1": sb[0], "y1": sb[1] }),
                         ),
                     );
                 } else if tool == PainterTool::MarqueeRect && bw >= 1.0 && bh >= 1.0 {

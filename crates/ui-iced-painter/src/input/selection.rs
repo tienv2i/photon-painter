@@ -501,7 +501,7 @@ mod tests {
             "test",
             CommandInvocation::new(
                 "painter.shape.create",
-                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100, "target_mode": "vector" }),
+                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100 }),
             ),
         );
         app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "direct_select" })));
@@ -551,7 +551,7 @@ mod tests {
             "test",
             CommandInvocation::new(
                 "painter.shape.create",
-                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100, "target_mode": "vector" }),
+                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100 }),
             ),
         );
         app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "convert_point" })));
@@ -645,7 +645,7 @@ mod tests {
             "test",
             CommandInvocation::new(
                 "painter.shape.create",
-                json!({ "kind": "ellipse", "x0": 20, "y0": 20, "x1": 140, "y1": 100, "target_mode": "vector" }),
+                json!({ "kind": "ellipse", "x0": 20, "y0": 20, "x1": 140, "y1": 100 }),
             ),
         );
         app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "convert_point" })));
@@ -696,7 +696,7 @@ mod tests {
             "test",
             CommandInvocation::new(
                 "painter.shape.create",
-                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100, "target_mode": "vector" }),
+                json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 140, "y1": 100 }),
             ),
         );
         app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "convert_point" })));

@@ -872,6 +872,15 @@ impl PainterDocument {
             }
             return Ok(VectorInsertTarget::Existing { container_id, insert_idx });
         }
+        if let Some(top_idx) = self.layers.iter().position(|l| l.id == active_id) {
+            let layer = &self.layers[top_idx];
+            if matches!(layer.kind, LayerKind::Vector(_)) {
+                if layer.locked {
+                    return Err("active vector layer is locked".to_string());
+                }
+                return Ok(VectorInsertTarget::UpgradeStandalone { top_idx });
+            }
+        }
         let insert_idx =
             find_top_level_ancestor_index(&self.layers, active_id).map_or(self.layers.len(), |idx| idx + 1);
         Ok(VectorInsertTarget::CreateNew { insert_idx })
@@ -892,6 +901,18 @@ impl PainterDocument {
                 let at = insert_idx.min(children.len());
                 children.insert(at, child);
                 None
+            }
+            VectorInsertTarget::UpgradeStandalone { top_idx } => {
+                let existing = self.layers.remove(top_idx);
+                let vid = self.alloc_layer_id();
+                let mut container = LayerNode::new(
+                    vid,
+                    format!("Vector Layer {vid}"),
+                    LayerKind::Group { children: vec![existing, child], pass_through: false, vector_layer: true },
+                );
+                container.expanded = false;
+                self.layers.insert(top_idx, container);
+                Some(vid)
             }
             VectorInsertTarget::CreateNew { insert_idx } => {
                 let vid = self.alloc_layer_id();
@@ -1497,6 +1518,7 @@ fn assign_missing_ids(layers: &[LayerNode], next_id: &mut u64) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VectorInsertTarget {
     Existing { container_id: u64, insert_idx: usize },
+    UpgradeStandalone { top_idx: usize },
     CreateNew { insert_idx: usize },
 }
 

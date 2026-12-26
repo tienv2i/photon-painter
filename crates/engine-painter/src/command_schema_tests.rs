@@ -51,22 +51,21 @@ fn shape_create_schema_declares_bounds_and_runtime_options() -> Result<()> {
         &session.registry().find("painter.shape.create").ok_or(EngineError::Failed("missing".into()))?.params_schema;
     assert_eq!(schema["required"], json!(["x0", "y0", "x1", "y1"]));
     let p = props(&session, "painter.shape.create")?;
-    for key in ["x0", "y0", "x1", "y1", "kind", "target_mode", "fill_color", "stroke_color", "add_to_active"] {
+    for key in ["x0", "y0", "x1", "y1", "kind", "fill_color", "stroke_color", "add_to_active"] {
         assert!(p.get(key).is_some(), "painter.shape.create schema missing `{key}`");
     }
     let kinds = p["kind"]["enum"].as_array().ok_or(EngineError::Failed("kind enum".into()))?;
     for kind in crate::ShapeKind::ALL {
         assert!(kinds.iter().any(|v| v.as_str() == Some(kind.id())), "missing kind {}", kind.id());
     }
-    let modes = p["target_mode"]["enum"].as_array().ok_or(EngineError::Failed("target_mode enum".into()))?;
-    assert_eq!(modes, &vec![json!("vector"), json!("auto"), json!("raster_float")]);
+    assert!(p.get("target_mode").is_none(), "target_mode must be removed in Layer-first architecture");
 
     let err = session.execute(CommandInvocation::new("painter.shape.create", json!({})));
     assert!(matches!(err, Err(EngineError::InvalidParams { .. })));
 
     let out = session.execute(CommandInvocation::new(
         "painter.shape.create",
-        json!({ "x0": 10, "y0": 10, "x1": 50, "y1": 40, "kind": "ellipse", "target_mode": "vector" }),
+        json!({ "x0": 10, "y0": 10, "x1": 50, "y1": 40, "kind": "ellipse" }),
     ))?;
     assert_eq!(out.data["kind"], "ellipse");
     assert_eq!(out.data["floated"], false);
@@ -94,23 +93,33 @@ fn brush_set_schema_declares_color_and_handler_applies_color_and_fg_color_alias(
 }
 
 #[test]
-fn raster_float_shape_leaves_raster_layer_unchanged_until_dropped() -> Result<()> {
+fn consecutive_shapes_reuse_single_vector_layer_container() -> Result<()> {
     let mut session = new_session()?;
     let before = {
         let slot = session.slot::<PainterDocumentSlot>()?;
-        let doc = slot.active_doc().ok_or(EngineError::Failed("missing doc".into()))?;
-        slot_layers_len(doc)
+        slot_layers_len(slot.active_doc().ok_or(EngineError::Failed("missing doc".into()))?)
     };
-    let out = session.execute(CommandInvocation::new(
+    let out1 = session.execute(CommandInvocation::new(
         "painter.shape.create",
-        json!({ "x0": 20, "y0": 20, "x1": 90, "y1": 60, "target_mode": "raster_float", "fill_color": [255, 0, 0, 255] }),
+        json!({ "x0": 20, "y0": 20, "x1": 90, "y1": 60, "fill_color": [255, 0, 0, 255] }),
     ))?;
-    assert_eq!(out.data["floated"], true);
-    let after = {
+    assert_eq!(out1.data["floated"], false);
+    let after1 = {
         let slot = session.slot::<PainterDocumentSlot>()?;
         slot_layers_len(slot.active_doc().ok_or(EngineError::Failed("missing doc".into()))?)
     };
-    assert_eq!(before, after, "float-rasterized shape must not add a layer before being dropped");
+    assert_eq!(after1, before + 1, "first shape creates 1 Vector Layer above Raster");
+
+    let out2 = session.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "x0": 10, "y0": 10, "x1": 40, "y1": 40, "kind": "ellipse", "fill_color": [0, 255, 0, 255] }),
+    ))?;
+    assert_eq!(out2.data["floated"], false);
+    let after2 = {
+        let slot = session.slot::<PainterDocumentSlot>()?;
+        slot_layers_len(slot.active_doc().ok_or(EngineError::Failed("missing doc".into()))?)
+    };
+    assert_eq!(after2, after1, "second shape must reuse active Vector Layer without spawning an extra top-level layer");
     Ok(())
 }
 

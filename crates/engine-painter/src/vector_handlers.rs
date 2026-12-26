@@ -24,28 +24,6 @@ use crate::text::{TextAlign, TextLayerData};
 use crate::tools::{ActivePenSession, PainterState, PenResumeTarget};
 use crate::vector::{FillRule, PathOp};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum VectorTargetMode {
-    /// Use Vector layer when active layer is Vector (or Vector Group), otherwise float-rasterize onto active Raster layer.
-    Auto,
-    /// Always create/append a Vector layer (default for backwards-compatible CLI/MCP scripts).
-    #[default]
-    Vector,
-    /// Always float-rasterize onto the active Raster layer.
-    RasterFloat,
-}
-
-impl VectorTargetMode {
-    fn parse(command: &str, args: &Value) -> Result<Self> {
-        match args.get("target_mode").and_then(Value::as_str) {
-            None | Some("vector") => Ok(Self::Vector),
-            Some("auto") => Ok(Self::Auto),
-            Some("raster_float") => Ok(Self::RasterFloat),
-            Some(other) => Err(invalid(command, format!("unknown target_mode `{other}`"))),
-        }
-    }
-}
-
 fn invalid(command: &str, msg: impl Into<String>) -> EngineError {
     EngineError::InvalidParams { command: command.to_string(), message: msg.into() }
 }
@@ -136,29 +114,6 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
     if let Some(add) = args.get("add_to_active").and_then(Value::as_bool) {
         ws.shape_add_to_active = add;
     }
-    let (fg_color, bg_color, ws_stroke, ws_radii, ws_linked, ws_kind) = {
-        let ws = session.slot::<PainterState>()?;
-        (
-            ws.fg_color,
-            ws.bg_color,
-            ShapeStroke {
-                enabled: ws.shape_stroke_enabled,
-                width: ws.shape_stroke_width.max(1.0),
-                color: ws.bg_color,
-                cap: ws.shape_stroke_cap,
-                join: ws.shape_stroke_join,
-                align: ws.shape_stroke_align,
-                dash: ws.shape_stroke_dash,
-                arrowhead: ws.shape_arrowhead,
-            },
-            ws.shape_corner_radii.map(f64::from),
-            ws.shape_corners_linked,
-            ws.shape_kind,
-        )
-    };
-    let _ = crate::float_selection::apply_source_vector_edit(session, |data, _| {
-        apply_shape_style_to_vector_data(data, args, fg_color, bg_color, ws_stroke, ws_radii, ws_linked, Some(ws_kind))
-    })?;
     let ws = session.slot::<PainterState>()?;
     Ok(json!({
         "kind": ws.shape_kind.id(),
@@ -376,31 +331,6 @@ pub fn handle_shape_swap_fill_stroke(session: &mut Session, _args: &Value) -> Re
         };
         (ws.shape_fill_enabled, ws.shape_stroke_enabled, st)
     };
-    let floated_updated = crate::float_selection::apply_source_vector_edit(session, |data, _| {
-        let old_fill = data.fill_color;
-        let old_stroke = data.stroke;
-        let new_fill = old_stroke.filter(|s| s.enabled).map(|s| s.color);
-        let mut new_stroke = old_stroke.unwrap_or(ws_stroke);
-        if let Some(fc) = old_fill {
-            new_stroke.enabled = true;
-            new_stroke.color = fc;
-            if new_stroke.width <= 0.0 {
-                new_stroke.width = ws_stroke.width.max(2.0);
-            }
-        } else {
-            new_stroke.enabled = false;
-        }
-        data.fill_color = new_fill;
-        data.stroke = Some(new_stroke);
-        true
-    })?;
-    if floated_updated {
-        return Ok(json!({
-            "fill_enabled": fill_enabled,
-            "stroke_enabled": stroke_enabled,
-            "updated_layer": true,
-        }));
-    }
     let updated = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         if let Some(doc) = slot.active_doc_mut()
@@ -454,7 +384,6 @@ pub fn handle_shape_swap_fill_stroke(session: &mut Session, _args: &Value) -> Re
 }
 
 pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value> {
-    let target_mode = VectorTargetMode::parse("painter.shape.create", args)?;
     let mut x0 =
         args.get("x0").and_then(Value::as_f64).ok_or_else(|| invalid("painter.shape.create", "missing `x0`"))?;
     let mut y0 =
@@ -588,7 +517,6 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
             fill_color,
             stroke,
             add_to_active,
-            target_mode,
         );
     }
     let star_ratio = args
@@ -621,15 +549,15 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         op,
     });
     let label = format!("{} Shape", kind.label());
-    let (layer_id, subpath_count, floated) =
-        upsert_vector_subpath(session, sub, fill_color, stroke, Some(live_spec), &label, add_to_active, target_mode)?;
+    let (layer_id, subpath_count) =
+        upsert_vector_subpath(session, sub, fill_color, stroke, Some(live_spec), &label, add_to_active)?;
     Ok(json!({
         "layer_id": layer_id,
         "kind": kind.id(),
         "op": op.key(),
         "subpaths": subpath_count,
-        "live_shape": !add_to_active && !floated,
-        "floated": floated,
+        "live_shape": !add_to_active,
+        "floated": false,
     }))
 }
 
@@ -644,42 +572,10 @@ fn create_vector_grid_layer(
     fill_color: Option<photon_painter_engine_ui::Rgba8>,
     stroke: Option<ShapeStroke>,
     add_to_active: bool,
-    target_mode: VectorTargetMode,
 ) -> Result<Value> {
     let subs = crate::shapes::build_grid_subpaths(rect[0], rect[1], rect[2], rect[3], cols, rows, cells_mode, op);
     let sub_count = subs.len();
     let label = format!("Grid {cols}×{rows}");
-    let should_float = match target_mode {
-        VectorTargetMode::Vector => false,
-        VectorTargetMode::RasterFloat => true,
-        VectorTargetMode::Auto => session.slot::<PainterDocumentSlot>()?.active_doc().is_some_and(|doc| {
-            doc.active_layer().is_some_and(|layer| !layer.locked && matches!(layer.kind, LayerKind::Raster(_)))
-        }),
-    };
-    if should_float {
-        crate::float_selection::commit_active_float(session)?;
-        let (doc_id, rev, dirty, layer_id, fl) = {
-            let slot = session.slot_mut::<PainterDocumentSlot>()?;
-            let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-            let active_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
-            let bounds = PixelRect::from_size(doc.size);
-            let path = VectorPath { subpaths: subs, fill_rule: FillRule::NonZero, inverted: false };
-            let data = VectorLayerData::new(path, fill_color, stroke, bounds);
-            let (fl, dirty) = crate::float_selection::FloatingSelection::from_inserted_vector(doc, active_id, data)?;
-            (doc.id, doc.revision, dirty, active_id, fl)
-        };
-        let ws = session.slot_mut::<PainterState>()?;
-        ws.active_float = Some(fl);
-        ws.record_dirty(doc_id, rev, dirty);
-        return Ok(json!({
-            "layer_id": layer_id,
-            "kind": "grid",
-            "cols": cols,
-            "rows": rows,
-            "subpaths": sub_count,
-            "floated": true,
-        }));
-    }
     let (doc_id, rev, layer_id, total_subs) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
@@ -700,11 +596,10 @@ fn create_vector_grid_layer(
             let id = doc.alloc_layer_id();
             let path = VectorPath { subpaths: subs, fill_rule: FillRule::NonZero, inverted: false };
             let data = VectorLayerData::new(path, fill_color, stroke, bounds);
-            doc.layers.push(LayerNode::new(id, label, LayerKind::Vector(data)));
-            doc.active_layer_id = Some(id);
-            doc.move_layer_selection.clear();
+            let node = LayerNode::new(id, label, LayerKind::Vector(data));
+            let (child_id, _) = doc.insert_into_vector_layer(node).map_err(EngineError::Failed)?;
             doc.touch();
-            (doc.id, doc.revision, id, sub_count)
+            (doc.id, doc.revision, child_id, sub_count)
         }
     };
     session.slot_mut::<PainterState>()?.record_dirty(doc_id, rev, None);
@@ -780,36 +675,7 @@ fn upsert_vector_subpath(
     live_shape: Option<LiveShapeSpec>,
     layer_name: &str,
     add_to_active: bool,
-    target_mode: VectorTargetMode,
-) -> Result<(u64, usize, bool)> {
-    let should_float_raster = match target_mode {
-        VectorTargetMode::Vector => false,
-        VectorTargetMode::RasterFloat => true,
-        VectorTargetMode::Auto => {
-            let slot = session.slot::<PainterDocumentSlot>()?;
-            slot.active_doc().is_some_and(|doc| {
-                doc.active_layer().is_some_and(|layer| !layer.locked && matches!(layer.kind, LayerKind::Raster(_)))
-            })
-        }
-    };
-    if should_float_raster {
-        crate::float_selection::commit_active_float(session)?;
-        let (doc_id, rev, dirty, layer_id, fl) = {
-            let slot = session.slot_mut::<PainterDocumentSlot>()?;
-            let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-            let active_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
-            let bounds = PixelRect::from_size(doc.size);
-            let path = VectorPath { subpaths: vec![sub], fill_rule: FillRule::NonZero, inverted: false };
-            let data = VectorLayerData::new_live(path, fill_color, stroke, live_shape, bounds);
-            let (fl, dirty) = crate::float_selection::FloatingSelection::from_inserted_vector(doc, active_id, data)?;
-            (doc.id, doc.revision, dirty, active_id, fl)
-        };
-        let ws = session.slot_mut::<PainterState>()?;
-        ws.active_float = Some(fl);
-        ws.record_dirty(doc_id, rev, dirty);
-        return Ok((layer_id, 1, true));
-    }
-
+) -> Result<(u64, usize)> {
     let (doc_id, rev, dirty, layer_id, count) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
@@ -839,7 +705,7 @@ fn upsert_vector_subpath(
         }
     };
     session.slot_mut::<PainterState>()?.record_dirty(doc_id, rev, dirty);
-    Ok((layer_id, count, false))
+    Ok((layer_id, count))
 }
 
 fn parse_point2(val: &Value) -> Option<[f64; 2]> {
@@ -1117,7 +983,6 @@ pub fn handle_path_insert_anchor(session: &mut Session, args: &Value) -> Result<
 }
 
 pub fn handle_pen_close(session: &mut Session, args: &Value) -> Result<Value> {
-    let target_mode = VectorTargetMode::parse("painter.pen.close", args)?;
     let explicit_pts: Option<Vec<[f64; 2]>> =
         args.get("points").and_then(Value::as_array).map(|arr| arr.iter().filter_map(parse_point2).collect());
     // Open paths are the default; only an explicit close gesture passes `closed: true`.
@@ -1222,9 +1087,8 @@ pub fn handle_pen_close(session: &mut Session, args: &Value) -> Result<Value> {
             }
         }
     }
-    let (layer_id, _, floated) =
-        upsert_vector_subpath(session, sub, fill, stroke, None, "Pen Path", add_to_active, target_mode)?;
-    Ok(json!({ "layer_id": layer_id, "closed": closed, "resumed": false, "floated": floated }))
+    let (layer_id, _) = upsert_vector_subpath(session, sub, fill, stroke, None, "Pen Path", add_to_active)?;
+    Ok(json!({ "layer_id": layer_id, "closed": closed, "resumed": false, "floated": false }))
 }
 
 pub fn handle_pen_cancel(session: &mut Session, _args: &Value) -> Result<Value> {

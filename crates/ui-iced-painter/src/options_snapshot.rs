@@ -920,7 +920,7 @@ pub(crate) fn build_options_bar(
                 icon: IconId::Paths,
                 label: tr("painter.pen.close"),
                 command_id: "painter.pen.close".to_string(),
-                params: json!({ "closed": true, "curve": curve, "target_mode": "auto" }),
+                params: json!({ "closed": true, "curve": curve }),
                 enabled: can_finish_pen,
             }),
         )

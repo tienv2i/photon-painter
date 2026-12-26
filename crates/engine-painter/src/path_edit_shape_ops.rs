@@ -237,7 +237,7 @@ mod tests {
         let mut s = setup_session()?;
         s.execute(CommandInvocation::new(
             "painter.shape.create",
-            json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 110, "y1": 80, "target_mode": "vector" }),
+            json!({ "kind": "rect", "x0": 20, "y0": 20, "x1": 110, "y1": 80 }),
         ))?;
         let lid = s
             .slot::<PainterDocumentSlot>()?
@@ -325,7 +325,7 @@ mod tests {
         let mut s = setup_session()?;
         s.execute(CommandInvocation::new(
             "painter.shape.create",
-            json!({ "kind": "rounded_rect", "x0": 10, "y0": 10, "x1": 90, "y1": 70, "target_mode": "vector" }),
+            json!({ "kind": "rounded_rect", "x0": 10, "y0": 10, "x1": 90, "y1": 70 }),
         ))?;
         let res = s.execute(CommandInvocation::new("painter.path.convertToPath", json!({})))?;
         assert_eq!(res.data["converted"], json!(true));
