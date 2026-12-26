@@ -1082,6 +1082,22 @@ fn build_move_options(
         checked: ws.snap_enabled,
         enabled: true,
     });
+    if let Some(active_vec) = doc.and_then(|d| d.active_vector) {
+        let stroke_val =
+            active_vec.stroke_width.unwrap_or(if ws.shape_stroke_enabled { ws.shape_stroke_width } else { 0.0 });
+        controls.push(OptionControlSpec::Divider);
+        controls.push(vector_color_picker_btn("move.fill_color", true, ws, Some(active_vec), tr));
+        controls.push(vector_color_picker_btn("move.stroke_color", false, ws, Some(active_vec), tr));
+        controls.push(sized_scrubber(
+            "move.stroke_width",
+            tr("painter.shape.stroke"),
+            format!("{stroke_val:.0} px"),
+            (stroke_val, 0.0, 64.0, 1.0),
+            92.0,
+            ("painter.shape.updateLive", "stroke_width"),
+            true,
+        ));
+    }
     controls
 }
 
@@ -2336,6 +2352,11 @@ fn vector_color_picker_btn(
         Some(v) => {
             let shown = if is_fill { v.fill_color } else { v.stroke_color };
             let c = shown.unwrap_or(if is_fill { ws.fg_color } else { ws.bg_color });
+            let preview_params = if v.multi_target {
+                json!({ "target": target_name })
+            } else {
+                json!({ "layer": v.layer_id, "target": target_name })
+            };
             (
                 shown,
                 json!({
@@ -2344,7 +2365,7 @@ fn vector_color_picker_btn(
                     "title": tr(title_key),
                     "title_key": title_key,
                     "preview_command": "painter.shape.recolor",
-                    "preview_params": { "layer": v.layer_id, "target": target_name },
+                    "preview_params": preview_params,
                 }),
             )
         }

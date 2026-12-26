@@ -244,31 +244,35 @@ pub fn handle_path_select_node(session: &mut Session, args: &Value) -> Result<Va
         let is_vec = doc.layer(target_lid).is_some_and(|l| matches!(l.kind, LayerKind::Vector(_)));
         if is_vec {
             if whole_subpath && additive {
-                if let Some(prev_active) = doc.active_layer_id
-                    && doc.layer(prev_active).is_some_and(|l| matches!(l.kind, LayerKind::Vector(_)))
-                    && !doc.move_layer_selection.contains(&prev_active)
-                {
-                    doc.move_layer_selection.push(prev_active);
-                }
-                if let Some(pos) = doc.move_layer_selection.iter().position(|&id| id == target_lid) {
-                    if doc.move_layer_selection.len() > 1 {
-                        doc.move_layer_selection.remove(pos);
-                        if doc.active_layer_id == Some(target_lid) {
-                            doc.active_layer_id = doc.move_layer_selection.last().copied();
-                        }
+                let mut sel: Vec<u64> = doc
+                    .move_layer_ids()
+                    .iter()
+                    .copied()
+                    .filter(|&id| doc.layer(id).is_some_and(|l| matches!(l.kind, LayerKind::Vector(_))))
+                    .collect();
+                if let Some(pos) = sel.iter().position(|&id| id == target_lid) {
+                    if sel.len() > 1 {
+                        sel.remove(pos);
                     }
+                    let next_active = if doc.active_layer_id == Some(target_lid) {
+                        sel.first().copied()
+                    } else {
+                        doc.active_layer_id
+                    };
+                    doc.set_layer_selection(sel, next_active);
                 } else {
-                    doc.move_layer_selection.push(target_lid);
-                    doc.active_layer_id = Some(target_lid);
+                    sel.insert(0, target_lid);
+                    doc.set_layer_selection(sel, Some(target_lid));
                 }
             } else if whole_subpath {
-                if !(!all_layers && doc.move_layer_selection.contains(&target_lid)) {
-                    doc.move_layer_selection.clear();
+                if !all_layers && doc.move_layer_ids().contains(&target_lid) {
+                    let sel = doc.move_layer_ids().to_vec();
+                    doc.set_layer_selection(sel, Some(target_lid));
+                } else {
+                    doc.set_layer_selection(vec![target_lid], Some(target_lid));
                 }
-                doc.active_layer_id = Some(target_lid);
             } else if doc.active_layer_id != Some(target_lid) {
-                doc.move_layer_selection.clear();
-                doc.active_layer_id = Some(target_lid);
+                doc.set_layer_selection(vec![target_lid], Some(target_lid));
             }
         }
     }

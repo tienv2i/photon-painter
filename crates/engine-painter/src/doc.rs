@@ -492,6 +492,56 @@ impl PainterDocument {
         }
     }
 
+    /// Sets the active layer and multi-layer selection while preserving the invariant
+    /// that `move_layer_selection.first() == active_layer_id` whenever 2+ layers are selected.
+    pub fn set_layer_selection(&mut self, ids: Vec<u64>, preferred_active: Option<u64>) {
+        let mut unique: Vec<u64> = Vec::with_capacity(ids.len());
+        for id in ids {
+            if self.layer(id).is_some() && !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if let Some(pref) = preferred_active
+            && let Some(pos) = unique.iter().position(|&id| id == pref)
+            && pos != 0
+        {
+            unique.remove(pos);
+            unique.insert(0, pref);
+        }
+        self.active_layer_id = unique.first().copied();
+        self.move_layer_selection = if unique.len() > 1 { unique } else { Vec::new() };
+    }
+
+    /// Collects all unlocked `LayerKind::Vector` layer IDs covered by the current selection
+    /// (`move_layer_ids()`), recursing into selected Groups / Vector Layer containers without duplicates.
+    pub fn selected_vector_layer_ids(&self) -> Vec<u64> {
+        fn collect_vectors(node: &LayerNode, out: &mut Vec<u64>) {
+            if node.locked {
+                return;
+            }
+            match &node.kind {
+                LayerKind::Vector(_) => {
+                    if !out.contains(&node.id) {
+                        out.push(node.id);
+                    }
+                }
+                LayerKind::Group { children, .. } => {
+                    for child in children {
+                        collect_vectors(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for &id in self.move_layer_ids() {
+            if let Some(node) = self.layer(id) {
+                collect_vectors(node, &mut out);
+            }
+        }
+        out
+    }
+
     pub fn push_layer_selection_history(&mut self) {
         let entry = (self.active_layer_id, self.move_layer_selection.clone());
         if self.selection_history.last() == Some(&entry) {

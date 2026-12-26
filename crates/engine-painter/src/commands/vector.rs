@@ -104,7 +104,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "arrowhead": { "type": "string", "enum": ["none", "end", "both"] }
                 }
             }),
-            has_active_vector_layer,
+            has_selected_vector_layer,
             vector_handlers::handle_shape_update_live,
             true,
         ),
@@ -1629,6 +1629,12 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             true,
         ),
     ]
+}
+
+fn has_selected_vector_layer(s: &photon_painter_engine_core::Session) -> std::result::Result<(), String> {
+    let docs = s.slot::<crate::PainterDocumentSlot>().map_err(|e| e.to_string())?;
+    let doc = docs.active_doc().ok_or_else(|| "no active document".to_string())?;
+    if !doc.selected_vector_layer_ids().is_empty() { Ok(()) } else { Err("no selected Vector layer".to_string()) }
 }
 
 fn has_active_vector_layer(s: &photon_painter_engine_core::Session) -> std::result::Result<(), String> {

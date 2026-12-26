@@ -79,23 +79,21 @@ fn select_whole_subpaths_in_rect(
             .slot_mut::<PainterDocumentSlot>()?
             .active_doc_mut()
             .ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-        if !additive {
-            doc.move_layer_selection.clear();
-        } else if let Some(prev) = doc.active_layer_id
-            && doc.layer(prev).is_some_and(|l| matches!(l.kind, LayerKind::Vector(_)))
-            && !doc.move_layer_selection.contains(&prev)
-        {
-            doc.move_layer_selection.push(prev);
-        }
+        let mut sel: Vec<u64> = if additive {
+            doc.move_layer_ids()
+                .iter()
+                .copied()
+                .filter(|&id| doc.layer(id).is_some_and(|l| matches!(l.kind, LayerKind::Vector(_))))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for &(lid, _) in &matched_layers {
-            if !doc.move_layer_selection.contains(&lid) {
-                doc.move_layer_selection.push(lid);
+            if !sel.contains(&lid) {
+                sel.push(lid);
             }
         }
-        if doc.move_layer_selection.len() <= 1 {
-            doc.move_layer_selection.clear();
-        }
-        doc.active_layer_id = Some(top_lid);
+        doc.set_layer_selection(sel, Some(top_lid));
         if let Some(LayerKind::Vector(data)) = doc.layer(top_lid).map(|l| &l.kind) {
             for si in top_subs {
                 if let Some(sub) = data.path.subpaths.get(si) {

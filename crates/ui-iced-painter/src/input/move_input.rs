@@ -95,7 +95,7 @@ impl PainterApp {
             return;
         }
         let inside_box = self.point_in_move_box(ev.doc_pos, ev.stage_size);
-        if !inside_box && self.snapshot.move_auto_select {
+        if (self.modifiers.shift() || !inside_box) && self.snapshot.move_auto_select {
             let tol = self.move_pick_tolerance(ev.stage_size);
             let hit = self.exec_with_output(
                 "canvas.move.pick",
@@ -114,7 +114,11 @@ impl PainterApp {
                     tool: PainterTool::Move,
                     start: ev.doc_pos,
                     end: ev.doc_pos,
-                    op: photon_painter_engine::SelectOp::Replace,
+                    op: if self.modifiers.shift() {
+                        photon_painter_engine::SelectOp::Add
+                    } else {
+                        photon_painter_engine::SelectOp::Replace
+                    },
                 });
                 return;
             }

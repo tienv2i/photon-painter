@@ -81,6 +81,7 @@ pub struct ActiveDocSummary {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActiveVectorSummary {
     pub layer_id: u64,
+    pub multi_target: bool,
     pub fill_color: Option<Rgba8>,
     pub stroke_color: Option<Rgba8>,
     pub stroke_width: Option<f32>,
@@ -717,9 +718,14 @@ impl PainterSnapshot {
                 LayerKind::Text(data) => Some(ActiveTextSummary { layer_id: layer.id, color: data.color }),
                 _ => None,
             });
-            let active_vector = active_layer.and_then(|layer| match &layer.kind {
+            let selected_vector_ids = doc.selected_vector_layer_ids();
+            let rep_vector_layer = active_layer
+                .filter(|layer| matches!(layer.kind, LayerKind::Vector(_)))
+                .or_else(|| selected_vector_ids.first().and_then(|&id| doc.layer(id)));
+            let active_vector = rep_vector_layer.and_then(|layer| match &layer.kind {
                 LayerKind::Vector(v) => Some(ActiveVectorSummary {
                     layer_id: layer.id,
+                    multi_target: selected_vector_ids.len() > 1,
                     fill_color: v.fill_color,
                     stroke_color: v.stroke.filter(|s| s.enabled).map(|s| s.color),
                     stroke_width: v.stroke.filter(|s| s.enabled).map(|s| s.width),
@@ -728,6 +734,9 @@ impl PainterSnapshot {
                 }),
                 _ => None,
             });
+            let has_selected_live_shape = selected_vector_ids.iter().any(
+                |&id| matches!(doc.layer(id).map(|l| &l.kind), Some(LayerKind::Vector(d)) if d.live_shape.is_some()),
+            );
             ActiveDocSummary {
                 id: doc.id,
                 title: doc.title.clone(),
@@ -759,9 +768,9 @@ impl PainterSnapshot {
                     && doc
                         .active_layer()
                         .is_none_or(|l| l.locked || !matches!(l.kind, LayerKind::Raster(_) | LayerKind::Vector(_))),
-                has_vector_layer: matches!(active_kind, Some(LayerKind::Vector(_))),
+                has_vector_layer: !selected_vector_ids.is_empty(),
                 has_blend_layer: matches!(active_kind, Some(LayerKind::Blend(_))),
-                has_live_shape: matches!(active_kind, Some(LayerKind::Vector(d)) if d.live_shape.is_some()),
+                has_live_shape: has_selected_live_shape,
                 can_boolean_vector: photon_painter_engine::painter::can_boolean_vectors(doc),
                 can_break_apart_vector: photon_painter_engine::painter::can_break_apart_vector(doc),
                 can_rasterize: matches!(

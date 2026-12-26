@@ -261,34 +261,57 @@ pub fn handle_shape_update_live(session: &mut Session, args: &Value) -> Result<V
             ws.shape_corners_linked,
         )
     };
-    let (doc_id, rev, dirty, layer_id, has_live) = {
+    let (doc_id, rev, dirty, updated_ids, has_live) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
         let doc_size = doc.size;
         let bounds = PixelRect::from_size(doc_size);
-        let lid = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
-        let layer = doc.layer_mut(lid).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
-        if layer.locked {
-            return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+        let target_ids = doc.selected_vector_layer_ids();
+        if target_ids.is_empty() {
+            if let Some(layer) = doc.active_layer() {
+                if layer.locked {
+                    return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+                }
+                return Err(EngineError::Failed("active layer is not a Vector layer".to_string()));
+            }
+            return Err(EngineError::Failed("no active layer".to_string()));
         }
-        let LayerKind::Vector(ref mut data) = layer.kind else {
-            return Err(EngineError::Failed("active layer is not a Vector layer".to_string()));
-        };
-        let old_dirty = vector_data_dirty_rect(data, doc_size);
-        let _ = apply_shape_style_to_vector_data(data, args, fg_color, bg_color, ws_stroke, ws_radii, ws_linked, None);
-        data.rebuild_cache(bounds);
-        let new_dirty = vector_data_dirty_rect(data, doc_size);
-        let dirty = match (old_dirty, new_dirty) {
-            (Some(a), Some(b)) => Some(a.union(&b)),
-            (a, b) => a.or(b),
-        };
-        let has_live = data.live_shape.is_some();
-        let dirty = if doc.rebuild_ancestor_blends(lid) { Some(bounds) } else { dirty };
+        let mut dirty: Option<PixelRect> = None;
+        let mut updated_ids: Vec<u64> = Vec::with_capacity(target_ids.len());
+        let mut has_live = false;
+        for lid in target_ids {
+            if let Some(layer) = doc.layer_mut(lid)
+                && !layer.locked
+                && let LayerKind::Vector(ref mut data) = layer.kind
+            {
+                let old_dirty = vector_data_dirty_rect(data, doc_size);
+                let _ = apply_shape_style_to_vector_data(
+                    data, args, fg_color, bg_color, ws_stroke, ws_radii, ws_linked, None,
+                );
+                data.rebuild_cache(bounds);
+                let new_dirty = vector_data_dirty_rect(data, doc_size);
+                let layer_dirty = match (old_dirty, new_dirty) {
+                    (Some(a), Some(b)) => Some(a.union(&b)),
+                    (a, b) => a.or(b),
+                };
+                has_live |= data.live_shape.is_some();
+                let layer_dirty = if doc.rebuild_ancestor_blends(lid) { Some(bounds) } else { layer_dirty };
+                dirty = match (dirty, layer_dirty) {
+                    (Some(a), Some(b)) => Some(a.union(&b)),
+                    (a, b) => a.or(b),
+                };
+                updated_ids.push(lid);
+            }
+        }
         doc.touch();
-        (doc.id, doc.revision, dirty, lid, has_live)
+        (doc.id, doc.revision, dirty, updated_ids, has_live)
     };
     session.slot_mut::<PainterState>()?.record_dirty(doc_id, rev, dirty);
-    Ok(json!({ "layer_id": layer_id, "live_shape": has_live }))
+    Ok(json!({
+        "layer_id": updated_ids.first().copied(),
+        "layer_ids": updated_ids,
+        "live_shape": has_live,
+    }))
 }
 
 /// Converts a live parametric shape layer into a free editable Bézier path (undoable).
@@ -333,39 +356,50 @@ pub fn handle_shape_swap_fill_stroke(session: &mut Session, _args: &Value) -> Re
     };
     let updated = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
-        if let Some(doc) = slot.active_doc_mut()
-            && let Some(lid) = doc.active_layer_id
-        {
+        if let Some(doc) = slot.active_doc_mut() {
             let doc_size = doc.size;
             let bounds = PixelRect::from_size(doc_size);
-            if let Some(layer) = doc.layer_mut(lid)
-                && !layer.locked
-                && let LayerKind::Vector(ref mut data) = layer.kind
-            {
-                let old_dirty = vector_data_dirty_rect(data, doc_size);
-                let old_fill = data.fill_color;
-                let old_stroke = data.stroke;
-                let new_fill = old_stroke.filter(|s| s.enabled).map(|s| s.color);
-                let mut new_stroke = old_stroke.unwrap_or(ws_stroke);
-                if let Some(fc) = old_fill {
-                    new_stroke.enabled = true;
-                    new_stroke.color = fc;
-                    if new_stroke.width <= 0.0 {
-                        new_stroke.width = ws_stroke.width.max(2.0);
+            let target_ids = doc.selected_vector_layer_ids();
+            let mut dirty: Option<PixelRect> = None;
+            let mut updated_ids: Vec<u64> = Vec::new();
+            for lid in target_ids {
+                if let Some(layer) = doc.layer_mut(lid)
+                    && !layer.locked
+                    && let LayerKind::Vector(ref mut data) = layer.kind
+                {
+                    let old_dirty = vector_data_dirty_rect(data, doc_size);
+                    let old_fill = data.fill_color;
+                    let old_stroke = data.stroke;
+                    let new_fill = old_stroke.filter(|s| s.enabled).map(|s| s.color);
+                    let mut new_stroke = old_stroke.unwrap_or(ws_stroke);
+                    if let Some(fc) = old_fill {
+                        new_stroke.enabled = true;
+                        new_stroke.color = fc;
+                        if new_stroke.width <= 0.0 {
+                            new_stroke.width = ws_stroke.width.max(2.0);
+                        }
+                    } else {
+                        new_stroke.enabled = false;
                     }
-                } else {
-                    new_stroke.enabled = false;
+                    data.fill_color = new_fill;
+                    data.stroke = Some(new_stroke);
+                    data.rebuild_cache(bounds);
+                    let new_dirty = vector_data_dirty_rect(data, doc_size);
+                    let layer_dirty = match (old_dirty, new_dirty) {
+                        (Some(a), Some(b)) => Some(a.union(&b)),
+                        (a, b) => a.or(b),
+                    };
+                    let layer_dirty = if doc.rebuild_ancestor_blends(lid) { Some(bounds) } else { layer_dirty };
+                    dirty = match (dirty, layer_dirty) {
+                        (Some(a), Some(b)) => Some(a.union(&b)),
+                        (a, b) => a.or(b),
+                    };
+                    updated_ids.push(lid);
                 }
-                data.fill_color = new_fill;
-                data.stroke = Some(new_stroke);
-                data.rebuild_cache(bounds);
-                let new_dirty = vector_data_dirty_rect(data, doc_size);
-                let dirty = match (old_dirty, new_dirty) {
-                    (Some(a), Some(b)) => Some(a.union(&b)),
-                    (a, b) => a.or(b),
-                };
+            }
+            if !updated_ids.is_empty() {
                 doc.touch();
-                Some((doc.id, doc.revision, dirty))
+                Some((doc.id, doc.revision, dirty, updated_ids))
             } else {
                 None
             }
@@ -373,13 +407,17 @@ pub fn handle_shape_swap_fill_stroke(session: &mut Session, _args: &Value) -> Re
             None
         }
     };
-    if let Some((doc_id, rev, dirty)) = updated {
+    let (updated_layer, layer_ids) = if let Some((doc_id, rev, dirty, ids)) = updated {
         session.slot_mut::<PainterState>()?.record_dirty(doc_id, rev, dirty);
-    }
+        (true, ids)
+    } else {
+        (false, Vec::new())
+    };
     Ok(json!({
         "fill_enabled": fill_enabled,
         "stroke_enabled": stroke_enabled,
-        "updated_layer": updated.is_some(),
+        "updated_layer": updated_layer,
+        "layer_ids": layer_ids,
     }))
 }
 

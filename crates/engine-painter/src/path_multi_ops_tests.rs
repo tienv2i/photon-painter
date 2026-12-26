@@ -570,3 +570,79 @@ fn direct_select_shift_marquee_keeps_prior_nodes_and_empty_click_clears() -> Res
     assert!(ws.selected_path_node.is_none());
     Ok(())
 }
+
+#[test]
+fn multi_selected_vectors_preserve_move_layer_ids_and_batch_edit_fill_and_stroke() -> Result<()> {
+    let mut session = boot_session();
+    session.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })))?;
+    let a = session.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rectangle", "x0": 10.0, "y0": 10.0, "x1": 60.0, "y1": 60.0, "fill_color": [255, 0, 0, 255] }),
+    ))?;
+    let layer_a =
+        a.data["layer_id"].as_u64().ok_or_else(|| photon_painter_engine_core::EngineError::Failed("a".into()))?;
+    let b = session.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "ellipse", "x0": 100.0, "y0": 10.0, "x1": 160.0, "y1": 60.0, "fill_color": [0, 0, 255, 255] }),
+    ))?;
+    let layer_b =
+        b.data["layer_id"].as_u64().ok_or_else(|| photon_painter_engine_core::EngineError::Failed("b".into()))?;
+
+    // Shift+Click layer_a while layer_b is active must preserve move_layer_ids() invariant.
+    session.execute(CommandInvocation::new(
+        "painter.path.selectNode",
+        json!({ "layer_id": layer_a, "subpath_idx": 0, "whole_subpath": true, "additive": true }),
+    ))?;
+    {
+        let doc = session
+            .slot::<crate::PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+        let ids = doc.move_layer_ids();
+        assert_eq!(ids.len(), 2, "move_layer_ids must report both selected vector layers");
+        assert!(ids.contains(&layer_a) && ids.contains(&layer_b));
+        assert_eq!(ids.first().copied(), doc.active_layer_id);
+    }
+
+    // Batch recolor fill updates both vector layers atomically.
+    let rec_fill = session.execute(CommandInvocation::new(
+        "painter.shape.recolor",
+        json!({ "target": "fill", "color": [10, 200, 80, 255] }),
+    ))?;
+    assert_eq!(rec_fill.data["layer_ids"].as_array().map(Vec::len), Some(2));
+
+    // Batch updateLive stroke width + batch recolor stroke updates both vector layers.
+    session.execute(CommandInvocation::new(
+        "painter.shape.updateLive",
+        json!({ "stroke_enabled": true, "stroke_width": 6.0 }),
+    ))?;
+    session.execute(CommandInvocation::new(
+        "painter.shape.recolor",
+        json!({ "target": "stroke", "color": [250, 220, 40, 255] }),
+    ))?;
+
+    for lid in [layer_a, layer_b] {
+        let doc = session
+            .slot::<crate::PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+        let Some(crate::LayerKind::Vector(v)) = doc.layer(lid).map(|l| &l.kind) else {
+            return Err(photon_painter_engine_core::EngineError::Failed("expected vector".into()));
+        };
+        assert_eq!(v.fill_color, Some(photon_painter_engine_ui::Rgba8::rgba(10, 200, 80, 255)));
+        let st = v.stroke.ok_or_else(|| photon_painter_engine_core::EngineError::Failed("expected stroke".into()))?;
+        assert!(st.enabled);
+        assert!((st.width - 6.0).abs() < 1e-4);
+        assert_eq!(st.color, photon_painter_engine_ui::Rgba8::rgba(250, 220, 40, 255));
+    }
+
+    // Batch setGradient + swapFillStroke also update both layers.
+    let grad = session.execute(CommandInvocation::new(
+        "painter.shape.setGradient",
+        json!({ "target": "fill", "enabled": true, "kind": "linear" }),
+    ))?;
+    assert_eq!(grad.data["layer_ids"].as_array().map(Vec::len), Some(2));
+    let swap = session.execute(CommandInvocation::new("painter.shape.swapFillStroke", json!({})))?;
+    assert_eq!(swap.data["layer_ids"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}
