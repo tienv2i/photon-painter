@@ -76,7 +76,51 @@ fn generic_group<'a>(
     let mut body = column![text(group.label).size(metrics.label_font_size).color(tokens.text), divider(tokens),]
         .spacing(8)
         .width(Length::Fill);
-    for field in group.fields {
+    let mut fields = group.fields.into_iter().peekable();
+    while let Some(field) = fields.next() {
+        if matches!(field.kind, DialogFieldKind::AnchorGrid { .. })
+            && fields.peek().is_some_and(|next| matches!(next.kind, DialogFieldKind::Toggle))
+        {
+            let mut companion_toggles = Vec::new();
+            while companion_toggles.len() < 3
+                && fields.peek().is_some_and(|next| matches!(next.kind, DialogFieldKind::Toggle))
+            {
+                if let Some(t) = fields.next() {
+                    companion_toggles.push(t);
+                }
+            }
+            let anchor_color = if field.disabled { tokens.text_muted.scale_alpha(0.55) } else { tokens.text_muted };
+            let anchor_label = text(field.label.clone())
+                .size(metrics.label_font_size)
+                .color(anchor_color)
+                .wrapping(text::Wrapping::None);
+            let anchor_ctrl = super::typed_field(tokens, window_id, dialog_id, field, metrics, toggle_labels, false);
+            let left_col = row![anchor_label, anchor_ctrl].spacing(10).align_y(Alignment::Center);
+
+            let v_div =
+                container(space::vertical()).width(Length::Fixed(1.0)).height(Length::Fixed(64.0)).style(move |_| {
+                    iced::widget::container::Style {
+                        background: Some(tokens.border.into()),
+                        ..iced::widget::container::Style::default()
+                    }
+                });
+
+            let mut right_col = column![].spacing(10).width(Length::Fill);
+            for toggle in companion_toggles {
+                right_col = right_col.push(super::labeled_dialog_field(
+                    tokens,
+                    [window_id, dialog_id],
+                    toggle,
+                    metrics,
+                    toggle_labels,
+                    None,
+                    false,
+                ));
+            }
+            body =
+                body.push(row![left_col, v_div, right_col].spacing(14).width(Length::Fill).align_y(Alignment::Center));
+            continue;
+        }
         let lw = if field.uses_inline_slider_stepper() { inline_slider_w } else { None };
         body = body.push(super::labeled_dialog_field(
             tokens,
