@@ -796,7 +796,7 @@ impl PainterApp {
             SelectOp::Replace => ToolCursorBadge::None,
             SelectOp::Add => ToolCursorBadge::Plus,
             SelectOp::Subtract => ToolCursorBadge::Minus,
-            SelectOp::Intersect => ToolCursorBadge::Multiply,
+            SelectOp::Intersect | SelectOp::Xor => ToolCursorBadge::Multiply,
         }
     }
 
@@ -5865,6 +5865,7 @@ mod tests {
 
         for scheme in CanvasControlScheme::ALL {
             let (session, mut app) = path_select_app();
+            app.exec("t.direct", CommandInvocation::new("painter.tool.select", json!({ "tool": "direct_select" })));
             app.snapshot.canvas_control_scheme = *scheme;
             let stage_size = Size::new(800.0, 800.0);
             let ptr = |kind, doc_pos: [f64; 2]| StagePointerEvent {
@@ -5886,8 +5887,8 @@ mod tests {
 
             // Shift+Click toggles the second anchor into the multi-selection in every scheme.
             app.modifiers = keyboard::Modifiers::SHIFT;
-            let _ = app.handle_stage_pointer(ptr(StagePointerKind::Pressed(mouse::Button::Left), [68.0, 26.0]));
-            let _ = app.handle_stage_pointer(ptr(StagePointerKind::Released(mouse::Button::Left), [68.0, 26.0]));
+            let _ = app.handle_stage_pointer(ptr(StagePointerKind::Pressed(mouse::Button::Left), [60.0, 20.0]));
+            let _ = app.handle_stage_pointer(ptr(StagePointerKind::Released(mouse::Button::Left), [60.0, 20.0]));
             app.modifiers = keyboard::Modifiers::empty();
             let selected = session
                 .lock()

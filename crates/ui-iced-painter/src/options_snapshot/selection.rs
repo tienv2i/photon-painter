@@ -2,11 +2,12 @@ use photon_painter_engine::{IconId, MarqueeStyle, PainterState, PainterTool, Sel
 use photon_painter_ui_kit::OptionControlSpec;
 use serde_json::json;
 
-pub(crate) const SELECTION_OPS: [(SelectOp, IconId, &str); 4] = [
+pub(crate) const SELECTION_OPS: [(SelectOp, IconId, &str); 5] = [
     (SelectOp::Replace, IconId::SelectReplace, "painter.select.op.replace"),
     (SelectOp::Add, IconId::SelectAdd, "painter.select.op.add"),
     (SelectOp::Subtract, IconId::SelectSubtract, "painter.select.op.subtract"),
     (SelectOp::Intersect, IconId::SelectIntersect, "painter.select.op.intersect"),
+    (SelectOp::Xor, IconId::SelectXor, "painter.select.op.xor"),
 ];
 
 pub(crate) const MARQUEE_STYLES: [(MarqueeStyle, &str, &str); 3] = [
@@ -75,26 +76,16 @@ pub(super) fn controls(ws: &PainterState, has_doc: bool, tr: &dyn Fn(&str) -> St
                 ]);
             }
         }
-        PainterTool::QuickSelect => {
-            if ws.wand_mode == WandToolMode::QuickSelect {
-                out.push(super::brush_scrubber(
-                    "qsel.size",
-                    tr("painter.options.size"),
-                    format!("{:.0} px", ws.brush_size.clamp(1.0, 500.0)),
-                    ws.brush_size.clamp(1.0, 500.0),
-                    (1.0, 500.0, 1.0),
-                    96.0,
-                    "size",
-                ));
-            }
-            out.push(OptionControlSpec::Action {
-                id: "sel.invert".to_string(),
-                label: tr("painter.menu.select.inverse"),
-                command_id: "painter.select.invert".to_string(),
-                params: json!({}),
-                active: false,
-                enabled: has_doc,
-            });
+        PainterTool::QuickSelect if ws.wand_mode == WandToolMode::QuickSelect => {
+            out.push(super::brush_scrubber(
+                "qsel.size",
+                tr("painter.options.size"),
+                format!("{:.0} px", ws.brush_size.clamp(1.0, 500.0)),
+                ws.brush_size.clamp(1.0, 500.0),
+                (1.0, 500.0, 1.0),
+                96.0,
+                "size",
+            ));
         }
         _ => {}
     }

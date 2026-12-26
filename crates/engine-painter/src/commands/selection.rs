@@ -15,7 +15,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
     };
     let shape_schema = |geometry: serde_json::Value, required: serde_json::Value| {
         let mut properties = json!({
-            "mode": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"] },
+            "mode": { "type": "string", "enum": ["replace", "add", "subtract", "intersect", "xor"] },
             "feather": { "type": "number", "minimum": 0, "maximum": 250 },
             "anti_alias": { "type": "boolean" }
         });
@@ -182,7 +182,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "contiguous": { "type": "boolean", "default": true },
                     "anti_alias": { "type": "boolean", "default": true },
                     "sample_all_layers": { "type": "boolean", "default": false },
-                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"], "default": "replace" }
+                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect", "xor"], "default": "replace" }
                 }
             }),
             has_active_doc,
@@ -202,7 +202,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "tolerance": { "type": "integer", "minimum": 0, "maximum": 255, "default": 32 },
                     "anti_alias": { "type": "boolean", "default": true },
                     "sample_all_layers": { "type": "boolean", "default": false },
-                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"], "default": "replace" }
+                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect", "xor"], "default": "replace" }
                 }
             }),
             has_active_doc,
@@ -224,7 +224,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "tolerance": { "type": "integer", "minimum": 0, "maximum": 255, "default": 32 },
                     "anti_alias": { "type": "boolean" },
                     "sample_all_layers": { "type": "boolean", "default": false },
-                    "op": { "type": "string", "enum": ["add", "subtract", "replace", "intersect"], "default": "add" }
+                    "op": { "type": "string", "enum": ["add", "subtract", "replace", "intersect", "xor"], "default": "add" }
                 }
             }),
             has_active_doc,
@@ -242,7 +242,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "contiguous": { "type": "boolean" },
                     "anti_alias": { "type": "boolean" },
                     "sample_all_layers": { "type": "boolean" },
-                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"] },
+                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect", "xor"] },
                     "feather": { "type": "number", "minimum": 0, "maximum": 250 },
                     "marquee_style": { "type": "string", "enum": ["normal", "fixed_ratio", "fixed_size"] },
                     "ratio_w": { "type": "number", "minimum": 0.1, "maximum": 100 },
@@ -285,7 +285,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "id": { "type": "integer", "minimum": 1 },
                     "index": { "type": "integer", "minimum": 0 },
                     "name": { "type": "string" },
-                    "op": { "type": "string", "enum": ["new", "replace", "add", "subtract", "intersect"] },
+                    "op": { "type": "string", "enum": ["new", "replace", "add", "subtract", "intersect", "xor"] },
                     "indicates": { "type": "string", "enum": ["masked_areas", "selected_areas"] }
                 }
             }),
@@ -306,7 +306,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                         "type": "string",
                         "enum": ["channel", "composite", "luminosity", "r", "g", "b", "c", "m", "y", "k"]
                     },
-                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"] },
+                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect", "xor"] },
                     "invert": { "type": "boolean" }
                 }
             }),
@@ -323,7 +323,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "properties": {
                     "id": { "type": "integer", "minimum": 1 },
                     "target": { "type": "string", "enum": ["content", "mask"] },
-                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"] }
+                    "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect", "xor"] }
                 }
             }),
             has_active_doc,

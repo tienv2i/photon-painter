@@ -283,6 +283,7 @@ pub enum IconId {
     SelectAdd = 114,
     SelectSubtract = 115,
     SelectIntersect = 116,
+    SelectXor = 141,
     LassoMagnetic = 117,
     DirectSelect = 118,
     AddAnchor = 119,

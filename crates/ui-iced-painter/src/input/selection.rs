@@ -772,4 +772,209 @@ mod tests {
         assert!(app.add_layer_menu.is_none());
         assert!(app.snapshot.add_layer_menu.is_none());
     }
+
+    #[test]
+    fn selection_options_bar_exposes_xor_and_has_no_duplicate_controls_in_en_and_vi() {
+        use std::collections::HashSet;
+
+        use photon_painter_engine::IconId;
+        use photon_painter_ui_kit::OptionControlSpec;
+
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1200.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 120, "height": 120 })));
+
+        let tool_configs = [
+            json!({ "tool": "marquee_rect" }),
+            json!({ "tool": "lasso", "sub_mode": "freehand" }),
+            json!({ "tool": "quick_select", "sub_mode": "quick_select" }),
+            json!({ "tool": "quick_select", "sub_mode": "magic_wand" }),
+            json!({ "tool": "quick_select", "sub_mode": "similar_color" }),
+            json!({ "tool": "quick_select", "sub_mode": "object_selection" }),
+        ];
+
+        for locale in ["en", "vi"] {
+            app.exec("test.locale", CommandInvocation::new("ui.locale.set", json!({ "locale": locale })));
+            for cfg in &tool_configs {
+                app.exec("test.tool", CommandInvocation::new("painter.tool.select", cfg.clone()));
+                let controls = &app.snapshot.options_bar.controls;
+                let xor_btn = controls.iter().find_map(|c| match c {
+                    OptionControlSpec::IconAction { id, icon, tooltip, params, .. }
+                        if id == "painter.select.op.xor" =>
+                    {
+                        Some((*icon, tooltip.as_str(), &params["op"]))
+                    }
+                    _ => None,
+                });
+                let Some((icon, tooltip, op_param)) = xor_btn else {
+                    assert!(xor_btn.is_some(), "missing XOR button for {cfg} in locale {locale}");
+                    continue;
+                };
+                assert_eq!(icon, IconId::SelectXor);
+                assert_eq!(op_param, &json!("xor"));
+                assert!(
+                    !tooltip.is_empty() && !tooltip.starts_with("painter."),
+                    "unresolved XOR tooltip in {locale}: {tooltip}"
+                );
+
+                let mut seen_ids = HashSet::new();
+                let mut invert_count = 0usize;
+                for c in controls {
+                    let id = match c {
+                        OptionControlSpec::IconAction { id, .. }
+                        | OptionControlSpec::Action { id, .. }
+                        | OptionControlSpec::Toggle { id, .. }
+                        | OptionControlSpec::Scrubber { id, .. }
+                        | OptionControlSpec::Dropdown { id, .. }
+                        | OptionControlSpec::ColorSwatch { id, .. }
+                        | OptionControlSpec::SegmentedIcons { id, .. } => Some(id.as_str()),
+                        _ => None,
+                    };
+                    if let Some(id) = id {
+                        assert!(
+                            seen_ids.insert(id.to_string()),
+                            "duplicate control id `{id}` for {cfg} in locale {locale}"
+                        );
+                        if id == "sel.invert" {
+                            invert_count += 1;
+                        }
+                    }
+                }
+                assert_eq!(invert_count, 1, "expected exactly 1 `sel.invert` for {cfg} in locale {locale}");
+            }
+        }
+    }
+
+    #[test]
+    fn lasso_and_magic_wand_drag_inside_selection_moves_outline_with_shift_constrain() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "test",
+            CommandInvocation::new("painter.select.rect", json!({ "x0": 20, "y0": 20, "x1": 60, "y1": 60 })),
+        );
+
+        let pointer = |app: &mut PainterApp, kind, doc_pos: [f64; 2]| {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind,
+                doc_pos,
+                stage_pos: Point::new(doc_pos[0] as f32, doc_pos[1] as f32),
+                stage_size: Size::new(500.0, 500.0),
+            });
+        };
+        let sel_bounds = |session: &Arc<Mutex<Session>>| {
+            session.lock().ok().and_then(|g| {
+                let doc = g.slot::<photon_painter_engine::painter::PainterDocumentSlot>().ok()?.active_doc()?;
+                doc.selection.as_ref()?.bounds().map(|b| (b.x0, b.y0, b.x1, b.y1))
+            })
+        };
+
+        // 1. Freehand Lasso: press inside selection, hold Shift while dragging (+30, +4) -> snaps to (+30, 0).
+        app.exec(
+            "test",
+            CommandInvocation::new("painter.tool.select", json!({ "tool": "lasso", "sub_mode": "freehand" })),
+        );
+        app.modifiers = keyboard::Modifiers::empty();
+        pointer(&mut app, StagePointerKind::Pressed(mouse::Button::Left), [40.0, 40.0]);
+        assert!(app.selection_outline_start_doc_pos.is_some(), "Lasso inside selection must start outline drag");
+        app.modifiers = keyboard::Modifiers::SHIFT;
+        pointer(&mut app, StagePointerKind::Moved, [70.0, 44.0]);
+        pointer(&mut app, StagePointerKind::Released(mouse::Button::Left), [70.0, 44.0]);
+        assert_eq!(sel_bounds(&session), Some((50, 20, 90, 60)));
+
+        // 2. Magic Wand: press inside shifted selection, hold Shift while dragging (+4, +40) -> snaps to (0, +40).
+        app.exec(
+            "test",
+            CommandInvocation::new("painter.tool.select", json!({ "tool": "quick_select", "sub_mode": "magic_wand" })),
+        );
+        app.modifiers = keyboard::Modifiers::empty();
+        pointer(&mut app, StagePointerKind::Pressed(mouse::Button::Left), [70.0, 40.0]);
+        assert!(app.selection_outline_start_doc_pos.is_some(), "MagicWand inside selection must start outline drag");
+        app.modifiers = keyboard::Modifiers::SHIFT;
+        pointer(&mut app, StagePointerKind::Moved, [74.0, 80.0]);
+        pointer(&mut app, StagePointerKind::Released(mouse::Button::Left), [74.0, 80.0]);
+        assert_eq!(sel_bounds(&session), Some((50, 60, 90, 100)));
+    }
+
+    #[test]
+    fn marquee_space_drag_repositions_live_without_panning_camera() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "marquee_rect" })));
+
+        let initial_pan = app.snapshot.active_doc.as_ref().map(|d| d.pan);
+        let pointer = |app: &mut PainterApp, kind, doc_pos: [f64; 2]| {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind,
+                doc_pos,
+                stage_pos: Point::new(doc_pos[0] as f32, doc_pos[1] as f32),
+                stage_size: Size::new(500.0, 500.0),
+            });
+        };
+
+        pointer(&mut app, StagePointerKind::Pressed(mouse::Button::Left), [20.0, 20.0]);
+        pointer(&mut app, StagePointerKind::Moved, [60.0, 50.0]);
+        assert!(app.drag_box.is_some());
+
+        // Press Space mid-Marquee drag: must NOT pan or cancel drag_box.
+        let _ = app.handle_key_pressed(
+            keyboard::Key::Named(keyboard::key::Named::Space),
+            keyboard::key::Physical::Code(keyboard::key::Code::Space),
+            keyboard::Modifiers::empty(),
+        );
+        assert!(app.space_held);
+        assert!(!app.panning);
+        assert!(app.drag_box.is_some());
+
+        // Drag by (+25, +20): both start and end translate live without panning camera.
+        pointer(&mut app, StagePointerKind::Moved, [85.0, 70.0]);
+        assert!(!app.panning);
+        assert_eq!(app.snapshot.active_doc.as_ref().map(|d| d.pan), initial_pan);
+        let shifted = app.drag_box.map(|b| (b.start, b.end));
+        assert_eq!(shifted, Some(([45.0, 40.0], [85.0, 70.0])));
+
+        pointer(&mut app, StagePointerKind::Released(mouse::Button::Left), [85.0, 70.0]);
+        let last = session.lock().ok().and_then(|g| g.journal().last().map(|e| e.invocation.clone()));
+        assert_eq!(
+            last.map(|i| (
+                i.id,
+                i.params["x0"].clone(),
+                i.params["y0"].clone(),
+                i.params["x1"].clone(),
+                i.params["y1"].clone()
+            )),
+            Some(("painter.select.rect".to_string(), json!(45.0), json!(40.0), json!(85.0), json!(70.0)))
+        );
+    }
+
+    #[test]
+    fn path_select_exposes_transform_controls_on_single_vector_when_show_transform_false() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "test",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "rect", "x0": 30.0, "y0": 30.0, "x1": 130.0, "y1": 90.0 }),
+            ),
+        );
+        app.exec("test", CommandInvocation::new("painter.move.options.set", json!({ "show_transform": false })));
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "path_select" })));
+
+        assert!(
+            app.snapshot.active_doc.as_ref().is_some_and(|d| d.move_transformable),
+            "single selected vector shape must be move_transformable"
+        );
+        assert!(
+            app.snapshot.move_show_transform_box_uv.is_some(),
+            "PathSelect must expose move_show_transform_box_uv even when move_show_transform == false"
+        );
+        assert!(
+            app.snapshot.move_transform_controls().is_some(),
+            "PathSelect must expose bounding-box transform controls even when move_show_transform == false"
+        );
+    }
 }

@@ -6,7 +6,7 @@ use crate::selection_segment::{handle_object, handle_scan, handle_scan_result, h
 
 pub(super) fn commands() -> Vec<CommandSpec> {
     let common = json!({
-        "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"] },
+        "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect", "xor"] },
         "sample_all_layers": { "type": "boolean" },
         "hard_edge": { "type": "boolean" }
     });

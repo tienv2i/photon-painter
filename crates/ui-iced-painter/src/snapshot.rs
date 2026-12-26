@@ -1181,10 +1181,10 @@ impl PainterSnapshot {
         } else {
             None
         };
-        let path_multi_selected = ws.active_tool == PainterTool::PathSelect
-            && docs.active_doc().is_some_and(|d| d.selected_vector_layer_ids().len() >= 2);
+        let path_selected = ws.active_tool == PainterTool::PathSelect
+            && docs.active_doc().is_some_and(|d| !d.selected_vector_layer_ids().is_empty());
         let move_show_transform_box_uv =
-            (ws.move_show_transform || path_multi_selected).then_some(move_selection_box_uv).flatten();
+            (ws.move_show_transform || path_selected).then_some(move_selection_box_uv).flatten();
         // Deferred outline/float drags only record the integer delta, so expose it as a
         // document-UV offset for the GPU marching ants (and keep guide snap flags live across
         // full refreshes).

@@ -18,7 +18,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             "localized": { "type": "boolean" },
             "range_px": { "type": "number", "minimum": 1, "maximum": 500 },
             "invert": { "type": "boolean" },
-            "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect"] },
+            "op": { "type": "string", "enum": ["replace", "add", "subtract", "intersect", "xor"] },
             "sample_all_layers": { "type": "boolean" },
             "include_pixels": { "type": "boolean" },
             "bounds": {

@@ -518,6 +518,48 @@ fn similar_color_tool_selects_non_contiguous_matching_pixels() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn select_op_xor_rect_lasso_and_options_set() -> Result<()> {
+    let mut session = boot();
+    session.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })))?;
+
+    // 1. painter.select.options.set persists SelectOp::Xor.
+    let opts = session.execute(CommandInvocation::new("painter.select.options.set", json!({ "op": "xor" })))?;
+    assert_eq!(opts.data["op"], "xor");
+    assert_eq!(session.slot::<PainterState>()?.selection_op, SelectOp::Xor);
+
+    // 2. painter.select.rect: start with [4, 4)..(24, 24), then XOR with [14, 14)..(34, 34).
+    session.execute(CommandInvocation::new(
+        "painter.select.rect",
+        json!({ "x0": 4, "y0": 4, "x1": 24, "y1": 24, "mode": "replace" }),
+    ))?;
+    // Uses persisted selection_op (Xor) when mode is omitted.
+    session
+        .execute(CommandInvocation::new("painter.select.rect", json!({ "x0": 14, "y0": 14, "x1": 34, "y1": 34 })))?;
+    assert_eq!(mask_byte(&session, 8, 8), 255, "A-only survives XOR");
+    assert_eq!(mask_byte(&session, 28, 28), 255, "B-only survives XOR");
+    assert_eq!(mask_byte(&session, 18, 18), 0, "overlap cancelled by XOR");
+    assert_eq!(mask_byte(&session, 2, 2), 0, "outside remains unselected");
+
+    // 3. painter.select.lasso with explicit mode = "xor".
+    session.execute(CommandInvocation::new(
+        "painter.select.rect",
+        json!({ "x0": 10, "y0": 10, "x1": 40, "y1": 40, "mode": "replace" }),
+    ))?;
+    session.execute(CommandInvocation::new(
+        "painter.select.lasso",
+        json!({
+            "mode": "xor",
+            "anti_alias": false,
+            "points": [[25.0, 10.0], [55.0, 10.0], [55.0, 40.0], [25.0, 40.0]]
+        }),
+    ))?;
+    assert_eq!(mask_byte(&session, 15, 25), 255, "left rect-only survives lasso XOR");
+    assert_eq!(mask_byte(&session, 32, 25), 0, "middle overlap cancelled by lasso XOR");
+    assert_eq!(mask_byte(&session, 48, 25), 255, "right lasso-only added by lasso XOR");
+    Ok(())
+}
+
 mod refine;
 mod smart;
 mod studio;

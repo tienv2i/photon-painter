@@ -188,6 +188,7 @@ impl PainterApp {
                     && self.last_doc_pointer != Some(ev.doc_pos)
                     && ((!self.geometry_points.is_empty() && self.snapshot.geometry.drag())
                         || self.move_start_doc_pos.is_some()
+                        || self.selection_outline_start_doc_pos.is_some()
                         || self.transform_drag.is_some()
                         || self.multi_node_transform_drag.is_some()
                         || self.drag_box.is_some_and(|b| {
@@ -813,9 +814,20 @@ impl PainterApp {
             }
             PainterTool::QuickSelect if self.object_tool_active() => self.begin_object_selection(ev.doc_pos),
             PainterTool::QuickSelect => {
-                self.quick_select_draft.points.clear();
-                self.quick_select_draft.points.push(ev.doc_pos);
-                self.quick_select_draft.op = self.selection_gesture_op();
+                if matches!(
+                    self.snapshot.wand_mode,
+                    photon_painter_engine::WandToolMode::MagicWand | photon_painter_engine::WandToolMode::SimilarColor
+                ) && !self.modifiers.shift()
+                    && !self.modifiers.alt()
+                    && self.snapshot.selection_op == photon_painter_engine::SelectOp::Replace
+                    && self.point_inside_selection(ev.doc_pos)
+                {
+                    self.selection_outline_start_doc_pos = Some(ev.doc_pos);
+                } else {
+                    self.quick_select_draft.points.clear();
+                    self.quick_select_draft.points.push(ev.doc_pos);
+                    self.quick_select_draft.op = self.selection_gesture_op();
+                }
             }
             PainterTool::CloneStamp => {
                 if self.modifiers.alt() {
@@ -2243,19 +2255,21 @@ impl PainterApp {
     }
 
     fn begin_lasso(&mut self, doc_pos: [f64; 2]) {
-        if self.snapshot.lasso_mode == LassoMode::Magnetic {
-            self.magnetic_anchor(doc_pos);
-            return;
-        }
-
         if self.lasso_draft.points.is_empty()
+            && !self.magnetic_lasso.is_active()
             && !self.modifiers.shift()
             && !self.modifiers.alt()
             && self.snapshot.selection_op == photon_painter_engine::SelectOp::Replace
             && self.point_inside_selection(doc_pos)
         {
             self.selection_outline_start_doc_pos = Some(doc_pos);
-        } else if self.snapshot.lasso_mode == LassoMode::Polygonal {
+            return;
+        }
+        if self.snapshot.lasso_mode == LassoMode::Magnetic {
+            self.magnetic_anchor(doc_pos);
+            return;
+        }
+        if self.snapshot.lasso_mode == LassoMode::Polygonal {
             let close_snap = self.lasso_draft.points.first().filter(|&&[fx, fy]| {
                 self.lasso_draft.points.len() >= 3 && (doc_pos[0] - fx).hypot(doc_pos[1] - fy) <= 10.0
             });
@@ -2473,6 +2487,9 @@ impl PainterApp {
     }
 
     fn try_begin_nav_gesture(&mut self, btn: mouse::Button, ev: StagePointerEvent) -> bool {
+        if self.drag_box.is_some() {
+            return false;
+        }
         let nav_trigger = btn == mouse::Button::Middle || (btn == mouse::Button::Left && self.space_held);
         if !nav_trigger {
             return false;
@@ -2794,8 +2811,9 @@ impl PainterApp {
     }
 
     fn handle_selection_outline_drag(&mut self, start: [f64; 2], doc_pos: [f64; 2]) {
-        let dx = doc_pos[0] - start[0];
-        let dy = doc_pos[1] - start[1];
+        let raw_dx = doc_pos[0] - start[0];
+        let raw_dy = doc_pos[1] - start[1];
+        let (dx, dy) = if self.modifiers.shift() { constrain_move_delta(raw_dx, raw_dy) } else { (raw_dx, raw_dy) };
         // Quick Mask shows a rubylith overlay instead of marching ants, so keep it on the CPU path.
         let preview = self.snapshot.quick_mask_tiles.is_none();
         if !self.moving_selection_outline {

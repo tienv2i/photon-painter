@@ -21,6 +21,7 @@ pub enum SelectOp {
     Add,
     Subtract,
     Intersect,
+    Xor,
 }
 
 impl SelectOp {
@@ -30,16 +31,23 @@ impl SelectOp {
             Self::Add => "add",
             Self::Subtract => "subtract",
             Self::Intersect => "intersect",
+            Self::Xor => "xor",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "replace" => Some(Self::Replace),
+            "add" | "union" => Some(Self::Add),
+            "subtract" | "diff" => Some(Self::Subtract),
+            "intersect" => Some(Self::Intersect),
+            "xor" | "symmetric_difference" | "exclude" => Some(Self::Xor),
+            _ => None,
         }
     }
 
     pub fn parse(raw: Option<&str>) -> Self {
-        match raw.map(str::trim) {
-            Some("add" | "union") => Self::Add,
-            Some("subtract" | "diff") => Self::Subtract,
-            Some("intersect") => Self::Intersect,
-            _ => Self::Replace,
-        }
+        raw.and_then(Self::from_id).unwrap_or(Self::Replace)
     }
 }
 
@@ -313,13 +321,14 @@ impl SelectionMask {
         Self { tiles: out_tiles, bounds: (!tight.is_empty()).then_some(tight), ..Default::default() }
     }
 
-    /// Combines two masks using `op` (`Replace`, `Add`, `Subtract`).
+    /// Combines two masks using `op` (`Replace`, `Add`, `Subtract`, `Intersect`, `Xor`).
     pub fn combine(&self, incoming: &Self, op: SelectOp, size: PixelSize) -> Self {
         match op {
             SelectOp::Replace => incoming.clone(),
             SelectOp::Add => combine_masks(self, incoming, size, false),
             SelectOp::Subtract => combine_masks(self, incoming, size, true),
             SelectOp::Intersect => self.intersect_with(incoming, size),
+            SelectOp::Xor => xor_masks(self, incoming, size),
         }
     }
 
@@ -542,6 +551,53 @@ fn combine_masks(a: &SelectionMask, b: &SelectionMask, size: PixelSize, subtract
                 write_mask_span(&mut tiles, wy, wx, wx + 1, next);
                 tight = tight.union(&PixelRect::new(wx, wy, wx + 1, wy + 1));
             }
+        }
+    }
+    SelectionMask { tiles, bounds: (!tight.is_empty()).then_some(tight), ..Default::default() }
+}
+
+fn xor_masks(a: &SelectionMask, b: &SelectionMask, size: PixelSize) -> SelectionMask {
+    let canvas = PixelRect::from_size(size);
+    if canvas.is_empty() || (a.tiles.is_empty() && b.tiles.is_empty()) {
+        return SelectionMask::empty();
+    }
+    let side = TILE_SIZE as i32;
+    let tile_keys: BTreeSet<(i32, i32)> = a.tiles.keys().chain(b.tiles.keys()).copied().collect();
+    let mut tiles = BTreeMap::new();
+    let mut tight = PixelRect::EMPTY;
+    for (tx, ty) in tile_keys {
+        let tile_left = tx * side;
+        let tile_top = ty * side;
+        let clipped = PixelRect::new(tile_left, tile_top, tile_left + side, tile_top + side).intersect(&canvas);
+        if clipped.is_empty() {
+            continue;
+        }
+        let ix0 = (clipped.x0 - tile_left) as usize;
+        let iy0 = (clipped.y0 - tile_top) as usize;
+        let ix1 = (clipped.x1 - tile_left) as usize;
+        let iy1 = (clipped.y1 - tile_top) as usize;
+        let ta = a.tiles.get(&(tx, ty));
+        let tb = b.tiles.get(&(tx, ty));
+        let mut buf = vec![0u8; MASK_TILE_LEN];
+        let mut any = false;
+        for ly in iy0..iy1 {
+            let row = ly * TILE_SIZE;
+            let wy = tile_top + ly as i32;
+            for lx in ix0..ix1 {
+                let idx = row + lx;
+                let va = ta.map_or(0, |t| t[idx]);
+                let vb = tb.map_or(0, |t| t[idx]);
+                let next = (i32::from(va) - i32::from(vb)).unsigned_abs() as u8;
+                if next > 0 {
+                    buf[idx] = next;
+                    let wx = tile_left + lx as i32;
+                    tight = tight.union(&PixelRect::new(wx, wy, wx + 1, wy + 1));
+                    any = true;
+                }
+            }
+        }
+        if any {
+            tiles.insert((tx, ty), Arc::new(buf));
         }
     }
     SelectionMask { tiles, bounds: (!tight.is_empty()).then_some(tight), ..Default::default() }
@@ -772,5 +828,39 @@ mod tests {
 
         let fragmented = SelectionMask::polygon(&[[8.0, 8.0], [600.0, 40.0], [120.0, 480.0]], size);
         assert_eq!(fragmented.outline_runs(size, 2), reference_outline_runs(&fragmented, size, 2));
+    }
+
+    #[test]
+    fn select_op_xor_parsing_and_symmetric_difference() {
+        assert_eq!(SelectOp::Xor.id(), "xor");
+        assert_eq!(SelectOp::from_id("xor"), Some(SelectOp::Xor));
+        assert_eq!(SelectOp::from_id("symmetric_difference"), Some(SelectOp::Xor));
+        assert_eq!(SelectOp::from_id("exclude"), Some(SelectOp::Xor));
+        assert_eq!(SelectOp::from_id("unknown"), None);
+        assert_eq!(SelectOp::parse(Some("symmetric_difference")), SelectOp::Xor);
+
+        let size = PixelSize { width: 64, height: 64 };
+        let a = SelectionMask::rect(PixelRect::new(4, 4, 24, 24), size);
+        let b = SelectionMask::rect(PixelRect::new(14, 14, 34, 34), size);
+        let xored = a.combine(&b, SelectOp::Xor, size);
+        assert_eq!(xored.byte_at(8, 8), 255, "only in A");
+        assert_eq!(xored.byte_at(28, 28), 255, "only in B");
+        assert_eq!(xored.byte_at(18, 18), 0, "in both A and B -> cancelled");
+        assert_eq!(xored.byte_at(1, 1), 0, "outside both");
+
+        // Identical masks cancel completely.
+        let empty = a.combine(&a, SelectOp::Xor, size);
+        assert!(empty.is_empty());
+        assert_eq!(empty.bounds(), None);
+
+        // Partial AA coverage computes |a - b|.
+        let mut cov_a = vec![0.0f32; 64 * 64];
+        let mut cov_b = vec![0.0f32; 64 * 64];
+        cov_a[2 * 64 + 2] = 200.0 / 255.0;
+        cov_b[2 * 64 + 2] = 60.0 / 255.0;
+        let ma = SelectionMask::from_coverage(&cov_a, size);
+        let mb = SelectionMask::from_coverage(&cov_b, size);
+        let aa_xor = ma.combine(&mb, SelectOp::Xor, size);
+        assert_eq!(aa_xor.byte_at(2, 2), 140);
     }
 }

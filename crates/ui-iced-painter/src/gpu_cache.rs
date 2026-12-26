@@ -634,11 +634,14 @@ pub(crate) fn sync_stroke_canvas_only(
     if let Some(ws) = ws_state
         && let Some(mv) = active_move
     {
-        if ws.active_tool == photon_painter_engine::PainterTool::Move {
+        if matches!(
+            ws.active_tool,
+            photon_painter_engine::PainterTool::Move | photon_painter_engine::PainterTool::PathSelect
+        ) {
             let box_uv =
                 mv.last_bounds.map(|bounds| photon_painter_engine::painter::move_ops::layer_bounds_uv(doc, bounds));
             snap.move_selection_box_uv = box_uv;
-            if ws.move_show_transform {
+            if ws.move_show_transform || ws.active_tool == photon_painter_engine::PainterTool::PathSelect {
                 snap.move_show_transform_box_uv = box_uv;
             }
         }

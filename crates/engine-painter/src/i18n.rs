@@ -147,6 +147,7 @@ pub const PAINTER_TRANSLATIONS: &[(&str, &str, &str)] = &[
     ("painter.select.op.add", "Add to Selection", "Thêm vào vùng chọn"),
     ("painter.select.op.subtract", "Subtract from Selection", "Bớt khỏi vùng chọn"),
     ("painter.select.op.intersect", "Intersect Selections", "Lấy phần giao vùng chọn"),
+    ("painter.select.op.xor", "Symmetric Difference (XOR)", "Hiệu đối xứng (XOR)"),
     ("painter.select.feather", "Feather", "Làm mềm viền"),
     ("painter.select.style", "Style", "Kiểu vùng chọn"),
     ("painter.select.style.normal", "Normal", "Bình thường"),

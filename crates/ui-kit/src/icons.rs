@@ -139,6 +139,7 @@ pub const ALL_ICONS: &[IconId] = &[
     IconId::SelectAdd,
     IconId::SelectSubtract,
     IconId::SelectIntersect,
+    IconId::SelectXor,
     IconId::LassoMagnetic,
     IconId::DirectSelect,
     IconId::AddAnchor,
@@ -327,6 +328,13 @@ fn selection_square(min: f32, max: f32, width: f32) -> [IconPrimitive; 4] {
     std::array::from_fn(|i| IconPrimitive::Segment { a: corners[i], b: corners[(i + 1) % 4], width })
 }
 
+fn filled_rect(x0: f32, y0: f32, x1: f32, y1: f32) -> [IconPrimitive; 2] {
+    [
+        IconPrimitive::TriangleFill { a: [x0, y0], b: [x1, y0], c: [x1, y1] },
+        IconPrimitive::TriangleFill { a: [x0, y0], b: [x1, y1], c: [x0, y1] },
+    ]
+}
+
 fn studio_primitives(icon: IconId, w: f32) -> Vec<IconPrimitive> {
     match icon {
         IconId::Home => vec![
@@ -387,6 +395,17 @@ fn studio_primitives(icon: IconId, w: f32) -> Vec<IconPrimitive> {
                     primitives.push(IconPrimitive::Segment { a: [0.65, 0.56], b: [0.65, 0.78], width: w });
                 }
             }
+            primitives
+        }
+        IconId::SelectXor => {
+            let mut primitives = Vec::with_capacity(16);
+            // Fill the two non-overlapping L-shaped regions, keeping the center overlap hollow.
+            primitives.extend(filled_rect(0.16, 0.16, 0.60, 0.38));
+            primitives.extend(filled_rect(0.16, 0.38, 0.38, 0.60));
+            primitives.extend(filled_rect(0.38, 0.60, 0.84, 0.84));
+            primitives.extend(filled_rect(0.60, 0.38, 0.84, 0.60));
+            primitives.extend(selection_square(0.16, 0.60, w));
+            primitives.extend(selection_square(0.38, 0.84, w));
             primitives
         }
         IconId::Marquee => vec![

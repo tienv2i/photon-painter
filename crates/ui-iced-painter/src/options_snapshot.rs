@@ -181,8 +181,13 @@ pub(crate) fn build_options_bar(
         PainterTool::SpotHealing => build_spot_healing_options(ws, retouch, tr),
         PainterTool::Blur => build_blur_options(ws, retouch, tr),
         PainterTool::Dodge => build_dodge_options(ws, retouch, tr),
-        PainterTool::QuickSelect if ws.wand_mode != photon_painter_engine::WandToolMode::ObjectSelection => {
-            build_quick_select_options(ws, doc, tr)
+        PainterTool::QuickSelect => {
+            if ws.wand_mode == photon_painter_engine::WandToolMode::ObjectSelection {
+                let has_sel = doc.is_some_and(|d| d.has_selection);
+                selection_common_actions(has_doc, has_sel, tr).to_vec()
+            } else {
+                build_quick_select_options(ws, doc, tr)
+            }
         }
         PainterTool::Zoom => build_zoom_options(doc, &zoom_label, has_doc, tr),
         PainterTool::Hand => build_hand_options(doc, has_doc, tr),
@@ -361,7 +366,7 @@ pub(crate) fn build_options_bar(
         PainterTool::Gradient => build_gradient_options(ws, doc.is_some_and(|d| d.editing_mask), tr),
         PainterTool::MarqueeRect => {
             let has_sel = doc.is_some_and(|d| d.has_selection);
-            vec![
+            let mut out = vec![
                 OptionControlSpec::IconAction {
                     id: "marquee.rect".to_string(),
                     icon: IconId::Marquee,
@@ -380,36 +385,13 @@ pub(crate) fn build_options_bar(
                     active: ws.marquee_mode == MarqueeMode::Ellipse,
                     enabled: true,
                 },
-                OptionControlSpec::Divider,
-                OptionControlSpec::Action {
-                    id: "sel.all".to_string(),
-                    label: tr("painter.cmd.select_all"),
-                    command_id: "painter.select.all".to_string(),
-                    params: json!({}),
-                    active: false,
-                    enabled: has_doc,
-                },
-                OptionControlSpec::Action {
-                    id: "sel.invert".to_string(),
-                    label: tr("painter.menu.select.inverse"),
-                    command_id: "painter.select.invert".to_string(),
-                    params: json!({}),
-                    active: false,
-                    enabled: has_doc,
-                },
-                OptionControlSpec::Action {
-                    id: "sel.deselect".to_string(),
-                    label: tr("painter.cmd.deselect"),
-                    command_id: "painter.select.deselect".to_string(),
-                    params: json!({}),
-                    active: false,
-                    enabled: has_sel,
-                },
-            ]
+            ];
+            out.extend(selection_common_actions(has_doc, has_sel, tr));
+            out
         }
         PainterTool::Lasso => {
             let has_sel = doc.is_some_and(|d| d.has_selection);
-            vec![
+            let mut out = vec![
                 OptionControlSpec::IconAction {
                     id: "lasso.freehand".to_string(),
                     icon: IconId::Lasso,
@@ -437,32 +419,9 @@ pub(crate) fn build_options_bar(
                     active: ws.lasso_mode == LassoMode::Magnetic,
                     enabled: true,
                 },
-                OptionControlSpec::Divider,
-                OptionControlSpec::Action {
-                    id: "sel.all".to_string(),
-                    label: tr("painter.cmd.select_all"),
-                    command_id: "painter.select.all".to_string(),
-                    params: json!({}),
-                    active: false,
-                    enabled: has_doc,
-                },
-                OptionControlSpec::Action {
-                    id: "sel.invert".to_string(),
-                    label: tr("painter.menu.select.inverse"),
-                    command_id: "painter.select.invert".to_string(),
-                    params: json!({}),
-                    active: false,
-                    enabled: has_doc,
-                },
-                OptionControlSpec::Action {
-                    id: "sel.deselect".to_string(),
-                    label: tr("painter.cmd.deselect"),
-                    command_id: "painter.select.deselect".to_string(),
-                    params: json!({}),
-                    active: false,
-                    enabled: has_sel,
-                },
-            ]
+            ];
+            out.extend(selection_common_actions(has_doc, has_sel, tr));
+            out
         }
         PainterTool::Shape => {
             let has_live = doc.is_some_and(|d| d.has_live_shape);
@@ -1769,6 +1728,36 @@ fn build_transform_options_bar(
     }
 }
 
+fn selection_common_actions(has_doc: bool, has_sel: bool, tr: &dyn Fn(&str) -> String) -> [OptionControlSpec; 4] {
+    [
+        OptionControlSpec::Divider,
+        OptionControlSpec::Action {
+            id: "sel.all".to_string(),
+            label: tr("painter.cmd.select_all"),
+            command_id: "painter.select.all".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: has_doc,
+        },
+        OptionControlSpec::Action {
+            id: "sel.invert".to_string(),
+            label: tr("painter.menu.select.inverse"),
+            command_id: "painter.select.invert".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: has_doc,
+        },
+        OptionControlSpec::Action {
+            id: "sel.deselect".to_string(),
+            label: tr("painter.cmd.deselect"),
+            command_id: "painter.select.deselect".to_string(),
+            params: json!({}),
+            active: false,
+            enabled: has_sel,
+        },
+    ]
+}
+
 fn build_quick_select_options(
     ws: &PainterState,
     doc: Option<&ActiveDocSummary>,
@@ -1795,33 +1784,15 @@ fn build_quick_select_options(
             enabled: true,
         });
     }
-    out.extend([
-        OptionControlSpec::Toggle {
-            id: "qsel.sample_all".to_string(),
-            label: tr("painter.select.sample_all"),
-            command_id: "painter.select.options.set".to_string(),
-            params: json!({ "sample_all_layers": !ws.quick_select_sample_all }),
-            checked: ws.quick_select_sample_all,
-            enabled: true,
-        },
-        OptionControlSpec::Divider,
-        OptionControlSpec::Action {
-            id: "sel.all".to_string(),
-            label: tr("painter.cmd.select_all"),
-            command_id: "painter.select.all".to_string(),
-            params: json!({}),
-            active: false,
-            enabled: has_doc,
-        },
-        OptionControlSpec::Action {
-            id: "sel.deselect".to_string(),
-            label: tr("painter.cmd.deselect"),
-            command_id: "painter.select.deselect".to_string(),
-            params: json!({}),
-            active: false,
-            enabled: has_sel,
-        },
-    ]);
+    out.push(OptionControlSpec::Toggle {
+        id: "qsel.sample_all".to_string(),
+        label: tr("painter.select.sample_all"),
+        command_id: "painter.select.options.set".to_string(),
+        params: json!({ "sample_all_layers": !ws.quick_select_sample_all }),
+        checked: ws.quick_select_sample_all,
+        enabled: true,
+    });
+    out.extend(selection_common_actions(has_doc, has_sel, tr));
     out
 }
 

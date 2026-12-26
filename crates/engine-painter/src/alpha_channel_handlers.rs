@@ -269,6 +269,7 @@ fn combine_selection_into_alpha(
                 SelectOp::Add => (cur_s + inc_s).clamp(0.0, 1.0),
                 SelectOp::Subtract => (cur_s - inc_s).clamp(0.0, 1.0),
                 SelectOp::Intersect => cur_s.min(inc_s),
+                SelectOp::Xor => (cur_s - inc_s).abs().clamp(0.0, 1.0),
                 SelectOp::Replace => inc_s,
             };
             let stored = existing.selection_strength(next_s);
@@ -338,7 +339,7 @@ pub fn handle_select_load_from_channel(session: &mut Session, args: &Value) -> R
         (_, None) if matches!(op, SelectOp::Replace | SelectOp::Intersect) => None,
         (cur, None) => cur,
         (None, Some(new_mask)) => match op {
-            SelectOp::Replace | SelectOp::Add => Some(new_mask),
+            SelectOp::Replace | SelectOp::Add | SelectOp::Xor => Some(new_mask),
             SelectOp::Subtract | SelectOp::Intersect => None,
         },
         (Some(cur), Some(new_mask)) => {
@@ -505,7 +506,7 @@ pub fn handle_select_from_layer(session: &mut Session, args: &Value) -> Result<V
         (_, None) if matches!(op, SelectOp::Replace | SelectOp::Intersect) => None,
         (cur, None) => cur,
         (None, Some(new_mask)) => match op {
-            SelectOp::Replace | SelectOp::Add => Some(new_mask),
+            SelectOp::Replace | SelectOp::Add | SelectOp::Xor => Some(new_mask),
             SelectOp::Subtract | SelectOp::Intersect => None,
         },
         (Some(cur), Some(new_mask)) => {
