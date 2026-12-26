@@ -296,9 +296,9 @@ pub use tools::{
 };
 pub use tools::{MarqueeStyle, OutlineFillMode, WandToolMode};
 pub use transform::{
-    ActiveTransformSession, Homography, StepRepeatPivotMode, TransformAnchor, TransformMatrix, TransformMode,
-    TransformOperation, TransformParams, TransformResample, TransformTarget, TransformTargetKind, is_valid_convex_quad,
-    quad_winding,
+    ActiveTransformSession, Homography, StepRepeatPivotMode, TransformAnchor, TransformLayerItem,
+    TransformLayerSnapshot, TransformMatrix, TransformMode, TransformOperation, TransformParams, TransformResample,
+    TransformTarget, TransformTargetKind, is_valid_convex_quad, quad_winding,
 };
 pub use vector::{FillRule, PathOp, Rasterizer};
 

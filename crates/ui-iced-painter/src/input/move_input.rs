@@ -127,7 +127,7 @@ impl PainterApp {
         self.move_float_copy = self.modifiers.alt();
     }
 
-    fn begin_move_transform(&mut self, ev: StagePointerEvent) -> bool {
+    pub(super) fn begin_move_transform(&mut self, ev: StagePointerEvent) -> bool {
         let Some(overlay) = self.snapshot.move_transform_controls() else {
             return false;
         };

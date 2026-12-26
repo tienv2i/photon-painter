@@ -39,6 +39,7 @@ pub enum TransformTargetKind {
     RasterSelection,
     Vector,
     Text,
+    MultiLayer,
     Selection,
 }
 
@@ -49,9 +50,25 @@ impl TransformTargetKind {
             Self::RasterSelection => "raster_selection",
             Self::Vector => "vector",
             Self::Text => "text",
+            Self::MultiLayer => "multi_layer",
             Self::Selection => "selection",
         }
     }
+}
+
+/// Pristine pre-transform snapshot of a single leaf layer inside a multi-layer transform.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransformLayerSnapshot {
+    Raster(TiledSurface),
+    Vector(VectorLayerData),
+    Text(TextLayerData),
+}
+
+/// One leaf layer entry owned by [`TransformTarget::MultiLayer`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformLayerItem {
+    pub layer_id: u64,
+    pub base: TransformLayerSnapshot,
 }
 
 /// Pristine pre-transform snapshot owned by an [`ActiveTransformSession`].
@@ -76,6 +93,9 @@ pub enum TransformTarget {
         layer_id: u64,
         base: TextLayerData,
     },
+    MultiLayer {
+        items: Vec<TransformLayerItem>,
+    },
     SelectionOnly {
         base: SelectionMask,
     },
@@ -88,17 +108,31 @@ impl TransformTarget {
             Self::RasterSelection { .. } => TransformTargetKind::RasterSelection,
             Self::VectorLayer { .. } => TransformTargetKind::Vector,
             Self::TextLayer { .. } => TransformTargetKind::Text,
+            Self::MultiLayer { .. } => TransformTargetKind::MultiLayer,
             Self::SelectionOnly { .. } => TransformTargetKind::Selection,
         }
     }
 
-    pub const fn layer_id(&self) -> Option<u64> {
+    pub fn layer_id(&self) -> Option<u64> {
         match self {
             Self::RasterLayer { layer_id, .. }
             | Self::RasterSelection { layer_id, .. }
             | Self::VectorLayer { layer_id, .. }
             | Self::TextLayer { layer_id, .. } => Some(*layer_id),
+            Self::MultiLayer { items } => items.first().map(|item| item.layer_id),
             Self::SelectionOnly { .. } => None,
+        }
+    }
+
+    /// Returns all leaf layer IDs mutated by this transform target.
+    pub fn layer_ids(&self) -> Vec<u64> {
+        match self {
+            Self::RasterLayer { layer_id, .. }
+            | Self::RasterSelection { layer_id, .. }
+            | Self::VectorLayer { layer_id, .. }
+            | Self::TextLayer { layer_id, .. } => vec![*layer_id],
+            Self::MultiLayer { items } => items.iter().map(|item| item.layer_id).collect(),
+            Self::SelectionOnly { .. } => Vec::new(),
         }
     }
 

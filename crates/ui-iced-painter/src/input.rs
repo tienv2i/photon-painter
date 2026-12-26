@@ -1454,6 +1454,9 @@ impl PainterApp {
     }
 
     fn begin_whole_path_select_gesture(&mut self, ev: StagePointerEvent) {
+        if !self.modifiers.shift() && self.begin_move_transform(ev) {
+            return;
+        }
         let is_double = self.take_canvas_double_click(PainterTool::PathSelect, &ev);
         let zoom = self.effective_zoom(ev.stage_size).max(0.1);
         let tol = pen_anchor_grab_radius(zoom);

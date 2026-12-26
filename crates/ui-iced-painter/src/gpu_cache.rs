@@ -1426,17 +1426,14 @@ pub(crate) fn can_gpu_move_preview_ids(doc: &PainterDocument, ids: &[u64]) -> bo
 }
 
 pub(crate) fn can_gpu_transform_preview(doc: &PainterDocument, sess: &ActiveTransformSession) -> bool {
-    let layer_id = match sess.target {
-        TransformTarget::RasterLayer { layer_id, .. }
-        | TransformTarget::RasterSelection { layer_id, .. }
-        | TransformTarget::VectorLayer { layer_id, .. }
-        | TransformTarget::TextLayer { layer_id, .. } => layer_id,
-        TransformTarget::SelectionOnly { .. } => return false,
-    };
-    if !can_gpu_layer_preview_base(doc, layer_id) {
+    let ids = sess.target.layer_ids();
+    if ids.is_empty() {
         return false;
     }
-    doc.layer(layer_id).is_some_and(|l| !l.mask.as_ref().is_some_and(|m| m.enabled && !m.linked))
+    ids.iter().all(|&layer_id| {
+        can_gpu_layer_preview_base(doc, layer_id)
+            && doc.layer(layer_id).is_some_and(|l| !l.mask.as_ref().is_some_and(|m| m.enabled && !m.linked))
+    })
 }
 
 fn slice_non_empty_quads(
@@ -1796,30 +1793,117 @@ fn bake_linked_mask_alpha(rgba: &mut [u8], rx0: i32, ry0: i32, rw: u32, rh: u32,
 
 static NEXT_TRANSFORM_SOURCE_ID: AtomicU64 = AtomicU64::new(1);
 
-fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSession) -> Option<TransformGpuPreview> {
-    let (layer_id, surf, cleared_base) = match &sess.target {
-        TransformTarget::RasterLayer { layer_id, base } => (*layer_id, base, None),
-        TransformTarget::RasterSelection { layer_id, cleared_base, floating, .. } => {
-            (*layer_id, floating, Some(cleared_base))
+fn alpha_over_rgba8(dst: &mut [u8], src: &[u8], opacity: f32) {
+    let op = opacity.clamp(0.0, 1.0);
+    if op <= 0.0 {
+        return;
+    }
+    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0.iter()) {
+        let sa = (f32::from(s[3]) / 255.0) * op;
+        if sa <= 0.0 {
+            continue;
         }
-        TransformTarget::VectorLayer { layer_id, base } => (*layer_id, &base.cache, None),
-        TransformTarget::TextLayer { layer_id, base } => (*layer_id, &base.cache, None),
-        TransformTarget::SelectionOnly { .. } => return None,
-    };
-    let layer = doc.layer(layer_id)?;
-    let (below_overview, below_tiles, above_quads, _) =
-        build_below_above_preview_for_ids(doc, &[layer_id], cleared_base.map(|s| (layer_id, s)))?;
+        let da = f32::from(d[3]) / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 1e-6 {
+            continue;
+        }
+        for c in 0..3 {
+            let num = f32::from(s[c]) * sa + f32::from(d[c]) * da * (1.0 - sa);
+            d[c] = (num / out_a).round().clamp(0.0, 255.0) as u8;
+        }
+        d[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+}
 
+fn collect_doc_ordered_layer_ids(layers: &[photon_painter_engine::painter::LayerNode], out: &mut Vec<u64>) {
+    for layer in layers {
+        out.push(layer.id);
+        if let LayerKind::Group { children, .. } = &layer.kind {
+            collect_doc_ordered_layer_ids(children, out);
+        }
+    }
+}
+
+fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSession) -> Option<TransformGpuPreview> {
     let rx0 = sess.src_bounds[0].floor() as i32;
     let ry0 = sess.src_bounds[1].floor() as i32;
     let rx1 = sess.src_bounds[2].ceil().max(f64::from(rx0 + 1)) as i32;
     let ry1 = sess.src_bounds[3].ceil().max(f64::from(ry0 + 1)) as i32;
     let rw = (rx1 - rx0).max(1) as u32;
     let rh = (ry1 - ry0).max(1) as u32;
-    let mut raw = surf.copy_rect_rgba8(PixelRect::new(rx0, ry0, rx1, ry1), None);
-    if let Some(mask) = layer.mask.as_ref() {
-        bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
-    }
+    let rect = PixelRect::new(rx0, ry0, rx1, ry1);
+
+    let (layer_id, below_overview, below_tiles, above_quads, raw, opacity) = match &sess.target {
+        TransformTarget::RasterLayer { layer_id, base } => {
+            let layer = doc.layer(*layer_id)?;
+            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None)?;
+            let mut raw = base.copy_rect_rgba8(rect, None);
+            if let Some(mask) = layer.mask.as_ref() {
+                bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
+            }
+            (*layer_id, bo, bt, aq, raw, if layer.visible { layer.opacity } else { 0.0 })
+        }
+        TransformTarget::RasterSelection { layer_id, cleared_base, floating, .. } => {
+            let layer = doc.layer(*layer_id)?;
+            let (bo, bt, aq, _) =
+                build_below_above_preview_for_ids(doc, &[*layer_id], Some((*layer_id, cleared_base)))?;
+            let mut raw = floating.copy_rect_rgba8(rect, None);
+            if let Some(mask) = layer.mask.as_ref() {
+                bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
+            }
+            (*layer_id, bo, bt, aq, raw, if layer.visible { layer.opacity } else { 0.0 })
+        }
+        TransformTarget::VectorLayer { layer_id, base } => {
+            let layer = doc.layer(*layer_id)?;
+            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None)?;
+            let mut raw = base.cache.copy_rect_rgba8(rect, None);
+            if let Some(mask) = layer.mask.as_ref() {
+                bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
+            }
+            (*layer_id, bo, bt, aq, raw, if layer.visible { layer.opacity } else { 0.0 })
+        }
+        TransformTarget::TextLayer { layer_id, base } => {
+            let layer = doc.layer(*layer_id)?;
+            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None)?;
+            let mut raw = base.cache.copy_rect_rgba8(rect, None);
+            if let Some(mask) = layer.mask.as_ref() {
+                bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
+            }
+            (*layer_id, bo, bt, aq, raw, if layer.visible { layer.opacity } else { 0.0 })
+        }
+        TransformTarget::MultiLayer { items } => {
+            let ids: Vec<u64> = items.iter().map(|i| i.layer_id).collect();
+            let primary_id = *ids.first()?;
+            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &ids, None)?;
+            let mut doc_order = Vec::new();
+            collect_doc_ordered_layer_ids(&doc.layers, &mut doc_order);
+            let mut raw = vec![0u8; (rw as usize).saturating_mul(rh as usize).saturating_mul(4)];
+            for lid in doc_order {
+                let Some(item) = items.iter().find(|i| i.layer_id == lid) else {
+                    continue;
+                };
+                let Some(layer) = doc.layer(lid) else {
+                    continue;
+                };
+                if !layer.visible || layer.opacity <= 0.0 {
+                    continue;
+                }
+                let surf = match &item.base {
+                    photon_painter_engine::TransformLayerSnapshot::Raster(s) => s,
+                    photon_painter_engine::TransformLayerSnapshot::Vector(v) => &v.cache,
+                    photon_painter_engine::TransformLayerSnapshot::Text(t) => &t.cache,
+                };
+                let mut layer_rgba = surf.copy_rect_rgba8(rect, None);
+                if let Some(mask) = layer.mask.as_ref() {
+                    bake_linked_mask_alpha(&mut layer_rgba, rx0, ry0, rw, rh, mask);
+                }
+                alpha_over_rgba8(&mut raw, &layer_rgba, layer.opacity);
+            }
+            (primary_id, bo, bt, aq, raw, 1.0)
+        }
+        TransformTarget::SelectionOnly { .. } => return None,
+    };
     let (moving_ds, dw, dh) = downsample_rgba_to_max_edge(raw, rw, rh, MAX_LIVE_PREVIEW_EDGE);
     let pw = dw + 2;
     let ph = dh + 2;
@@ -1858,7 +1942,7 @@ fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSess
         above_quads,
         corners_uv,
         warp_grid,
-        opacity: if layer.visible { layer.opacity } else { 0.0 },
+        opacity,
         nearest: sess.params.resample == TransformResample::Nearest,
     })
 }

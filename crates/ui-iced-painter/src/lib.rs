@@ -7137,4 +7137,74 @@ mod tests {
         assert_eq!(ov, Some(iced::mouse::Interaction::Grab));
         assert_eq!(app.compute_tool_cursor(ov), None);
     }
+
+    #[test]
+    fn multi_selected_vectors_enable_transform_controls_and_batch_fill_stroke_ui() {
+        use photon_painter_ui_kit::OptionControlSpec;
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1440.0, 900.0]);
+        app.exec("d.new", CommandInvocation::new("painter.doc.new", json!({ "width": 400, "height": 400 })));
+        let r1 = app.exec_with_output(
+            "s1",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "rectangle", "x0": 20.0, "y0": 20.0, "x1": 80.0, "y1": 80.0, "fill_color": [255, 0, 0, 255] }),
+            ),
+        );
+        let id1 = r1.and_then(|v| v["layer_id"].as_u64()).unwrap_or(0);
+        let r2 = app.exec_with_output(
+            "s2",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "ellipse", "x0": 140.0, "y0": 20.0, "x1": 200.0, "y1": 80.0, "fill_color": [0, 0, 255, 255] }),
+            ),
+        );
+        let id2 = r2.and_then(|v| v["layer_id"].as_u64()).unwrap_or(0);
+        assert!(id1 > 0 && id2 > 0);
+
+        // Select both shapes via PathSelect additive click.
+        app.exec("t.path", CommandInvocation::new("painter.tool.select", json!({ "tool": "path_select" })));
+        app.exec(
+            "sel.add",
+            CommandInvocation::new(
+                "painter.path.selectNode",
+                json!({ "layer_id": id1, "subpath_idx": 0, "whole_subpath": true, "additive": true }),
+            ),
+        );
+
+        let doc_sum = app.snapshot.active_doc.as_ref();
+        assert!(doc_sum.is_some_and(|d| d.move_transformable), "multi-selected vectors must be transformable");
+        assert!(
+            doc_sum.and_then(|d| d.active_vector).is_some_and(|v| v.multi_target),
+            "active_vector must flag multi_target for multi-layer selection"
+        );
+        // PathSelect shows immediate transform handles (Krita Select Shapes Tool model).
+        assert!(app.snapshot.move_transform_controls().is_some());
+
+        // Color picker preview_params omits single-layer pin so recolor targets all selected shapes.
+        let fill_swatch = app.snapshot.options_bar.controls.iter().find_map(|c| match c {
+            OptionControlSpec::ColorSwatch { id, params, .. } if id == "path.fill_color" => Some(params),
+            _ => None,
+        });
+        assert!(
+            fill_swatch.is_some_and(|p| p["preview_params"].get("layer").is_none()),
+            "multi-target fill swatch must not pin a single layer id"
+        );
+
+        // Move tool also exposes contextual Fill/Stroke controls and enabled Free Transform.
+        app.exec("t.move", CommandInvocation::new("painter.tool.select", json!({ "tool": "move" })));
+        assert!(
+            app.snapshot
+                .options_bar
+                .controls
+                .iter()
+                .any(|c| matches!(c, OptionControlSpec::ColorSwatch { id, .. } if id == "move.fill_color"))
+        );
+        app.exec("tf.begin", CommandInvocation::new("painter.transform.begin", json!({})));
+        assert!(app.snapshot.transform_overlay.is_some());
+        app.exec("tf.upd", CommandInvocation::new("painter.transform.update", json!({ "tx": 15.0, "preview": true })));
+        app.exec("tf.commit", CommandInvocation::new("painter.transform.commit", json!({})));
+        assert!(app.snapshot.transform_overlay.is_none());
+    }
 }

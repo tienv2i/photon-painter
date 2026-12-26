@@ -914,3 +914,79 @@ fn raster_selection_accessors_return_cleared_base_and_floating() {
     assert_eq!(pixels, Some(([0, 0, 0, 0], [100, 120, 140, 255], [100, 120, 140, 255], [0, 0, 0, 0])));
     assert!(s.execute(CommandInvocation::new("painter.transform.cancel", json!({}))).is_ok());
 }
+
+#[test]
+fn multi_layer_and_group_free_transform_scales_commits_and_cancels_atomically() {
+    let mut s = painter_session();
+    let r1 = s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rectangle", "x0": 10.0, "y0": 10.0, "x1": 20.0, "y1": 20.0, "fill_color": [255, 0, 0, 255] }),
+    ));
+    let id1 = r1.ok().and_then(|o| o.data["layer_id"].as_u64()).unwrap_or(0);
+    let r2 = s.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "rectangle", "x0": 30.0, "y0": 10.0, "x1": 40.0, "y1": 20.0, "fill_color": [0, 0, 255, 255] }),
+    ));
+    let id2 = r2.ok().and_then(|o| o.data["layer_id"].as_u64()).unwrap_or(0);
+    assert!(id1 > 0 && id2 > 0);
+
+    // Multi-select both vector layers.
+    if let Ok(docs) = s.slot_mut::<PainterDocumentSlot>()
+        && let Some(doc) = docs.active_doc_mut()
+    {
+        doc.set_layer_selection(vec![id1, id2], Some(id1));
+    }
+
+    let begin = s.execute(CommandInvocation::new("painter.transform.begin", json!({})));
+    assert!(begin.is_ok(), "multi-layer transform.begin should succeed: {begin:?}");
+    let begin_data = begin.ok().map(|o| o.data).unwrap_or_default();
+    assert_eq!(begin_data["target"], json!("multi_layer"));
+    assert_eq!(begin_data["layer_ids"].as_array().map(Vec::len), Some(2));
+    // Union bounds of [10..20, 10..20] and [30..40, 10..20] is [10, 10, 40, 20].
+    let src_bounds = begin_data["src_bounds"].as_array().cloned().unwrap_or_default();
+    assert_eq!(src_bounds.len(), 4);
+    assert!((src_bounds[0].as_f64().unwrap_or(0.0) - 10.0).abs() < 1e-3);
+    assert!((src_bounds[2].as_f64().unwrap_or(0.0) - 40.0).abs() < 1e-3);
+
+    // Translate both objects by (+10, +5) and commit.
+    assert!(s.execute(CommandInvocation::new("painter.transform.update", json!({ "tx": 10.0, "ty": 5.0 }))).is_ok());
+    assert!(s.execute(CommandInvocation::new("painter.transform.commit", json!({}))).is_ok());
+
+    let bounds_after = |session: &Session, lid: u64| -> Option<[f64; 4]> {
+        let doc = session.slot::<PainterDocumentSlot>().ok()?.active_doc()?;
+        let LayerKind::Vector(v) = &doc.layer(lid)?.kind else { return None };
+        crate::transform::compute_vector_bounds(v)
+    };
+    let b1 = bounds_after(&s, id1).unwrap_or([0.0; 4]);
+    let b2 = bounds_after(&s, id2).unwrap_or([0.0; 4]);
+    assert!((b1[0] - 20.0).abs() < 1e-3 && (b1[1] - 15.0).abs() < 1e-3, "unexpected b1={b1:?}");
+    assert!((b2[0] - 40.0).abs() < 1e-3 && (b2[1] - 15.0).abs() < 1e-3, "unexpected b2={b2:?}");
+
+    // Selecting the parent Vector Layer container (Group) also transforms all child shapes,
+    // and Cancel restores every child cleanly.
+    let container_id = s
+        .slot::<PainterDocumentSlot>()
+        .ok()
+        .and_then(|d| {
+            d.active_doc()?
+                .layers
+                .iter()
+                .find(|l| matches!(l.kind, LayerKind::Group { vector_layer: true, .. }))
+                .map(|l| l.id)
+        })
+        .unwrap_or(0);
+    assert!(container_id > 0);
+    if let Ok(docs) = s.slot_mut::<PainterDocumentSlot>()
+        && let Some(doc) = docs.active_doc_mut()
+    {
+        doc.set_layer_selection(vec![container_id], Some(container_id));
+    }
+    assert!(s.execute(CommandInvocation::new("painter.transform.begin", json!({}))).is_ok());
+    assert!(
+        s.execute(CommandInvocation::new("painter.transform.update", json!({ "scale_x": 2.0, "scale_y": 2.0 })))
+            .is_ok()
+    );
+    assert!(s.execute(CommandInvocation::new("painter.transform.cancel", json!({}))).is_ok());
+    assert_eq!(bounds_after(&s, id1), Some(b1));
+    assert_eq!(bounds_after(&s, id2), Some(b2));
+}

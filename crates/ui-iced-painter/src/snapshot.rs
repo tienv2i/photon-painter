@@ -744,10 +744,7 @@ impl PainterSnapshot {
                 width: doc.size.width,
                 height: doc.size.height,
                 dpi: doc.dpi,
-                move_transformable: doc.move_layer_ids().len() == 1
-                    && doc.edit_target != photon_painter_engine::LayerEditTarget::Mask
-                    && doc.active_layer().is_some_and(|layer| layer.visible && !layer.locked)
-                    && matches!(active_kind, Some(LayerKind::Raster(_) | LayerKind::Vector(_) | LayerKind::Text(_))),
+                move_transformable: doc_selection_transformable(doc),
                 move_layer_count: doc.move_layer_ids().iter().filter(|&&id| doc.layer(id).is_some()).count(),
                 layer_count: doc.total_layer_count(),
                 active_layer_name: doc.active_layer().map_or_else(|| "-".to_string(), |l| l.name.clone()),
@@ -1144,6 +1141,11 @@ impl PainterSnapshot {
             };
         let move_selection_box_uv = if doc_visible && ws.active_transform.is_none() {
             docs.active_doc().and_then(|d| {
+                if ws.active_tool == PainterTool::PathSelect {
+                    return (!d.selected_vector_layer_ids().is_empty())
+                        .then(|| photon_painter_engine::painter::move_ops::active_layer_bounds_uv(d))
+                        .flatten();
+                }
                 if ws.active_tool != PainterTool::Move {
                     return None;
                 }
@@ -1162,7 +1164,10 @@ impl PainterSnapshot {
         } else {
             None
         };
-        let move_show_transform_box_uv = ws.move_show_transform.then_some(move_selection_box_uv).flatten();
+        let path_multi_selected = ws.active_tool == PainterTool::PathSelect
+            && docs.active_doc().is_some_and(|d| d.selected_vector_layer_ids().len() >= 2);
+        let move_show_transform_box_uv =
+            (ws.move_show_transform || path_multi_selected).then_some(move_selection_box_uv).flatten();
         // Deferred outline/float drags only record the integer delta, so expose it as a
         // document-UV offset for the GPU marching ants (and keep guide snap flags live across
         // full refreshes).
@@ -1689,6 +1694,29 @@ impl PainterSnapshot {
         let rotation_offset = (24.0 / zoom).clamp(12.0, 96.0) / doc.height.max(1) as f32;
         Some(TransformOverlaySpec::from_rect(bounds, rotation_offset))
     }
+}
+
+fn layer_node_has_transformable_leaf(node: &photon_painter_engine::painter::LayerNode) -> bool {
+    if node.locked || !node.visible {
+        return false;
+    }
+    match &node.kind {
+        LayerKind::Raster(_) | LayerKind::Vector(_) | LayerKind::Text(_) => true,
+        LayerKind::Group { children, .. } => children.iter().any(layer_node_has_transformable_leaf),
+        _ => false,
+    }
+}
+
+fn doc_selection_transformable(doc: &photon_painter_engine::PainterDocument) -> bool {
+    if doc.edit_target == photon_painter_engine::LayerEditTarget::Mask {
+        return false;
+    }
+    let top_ids = photon_painter_engine::painter::transform::collect_top_selected_layer_ids(doc);
+    !top_ids.is_empty()
+        && top_ids
+            .iter()
+            .all(|&id| doc.layer(id).is_some_and(|l| !photon_painter_engine::painter::transform::any_layer_locked(l)))
+        && top_ids.iter().any(|&id| doc.layer(id).is_some_and(layer_node_has_transformable_leaf))
 }
 
 pub(crate) fn build_multi_node_transform_overlay(

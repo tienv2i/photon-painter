@@ -3,14 +3,15 @@
 use photon_painter_engine_core::{EngineError, Result, Session};
 use serde_json::{Value, json};
 
-use crate::doc::{LayerKind, PainterDocumentSlot, normalize_deg};
+use crate::doc::{LayerKind, LayerNode, PainterDocumentSlot, normalize_deg};
 use crate::geom::PixelRect;
 use crate::smart_guides::{SnapMode, guides_json, snap_doc_bounds};
 use crate::surface::TiledSurface;
 use crate::tools::PainterState;
 use crate::transform::{
-    ActiveTransformSession, TransformAnchor, TransformMode, TransformParams, TransformResample, TransformTarget,
-    WarpMesh, WarpStyle, apply_affine, composite_over_surface, compute_surface_bounds, compute_text_bounds,
+    ActiveTransformSession, TransformAnchor, TransformLayerItem, TransformLayerSnapshot, TransformMode,
+    TransformParams, TransformResample, TransformTarget, WarpMesh, WarpStyle, any_layer_locked, apply_affine,
+    collect_top_selected_layer_ids, composite_over_surface, compute_surface_bounds, compute_text_bounds,
     compute_vector_bounds, is_valid_convex_quad, src_to_uv, transform_selection_mask_warped, transform_surface_warped,
     transform_text_data, transform_vector_data_warped,
 };
@@ -30,6 +31,7 @@ fn transform_summary(sess: &ActiveTransformSession) -> Value {
         "doc_id": sess.doc_id,
         "target": sess.target.kind().as_str(),
         "layer_id": sess.target.layer_id(),
+        "layer_ids": sess.target.layer_ids(),
         "src_bounds": sess.src_bounds,
         "corners": sess.transformed_corners(),
         "handles": sess.transformed_handles(),
@@ -60,6 +62,14 @@ fn transform_dirty_pad(sess: &ActiveTransformSession) -> i32 {
         TransformTarget::VectorLayer { base, .. } => {
             base.stroke.as_ref().map_or(0, |s| (s.width * 0.6).ceil() as i32 + 2)
         }
+        TransformTarget::MultiLayer { items } => items
+            .iter()
+            .filter_map(|item| match &item.base {
+                TransformLayerSnapshot::Vector(base) => base.stroke.as_ref().map(|s| (s.width * 0.6).ceil() as i32 + 2),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0),
         _ => 0,
     };
     TRANSFORM_DIRTY_PAD + vector_extra
@@ -203,6 +213,44 @@ fn apply_transform_to_doc(session: &mut Session, sess: &mut ActiveTransformSessi
                 let layer = doc.layer_mut(*layer_id).ok_or_else(|| EngineError::Failed("layer missing".to_string()))?;
                 layer.kind = LayerKind::Text(next);
             }
+            TransformTarget::MultiLayer { items } => {
+                let is_identity = sess.params.is_identity();
+                let warp = sess.params.warp_mesh.as_ref();
+                let layer_clip = unclipped_transform_clip(sess.src_bounds, matrix, warp, doc_bounds);
+                let mut text_params = sess.params.clone();
+                text_params.resample = resample;
+                for item in items {
+                    let Some(layer) = doc.layer_mut(item.layer_id) else {
+                        continue;
+                    };
+                    match &item.base {
+                        TransformLayerSnapshot::Raster(base) => {
+                            let next = if is_identity {
+                                base.clone()
+                            } else {
+                                transform_surface_warped(base, sess.src_bounds, matrix, warp, layer_clip, resample)
+                            };
+                            layer.kind = LayerKind::Raster(next);
+                        }
+                        TransformLayerSnapshot::Vector(base) => {
+                            let next = if is_identity {
+                                base.clone()
+                            } else {
+                                transform_vector_data_warped(base, sess.src_bounds, matrix, warp, doc_bounds)
+                            };
+                            layer.kind = LayerKind::Vector(next);
+                        }
+                        TransformLayerSnapshot::Text(base) => {
+                            let next = if is_identity {
+                                base.clone()
+                            } else {
+                                transform_text_data(base, &text_params, sess.src_bounds, doc_bounds, dpi, fonts_loaded)
+                            };
+                            layer.kind = LayerKind::Text(next);
+                        }
+                    }
+                }
+            }
             TransformTarget::SelectionOnly { base } => {
                 let next_sel = if sess.params.is_identity() {
                     base.clone()
@@ -267,6 +315,17 @@ fn restore_transform_target(session: &mut Session, sess: ActiveTransformSession)
                 layer.kind = LayerKind::Text(base);
             }
         }
+        TransformTarget::MultiLayer { items } => {
+            for item in items {
+                if let Some(layer) = doc.layer_mut(item.layer_id) {
+                    layer.kind = match item.base {
+                        TransformLayerSnapshot::Raster(base) => LayerKind::Raster(base),
+                        TransformLayerSnapshot::Vector(base) => LayerKind::Vector(base),
+                        TransformLayerSnapshot::Text(base) => LayerKind::Text(base),
+                    };
+                }
+            }
+        }
         TransformTarget::SelectionOnly { base } => {
             doc.selection = Some(base);
             doc.touch_selection();
@@ -318,52 +377,120 @@ fn build_transform_session(session: &mut Session, args: &Value) -> Result<Active
             let bounds = [f64::from(rect.x0), f64::from(rect.y0), f64::from(rect.x1), f64::from(rect.y1)];
             (TransformTarget::SelectionOnly { base: sel.clone() }, bounds)
         } else {
-            let layer_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
-            let layer = doc.layer(layer_id).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
-            if layer.locked {
-                return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+            let top_ids = collect_top_selected_layer_ids(doc);
+            if top_ids.is_empty() {
+                return Err(EngineError::Failed("no active layer".to_string()));
             }
-            match &layer.kind {
-                LayerKind::Raster(surf) => {
-                    if let Some(sel) = doc.selection.as_ref().filter(|s| !s.is_empty())
-                        && let Some(rect) = sel.bounds()
-                    {
-                        let rgba = surf.copy_rect_rgba8(rect, Some(sel));
-                        let floating =
-                            TiledSurface::from_rgba8_offset(rect.x0, rect.y0, rect.width(), rect.height(), &rgba);
-                        let mut cleared_base = surf.clone();
-                        let _ = cleared_base.clear_masked(rect, Some(sel));
-                        let bounds = [f64::from(rect.x0), f64::from(rect.y0), f64::from(rect.x1), f64::from(rect.y1)];
-                        (
-                            TransformTarget::RasterSelection {
-                                layer_id,
-                                start_surface: surf.clone(),
-                                cleared_base,
-                                floating,
-                                start_selection: sel.clone(),
-                            },
-                            bounds,
-                        )
-                    } else {
-                        let bounds = compute_surface_bounds(surf).unwrap_or(full_bounds);
-                        (TransformTarget::RasterLayer { layer_id, base: surf.clone() }, bounds)
+            let single_leaf =
+                top_ids.len() == 1 && doc.layer(top_ids[0]).is_some_and(|l| !matches!(l.kind, LayerKind::Group { .. }));
+            if single_leaf {
+                let layer_id = top_ids[0];
+                let layer =
+                    doc.layer(layer_id).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
+                if layer.locked {
+                    return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+                }
+                match &layer.kind {
+                    LayerKind::Raster(surf) => {
+                        if let Some(sel) = doc.selection.as_ref().filter(|s| !s.is_empty())
+                            && let Some(rect) = sel.bounds()
+                        {
+                            let rgba = surf.copy_rect_rgba8(rect, Some(sel));
+                            let floating =
+                                TiledSurface::from_rgba8_offset(rect.x0, rect.y0, rect.width(), rect.height(), &rgba);
+                            let mut cleared_base = surf.clone();
+                            let _ = cleared_base.clear_masked(rect, Some(sel));
+                            let bounds =
+                                [f64::from(rect.x0), f64::from(rect.y0), f64::from(rect.x1), f64::from(rect.y1)];
+                            (
+                                TransformTarget::RasterSelection {
+                                    layer_id,
+                                    start_surface: surf.clone(),
+                                    cleared_base,
+                                    floating,
+                                    start_selection: sel.clone(),
+                                },
+                                bounds,
+                            )
+                        } else {
+                            let bounds = compute_surface_bounds(surf).unwrap_or(full_bounds);
+                            (TransformTarget::RasterLayer { layer_id, base: surf.clone() }, bounds)
+                        }
+                    }
+                    LayerKind::Vector(vec_data) => {
+                        let bounds = compute_vector_bounds(vec_data).unwrap_or(full_bounds);
+                        (TransformTarget::VectorLayer { layer_id, base: vec_data.clone() }, bounds)
+                    }
+                    LayerKind::Text(text_data) => {
+                        let bounds = compute_text_bounds(text_data);
+                        (TransformTarget::TextLayer { layer_id, base: text_data.clone() }, bounds)
+                    }
+                    other => {
+                        return Err(EngineError::Failed(format!(
+                            "layer `{}` ({}) cannot be transformed",
+                            layer.name,
+                            other.kind_name()
+                        )));
                     }
                 }
-                LayerKind::Vector(vec_data) => {
-                    let bounds = compute_vector_bounds(vec_data).unwrap_or(full_bounds);
-                    (TransformTarget::VectorLayer { layer_id, base: vec_data.clone() }, bounds)
+            } else {
+                fn collect_multi_items(
+                    node: &LayerNode,
+                    items: &mut Vec<TransformLayerItem>,
+                    acc_bounds: &mut Option<[f64; 4]>,
+                ) {
+                    let mut push_bounds = |b: Option<[f64; 4]>| {
+                        if let Some(nb) = b {
+                            *acc_bounds = Some(match *acc_bounds {
+                                Some([x0, y0, x1, y1]) => [x0.min(nb[0]), y0.min(nb[1]), x1.max(nb[2]), y1.max(nb[3])],
+                                None => nb,
+                            });
+                        }
+                    };
+                    match &node.kind {
+                        LayerKind::Raster(surf) => {
+                            push_bounds(compute_surface_bounds(surf));
+                            items.push(TransformLayerItem {
+                                layer_id: node.id,
+                                base: TransformLayerSnapshot::Raster(surf.clone()),
+                            });
+                        }
+                        LayerKind::Vector(vec_data) => {
+                            push_bounds(compute_vector_bounds(vec_data));
+                            items.push(TransformLayerItem {
+                                layer_id: node.id,
+                                base: TransformLayerSnapshot::Vector(vec_data.clone()),
+                            });
+                        }
+                        LayerKind::Text(text_data) => {
+                            push_bounds(Some(compute_text_bounds(text_data)));
+                            items.push(TransformLayerItem {
+                                layer_id: node.id,
+                                base: TransformLayerSnapshot::Text(text_data.clone()),
+                            });
+                        }
+                        LayerKind::Group { children, .. } => {
+                            for child in children {
+                                collect_multi_items(child, items, acc_bounds);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
-                LayerKind::Text(text_data) => {
-                    let bounds = compute_text_bounds(text_data);
-                    (TransformTarget::TextLayer { layer_id, base: text_data.clone() }, bounds)
+
+                let mut items = Vec::new();
+                let mut acc_bounds: Option<[f64; 4]> = None;
+                for id in top_ids {
+                    let layer = doc.layer(id).ok_or_else(|| EngineError::Failed(format!("layer {id} not found")))?;
+                    if any_layer_locked(layer) {
+                        return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+                    }
+                    collect_multi_items(layer, &mut items, &mut acc_bounds);
                 }
-                other => {
-                    return Err(EngineError::Failed(format!(
-                        "layer `{}` ({}) cannot be transformed",
-                        layer.name,
-                        other.kind_name()
-                    )));
+                if items.is_empty() {
+                    return Err(EngineError::Failed("no transformable layers selected".to_string()));
                 }
+                (TransformTarget::MultiLayer { items }, acc_bounds.unwrap_or(full_bounds))
             }
         };
         Ok((doc.id, target, src_bounds))
@@ -453,7 +580,7 @@ fn snap_transform_translation(
         max_x = max_x.max(x);
         max_y = max_y.max(y);
     }
-    let moving_ids: Vec<u64> = candidate.target.layer_id().into_iter().collect();
+    let moving_ids = candidate.target.layer_ids();
     let snapped = snap_doc_bounds(doc, &moving_ids, [min_x, min_y, max_x, max_y], (0.0, 0.0), snap_mode);
     candidate.params.tx += snapped.dx;
     candidate.params.ty += snapped.dy;
