@@ -397,7 +397,7 @@ fn transform_each_apply_to_duplicate_live_preview_undo_and_smart_repeat() -> Res
 
     // Open Transform Each dialog: verify 3 WidgetCard groups, preferred_width, live preview, Apply to Duplicate button, no duplicate field.
     let dlg = s.execute(CommandInvocation::new("painter.dialog.transform.each", json!({})))?;
-    assert_eq!(dlg.data["preferred_width"], json!(460.0));
+    assert_eq!(dlg.data["preferred_width"], json!(540.0));
     assert_eq!(dlg.data["show_live_preview"], json!(true));
     assert_eq!(dlg.data["live_preview"], json!(true));
     assert_eq!(dlg.data["field_groups"].as_array().map(Vec::len), Some(3));

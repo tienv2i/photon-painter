@@ -494,7 +494,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
         "confirm_command": "painter.transform.each",
         "preview_command": "painter.transform.batchPreview",
         "cancel_command": "painter.transform.batchCancel",
-        "preferred_width": 460.0,
+        "preferred_width": 540.0,
         "show_live_preview": true,
         "live_preview": true,
         "fields": {
