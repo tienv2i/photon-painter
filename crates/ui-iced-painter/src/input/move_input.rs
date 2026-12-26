@@ -210,13 +210,19 @@ impl PainterApp {
                 return;
             }
             let duplicate = self.move_float_copy;
-            let params = if self.active_doc_has_raster_selection() {
+            let has_raster_sel = self.active_doc_has_raster_selection();
+            let params = if has_raster_sel {
                 let extract = if duplicate { "copy" } else { "cut" };
                 serde_json::json!({ "duplicate": false, "extract_selection": extract })
             } else {
                 serde_json::json!({ "duplicate": duplicate })
             };
-            self.exec("canvas.move.begin", CommandInvocation::new("painter.layer.moveBegin", params));
+            let begin_cmd = CommandInvocation::new("painter.layer.moveBegin", params);
+            if duplicate || has_raster_sel {
+                self.exec("canvas.move.begin", begin_cmd);
+            } else {
+                self.exec_stroke_move("canvas.move.begin", begin_cmd);
+            }
             let started = self
                 .session
                 .lock()

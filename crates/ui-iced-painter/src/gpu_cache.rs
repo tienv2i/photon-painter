@@ -1439,54 +1439,12 @@ pub(crate) fn can_gpu_transform_preview(doc: &PainterDocument, sess: &ActiveTran
     })
 }
 
-fn slice_non_empty_quads(
-    rgba: &[u8],
-    doc_w: u32,
-    doc_h: u32,
-    as_uv: bool,
-) -> (Vec<(PixelRect, Handle)>, Vec<StageLayerQuad>) {
-    let mut rects = Vec::new();
-    let mut uvs = Vec::new();
-    let nx = doc_w.div_ceil(GPU_TILE_PX);
-    let ny = doc_h.div_ceil(GPU_TILE_PX);
-    let dw = doc_w.max(1) as f32;
-    let dh = doc_h.max(1) as f32;
-    let stride = (doc_w as usize) * 4;
-    for ty in 0..ny {
-        let y0 = ty.saturating_mul(GPU_TILE_PX);
-        let ch = (doc_h - y0).min(GPU_TILE_PX);
-        for tx in 0..nx {
-            let x0 = tx.saturating_mul(GPU_TILE_PX);
-            let cw = (doc_w - x0).min(GPU_TILE_PX);
-            let row_bytes = (cw as usize) * 4;
-            let mut buf = vec![0u8; (cw as usize) * (ch as usize) * 4];
-            let mut non_empty = false;
-            for ry in 0..ch as usize {
-                let src_off = ((y0 as usize) + ry) * stride + (x0 as usize) * 4;
-                let dst_off = ry * row_bytes;
-                let src_row = &rgba[src_off..src_off + row_bytes];
-                buf[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
-                if !non_empty && src_row.as_chunks::<4>().0.iter().any(|p| p[3] != 0) {
-                    non_empty = true;
-                }
-            }
-            if !non_empty {
-                continue;
-            }
-            let handle = Handle::from_rgba(cw, ch, buf);
-            let rect = PixelRect::new(x0 as i32, y0 as i32, (x0 + cw) as i32, (y0 + ch) as i32);
-            if as_uv {
-                uvs.push(StageLayerQuad {
-                    handle,
-                    rect_uv: [rect.x0 as f32 / dw, rect.y0 as f32 / dh, rect.x1 as f32 / dw, rect.y1 as f32 / dh],
-                    opacity: 1.0,
-                });
-            } else {
-                rects.push((rect, handle));
-            }
-        }
+fn preview_dimensions_for_max_edge(mut w: u32, mut h: u32, max_edge: u32) -> (u32, u32) {
+    while (w > max_edge || h > max_edge) && (w >= 2 || h >= 2) {
+        w = w.div_ceil(2).max(1);
+        h = h.div_ceil(2).max(1);
     }
-    (rects, uvs)
+    (w, h)
 }
 
 fn tree_contains_any(layer: &LayerNode, ids: &[u64]) -> bool {
@@ -1575,6 +1533,7 @@ fn build_below_above_preview_for_ids(
     doc: &PainterDocument,
     target_ids: &[u64],
     cleared_base: Option<(u64, &TiledSurface)>,
+    want_below_tiles: bool,
 ) -> Option<(Handle, TileHandleMap, Vec<StageLayerQuad>, Vec<LayerNode>)> {
     let w = doc.size.width.max(1);
     let h = doc.size.height.max(1);
@@ -1594,48 +1553,82 @@ fn build_below_above_preview_for_ids(
     if !seen_target {
         return None;
     }
-    let below_rgba =
-        photon_painter_engine::painter::compose::flatten_slice_over_bg(doc.size, &below_layers, doc.background_rgba);
-    let (below_ds, bw, bh) = downsample_rgba_to_max_edge(below_rgba.clone(), w, h, MAX_LIVE_PREVIEW_EDGE);
-    let mut below_checker_ds = vec![0u8; below_ds.len()];
-    blend_checker_channel_region(
-        doc,
-        &below_ds,
-        bw,
-        bh,
-        PixelRect { x0: 0, y0: 0, x1: bw as i32, y1: bh as i32 },
-        &mut below_checker_ds,
-    );
-    let below_overview = make_sync_handle(bw, bh, &below_checker_ds);
-    let mut below_tiles = BTreeMap::new();
-    if w > GPU_TILE_PX || h > GPU_TILE_PX {
-        let full_checker = if bw == w && bh == h {
-            below_checker_ds
-        } else {
-            let mut buf = vec![0u8; below_rgba.len()];
-            blend_checker_channel_region(
-                doc,
-                &below_rgba,
-                w,
-                h,
-                PixelRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 },
-                &mut buf,
-            );
-            buf
-        };
-        let nx = w.div_ceil(GPU_TILE_PX);
-        let ny = h.div_ceil(GPU_TILE_PX);
-        for ty in 0..ny {
-            for tx in 0..nx {
-                if let Some(entry) = slice_gpu_tile(&full_checker, w, h, tx, ty) {
-                    below_tiles.insert((0, tx, ty), entry);
+    let has_below = has_visible_layer(&below_layers);
+    let (below_overview, below_tiles) = if !has_below && !want_below_tiles {
+        let (bw, bh) = preview_dimensions_for_max_edge(w, h, MAX_LIVE_PREVIEW_EDGE);
+        let pixel_count = (bw as usize).saturating_mul(bh as usize);
+        let mut below_ds = vec![0u8; pixel_count * 4];
+        if doc.background_rgba != [0, 0, 0, 0] {
+            for px in below_ds.as_chunks_mut::<4>().0 {
+                *px = doc.background_rgba;
+            }
+        }
+        let mut below_checker_ds = vec![0u8; below_ds.len()];
+        blend_checker_channel_region(
+            doc,
+            &below_ds,
+            bw,
+            bh,
+            PixelRect { x0: 0, y0: 0, x1: bw as i32, y1: bh as i32 },
+            &mut below_checker_ds,
+        );
+        (make_sync_handle(bw, bh, &below_checker_ds), BTreeMap::new())
+    } else {
+        let below_rgba = photon_painter_engine::painter::compose::flatten_slice_over_bg(
+            doc.size,
+            &below_layers,
+            doc.background_rgba,
+        );
+        let need_full_tiles = want_below_tiles && (w > GPU_TILE_PX || h > GPU_TILE_PX);
+        let keep_full = need_full_tiles && (w > MAX_LIVE_PREVIEW_EDGE || h > MAX_LIVE_PREVIEW_EDGE);
+        let full_below = keep_full.then(|| below_rgba.clone());
+        let (below_ds, bw, bh) = downsample_rgba_to_max_edge(below_rgba, w, h, MAX_LIVE_PREVIEW_EDGE);
+        let mut below_checker_ds = vec![0u8; below_ds.len()];
+        blend_checker_channel_region(
+            doc,
+            &below_ds,
+            bw,
+            bh,
+            PixelRect { x0: 0, y0: 0, x1: bw as i32, y1: bh as i32 },
+            &mut below_checker_ds,
+        );
+        let below_overview = make_sync_handle(bw, bh, &below_checker_ds);
+        let mut below_tiles = BTreeMap::new();
+        if need_full_tiles {
+            let full_checker = if let Some(full_rgba) = full_below {
+                let mut buf = vec![0u8; full_rgba.len()];
+                blend_checker_channel_region(
+                    doc,
+                    &full_rgba,
+                    w,
+                    h,
+                    PixelRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 },
+                    &mut buf,
+                );
+                buf
+            } else {
+                below_checker_ds
+            };
+            let nx = w.div_ceil(GPU_TILE_PX);
+            let ny = h.div_ceil(GPU_TILE_PX);
+            for ty in 0..ny {
+                for tx in 0..nx {
+                    if let Some(entry) = slice_gpu_tile(&full_checker, w, h, tx, ty) {
+                        below_tiles.insert((0, tx, ty), entry);
+                    }
                 }
             }
         }
-    }
+        (below_overview, below_tiles)
+    };
     let above_quads = if has_visible_layer(&above_layers) {
         let above_rgba = flatten_slice(doc.size, &above_layers);
-        slice_non_empty_quads(&above_rgba, w, h, true).1
+        let (above_ds, aw, ah) = downsample_rgba_to_max_edge(above_rgba, w, h, MAX_LIVE_PREVIEW_EDGE);
+        vec![StageLayerQuad {
+            handle: make_sync_handle(aw, ah, &above_ds),
+            rect_uv: [0.0, 0.0, 1.0, 1.0],
+            opacity: 1.0,
+        }]
     } else {
         Vec::new()
     };
@@ -1683,7 +1676,7 @@ pub(crate) fn sync_path_edit_preview(
         c.vector_edit_preview.as_ref().is_none_or(|vp| vp.doc_id != doc.id || vp.layer_id != edit_layer_id);
     if needs_build {
         let Some((below_overview, below_tiles, above_quads, _)) =
-            build_below_above_preview_for_ids(doc, &[edit_layer_id], None)
+            build_below_above_preview_for_ids(doc, &[edit_layer_id], None, true)
         else {
             return;
         };
@@ -1717,7 +1710,8 @@ fn build_move_gpu_preview_multi(doc: &PainterDocument, ids: &[u64]) -> Option<Mo
     let primary_id = *ids.first()?;
     let w = doc.size.width.max(1);
     let h = doc.size.height.max(1);
-    let (below_overview, below_tiles, above_quads, moving_layers) = build_below_above_preview_for_ids(doc, ids, None)?;
+    let (below_overview, below_tiles, above_quads, moving_layers) =
+        build_below_above_preview_for_ids(doc, ids, None, false)?;
     let moving_quads = if ids.len() == 1
         && let Some(layer) = doc.layer(primary_id)
         && let Some(bounds) = raster_offcanvas_bounds(doc, layer)
@@ -1732,14 +1726,12 @@ fn build_move_gpu_preview_multi(doc: &PainterDocument, ids: &[u64]) -> Option<Mo
                 px[3] = (f32::from(px[3]) * op).round().clamp(0.0, 255.0) as u8;
             }
         }
-        let (mut quads, _) = slice_non_empty_quads(&raw, rw, rh, false);
-        for (rect, _) in &mut quads {
-            *rect = rect.translate(bounds.x0, bounds.y0);
-        }
-        quads
+        let (moving_ds, dw, dh) = downsample_rgba_to_max_edge(raw, rw, rh, MAX_LIVE_PREVIEW_EDGE);
+        vec![(bounds, make_sync_handle(dw, dh, &moving_ds))]
     } else {
         let moving_rgba = flatten_slice(doc.size, &moving_layers);
-        slice_non_empty_quads(&moving_rgba, w, h, false).0
+        let (moving_ds, dw, dh) = downsample_rgba_to_max_edge(moving_rgba, w, h, MAX_LIVE_PREVIEW_EDGE);
+        vec![(PixelRect::from_size(doc.size), make_sync_handle(dw, dh, &moving_ds))]
     };
     Some(MoveGpuPreview {
         doc_id: doc.id,
@@ -1840,7 +1832,7 @@ fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSess
     let (layer_id, below_overview, below_tiles, above_quads, raw, opacity) = match &sess.target {
         TransformTarget::RasterLayer { layer_id, base } => {
             let layer = doc.layer(*layer_id)?;
-            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None)?;
+            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None, true)?;
             let mut raw = base.copy_rect_rgba8(rect, None);
             if let Some(mask) = layer.mask.as_ref() {
                 bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
@@ -1850,7 +1842,7 @@ fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSess
         TransformTarget::RasterSelection { layer_id, cleared_base, floating, .. } => {
             let layer = doc.layer(*layer_id)?;
             let (bo, bt, aq, _) =
-                build_below_above_preview_for_ids(doc, &[*layer_id], Some((*layer_id, cleared_base)))?;
+                build_below_above_preview_for_ids(doc, &[*layer_id], Some((*layer_id, cleared_base)), true)?;
             let mut raw = floating.copy_rect_rgba8(rect, None);
             if let Some(mask) = layer.mask.as_ref() {
                 bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
@@ -1859,7 +1851,7 @@ fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSess
         }
         TransformTarget::VectorLayer { layer_id, base } => {
             let layer = doc.layer(*layer_id)?;
-            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None)?;
+            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None, true)?;
             let mut raw = base.cache.copy_rect_rgba8(rect, None);
             if let Some(mask) = layer.mask.as_ref() {
                 bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
@@ -1868,7 +1860,7 @@ fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSess
         }
         TransformTarget::TextLayer { layer_id, base } => {
             let layer = doc.layer(*layer_id)?;
-            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None)?;
+            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None, true)?;
             let mut raw = base.cache.copy_rect_rgba8(rect, None);
             if let Some(mask) = layer.mask.as_ref() {
                 bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
@@ -1878,7 +1870,7 @@ fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSess
         TransformTarget::MultiLayer { items } => {
             let ids: Vec<u64> = items.iter().map(|i| i.layer_id).collect();
             let primary_id = *ids.first()?;
-            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &ids, None)?;
+            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &ids, None, true)?;
             let mut doc_order = Vec::new();
             collect_doc_ordered_layer_ids(&doc.layers, &mut doc_order);
             let mut raw = vec![0u8; (rw as usize).saturating_mul(rh as usize).saturating_mul(4)];

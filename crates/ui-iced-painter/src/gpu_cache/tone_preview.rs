@@ -72,7 +72,8 @@ impl ToneProxyBackdrop {
         {
             return None;
         }
-        let (below_overview, below_tiles, above_quads, _) = build_below_above_preview_for_ids(doc, &[layer_id], None)?;
+        let (below_overview, below_tiles, above_quads, _) =
+            build_below_above_preview_for_ids(doc, &[layer_id], None, true)?;
         let backdrop = SplitBackdrop { doc_id: doc.id, layer_id, below_overview, below_tiles, above_quads };
 
         let full_rect = PixelRect::from_size(doc.size);
