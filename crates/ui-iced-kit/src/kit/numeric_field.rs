@@ -120,6 +120,83 @@ pub fn numeric_slider_stepper_field<'a>(
     column![header, sl].spacing(4).width(Length::Fill).into()
 }
 
+/// Renders a 1-row compact Inline Slider Stepper for short labels:
+/// `Label: |----------o-----------| < [editable] > [unit]`
+pub fn numeric_inline_slider_stepper_field<'a>(
+    tokens: ThemeTokens,
+    ids: [u64; 2],
+    field: DialogFieldModel,
+    metrics: DialogMetrics,
+    label_width: Option<f32>,
+) -> Element<'a, KitEvent> {
+    let [window_id, dialog_id] = ids;
+    let DialogFieldKind::Number { min, max, step } = field.kind else {
+        return space::horizontal().into();
+    };
+    let fld = field.key;
+    let enabled = !field.disabled;
+    let val = field.number_value.clamp(min, max);
+    let step_safe = if step > 0.0 { step } else { 1.0 };
+
+    let dec_val = snap_value(val - step_safe, min, max);
+    let inc_val = snap_value(val + step_safe, min, max);
+
+    let dec_btn = stepper_button(
+        tokens,
+        IconId::ChevronLeft,
+        enabled && val > min + 1e-6,
+        Some(KitEvent::DialogFieldChanged { window_id, dialog_id, field: fld.clone(), value: json!(dec_val) }),
+    );
+    let inc_btn = stepper_button(
+        tokens,
+        IconId::ChevronRight,
+        enabled && val < max - 1e-6,
+        Some(KitEvent::DialogFieldChanged { window_id, dialog_id, field: fld.clone(), value: json!(inc_val) }),
+    );
+
+    let mut ti = text_input(&fld, &field.text_value)
+        .width(Length::Fixed(56.0))
+        .size(tokens.raw.font_size_sm)
+        .padding([3, 6])
+        .style(move |_, st| tokens.input_style(st));
+    if enabled {
+        let fld_txt = fld.clone();
+        ti = ti.on_input(move |next| {
+            let parsed = next.parse::<f64>().map_or_else(|_| Value::String(next.clone()), |n| json!(n));
+            KitEvent::DialogFieldChanged { window_id, dialog_id, field: fld_txt.clone(), value: parsed }
+        });
+    }
+
+    let label_color = if enabled { tokens.text_muted } else { tokens.text_muted.scale_alpha(0.55) };
+    let label_str = format!("{}:", field.label);
+    let label_elem: Element<'a, KitEvent> = if let Some(w) = label_width {
+        container(text(label_str).size(metrics.label_font_size).color(label_color).wrapping(text::Wrapping::None))
+            .width(Length::Fixed(w))
+            .into()
+    } else {
+        text(label_str).size(metrics.label_font_size).color(label_color).wrapping(text::Wrapping::None).into()
+    };
+
+    let fld_sl = fld;
+    let sl = slider(min..=max, val, move |next| {
+        let target = if enabled {
+            let rounded = ((next - min) / step_safe).round() * step_safe + min;
+            snap_value(rounded, min, max)
+        } else {
+            val
+        };
+        KitEvent::DialogFieldChanged { window_id, dialog_id, field: fld_sl.clone(), value: json!(target) }
+    })
+    .step(step_safe)
+    .width(Length::Fill);
+
+    let mut r = row![label_elem, sl, dec_btn, ti, inc_btn].spacing(6).width(Length::Fill).align_y(Alignment::Center);
+    if let Some(u) = unit_suffix(tokens, metrics, field.unit) {
+        r = r.push(u);
+    }
+    r.into()
+}
+
 /// Renders a 1-row inline numeric input control (`[editable][unit]`) for coordinates and wide-range fields.
 pub fn numeric_inline_field<'a>(
     tokens: ThemeTokens,

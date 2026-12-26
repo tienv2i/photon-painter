@@ -60,6 +60,7 @@ and [references/widget-map.md](./references/widget-map.md).
 
 ## Standardized Dialog Numeric Controls
 
-- **Slider Stepper (2-row)** (`NumericFieldStyle::SliderStepper`, default via `Auto` when `max - min <= 1000.0`) for bounded parameters (`Rotation`, `Scale`, `Skew`, `Opacity`, `Blur`…): Row 1 `Label ... < [editable] > [unit]` (`22×22 px` Ghost `ChevronLeft`/`ChevronRight` + editable input + optional `unit`), Row 2 full-width slider (`kit::numeric_slider_stepper_field`).
+- **Inline Slider Stepper (1-row)** (`NumericFieldStyle::InlineSliderStepper`) for **short labels** (`Scale X`, `Rotation`, `Skew`, `Opacity`, `Radius`…): single row `Label: |-----o-----| < [editable] > [unit]` (`22×22 px` Ghost `ChevronLeft`/`ChevronRight` + `56 px` editable input + optional `unit`, aligned label column inside `WidgetCard`, `kit::numeric_inline_slider_stepper_field`). Prefer this for compact dialogs with concise labels.
+- **Slider Stepper (2-row)** (`NumericFieldStyle::SliderStepper`, default via `Auto` when `max - min <= 1000.0`) for **long labels or narrow cards** (`Edge Contrast`, `Color Tolerance`…): Row 1 `Label ... < [editable] > [unit]`, Row 2 full-width slider (`kit::numeric_slider_stepper_field`).
 - **Inline Numeric Input (1-row)** (`NumericFieldStyle::InlineInput`, default via `Auto` when `max - min > 1000.0`) for coordinates / wide-range inputs (`Offset X/Y`, `Pivot X/Y`, `Copies`, `Width/Height`…): single row `Label ... [editable][unit]` (`kit::numeric_inline_field`).
 - Declare `unit` (`"px"`, `"%"`, `"°"`) and `numeric_style` on `DialogFieldSpec` (`L1`) so `DialogViewModel` (`L4`) and `kit` / `WidgetCard` generic groups (`L5`) render them consistently without duplicating labels.

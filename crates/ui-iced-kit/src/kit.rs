@@ -30,7 +30,7 @@ mod dialog_color;
 mod dialog_navigation;
 mod numeric_field;
 pub use anchor_grid::anchor_grid;
-pub use numeric_field::{numeric_inline_field, numeric_slider_stepper_field};
+pub use numeric_field::{numeric_inline_field, numeric_inline_slider_stepper_field, numeric_slider_stepper_field};
 
 /// Renders a themed toolbar/action button strictly bound to a registered `control_id`.
 pub fn action_button<'a>(
@@ -1284,6 +1284,9 @@ pub(super) fn labeled_dialog_field<'a>(
     vertical: bool,
 ) -> Element<'a, KitEvent> {
     let [window_id, dialog_id] = ids;
+    if !vertical && field.uses_inline_slider_stepper() {
+        return numeric_inline_slider_stepper_field(tokens, ids, field, metrics, label_width);
+    }
     if !vertical && field.uses_slider_stepper() {
         return numeric_slider_stepper_field(tokens, window_id, dialog_id, field, metrics);
     }

@@ -64,17 +64,27 @@ fn generic_group<'a>(
     metrics: DialogMetrics,
     toggle_labels: [&str; 2],
 ) -> Element<'a, KitEvent> {
+    let widest_inline_slider = group
+        .fields
+        .iter()
+        .filter(|f| f.uses_inline_slider_stepper())
+        .map(|f| photon_painter_ui_kit::estimate_menu_text_width(&format!("{}:", f.label), metrics.label_font_size))
+        .fold(0.0_f32, f32::max);
+    let inline_slider_w =
+        (widest_inline_slider > 0.0).then(|| (((widest_inline_slider + 8.0) / 4.0).ceil() * 4.0).clamp(64.0, 128.0));
+
     let mut body = column![text(group.label).size(metrics.label_font_size).color(tokens.text), divider(tokens),]
         .spacing(8)
         .width(Length::Fill);
     for field in group.fields {
+        let lw = if field.uses_inline_slider_stepper() { inline_slider_w } else { None };
         body = body.push(super::labeled_dialog_field(
             tokens,
             [window_id, dialog_id],
             field,
             metrics,
             toggle_labels,
-            None,
+            lw,
             false,
         ));
     }

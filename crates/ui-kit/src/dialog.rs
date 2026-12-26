@@ -141,9 +141,17 @@ impl DialogFieldModel {
         }
         match self.numeric_style {
             NumericFieldStyle::SliderStepper => true,
-            NumericFieldStyle::InlineInput => false,
+            NumericFieldStyle::InlineSliderStepper | NumericFieldStyle::InlineInput => false,
             NumericFieldStyle::Auto => max - min <= 1000.0,
         }
+    }
+
+    /// Returns `true` when a [`DialogFieldKind::Number`] field should render as a 1-row
+    /// Inline Slider Stepper (`Label: |-----o-----| < [editable] > [unit]`).
+    #[must_use]
+    pub fn uses_inline_slider_stepper(&self) -> bool {
+        matches!(self.kind, DialogFieldKind::Number { min, max, .. } if max > min)
+            && self.numeric_style == NumericFieldStyle::InlineSliderStepper
     }
 
     /// Returns `true` when the control should sit on the same horizontal row as its label:
@@ -151,7 +159,7 @@ impl DialogFieldModel {
     pub fn is_inline_row(&self) -> bool {
         match &self.kind {
             DialogFieldKind::Toggle | DialogFieldKind::Color { .. } => true,
-            DialogFieldKind::Number { .. } => !self.uses_slider_stepper(),
+            DialogFieldKind::Number { .. } => !self.uses_slider_stepper() && !self.uses_inline_slider_stepper(),
             DialogFieldKind::Select { options } => {
                 options.len() <= 2 || (options.len() == 3 && options.iter().all(|o| o.chars().count() <= 14))
             }
@@ -805,6 +813,7 @@ mod tests {
                 ("offset_x".into(), serde_json::json!(120.0)),
                 ("copies".into(), serde_json::json!(5.0)),
                 ("wide_slider".into(), serde_json::json!(500.0)),
+                ("compact_slider".into(), serde_json::json!(75.0)),
             ]),
             reset_fields: BTreeMap::new(),
             field_specs: vec![
@@ -840,6 +849,14 @@ mod tests {
                     numeric_style: NumericFieldStyle::SliderStepper,
                     ..Default::default()
                 },
+                DialogFieldSpec {
+                    key: "compact_slider".into(),
+                    label: "Scale".into(),
+                    kind: DialogFieldKind::Number { min: 1.0, max: 400.0, step: 5.0 },
+                    unit: Some("%".into()),
+                    numeric_style: NumericFieldStyle::InlineSliderStepper,
+                    ..Default::default()
+                },
             ],
             tabs: Vec::new(),
             tab_placement: photon_painter_engine_ui::DialogTabPlacement::Top,
@@ -854,22 +871,31 @@ mod tests {
         };
 
         let model = DialogViewModel::from_dialog(&ui, &dialog);
-        assert_eq!(model.fields.len(), 4);
+        assert_eq!(model.fields.len(), 5);
         assert!(model.fields[0].uses_slider_stepper());
+        assert!(!model.fields[0].uses_inline_slider_stepper());
         assert!(!model.fields[0].is_inline_row());
         assert_eq!(model.fields[0].unit.as_deref(), Some("°"));
 
         assert!(!model.fields[1].uses_slider_stepper());
+        assert!(!model.fields[1].uses_inline_slider_stepper());
         assert!(model.fields[1].is_inline_row());
         assert_eq!(model.fields[1].unit.as_deref(), Some("px"));
 
         assert!(!model.fields[2].uses_slider_stepper());
+        assert!(!model.fields[2].uses_inline_slider_stepper());
         assert!(model.fields[2].is_inline_row());
         assert_eq!(model.fields[2].unit, None);
 
         assert!(model.fields[3].uses_slider_stepper());
+        assert!(!model.fields[3].uses_inline_slider_stepper());
         assert!(!model.fields[3].is_inline_row());
         assert_eq!(model.fields[3].unit.as_deref(), Some("%"));
+
+        assert!(!model.fields[4].uses_slider_stepper());
+        assert!(model.fields[4].uses_inline_slider_stepper());
+        assert!(!model.fields[4].is_inline_row());
+        assert_eq!(model.fields[4].unit.as_deref(), Some("%"));
         Ok(())
     }
 

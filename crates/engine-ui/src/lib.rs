@@ -379,9 +379,11 @@ pub enum NumericFieldStyle {
     /// Automatic: uses `SliderStepper` when `max > min && (max - min) <= 1000.0`, otherwise `InlineInput`.
     #[default]
     Auto,
-    /// 2-row control: `Label ... < [editable] > [unit]` above a full-width slider.
+    /// 2-row control: `Label ... < [editable] > [unit]` above a full-width slider (for long labels / narrow cards).
     SliderStepper,
-    /// 1-row inline numeric input: `Label ... [editable][unit]`.
+    /// 1-row compact control: `Label: |-----o-----| < [editable] > [unit]` (for short labels).
+    InlineSliderStepper,
+    /// 1-row inline numeric input: `Label ... [editable][unit]` (for coordinates / wide-range inputs).
     InlineInput,
 }
 
@@ -1203,7 +1205,7 @@ fn dialog_and_window_specs() -> Vec<CommandSpec> {
                         "key":{"type":"string"},"label":{"type":"string"},"label_key":{"type":"string"},
                         "kind":{"type":"object"},"disabled":{"type":"boolean"},
                         "unit":{"type":"string"},
-                        "numeric_style":{"type":"string","enum":["auto","slider_stepper","inline_input"],"default":"auto"}
+                        "numeric_style":{"type":"string","enum":["auto","slider_stepper","inline_slider_stepper","inline_input"],"default":"auto"}
                     }}},
                     "tabs": { "type": "array", "items": {"type":"object","required":["id","label"], "properties":{
                         "id":{"type":"string"},"label":{"type":"string"},"label_key":{"type":"string"},

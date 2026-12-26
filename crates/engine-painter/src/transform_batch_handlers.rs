@@ -362,7 +362,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             "painter.dialog.transform.scale_x",
             [1.0, 400.0, 5.0],
             Some("%"),
-            NumericFieldStyle::SliderStepper,
+            NumericFieldStyle::InlineSliderStepper,
         ),
         num_field(
             "scale_y",
@@ -370,7 +370,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             "painter.dialog.transform.scale_y",
             [1.0, 400.0, 5.0],
             Some("%"),
-            NumericFieldStyle::SliderStepper,
+            NumericFieldStyle::InlineSliderStepper,
         ),
         num_field(
             "rotation_deg",
@@ -378,7 +378,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             "painter.dialog.transform.rotation",
             [-360.0, 360.0, 5.0],
             Some("°"),
-            NumericFieldStyle::SliderStepper,
+            NumericFieldStyle::InlineSliderStepper,
         ),
         num_field(
             "skew_x_deg",
@@ -386,7 +386,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             "painter.dialog.transform.skew_x",
             [-85.0, 85.0, 1.0],
             Some("°"),
-            NumericFieldStyle::SliderStepper,
+            NumericFieldStyle::InlineSliderStepper,
         ),
         num_field(
             "skew_y_deg",
@@ -394,7 +394,7 @@ pub fn handle_dialog_transform_each(session: &mut Session, _args: &Value) -> Res
             "painter.dialog.transform.skew_y",
             [-85.0, 85.0, 1.0],
             Some("°"),
-            NumericFieldStyle::SliderStepper,
+            NumericFieldStyle::InlineSliderStepper,
         ),
         DialogFieldSpec {
             key: "anchor".to_string(),
@@ -781,7 +781,7 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
             "painter.dialog.transform.scale_x",
             [1.0, 400.0, 5.0],
             Some("%"),
-            NumericFieldStyle::SliderStepper,
+            NumericFieldStyle::InlineSliderStepper,
         ),
         num_field(
             "scale_y",
@@ -789,7 +789,7 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
             "painter.dialog.transform.scale_y",
             [1.0, 400.0, 5.0],
             Some("%"),
-            NumericFieldStyle::SliderStepper,
+            NumericFieldStyle::InlineSliderStepper,
         ),
         num_field(
             "rotation_deg",
@@ -797,7 +797,7 @@ pub fn handle_dialog_step_repeat(session: &mut Session, _args: &Value) -> Result
             "painter.dialog.transform.rotation",
             [-360.0, 360.0, 5.0],
             Some("°"),
-            NumericFieldStyle::SliderStepper,
+            NumericFieldStyle::InlineSliderStepper,
         ),
         DialogFieldSpec {
             key: "pivot_mode".to_string(),
