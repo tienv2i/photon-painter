@@ -1,22 +1,22 @@
 ---
 name: photon-canvas-ux
 description: >-
-  Canvas interaction, 3-mode control scheme (Photoshop, Krita, Hybrid), touch
-  parity, and GPU hot-path performance invariants for photon-painter. Activate
-  when adding or editing canvas tools, gestures, scroll-wheel actions, modifier
-  drags, shortcuts, cursors, or interactive previews.
+  Canvas interaction, unified Krita Paint control standard, touch parity, and
+  GPU hot-path performance invariants for photon-painter. Activate when adding
+  or editing canvas tools, gestures, scroll-wheel actions, modifier drags,
+  shortcuts, cursors, or interactive previews.
 ---
 
 # Photon Painter Canvas UX & Performance
 
-## 1. 3-Mode `CanvasControlScheme` Contract (`L1` `engine-ui`)
-Route every gesture, wheel action, modifier drag, and single-key shortcut through pure predicates on `CanvasControlScheme` — **never** write ad-hoc `if krita` / `krita_canvas_mode` booleans:
+## 1. Unified Krita Paint Control Standard
+All canvas gestures, scroll-wheel actions, modifier drags, ToolRail ordering, and single-key shortcuts follow **one unified Krita Paint standard** (legacy `"photoshop"`/`"hybrid"` settings normalize cleanly to `Krita`):
 
-- **`Photoshop`**: plain scroll pans (`Alt+Scroll` zooms), `Alt+Right-Drag` resizes brush, `Shift+Click` connects straight stroke, `Ctrl+Drag` temp-moves, `1..0` = Opacity, `M` = Marquee.
-- **`Krita` (default)**: plain scroll zooms, `Shift+Left-Drag` resizes brush, `Ctrl+Click` samples color on Brush/Eraser, `Shift+Space/Middle` rotates, `1/2/4/5/6` = Zoom/Rotate, `M` = Mirror.
-- **`Hybrid`**: Krita navigation/scroll/resize (`Shift+Drag` resizes, `Shift+Click` connects straight stroke) + Photoshop shortcuts (`1..0` = Opacity, `M` = Marquee, `Shift+M` = Mirror, `Ctrl+Drag` temp-moves, `Alt+Click` samples color).
+- **Navigation**: plain scroll zooms (`Ctrl+Scroll` pans vertically, `Shift+Scroll` pans horizontally); `Space+Drag` / `Middle-Drag` pans; `Ctrl+Space+Drag` / `Ctrl+Middle-Drag` zooms smoothly; `Shift+Space+Drag` / `Shift+Middle-Drag` rotates; `1/2/4/5/6` = Zoom 100% / Fit / Rotate −15° / Reset / +15°; `M` = Mirror; `W` = Wrap-Around; `Tab` = Canvas-Only; `F11` = Screen Mode; Right-click = Pop-up Palette.
+- **Painting & Color**: `B` = Freehand Brush (`Shift+B` cycles Vector Brush); `E` = Eraser Mode (`Shift+E` = Eraser); `V` = Brush Line; `F` = Fill Bucket (`Shift+F` = Enclose & Fill); `G` = Gradient; `Shift+Left-Drag` resizes brush; `Ctrl+Left-Click` samples color across all Paint/Fill/Retouch tools; `Alt+Click` sets Clone/Healing source.
+- **Move, Transform & Selection**: `T` = Move Tool (default `MoveMode::CurrentLayer`, `Ctrl` temporarily inverts `CurrentLayer` ↔ `ContentLayer`, `Ctrl+Alt+Click` cycles overlapping layers, `Shift+Click` toggles multi-select, atomic 1-step Undo on raster selection move); `Ctrl+T` = Transform Tool; `Shift+T` = Type Tool; `C` = Crop; `Shift+M` = Marquee (`Space+Drag` repositions live); `L` = Lasso; `Shift+W` = Quick/Contiguous Select; 5 boolean modes (`Replace`, `Add`, `Subtract`, `Intersect`, `Xor`); `Ctrl+Shift+A` / `Ctrl+D` = Deselect; `A` = Select Shapes (`PathSelect`, direct bounding-box handles) / `Shift+A` cycles `DirectSelect` (Edit Shapes).
 
-Add unit tests exercising **all 3 schemes** for every new canvas input or shortcut.
+Add unit tests exercising any new canvas input, modifier, or shortcut.
 
 ## 2. Five Performance Invariants
 1. **Separate hot-path from `refresh_snapshot()`**: never rebuild menus, sidebar, thumbnails, or histogram during continuous pointer drag, scrubber drag, pan/zoom/rotate, or transform.
