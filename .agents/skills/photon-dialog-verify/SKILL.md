@@ -25,6 +25,8 @@ Reference checklist: [docs/UI_GUIDELINES.md](../../../docs/UI_GUIDELINES.md) §2
 
 ## Live Capture Runbook
 
+Always isolate test runs from the user's real config by launching `photon-painter` with `XDG_CONFIG_HOME="$(mktemp -d)"` (or `PHOTON_PAINTER_SETTINGS="<tmp>/settings.json"`). If attaching to an existing user instance, back up `~/.config/photon-painter/settings.json` first and restore it before finishing.
+
 Use `photon-painter-cli --attach <addr>` (and `cua-driver` when interactive clicks, tab switches, or window resizes are needed):
 
 1. Toggle locale/theme via engine commands:

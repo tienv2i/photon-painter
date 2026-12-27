@@ -125,6 +125,10 @@ Design every new feature and interactive tool to obey these 5 invariants from da
   ```sh
   cargo xtask ci
   ```
+- **Settings Isolation & Backup During Testing (Mandatory)**:
+  - Never mutate the user's real `~/.config/photon-painter/` (`settings.json`, `painter_history.json`, autosaves) during live GUI tests, visual verification, or CLI/RPC runs.
+  - **Preferred — Isolate**: Launch test instances with a temporary config directory (`XDG_CONFIG_HOME="$(mktemp -d)"` and/or `PHOTON_PAINTER_SETTINGS="<tmp>/settings.json"`) and clean up the temporary directory on exit.
+  - **Fallback — Backup & Restore**: When attaching to an existing user session or testing against the default config path, back up `~/.config/photon-painter/settings.json` (and `painter_history.json` if touched) before running commands and restore them unconditionally (e.g. via `trap`) before finishing.
 - **Plans (`docs/plans/`)**:
   - Save active multi-step plans in `docs/plans/<slug>.md` (concise, Wave/Phase-structured with DoD).
   - **Archive on completion**: When a plan is done, immediately move `docs/plans/<slug>.md` (and any walkthrough) into `docs/plans/archive/` so `docs/plans/` only holds active work.
