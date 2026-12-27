@@ -373,6 +373,7 @@ fn standalone_vector_layer_keeps_its_parent_and_id() -> Result<()> {
             x1: 30.0,
             y1: 30.0,
             corner_radius: 0.0,
+            inner_corner_radius: 0.0,
             corner_radii: None,
             vertex_radii: None,
             sides: 5,

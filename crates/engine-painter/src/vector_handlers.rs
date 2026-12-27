@@ -32,12 +32,7 @@ fn num_arg(args: &Value, key: &str) -> Option<f64> {
     args.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok())))
 }
 
-pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
-    let ws = session.slot_mut::<PainterState>()?;
-    if let Some(raw) = args.get("kind").and_then(Value::as_str) {
-        ws.shape_kind =
-            ShapeKind::from_id(raw).ok_or_else(|| invalid("painter.shape.set", format!("unknown shape `{raw}`")))?;
-    }
+fn apply_shape_corner_args(ws: &mut PainterState, args: &Value) {
     if let Some(linked) = args.get("corners_linked").and_then(Value::as_bool) {
         ws.shape_corners_linked = linked;
         if linked {
@@ -47,8 +42,15 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
     }
     if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
         let clamped = (r as f32).clamp(0.0, 16_384.0);
-        ws.shape_corner_radius = clamped;
-        ws.shape_corner_radii = [clamped; 4];
+        if matches!(ws.shape_kind, ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle) {
+            ws.shape_polygon_corner_radius = clamped;
+        } else {
+            ws.shape_corner_radius = clamped;
+            ws.shape_corner_radii = [clamped; 4];
+        }
+    }
+    if let Some(ir) = args.get("inner_corner_radius").and_then(Value::as_f64) {
+        ws.shape_star_inner_corner_radius = (ir as f32).clamp(0.0, 16_384.0);
     }
     if let Some(arr) = args.get("corner_radii").and_then(Value::as_array)
         && arr.len() == 4
@@ -67,6 +69,15 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
             ws.shape_corners_linked = false;
         }
     }
+}
+
+pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
+    let ws = session.slot_mut::<PainterState>()?;
+    if let Some(raw) = args.get("kind").and_then(Value::as_str) {
+        ws.shape_kind =
+            ShapeKind::from_id(raw).ok_or_else(|| invalid("painter.shape.set", format!("unknown shape `{raw}`")))?;
+    }
+    apply_shape_corner_args(ws, args);
     if let Some(s) = args.get("sides").and_then(Value::as_u64) {
         ws.shape_sides = (s as u32).clamp(3, 64);
     }
@@ -135,6 +146,68 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
     }))
 }
 
+fn apply_live_shape_geom_args(
+    live: &mut LiveShapeSpec,
+    args: &Value,
+    ws_radii: [f64; 4],
+    ws_linked: bool,
+    new_kind: Option<ShapeKind>,
+) -> bool {
+    let mut geom_changed = false;
+    if let Some(kind) = new_kind
+        && args.get("kind").is_some()
+        && kind != live.kind
+        && kind != ShapeKind::Grid
+    {
+        live.kind = kind;
+        geom_changed = true;
+    }
+    let max_r = crate::live_corners::max_corner_radius(live).max(200.0);
+    if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
+        let c = r.clamp(0.0, max_r);
+        live.corner_radius = c;
+        if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
+            live.corner_radii = Some([c; 4]);
+        } else if live.kind != ShapeKind::Star {
+            live.vertex_radii = None;
+        }
+        geom_changed = true;
+    }
+    if let Some(ir) = args.get("inner_corner_radius").and_then(Value::as_f64) {
+        live.inner_corner_radius = ir.clamp(0.0, max_r);
+        if let Some(vr) = live.vertex_radii.as_mut() {
+            for (i, slot) in vr.iter_mut().enumerate() {
+                if i % 2 == 1 {
+                    *slot = live.inner_corner_radius;
+                }
+            }
+        }
+        geom_changed = true;
+    }
+    if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect)
+        && (args.get("corner_radii").is_some()
+            || args.get("corner_tl").is_some()
+            || args.get("corner_tr").is_some()
+            || args.get("corner_br").is_some()
+            || args.get("corner_bl").is_some()
+            || args.get("corners_linked").is_some())
+    {
+        live.corner_radii =
+            if ws_linked { Some([live.corner_radius; 4]) } else { Some(ws_radii.map(|v| v.clamp(0.0, max_r))) };
+        geom_changed = true;
+    }
+    if let Some(s) = args.get("sides").and_then(Value::as_u64) {
+        live.sides = (s as u32).clamp(3, 64);
+        live.vertex_radii = None;
+        geom_changed = true;
+    }
+    if let Some(sr) = args.get("star_inner_ratio").and_then(Value::as_f64) {
+        live.star_inner_ratio = sr.clamp(0.1, 0.95);
+        geom_changed = true;
+    }
+    geom_changed
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_shape_style_to_vector_data(
     data: &mut VectorLayerData,
@@ -147,54 +220,16 @@ fn apply_shape_style_to_vector_data(
     new_kind: Option<ShapeKind>,
 ) -> bool {
     let mut touched = false;
-    if let Some(ref mut live) = data.live_shape {
-        let mut geom_changed = false;
-        if let Some(kind) = new_kind
-            && args.get("kind").is_some()
-            && kind != live.kind
-            && kind != ShapeKind::Grid
-        {
-            live.kind = kind;
-            geom_changed = true;
+    if let Some(ref mut live) = data.live_shape
+        && apply_live_shape_geom_args(live, args, ws_radii, ws_linked, new_kind)
+    {
+        let regenerated = live.to_subpath();
+        if data.path.subpaths.is_empty() {
+            data.path.subpaths.push(regenerated);
+        } else {
+            data.path.subpaths[0] = regenerated;
         }
-        let max_r = crate::live_corners::max_corner_radius(live).max(200.0);
-        if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
-            let c = r.clamp(0.0, max_r);
-            live.corner_radius = c;
-            if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
-                live.corner_radii = Some([c; 4]);
-            }
-            geom_changed = true;
-        }
-        if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect)
-            && (args.get("corner_radii").is_some()
-                || args.get("corner_tl").is_some()
-                || args.get("corner_tr").is_some()
-                || args.get("corner_br").is_some()
-                || args.get("corner_bl").is_some()
-                || args.get("corners_linked").is_some())
-        {
-            live.corner_radii =
-                if ws_linked { Some([live.corner_radius; 4]) } else { Some(ws_radii.map(|v| v.clamp(0.0, max_r))) };
-            geom_changed = true;
-        }
-        if let Some(s) = args.get("sides").and_then(Value::as_u64) {
-            live.sides = (s as u32).clamp(3, 64);
-            geom_changed = true;
-        }
-        if let Some(sr) = args.get("star_inner_ratio").and_then(Value::as_f64) {
-            live.star_inner_ratio = sr.clamp(0.1, 0.95);
-            geom_changed = true;
-        }
-        if geom_changed {
-            let regenerated = live.to_subpath();
-            if data.path.subpaths.is_empty() {
-                data.path.subpaths.push(regenerated);
-            } else {
-                data.path.subpaths[0] = regenerated;
-            }
-            touched = true;
-        }
+        touched = true;
     }
     if let Some(fe) = args.get("fill_enabled").and_then(Value::as_bool) {
         data.fill_color = if fe { Some(data.fill_color.unwrap_or(fg_color)) } else { None };
@@ -434,6 +469,7 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
     let (
         kind,
         corner_radius,
+        inner_corner_radius,
         corner_radii,
         sides,
         op,
@@ -455,10 +491,16 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
             (x1, y1) = snap_point_to_guides(x1, y1, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
         }
         let kind = args.get("kind").and_then(Value::as_str).and_then(ShapeKind::from_id).unwrap_or(ws.shape_kind);
-        let corner_radius = args
-            .get("corner_radius")
+        let corner_radius = args.get("corner_radius").and_then(Value::as_f64).unwrap_or_else(|| match kind {
+            ShapeKind::RoundedRect => f64::from(ws.shape_corner_radius),
+            ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle => f64::from(ws.shape_polygon_corner_radius),
+            _ => 0.0,
+        });
+        let inner_corner_radius = args
+            .get("inner_corner_radius")
             .and_then(Value::as_f64)
-            .unwrap_or_else(|| if kind == ShapeKind::RoundedRect { f64::from(ws.shape_corner_radius) } else { 0.0 });
+            .unwrap_or_else(|| if kind == ShapeKind::Star { f64::from(ws.shape_star_inner_corner_radius) } else { 0.0 })
+            .clamp(0.0, 16_384.0);
         let corner_radii = if let Some(arr) = args.get("corner_radii").and_then(Value::as_array)
             && arr.len() == 4
         {
@@ -538,6 +580,7 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         (
             kind,
             corner_radius,
+            inner_corner_radius,
             corner_radii,
             sides,
             op,
@@ -572,6 +615,7 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         kind,
         bounds: [x0, y0, x1, y1],
         corner_radius,
+        inner_corner_radius,
         corner_radii,
         vertex_radii: None,
         sides,
@@ -585,6 +629,7 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         x1,
         y1,
         corner_radius,
+        inner_corner_radius,
         corner_radii,
         vertex_radii: None,
         sides,

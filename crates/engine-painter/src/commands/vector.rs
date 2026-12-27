@@ -42,7 +42,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "stroke_dash": { "type": "string", "enum": ["solid", "dashed", "dotted", "dash_dot"] },
                     "arrowhead": { "type": "string", "enum": ["none", "end", "both"] },
                     "path_op": { "type": "string", "enum": ["combine", "subtract", "intersect", "exclude"], "description": "Boolean path operation against existing subpaths" },
-                    "corner_radius": { "type": "number", "minimum": 0.0, "maximum": 16384.0, "description": "Uniform corner radius for rounded_rect/rectangle" },
+                    "corner_radius": { "type": "number", "minimum": 0.0, "maximum": 16384.0, "description": "Uniform corner radius for rounded_rect/rectangle/polygon/star outer tips" },
+                    "inner_corner_radius": { "type": "number", "minimum": 0.0, "maximum": 16384.0, "description": "Inner valley corner radius for star shapes" },
                     "corner_radii": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 16384.0 }, "minItems": 4, "maxItems": 4, "description": "[tl, tr, br, bl] corner radii" },
                     "sides": { "type": "integer", "minimum": 3, "maximum": 64, "description": "Number of sides for polygon/star" },
                     "star_ratio": { "type": "number", "minimum": 0.1, "maximum": 0.95, "description": "Inner radius ratio for star" },
@@ -86,6 +87,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "type": "object",
                 "properties": {
                     "corner_radius": { "type": "number" },
+                    "inner_corner_radius": { "type": "number" },
                     "corners_linked": { "type": "boolean" },
                     "corner_radii": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                     "corner_tl": { "type": "number" },

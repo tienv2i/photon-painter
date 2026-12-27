@@ -88,6 +88,11 @@ pub struct ActiveVectorSummary {
     pub stroke_width: Option<f32>,
     pub has_fill_gradient: bool,
     pub has_stroke_gradient: bool,
+    pub live_kind: Option<photon_painter_engine::painter::ShapeKind>,
+    pub live_sides: Option<u32>,
+    pub live_star_ratio: Option<f32>,
+    pub live_corner_radius: Option<f32>,
+    pub live_inner_corner_radius: Option<f32>,
 }
 
 /// Projected Text layer color target for the Type options toolbar.
@@ -181,6 +186,8 @@ pub struct PainterSnapshot {
     pub path_edit_mode: photon_painter_engine::painter::PathEditSubMode,
     pub shape_kind: photon_painter_engine::painter::ShapeKind,
     pub shape_corner_radius: f32,
+    pub shape_polygon_corner_radius: f32,
+    pub shape_star_inner_corner_radius: f32,
     pub shape_corner_radii: [f32; 4],
     pub shape_corners_linked: bool,
     pub shape_sides: u32,
@@ -337,6 +344,8 @@ impl Default for PainterSnapshot {
             path_edit_mode: photon_painter_engine::painter::PathEditSubMode::Select,
             shape_kind: photon_painter_engine::painter::ShapeKind::Rectangle,
             shape_corner_radius: 12.0,
+            shape_polygon_corner_radius: 0.0,
+            shape_star_inner_corner_radius: 0.0,
             shape_corner_radii: [12.0; 4],
             shape_corners_linked: true,
             shape_sides: 5,
@@ -734,6 +743,11 @@ impl PainterSnapshot {
                     stroke_width: v.stroke.filter(|s| s.enabled).map(|s| s.width),
                     has_fill_gradient: v.fill_gradient.is_some(),
                     has_stroke_gradient: v.stroke_gradient.is_some(),
+                    live_kind: v.live_shape.as_ref().map(|l| l.kind),
+                    live_sides: v.live_shape.as_ref().map(|l| l.sides),
+                    live_star_ratio: v.live_shape.as_ref().map(|l| l.star_inner_ratio as f32),
+                    live_corner_radius: v.live_shape.as_ref().map(|l| l.corner_radius as f32),
+                    live_inner_corner_radius: v.live_shape.as_ref().map(|l| l.inner_corner_radius as f32),
                 }),
                 _ => None,
             });
@@ -1110,6 +1124,8 @@ impl PainterSnapshot {
         let path_edit_mode = ws.path_edit_mode;
         let shape_kind = ws.shape_kind;
         let shape_corner_radius = ws.shape_corner_radius;
+        let shape_polygon_corner_radius = ws.shape_polygon_corner_radius;
+        let shape_star_inner_corner_radius = ws.shape_star_inner_corner_radius;
         let shape_sides = ws.shape_sides;
         let shape_star_inner_ratio = ws.shape_star_inner_ratio;
         let pen_resume_endpoints: Vec<[f64; 2]> = if doc_visible
@@ -1258,6 +1274,8 @@ impl PainterSnapshot {
             path_edit_mode,
             shape_kind,
             shape_corner_radius,
+            shape_polygon_corner_radius,
+            shape_star_inner_corner_radius,
             shape_corner_radii: ws.shape_corner_radii,
             shape_corners_linked: ws.shape_corners_linked,
             shape_sides,

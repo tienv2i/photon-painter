@@ -286,7 +286,13 @@ pub fn live_shape_corner_handles(spec: &LiveShapeSpec, zoom: f64) -> Vec<LiveCor
             }
             let max_r = max_polygon_corner_radius(&pts);
             let show_all = n <= 16;
-            let indices: Vec<usize> = if show_all { (0..n).collect() } else { vec![0] };
+            let indices: Vec<usize> = if show_all {
+                (0..n).collect()
+            } else if spec.kind == ShapeKind::Star {
+                vec![0, 1]
+            } else {
+                vec![0]
+            };
             let mut out = Vec::with_capacity(indices.len());
             for vi in indices {
                 let prev = pts[(vi + n - 1) % n];
@@ -294,11 +300,16 @@ pub fn live_shape_corner_handles(spec: &LiveShapeSpec, zoom: f64) -> Vec<LiveCor
                 let next = pts[(vi + 1) % n];
                 if let Some((dir, sin_half, _, v_max_r)) = vertex_corner_geometry(prev, curr, next) {
                     let eff_max = v_max_r.max(max_r);
+                    let default_r = if spec.kind == ShapeKind::Star && vi % 2 == 1 {
+                        spec.inner_corner_radius
+                    } else {
+                        spec.corner_radius
+                    };
                     let r = spec
                         .vertex_radii
                         .as_ref()
                         .and_then(|vr| vr.get(vi).copied())
-                        .unwrap_or(spec.corner_radius)
+                        .unwrap_or(default_r)
                         .clamp(0.0, eff_max);
                     let max_dist = (eff_max / sin_half).max(min_inset_doc.min(0.45 * w.min(h)));
                     let dist = (r / sin_half).max(min_inset_doc).min(max_dist);
@@ -353,7 +364,45 @@ pub fn apply_corner_radius_to_spec(spec: &mut LiveShapeSpec, corner_idx: u8, rad
                 spec.corner_radii = Some([clamped; 4]);
             }
         }
-        ShapeKind::Triangle | ShapeKind::Polygon | ShapeKind::Star => {
+        ShapeKind::Star => {
+            let pts = live_polygon_vertices(spec);
+            let n = pts.len();
+            if n < 3 {
+                return;
+            }
+            let idx = (corner_idx as usize).min(n - 1);
+            let prev = pts[(idx + n - 1) % n];
+            let curr = pts[idx];
+            let next = pts[(idx + 1) % n];
+            let v_max =
+                vertex_corner_geometry(prev, curr, next).map_or(0.0, |(_, _, _, m)| m).max(max_corner_radius(spec));
+            let clamped = radius.clamp(0.0, v_max);
+            if single_corner {
+                let mut vr = spec.vertex_radii.clone().unwrap_or_else(|| {
+                    (0..n).map(|i| if i % 2 == 0 { spec.corner_radius } else { spec.inner_corner_radius }).collect()
+                });
+                vr.resize(n, 0.0);
+                vr[idx] = clamped;
+                spec.vertex_radii = Some(vr);
+            } else {
+                let is_inner = idx % 2 == 1;
+                if is_inner {
+                    spec.inner_corner_radius = clamped;
+                } else {
+                    spec.corner_radius = clamped;
+                }
+                if let Some(vr) = spec.vertex_radii.as_mut() {
+                    vr.resize(n, 0.0);
+                    for (i, slot) in vr.iter_mut().enumerate() {
+                        if (i % 2 == 1) == is_inner {
+                            *slot = clamped;
+                        }
+                    }
+                }
+            }
+            spec.corner_radii = None;
+        }
+        ShapeKind::Triangle | ShapeKind::Polygon => {
             let pts = live_polygon_vertices(spec);
             let n = pts.len();
             if n < 3 {
@@ -411,6 +460,7 @@ pub fn transform_live_shape_with_matrix(
     live.bounds = [p0[0].min(p1[0]), p0[1].min(p1[1]), p0[0].max(p1[0]), p0[1].max(p1[1])];
     let s_avg = (a.abs() * d.abs()).sqrt();
     live.corner_radius *= s_avg;
+    live.inner_corner_radius *= s_avg;
     if let Some(radii) = live.corner_radii.as_mut() {
         for r in radii.iter_mut() {
             *r *= s_avg;
@@ -440,6 +490,7 @@ pub fn transform_live_shape_with_matrix(
     }
     let max_r = max_corner_radius(live);
     live.corner_radius = live.corner_radius.clamp(0.0, max_r);
+    live.inner_corner_radius = live.inner_corner_radius.clamp(0.0, max_r);
     if let Some(radii) = live.corner_radii.as_mut() {
         for r in radii.iter_mut() {
             *r = r.clamp(0.0, max_r);
@@ -456,6 +507,7 @@ mod tests {
             kind: ShapeKind::Rectangle,
             bounds: [10.0, 20.0, 10.0 + w, 20.0 + h],
             corner_radius: r,
+            inner_corner_radius: 0.0,
             corner_radii: if r > 0.0 { Some([r; 4]) } else { None },
             vertex_radii: None,
             sides: 5,
@@ -491,6 +543,7 @@ mod tests {
                 kind,
                 bounds: [0.0, 0.0, 120.0, 120.0],
                 corner_radius: 0.0,
+                inner_corner_radius: 0.0,
                 corner_radii: None,
                 vertex_radii: None,
                 sides: 6,
@@ -521,6 +574,7 @@ mod tests {
             kind: ShapeKind::Triangle,
             bounds: [0.0, 0.0, 120.0, 100.0],
             corner_radius: 0.0,
+            inner_corner_radius: 0.0,
             corner_radii: None,
             vertex_radii: None,
             sides: 3,
@@ -547,6 +601,7 @@ mod tests {
             kind: ShapeKind::Polygon,
             bounds: [0.0, 0.0, 140.0, 140.0],
             corner_radius: 0.0,
+            inner_corner_radius: 0.0,
             corner_radii: None,
             vertex_radii: None,
             sides: 6,
@@ -562,6 +617,7 @@ mod tests {
             kind: ShapeKind::Rectangle,
             bounds: [0.0, 0.0, 100.0, 100.0],
             corner_radius: 20.0,
+            inner_corner_radius: 0.0,
             corner_radii: Some([20.0, 0.0, 10.0, 5.0]),
             vertex_radii: None,
             sides: 4,
@@ -588,5 +644,42 @@ mod tests {
             crate::transform::TransformMatrix::Affine(kurbo::Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])),
         );
         assert!(live.is_none());
+    }
+
+    #[test]
+    fn star_separates_outer_and_inner_round_anchor_sets() {
+        let mut star = LiveShapeSpec {
+            kind: ShapeKind::Star,
+            bounds: [0.0, 0.0, 200.0, 200.0],
+            corner_radius: 0.0,
+            inner_corner_radius: 0.0,
+            corner_radii: None,
+            vertex_radii: None,
+            sides: 5,
+            star_inner_ratio: 0.45,
+            op: PathOp::Combine,
+        };
+        // Drag outer tip (idx 0): rounds outer tips only, keeps inner valleys sharp (0).
+        apply_corner_radius_to_spec(&mut star, 0, 14.0, false);
+        assert!((star.corner_radius - 14.0).abs() < 1e-6);
+        assert!(star.inner_corner_radius.abs() < 1e-6);
+
+        // Drag inner valley (idx 1): rounds inner valleys only, keeps outer tips at 14.
+        apply_corner_radius_to_spec(&mut star, 1, 8.0, false);
+        assert!((star.corner_radius - 14.0).abs() < 1e-6);
+        assert!((star.inner_corner_radius - 8.0).abs() < 1e-6);
+
+        // Handles project distinct radii for even (outer) vs odd (inner) vertices.
+        let handles = live_shape_corner_handles(&star, 1.0);
+        assert_eq!(handles.len(), 10);
+        assert!((handles[0].radius - 14.0).abs() < 1e-6);
+        assert!((handles[1].radius - 8.0).abs() < 1e-6);
+
+        // High point-count star (>8 points -> >16 vertices) exposes 2 representative handles [0, 1].
+        star.sides = 12;
+        let big_handles = live_shape_corner_handles(&star, 1.0);
+        assert_eq!(big_handles.len(), 2);
+        assert_eq!(big_handles[0].corner_idx, 0);
+        assert_eq!(big_handles[1].corner_idx, 1);
     }
 }

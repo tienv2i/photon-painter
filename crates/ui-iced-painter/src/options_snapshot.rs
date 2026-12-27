@@ -541,24 +541,105 @@ pub(crate) fn build_options_bar(
                 ),
             ];
             if has_doc && doc.is_some_and(|d| d.has_live_shape) {
-                controls.push(OptionControlSpec::IconAction {
-                    id: "path.corners_linked".to_string(),
-                    icon: IconId::LinkChain,
-                    tooltip: tr("painter.shape.corners_linked"),
-                    command_id: live_cmd.to_string(),
-                    params: json!({ "corners_linked": !ws.shape_corners_linked }),
-                    active: ws.shape_corners_linked,
-                    enabled: true,
-                });
-                controls.push(sized_scrubber(
-                    "path.corner_radius",
-                    tr("painter.shape.radius"),
-                    format!("{:.0} px", ws.shape_corner_radius),
-                    (ws.shape_corner_radius, 0.0, 512.0, 2.0),
-                    96.0,
-                    ("painter.shape.updateLive", "corner_radius"),
-                    true,
-                ));
+                let live_kind = active_vec.and_then(|v| v.live_kind);
+                let live_sides = active_vec.and_then(|v| v.live_sides).unwrap_or(ws.shape_sides);
+                let live_ratio = active_vec.and_then(|v| v.live_star_ratio).unwrap_or(ws.shape_star_inner_ratio);
+                let live_outer_r =
+                    active_vec.and_then(|v| v.live_corner_radius).unwrap_or(ws.shape_polygon_corner_radius);
+                let live_inner_r =
+                    active_vec.and_then(|v| v.live_inner_corner_radius).unwrap_or(ws.shape_star_inner_corner_radius);
+                match live_kind {
+                    Some(ShapeKind::Polygon) => {
+                        controls.push(sized_scrubber(
+                            "path.sides",
+                            tr("painter.shape.sides"),
+                            live_sides.to_string(),
+                            (live_sides as f32, 3.0, 64.0, 1.0),
+                            88.0,
+                            ("painter.shape.updateLive", "sides"),
+                            true,
+                        ));
+                        controls.push(sized_scrubber(
+                            "path.corner_radius",
+                            tr("painter.shape.radius"),
+                            format!("{live_outer_r:.0} px"),
+                            (live_outer_r, 0.0, 512.0, 2.0),
+                            96.0,
+                            ("painter.shape.updateLive", "corner_radius"),
+                            true,
+                        ));
+                    }
+                    Some(ShapeKind::Star) => {
+                        controls.push(sized_scrubber(
+                            "path.sides",
+                            tr("painter.shape.points"),
+                            live_sides.to_string(),
+                            (live_sides as f32, 3.0, 64.0, 1.0),
+                            88.0,
+                            ("painter.shape.updateLive", "sides"),
+                            true,
+                        ));
+                        controls.push(sized_scrubber(
+                            "path.star_ratio",
+                            tr("painter.shape.star_ratio"),
+                            format!("{:.0}%", live_ratio * 100.0),
+                            (live_ratio, 0.1, 0.9, 0.05),
+                            96.0,
+                            ("painter.shape.updateLive", "star_inner_ratio"),
+                            true,
+                        ));
+                        controls.push(sized_scrubber(
+                            "path.corner_radius",
+                            tr("painter.shape.outer_radius"),
+                            format!("{live_outer_r:.0} px"),
+                            (live_outer_r, 0.0, 512.0, 2.0),
+                            96.0,
+                            ("painter.shape.updateLive", "corner_radius"),
+                            true,
+                        ));
+                        controls.push(sized_scrubber(
+                            "path.inner_corner_radius",
+                            tr("painter.shape.inner_radius"),
+                            format!("{live_inner_r:.0} px"),
+                            (live_inner_r, 0.0, 512.0, 2.0),
+                            96.0,
+                            ("painter.shape.updateLive", "inner_corner_radius"),
+                            true,
+                        ));
+                    }
+                    Some(ShapeKind::Triangle) => {
+                        controls.push(sized_scrubber(
+                            "path.corner_radius",
+                            tr("painter.shape.radius"),
+                            format!("{live_outer_r:.0} px"),
+                            (live_outer_r, 0.0, 512.0, 2.0),
+                            96.0,
+                            ("painter.shape.updateLive", "corner_radius"),
+                            true,
+                        ));
+                    }
+                    _ => {
+                        let rect_r = active_vec.and_then(|v| v.live_corner_radius).unwrap_or(ws.shape_corner_radius);
+                        controls.push(OptionControlSpec::IconAction {
+                            id: "path.corners_linked".to_string(),
+                            icon: IconId::LinkChain,
+                            tooltip: tr("painter.shape.corners_linked"),
+                            command_id: live_cmd.to_string(),
+                            params: json!({ "corners_linked": !ws.shape_corners_linked }),
+                            active: ws.shape_corners_linked,
+                            enabled: true,
+                        });
+                        controls.push(sized_scrubber(
+                            "path.corner_radius",
+                            tr("painter.shape.radius"),
+                            format!("{rect_r:.0} px"),
+                            (rect_r, 0.0, 512.0, 2.0),
+                            96.0,
+                            ("painter.shape.updateLive", "corner_radius"),
+                            true,
+                        ));
+                    }
+                }
             }
             controls.extend([
                 OptionControlSpec::Divider,
@@ -2569,11 +2650,13 @@ pub(crate) fn build_shape_options(
         }
     } else if matches!(ws.shape_kind, ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle) {
         if matches!(ws.shape_kind, ShapeKind::Polygon | ShapeKind::Star) {
+            let label_key =
+                if ws.shape_kind == ShapeKind::Star { "painter.shape.points" } else { "painter.shape.sides" };
             controls.push(sized_scrubber(
                 "shape.sides",
-                tr("painter.shape.sides"),
+                tr(label_key),
                 ws.shape_sides.to_string(),
-                (ws.shape_sides as f32, 3.0, 16.0, 1.0),
+                (ws.shape_sides as f32, 3.0, 64.0, 1.0),
                 88.0,
                 (live_cmd, "sides"),
                 true,
@@ -2589,16 +2672,35 @@ pub(crate) fn build_shape_options(
                 (live_cmd, "star_inner_ratio"),
                 true,
             ));
+            controls.push(sized_scrubber(
+                "shape.radius",
+                tr("painter.shape.outer_radius"),
+                format!("{:.0} px", ws.shape_polygon_corner_radius),
+                (ws.shape_polygon_corner_radius, 0.0, 512.0, 2.0),
+                96.0,
+                (live_cmd, "corner_radius"),
+                true,
+            ));
+            controls.push(sized_scrubber(
+                "shape.inner_radius",
+                tr("painter.shape.inner_radius"),
+                format!("{:.0} px", ws.shape_star_inner_corner_radius),
+                (ws.shape_star_inner_corner_radius, 0.0, 512.0, 2.0),
+                96.0,
+                (live_cmd, "inner_corner_radius"),
+                true,
+            ));
+        } else {
+            controls.push(sized_scrubber(
+                "shape.radius",
+                tr("painter.shape.radius"),
+                format!("{:.0} px", ws.shape_polygon_corner_radius),
+                (ws.shape_polygon_corner_radius, 0.0, 512.0, 2.0),
+                96.0,
+                (live_cmd, "corner_radius"),
+                true,
+            ));
         }
-        controls.push(sized_scrubber(
-            "shape.radius",
-            tr("painter.shape.radius"),
-            format!("{:.0} px", ws.shape_corner_radius),
-            (ws.shape_corner_radius, 0.0, 512.0, 2.0),
-            96.0,
-            (live_cmd, "corner_radius"),
-            true,
-        ));
     } else if ws.shape_kind == ShapeKind::Line {
         let arrow_opts: Vec<(String, String)> = ArrowheadKind::ALL
             .iter()

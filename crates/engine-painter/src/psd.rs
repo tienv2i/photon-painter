@@ -1669,6 +1669,7 @@ mod tests {
             x1: 14.0,
             y1: 14.0,
             corner_radius: 0.0,
+            inner_corner_radius: 0.0,
             corner_radii: None,
             vertex_radii: None,
             sides: 5,

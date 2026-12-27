@@ -2039,16 +2039,38 @@ fn push_shape_preview_lines(
     doc_h: f32,
     out: &mut Vec<([f32; 2], [f32; 2])>,
 ) {
-    let corner_radii =
-        if snapshot.shape_corners_linked { None } else { Some(snapshot.shape_corner_radii.map(f64::from)) };
+    let kind = snapshot.shape_kind;
+    let corner_radius = match kind {
+        photon_painter_engine::painter::ShapeKind::RoundedRect => f64::from(snapshot.shape_corner_radius),
+        photon_painter_engine::painter::ShapeKind::Polygon
+        | photon_painter_engine::painter::ShapeKind::Star
+        | photon_painter_engine::painter::ShapeKind::Triangle => f64::from(snapshot.shape_polygon_corner_radius),
+        _ => 0.0,
+    };
+    let inner_corner_radius = if kind == photon_painter_engine::painter::ShapeKind::Star {
+        f64::from(snapshot.shape_star_inner_corner_radius)
+    } else {
+        0.0
+    };
+    let corner_radii = if !snapshot.shape_corners_linked
+        && matches!(
+            kind,
+            photon_painter_engine::painter::ShapeKind::Rectangle
+                | photon_painter_engine::painter::ShapeKind::RoundedRect
+        ) {
+        Some(snapshot.shape_corner_radii.map(f64::from))
+    } else {
+        None
+    };
     let sub = photon_painter_engine::painter::shapes::build_shape_subpath(
         photon_painter_engine::painter::shapes::ShapeBuildSpec {
-            kind: snapshot.shape_kind,
+            kind,
             x0: a[0],
             y0: a[1],
             x1: b[0],
             y1: b[1],
-            corner_radius: f64::from(snapshot.shape_corner_radius),
+            corner_radius,
+            inner_corner_radius,
             corner_radii,
             vertex_radii: None,
             sides: snapshot.shape_sides,

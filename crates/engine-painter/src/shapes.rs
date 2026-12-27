@@ -375,6 +375,8 @@ pub struct LiveShapeSpec {
     pub bounds: [f64; 4],
     pub corner_radius: f64,
     #[serde(default)]
+    pub inner_corner_radius: f64,
+    #[serde(default)]
     pub corner_radii: Option<[f64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertex_radii: Option<Vec<f64>>,
@@ -393,6 +395,7 @@ impl LiveShapeSpec {
             x1: self.bounds[2],
             y1: self.bounds[3],
             corner_radius: self.corner_radius,
+            inner_corner_radius: self.inner_corner_radius,
             corner_radii: self.corner_radii,
             vertex_radii: self.vertex_radii.clone(),
             sides: self.sides,
@@ -415,6 +418,7 @@ impl LiveShapeSpec {
         self.bounds[3] *= sy;
         let s_avg = (sx * sy).abs().sqrt();
         self.corner_radius *= s_avg;
+        self.inner_corner_radius *= s_avg;
         if let Some(radii) = self.corner_radii.as_mut() {
             for r in radii.iter_mut() {
                 *r *= s_avg;
@@ -790,6 +794,7 @@ pub struct ShapeBuildSpec {
     pub x1: f64,
     pub y1: f64,
     pub corner_radius: f64,
+    pub inner_corner_radius: f64,
     pub corner_radii: Option<[f64; 4]>,
     pub vertex_radii: Option<Vec<f64>>,
     pub sides: u32,
@@ -833,7 +838,13 @@ pub fn build_shape_subpath(spec: ShapeBuildSpec) -> VectorSubpath {
             let pts = polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), spec.star_ratio.clamp(0.15, 0.9));
             match spec.vertex_radii.as_deref() {
                 Some(vr) => crate::live_corners::build_rounded_polygon_radii(&pts, vr, spec.op),
-                None => crate::live_corners::build_rounded_polygon(&pts, spec.corner_radius, spec.op),
+                None if spec.corner_radius > 0.5 || spec.inner_corner_radius > 0.5 => {
+                    let radii: Vec<f64> = (0..pts.len())
+                        .map(|i| if i % 2 == 0 { spec.corner_radius } else { spec.inner_corner_radius })
+                        .collect();
+                    crate::live_corners::build_rounded_polygon_radii(&pts, &radii, spec.op)
+                }
+                None => VectorSubpath::polygon(&pts, spec.op),
             }
         }
         ShapeKind::Triangle => {
@@ -1023,6 +1034,7 @@ mod per_corner_tests {
             x1: 100.0,
             y1: 60.0,
             corner_radius: 0.0,
+            inner_corner_radius: 0.0,
             corner_radii: Some([20.0, 0.0, 15.0, 0.0]),
             vertex_radii: None,
             sides: 5,
@@ -1043,6 +1055,7 @@ mod per_corner_tests {
             x1: 100.0,
             y1: 60.0,
             corner_radius: 10.0,
+            inner_corner_radius: 0.0,
             corner_radii: Some([80.0, 80.0, 80.0, 80.0]),
             vertex_radii: None,
             sides: 5,

@@ -197,7 +197,7 @@ pub fn handle_shape_commit_corner_edit(session: &mut Session, args: &Value) -> R
         .ok_or_else(|| invalid("painter.shape.commitCornerEdit", "missing non-negative finite `radius`"))?;
     let single_corner = args.get("single_corner").and_then(Value::as_bool).unwrap_or(false);
 
-    let (doc_id, rev, dirty, lid, final_radius, final_radii, final_vertex_radii, is_rect) = {
+    let (doc_id, rev, dirty, lid, final_radius, final_inner_radius, final_radii, final_vertex_radii, live_kind) = {
         let docs = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = docs.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
         let lid = args
@@ -219,8 +219,9 @@ pub fn handle_shape_commit_corner_edit(session: &mut Session, args: &Value) -> R
             return Err(EngineError::Failed("target layer is not a live shape".to_string()));
         };
         apply_corner_radius_to_spec(live, corner_idx, radius, single_corner);
-        let is_rect = matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect);
+        let live_kind = live.kind;
         let final_radius = live.corner_radius;
+        let final_inner_radius = live.inner_corner_radius;
         let final_radii = live.corner_radii;
         let final_vertex_radii = live.vertex_radii.clone();
         let sub = live.to_subpath();
@@ -234,19 +235,24 @@ pub fn handle_shape_commit_corner_edit(session: &mut Session, args: &Value) -> R
         let dirty = union_opt_rects(old_dirty, new_dirty);
         let dirty = if doc.rebuild_ancestor_blends(lid) { Some(bounds) } else { dirty };
         doc.touch();
-        (doc.id, doc.revision, dirty, lid, final_radius, final_radii, final_vertex_radii, is_rect)
+        (doc.id, doc.revision, dirty, lid, final_radius, final_inner_radius, final_radii, final_vertex_radii, live_kind)
     };
 
     let ws = session.slot_mut::<PainterState>()?;
     ws.record_dirty(doc_id, rev, dirty);
-    ws.shape_corner_radius = final_radius as f32;
-    if is_rect {
+    if matches!(live_kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
+        ws.shape_corner_radius = final_radius as f32;
         if let Some(r4) = final_radii {
             ws.shape_corner_radii = r4.map(|v| v as f32);
             ws.shape_corners_linked = !single_corner;
         } else {
             ws.shape_corner_radii = [final_radius as f32; 4];
             ws.shape_corners_linked = true;
+        }
+    } else if matches!(live_kind, ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle) {
+        ws.shape_polygon_corner_radius = final_radius as f32;
+        if live_kind == ShapeKind::Star {
+            ws.shape_star_inner_corner_radius = final_inner_radius as f32;
         }
     }
 

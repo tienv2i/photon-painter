@@ -462,6 +462,25 @@ impl PainterApp {
                 | keyboard::key::Named::ArrowRight
                     if !self.snapshot.splash_open && self.snapshot.active_doc.is_some() =>
                 {
+                    if matches!(named, keyboard::key::Named::ArrowUp | keyboard::key::Named::ArrowDown)
+                        && self.drag_box.is_some_and(|b| b.tool == PainterTool::Shape)
+                        && matches!(
+                            self.snapshot.shape_kind,
+                            photon_painter_engine::painter::ShapeKind::Polygon
+                                | photon_painter_engine::painter::ShapeKind::Star
+                        )
+                    {
+                        let next_sides = if matches!(named, keyboard::key::Named::ArrowUp) {
+                            self.snapshot.shape_sides.saturating_add(1).min(64)
+                        } else {
+                            self.snapshot.shape_sides.saturating_sub(1).max(3)
+                        };
+                        self.exec(
+                            "key.shape.sides",
+                            CommandInvocation::new("painter.shape.set", serde_json::json!({ "sides": next_sides })),
+                        );
+                        return Task::none();
+                    }
                     let (ux, uy) = match named {
                         keyboard::key::Named::ArrowLeft => (-1.0, 0.0),
                         keyboard::key::Named::ArrowRight => (1.0, 0.0),

@@ -502,6 +502,7 @@ pub fn classify_quick_shape(samples: &[RawStrokeSample]) -> Option<QuickShapeRes
                 x1,
                 y1,
                 corner_radius: 0.0,
+                inner_corner_radius: 0.0,
                 corner_radii: None,
                 vertex_radii: None,
                 sides: 4,
