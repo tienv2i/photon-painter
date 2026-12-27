@@ -942,9 +942,9 @@ fn cycle_tool_sub_mode(session: &mut Session, tool: PainterTool) -> Result<()> {
         }
         PainterTool::Shape => {
             let ws = session.slot_mut::<PainterState>()?;
-            let all = crate::shapes::ShapeKind::ALL;
-            let idx = all.iter().position(|&k| k == ws.shape_kind).unwrap_or(0);
-            ws.shape_kind = all[(idx + 1) % all.len()];
+            let kinds = crate::shapes::ShapeKind::KRITA_TOOLBOX_KINDS;
+            let next = kinds.iter().position(|&k| k == ws.shape_kind).map_or(0, |idx| (idx + 1) % kinds.len());
+            ws.shape_kind = kinds[next];
         }
         _ => {}
     }

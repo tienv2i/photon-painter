@@ -272,11 +272,11 @@ fn build_tool_slot(
                 ShapeKind::Grid => IconId::AnchorGrid,
                 _ => IconId::Shape,
             };
-            let items: Vec<ToolItemSpec> = ShapeKind::ALL
+            let items: Vec<ToolItemSpec> = ShapeKind::KRITA_TOOLBOX_KINDS
                 .iter()
                 .enumerate()
                 .map(|(i, &kind)| {
-                    let shortcut = if i == 0 { "U" } else { "Shift+U" };
+                    let shortcut = if i == 0 { "U" } else { "" };
                     tool_item(
                         "shape",
                         Some(kind.id()),
@@ -286,12 +286,20 @@ fn build_tool_slot(
                     )
                 })
                 .collect();
-            let idx = ShapeKind::ALL.iter().position(|&k| k == ws.shape_kind).unwrap_or(0);
-            ToolSlotSpec {
-                active: ws.active_tool == PainterTool::Shape,
-                active_item: items[idx].clone(),
-                group_items: items,
-            }
+            let active_item = ShapeKind::KRITA_TOOLBOX_KINDS
+                .iter()
+                .position(|&k| k == ws.shape_kind)
+                .map(|idx| items[idx].clone())
+                .unwrap_or_else(|| {
+                    tool_item(
+                        "shape",
+                        Some(ws.shape_kind.id()),
+                        shape_icon(ws.shape_kind),
+                        tr(&format!("painter.shape.kind.{}", ws.shape_kind.id())),
+                        "U",
+                    )
+                });
+            ToolSlotSpec { active: ws.active_tool == PainterTool::Shape, active_item, group_items: items }
         }
         _ => {
             let item = tool_item(t.id(), None, t.icon(), tr(t.label_key()), krita_tool_shortcut(t));

@@ -44,6 +44,10 @@ impl ShapeKind {
         Self::Grid,
     ];
 
+    /// Core Krita-style geometric primitives exposed in the ToolRail flyout and `Shift+U` cycle.
+    /// Extended shapes (`RoundedRect`, `Star`, `Triangle`, `Grid`) remain available on the Options Toolbar.
+    pub const KRITA_TOOLBOX_KINDS: &'static [Self] = &[Self::Rectangle, Self::Ellipse, Self::Polygon, Self::Line];
+
     pub const fn id(self) -> &'static str {
         match self {
             Self::Rectangle => "rectangle",
