@@ -97,9 +97,20 @@ impl DialogMetrics {
 
     /// Keep the full height available to a side-tab card after the host window shrinks.
     pub fn side_tab_anchor(self, avail: [f32; 2], pos: [f32; 2], tab_count: usize) -> [f32; 2] {
+        self.side_tab_anchor_with_width(avail, pos, tab_count, self.card_width)
+    }
+
+    /// Keep the full height and explicit width of a side-tab card inside `avail` after the host window shrinks.
+    pub fn side_tab_anchor_with_width(
+        self,
+        avail: [f32; 2],
+        pos: [f32; 2],
+        tab_count: usize,
+        card_width: f32,
+    ) -> [f32; 2] {
         let [width, height] = self.max_viewport_size(avail);
         let desired = self.side_tab_body_height(height, tab_count) + 102.0;
-        self.clamp_top_left(avail, [self.card_width.min(width), desired.min(height)], pos)
+        self.clamp_top_left(avail, [card_width.min(width), desired.min(height)], pos)
     }
 
     pub fn side_tab_body_height(self, card_height: f32, tab_count: usize) -> f32 {
@@ -782,6 +793,8 @@ mod tests {
         assert_eq!(metrics.side_tab_anchor([1440.0, 900.0], origin, 9), origin);
         let [x, y] = metrics.side_tab_anchor([640.0, 420.0], origin, 9);
         assert_eq!([x, y], [100.0, 12.0]);
+        let [wx, wy] = metrics.side_tab_anchor_with_width([800.0, 600.0], [200.0, 80.0], 7, 680.0);
+        assert_eq!([wx, wy], [108.0, 80.0]);
         let body = metrics.side_tab_body_height(396.0, 9);
         assert!(body >= 9.0 * 28.0 + 16.0);
         assert!(y + body + 102.0 <= 408.0);

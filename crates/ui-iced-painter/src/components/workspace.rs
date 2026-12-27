@@ -14,9 +14,9 @@ use photon_painter_ui_iced_kit::{
     brush_popover_list_height, color_picker::color_picker_dialog_card, curves_dialog_card,
     floating_tone_dialog_overlay, full_text_editor_dialog, gradient_editor_dialog_card, gradient_popover_content,
     gradient_popover_list_height, inline_text_ime_sink, kit::dialog_model_card_view_sized, kit::dialog_model_overlay,
-    kit::dialog_model_panel, kit::divider, kit::floating_card_layer, kit::interaction_only_overlay, kit::v_divider,
-    levels_dialog_card, new_document_dialog_overlay, studio, tool_flyout_overlay, toolbar_popover_max_height,
-    toolbar_popover_overlay,
+    kit::dialog_model_panel, kit::divider, kit::floating_card_layer_preferred, kit::interaction_only_overlay,
+    kit::v_divider, levels_dialog_card, new_document_dialog_overlay, studio, tool_flyout_overlay,
+    toolbar_popover_max_height, toolbar_popover_overlay,
 };
 
 use crate::snapshot::{ActiveDocSummary, PainterSnapshot};
@@ -581,7 +581,10 @@ fn stack_editor_and_color_modals<'a>(
         {
             let parent_pos = snap.parent_dialog_pos;
             let parent_size = snap.parent_dialog_size;
-            let parent_w = parent_size.map_or(metrics.card_width, |s| s[0]).min((avail[0] - 24.0).max(160.0));
+            let parent_preferred_w = parent_model.preferred_width;
+            let parent_w = parent_size
+                .map_or_else(|| parent_preferred_w.unwrap_or(metrics.card_width), |s| s[0])
+                .min((avail[0] - 24.0).max(160.0));
             let max_parent_h = parent_pos.map_or(cap_h, |pos| cap_h.min((avail[1] - pos[1] - 12.0).max(120.0)));
             let parent_card = dialog_model_card_view_sized(
                 tokens,
@@ -592,7 +595,15 @@ fn stack_editor_and_color_modals<'a>(
                 parent_w,
                 PainterMsg::Kit,
             );
-            stacked = floating_card_layer(tokens, stacked, parent_card, parent_pos, parent_size, window_size);
+            stacked = floating_card_layer_preferred(
+                tokens,
+                stacked,
+                parent_card,
+                parent_pos,
+                parent_size,
+                parent_preferred_w,
+                window_size,
+            );
         }
         stacked = interaction_only_overlay(tokens, stacked, card, snap.dialog_pos, snap.dialog_size, window_size);
     }

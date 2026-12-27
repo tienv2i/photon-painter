@@ -7582,4 +7582,22 @@ mod tests {
         assert!(app.brush_picker_anchor.is_none());
         assert!(app.snapshot.brush_picker_anchor.is_none());
     }
+
+    #[test]
+    fn wide_preferred_width_dialog_centers_horizontally_on_fractional_kde_viewport() {
+        let session = std::sync::Arc::new(std::sync::Mutex::new(photon_painter_engine::Session::painter_desktop()));
+        let (mut app, _) = PainterApp::boot(std::sync::Arc::clone(&session), 0, [1669.6, 968.7]);
+        app.exec("settings.open", CommandInvocation::new("settings.open", json!({})));
+        let expected_w = app.snapshot.ui_dialog.as_ref().and_then(|d| d.preferred_width);
+        assert!(expected_w.is_some(), "settings declares preferred_width");
+        assert!(app.dialog_pos.is_some(), "dialog position initialized");
+        if let (Some(expected_w), Some(pos)) = (expected_w, app.dialog_pos) {
+            let expected_x = (1669.6 - expected_w) * 0.5;
+            assert!(
+                (pos[0] - expected_x).abs() < 0.5,
+                "expected Settings (w={expected_w}) centered at x={expected_x}, got x={}",
+                pos[0]
+            );
+        }
+    }
 }

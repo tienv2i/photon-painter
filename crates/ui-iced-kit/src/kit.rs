@@ -964,7 +964,20 @@ pub fn floating_card_layer<'a, Message: 'a>(
     dialog_size: Option<[f32; 2]>,
     window_size: Size,
 ) -> Element<'a, Message> {
-    let layer = positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, None, window_size);
+    floating_card_layer_preferred(tokens, base, dialog_card, dialog_pos, dialog_size, None, window_size)
+}
+
+/// Renders a floating dialog card layer with an optional preferred default width.
+pub fn floating_card_layer_preferred<'a, Message: 'a>(
+    tokens: ThemeTokens,
+    base: Element<'a, Message>,
+    dialog_card: Element<'a, Message>,
+    dialog_pos: Option<[f32; 2]>,
+    dialog_size: Option<[f32; 2]>,
+    preferred_width: Option<f32>,
+    window_size: Size,
+) -> Element<'a, Message> {
+    let layer = positioned_dialog_card(tokens, dialog_card, dialog_pos, dialog_size, preferred_width, window_size);
     stack![base, layer].width(Length::Fill).height(Length::Fill).into()
 }
 
@@ -1182,7 +1195,7 @@ pub fn dialog_model_overlay<'a, Message: 'a>(
     let base_w = dialog_size.map_or_else(|| preferred_width.unwrap_or(metrics.card_width), |s| s[0]);
     let width = base_w.min((avail[0] - 24.0).max(160.0));
     let dialog_pos = if dialog_size.is_none() && model.left_tab_width(width).is_some() {
-        dialog_pos.map(|pos| metrics.side_tab_anchor(avail, pos, model.tabs.len()))
+        dialog_pos.map(|pos| metrics.side_tab_anchor_with_width(avail, pos, model.tabs.len(), width))
     } else {
         dialog_pos
     };

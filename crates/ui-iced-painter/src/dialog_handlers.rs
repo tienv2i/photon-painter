@@ -396,7 +396,14 @@ impl PainterApp {
             let (fw, fh) = photon_painter_ui_iced_kit::full_text_editor_dialog_size(self.window_size);
             [fw, fh]
         } else {
-            [metrics.card_width.min(cap_w), 420.0_f32.min(cap_h)]
+            let w = self
+                .snapshot
+                .ui_dialog
+                .as_ref()
+                .and_then(|model| model.preferred_width)
+                .unwrap_or(metrics.card_width)
+                .min(cap_w);
+            [w, 420.0_f32.min(cap_h)]
         };
         if self.dialog_resizing {
             if let Some(prev) = self.dialog_resize_cursor.replace(pos) {
@@ -1172,6 +1179,13 @@ impl PainterApp {
                 let metrics = DialogMetrics::from_tokens(&tokens.raw);
                 let avail = [self.window_size.width.max(200.0), self.window_size.height.max(160.0)];
                 let [cap_w, cap_h] = metrics.max_viewport_size(avail);
+                let preferred_dialog_w = self
+                    .snapshot
+                    .ui_dialog
+                    .as_ref()
+                    .and_then(|model| model.preferred_width)
+                    .unwrap_or(metrics.card_width)
+                    .min(cap_w);
                 let card_size = if id == u64::MAX {
                     photon_painter_ui_iced_kit::new_document::new_document_default_size(self.window_size)
                 } else {
@@ -1181,13 +1195,13 @@ impl PainterApp {
                         .as_ref()
                         .and_then(|model| model.compact_form_height(metrics))
                         .unwrap_or(440.0);
-                    [metrics.card_width.min(cap_w), cap_h.min(height)]
+                    [preferred_dialog_w, cap_h.min(height)]
                 };
                 if id != u64::MAX
                     && let Some((parent_pos, parent_size)) = nested_picker_parent
                 {
                     let card_w = metrics.card_width.min(cap_w);
-                    let parent_w = parent_size.map_or(card_w, |s| s[0].min((avail[0] - 24.0).max(160.0)));
+                    let parent_w = parent_size.map_or(preferred_dialog_w, |s| s[0].min((avail[0] - 24.0).max(160.0)));
                     let base_pos = parent_pos.unwrap_or_else(|| metrics.initial_top_left(avail, card_size));
                     let right_x = base_pos[0] + parent_w + 16.0;
                     let left_x = base_pos[0] - card_w - 16.0;

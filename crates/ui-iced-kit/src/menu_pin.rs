@@ -213,3 +213,143 @@ where
         Element::new(pin)
     }
 }
+
+/// Computes `(x, max_w)` for a custom-CSD titlebar label so it sits at the true horizontal
+/// center of the window whenever it clears the menu strip and window buttons, and otherwise
+/// clamps cleanly into the remaining drag zone (returning `None` when < 32 px is free).
+fn compute_centered_chrome_title_slot(
+    strip_w: f32,
+    left_occupied: f32,
+    right_occupied: f32,
+    title_w: f32,
+) -> Option<(f32, f32)> {
+    let min_x = left_occupied + 12.0;
+    let max_right = strip_w - right_occupied - 12.0;
+    let avail_w = max_right - min_x;
+    if avail_w < 32.0 {
+        return None;
+    }
+    let clamped_w = title_w.min(avail_w);
+    let ideal_x = (strip_w - clamped_w) * 0.5;
+    let x = ideal_x.clamp(min_x, (max_right - clamped_w).max(min_x));
+    Some((x, clamped_w))
+}
+
+/// Non-interactive overlay placing a custom-CSD title at true window center when space permits,
+/// while letting pointer presses pass straight through to the underlying titlebar drag zone.
+pub(crate) struct CenteredChromeTitle<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
+    content: Element<'a, Message, Theme, Renderer>,
+    title_text: String,
+    menu_labels: Vec<String>,
+    metrics: MenuBarMetrics,
+    left_btns_w: f32,
+    right_btns_w: f32,
+}
+
+impl<'a, Message, Theme, Renderer> CenteredChromeTitle<'a, Message, Theme, Renderer> {
+    pub(crate) fn new(
+        content: Element<'a, Message, Theme, Renderer>,
+        title_text: String,
+        menu_labels: Vec<String>,
+        metrics: MenuBarMetrics,
+        left_btns_w: f32,
+        right_btns_w: f32,
+    ) -> Self {
+        Self { content, title_text, menu_labels, metrics, left_btns_w, right_btns_w }
+    }
+}
+
+impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for CenteredChromeTitle<'_, Message, Theme, Renderer>
+where
+    Renderer: iced::advanced::Renderer + text::Renderer,
+{
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size { width: Length::Fill, height: Length::Fill }
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
+        let size = limits.resolve(Length::Fill, Length::Fill, Size::ZERO);
+        let measure_text = |s: &str| {
+            Renderer::Paragraph::with_text(text::Text {
+                content: s,
+                bounds: Size::INFINITE,
+                size: Pixels(self.metrics.font_size),
+                line_height: text::LineHeight::default(),
+                font: renderer.default_font(),
+                align_x: text::Alignment::Default,
+                align_y: Vertical::Top,
+                shaping: text::Shaping::default(),
+                wrapping: text::Wrapping::None,
+            })
+            .min_bounds()
+            .width
+        };
+        let mut menu_w = 0.0_f32;
+        for lbl in &self.menu_labels {
+            menu_w += measure_text(lbl.as_str()) + 2.0 * self.metrics.item_pad_x + 2.0;
+        }
+        let title_w = measure_text(&self.title_text) + 2.0;
+        let Some((x, max_w)) =
+            compute_centered_chrome_title_slot(size.width, self.left_btns_w + menu_w, self.right_btns_w, title_w)
+        else {
+            return Node::new(size);
+        };
+        let child = self
+            .content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, &Limits::new(Size::ZERO, Size::new(max_w, size.height)))
+            .move_to(Point::new(x, 0.0));
+        Node::with_children(size, vec![child])
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if let (Some(clipped), Some(child)) = (bounds.intersection(viewport), layout.children().next()) {
+            self.content.as_widget().draw(&tree.children[0], renderer, theme, style, child, cursor, &clipped);
+        }
+    }
+}
+
+impl<'a, Message, Theme, Renderer> From<CenteredChromeTitle<'a, Message, Theme, Renderer>>
+    for Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Theme: 'a,
+    Renderer: iced::advanced::Renderer + text::Renderer + 'a,
+{
+    fn from(title: CenteredChromeTitle<'a, Message, Theme, Renderer>) -> Self {
+        Element::new(title)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn centered_chrome_title_centers_when_clear_and_clamps_on_narrow_windows() {
+        // Wide window (1670 logical px): menu ends at 600, right buttons 90, title 220 -> exact center 725.
+        assert_eq!(compute_centered_chrome_title_slot(1670.0, 600.0, 90.0, 220.0), Some((725.0, 220.0)));
+        // Narrow window (960 logical px): center (370) would collide with menu (600) -> clamps to 612.
+        assert_eq!(compute_centered_chrome_title_slot(960.0, 600.0, 90.0, 220.0), Some((612.0, 220.0)));
+        // Very compact window (680 logical px): < 32px free -> hidden cleanly without overlap.
+        assert_eq!(compute_centered_chrome_title_slot(680.0, 580.0, 90.0, 220.0), None);
+    }
+}

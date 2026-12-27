@@ -283,7 +283,7 @@ pub fn themed_menubar_with_chrome<'a, M: Clone + 'a>(
             .push(space().width(Length::Fixed(6.0)));
     }
 
-    let mut menu_row = row![].spacing(1).align_y(Alignment::Center);
+    let mut menu_row = row![].spacing(2).align_y(Alignment::Center);
     for top in &model.menus {
         let is_open = open_menu_id == Some(top.id.as_str());
         let hover_id = top.id.clone();
@@ -305,21 +305,9 @@ pub fn themed_menubar_with_chrome<'a, M: Clone + 'a>(
         .width(Length::Shrink)
         .height(Length::Fill);
 
-    let title_label = truncate_filename_preserving_ext(window_title, 48);
-    let drag_fill: Element<'a, M> = if title_label.is_empty() {
-        container(space::horizontal()).width(Length::Fill).height(Length::Fill).into()
-    } else {
-        container(
-            text(title_label).size(tokens.raw.font_size_sm).color(tokens.text_muted).wrapping(text::Wrapping::None),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .padding([0, 8])
-        .clip(true)
-        .into()
-    };
+    let title_label =
+        if chrome.custom_titlebar { truncate_filename_preserving_ext(window_title, 48) } else { String::new() };
+    let drag_fill: Element<'a, M> = container(space::horizontal()).width(Length::Fill).height(Length::Fill).into();
     let drag_zone: Element<'a, M> = if open_menu_id.is_some() {
         mouse_area(drag_fill)
             .on_press(map_studio(StudioEvent::CloseMenu))
@@ -342,10 +330,42 @@ pub fn themed_menubar_with_chrome<'a, M: Clone + 'a>(
         items = items.push(crate::window_control_cluster(tokens, &chrome.buttons.right, map_chrome));
     }
 
-    let strip = container(items)
+    let strip_inner: Element<'a, M> = if title_label.is_empty() {
+        items.into()
+    } else {
+        let menu_labels: Vec<String> = model.menus.iter().map(|top| top.label.clone()).collect();
+        let left_btns_w = if chrome.buttons.left.is_empty() {
+            0.0
+        } else {
+            let n = chrome.buttons.left.len() as f32;
+            n * 24.0 + (n - 1.0).max(0.0) * 4.0 + 10.0
+        };
+        let right_btns_w = if chrome.buttons.right.is_empty() {
+            0.0
+        } else {
+            let n = chrome.buttons.right.len() as f32;
+            n * 24.0 + (n - 1.0).max(0.0) * 4.0 + 10.0
+        };
+        let title_el: Element<'a, M> = container(
+            text(title_label.clone())
+                .size(tokens.raw.font_size_sm)
+                .color(tokens.text_muted)
+                .wrapping(text::Wrapping::None),
+        )
+        .height(Length::Fill)
+        .align_y(iced::alignment::Vertical::Center)
+        .clip(true)
+        .into();
+        let pinned_title: Element<'a, M> =
+            crate::menu_pin::CenteredChromeTitle::new(title_el, title_label, menu_labels, m, left_btns_w, right_btns_w)
+                .into();
+        stack![items, pinned_title].width(Length::Fill).height(Length::Fill).into()
+    };
+
+    let strip = container(strip_inner)
         .width(Length::Fill)
         .height(Length::Fixed(m.strip_height))
-        .padding([0, 6])
+        .padding([0, 8])
         .align_y(Alignment::Center)
         .style(move |_| tokens.toolbar_style());
     column![strip, divider(tokens)].spacing(0).into()
@@ -2030,15 +2050,14 @@ fn sidebar_group_card<'a>(
         let underline = container(space()).width(Length::Fill).height(Length::Fixed(2.0)).style(move |_| {
             container::Style { background: Some(Background::Color(underline_col)), ..container::Style::default() }
         });
-        let tab_inner = column![
+        let label_box =
             container(text(tab.label.clone()).size(tokens.raw.font_size_sm).color(fg).wrapping(text::Wrapping::None))
                 .height(Length::Fill)
                 .padding([0, 8])
-                .align_y(Alignment::Center),
-            underline,
-        ]
-        .spacing(0)
-        .height(Length::Fill);
+                .align_y(Alignment::Center);
+        let underline_layer =
+            container(underline).width(Length::Fill).height(Length::Fill).align_y(iced::alignment::Vertical::Bottom);
+        let tab_inner = stack![label_box, underline_layer].height(Length::Fill);
         let b = button(tab_inner)
             .height(Length::Fill)
             .padding(0)
@@ -2066,7 +2085,14 @@ fn sidebar_group_card<'a>(
         );
         tabs_row = tabs_row.push(tagged_tab);
     }
-    let header = container(tabs_row)
+    let tabs_scroll =
+        scrollable(container(tabs_row).height(Length::Fixed(m.right_tab_height)).align_y(Alignment::Center))
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(2).margin(0).scroller_width(2),
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill);
+    let header = container(tabs_scroll)
         .width(Length::Fill)
         .height(Length::Fixed(m.right_tab_height))
         .padding([0, 6])
