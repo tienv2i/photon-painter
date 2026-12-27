@@ -601,7 +601,7 @@ fn active_snapped_bounds(
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for [x, y] in sess.transformed_corners() {
+        for [x, y] in sess.paint_corners() {
             min_x = min_x.min(x);
             min_y = min_y.min(y);
             max_x = max_x.max(x);
@@ -1818,7 +1818,7 @@ pub(crate) fn build_transform_overlay_snapshot(
     let dw = f64::from(doc_width.max(1));
     let dh = f64::from(doc_height.max(1));
     let rot_offset = (24.0 / f64::from(zoom.max(0.1))).clamp(12.0, 96.0);
-    let corners_doc = sess.transformed_corners();
+    let corners_doc = sess.paint_corners();
     let handles_doc = sess.transformed_handles();
     let rotate_doc = sess.rotation_handle_pos(rot_offset);
     let pivot_doc = sess.params.pivot_world();
@@ -1831,7 +1831,7 @@ pub(crate) fn build_transform_overlay_snapshot(
     };
     let warp_points_doc = (sess.params.mode == TransformMode::Warp).then(|| sess.warp_world_points());
     TransformOverlaySnapshot {
-        src_bounds: sess.src_bounds,
+        src_bounds: sess.paint_bounds,
         corners_doc,
         handles_doc,
         rotate_doc,

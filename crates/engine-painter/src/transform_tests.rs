@@ -990,3 +990,27 @@ fn multi_layer_and_group_free_transform_scales_commits_and_cancels_atomically() 
     assert_eq!(bounds_after(&s, id1), Some(b1));
     assert_eq!(bounds_after(&s, id2), Some(b2));
 }
+
+#[test]
+fn stroke_coverage_expands_preview_without_moving_geometry() -> photon_painter_engine_core::Result<()> {
+    for width in [0, 1, 8, 32, 40, 80] {
+        let mut s = painter_session();
+        s.execute(CommandInvocation::new("painter.doc.new", json!({"width":520,"height":320})))?;
+        for (x, y) in [(45, 50), (306, 160)] {
+            s.execute(CommandInvocation::new("painter.shape.create",json!({"kind":"rectangle","x0":x,"y0":y,"x1":x+145,"y1":y+110,"fill_color":"#00cc88","stroke_color":"#ef1040","stroke_enabled":width>0,"stroke_width":width})))?;
+            if x == 45 {
+                let result = s.execute(CommandInvocation::new("painter.transform.begin", json!({})))?;
+                assert_eq!(result.data["src_bounds"], json!([45., 50., 190., 160.]));
+                let pad = f64::from((width + 1) / 2);
+                assert_eq!(result.data["paint_bounds"], json!([45. - pad, 50. - pad, 190. + pad, 160. + pad]));
+                s.execute(CommandInvocation::new("painter.transform.cancel", json!({})))?;
+            }
+        }
+        s.execute(CommandInvocation::new("painter.layer.selectRect", json!({"x0":0,"y0":0,"x1":520,"y1":320})))?;
+        let result = s.execute(CommandInvocation::new("painter.transform.begin", json!({})))?;
+        assert_eq!(result.data["src_bounds"], json!([45., 50., 451., 270.]));
+        let pad = f64::from((width + 1) / 2);
+        assert_eq!(result.data["paint_bounds"], json!([45. - pad, 50. - pad, 451. + pad, 270. + pad]));
+    }
+    Ok(())
+}

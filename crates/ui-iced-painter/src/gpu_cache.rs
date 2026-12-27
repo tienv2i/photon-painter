@@ -31,6 +31,7 @@ pub(crate) mod lru;
 mod quick_mask;
 mod tint;
 pub(crate) mod tone_preview;
+mod transform_source;
 pub(crate) use tint::object_tint;
 #[cfg(test)]
 mod tests;
@@ -144,6 +145,8 @@ pub(crate) struct TransformGpuPreview {
     pub(crate) doc_id: u64,
     pub(crate) layer_id: u64,
     pub(crate) target_kind: TransformTargetKind,
+    target_ids: Vec<u64>,
+    revision: u64,
     pub(crate) src_bounds: [f64; 4],
     pub(crate) source_id: u64,
     pub(crate) below_overview: Handle,
@@ -576,7 +579,7 @@ fn transform_aabb(sess: &photon_painter_engine::ActiveTransformSession) -> [f64;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    for [x, y] in sess.transformed_corners() {
+    for [x, y] in sess.paint_corners() {
         min_x = min_x.min(x);
         min_y = min_y.min(y);
         max_x = max_x.max(x);
@@ -1821,85 +1824,23 @@ fn collect_doc_ordered_layer_ids(layers: &[photon_painter_engine::painter::Layer
 }
 
 fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSession) -> Option<TransformGpuPreview> {
-    let rx0 = sess.src_bounds[0].floor() as i32;
-    let ry0 = sess.src_bounds[1].floor() as i32;
-    let rx1 = sess.src_bounds[2].ceil().max(f64::from(rx0 + 1)) as i32;
-    let ry1 = sess.src_bounds[3].ceil().max(f64::from(ry0 + 1)) as i32;
+    let rx0 = sess.paint_bounds[0].floor() as i32;
+    let ry0 = sess.paint_bounds[1].floor() as i32;
+    let rx1 = sess.paint_bounds[2].ceil().max(f64::from(rx0 + 1)) as i32;
+    let ry1 = sess.paint_bounds[3].ceil().max(f64::from(ry0 + 1)) as i32;
     let rw = (rx1 - rx0).max(1) as u32;
     let rh = (ry1 - ry0).max(1) as u32;
     let rect = PixelRect::new(rx0, ry0, rx1, ry1);
 
-    let (layer_id, below_overview, below_tiles, above_quads, raw, opacity) = match &sess.target {
-        TransformTarget::RasterLayer { layer_id, base } => {
-            let layer = doc.layer(*layer_id)?;
-            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None, true)?;
-            let mut raw = base.copy_rect_rgba8(rect, None);
-            if let Some(mask) = layer.mask.as_ref() {
-                bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
-            }
-            (*layer_id, bo, bt, aq, raw, if layer.visible { layer.opacity } else { 0.0 })
-        }
-        TransformTarget::RasterSelection { layer_id, cleared_base, floating, .. } => {
-            let layer = doc.layer(*layer_id)?;
-            let (bo, bt, aq, _) =
-                build_below_above_preview_for_ids(doc, &[*layer_id], Some((*layer_id, cleared_base)), true)?;
-            let mut raw = floating.copy_rect_rgba8(rect, None);
-            if let Some(mask) = layer.mask.as_ref() {
-                bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
-            }
-            (*layer_id, bo, bt, aq, raw, if layer.visible { layer.opacity } else { 0.0 })
-        }
-        TransformTarget::VectorLayer { layer_id, base } => {
-            let layer = doc.layer(*layer_id)?;
-            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None, true)?;
-            let mut raw = base.cache.copy_rect_rgba8(rect, None);
-            if let Some(mask) = layer.mask.as_ref() {
-                bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
-            }
-            (*layer_id, bo, bt, aq, raw, if layer.visible { layer.opacity } else { 0.0 })
-        }
-        TransformTarget::TextLayer { layer_id, base } => {
-            let layer = doc.layer(*layer_id)?;
-            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &[*layer_id], None, true)?;
-            let mut raw = base.cache.copy_rect_rgba8(rect, None);
-            if let Some(mask) = layer.mask.as_ref() {
-                bake_linked_mask_alpha(&mut raw, rx0, ry0, rw, rh, mask);
-            }
-            (*layer_id, bo, bt, aq, raw, if layer.visible { layer.opacity } else { 0.0 })
-        }
-        TransformTarget::MultiLayer { items } => {
-            let ids: Vec<u64> = items.iter().map(|i| i.layer_id).collect();
-            let primary_id = *ids.first()?;
-            let (bo, bt, aq, _) = build_below_above_preview_for_ids(doc, &ids, None, true)?;
-            let mut doc_order = Vec::new();
-            collect_doc_ordered_layer_ids(&doc.layers, &mut doc_order);
-            let mut raw = vec![0u8; (rw as usize).saturating_mul(rh as usize).saturating_mul(4)];
-            for lid in doc_order {
-                let Some(item) = items.iter().find(|i| i.layer_id == lid) else {
-                    continue;
-                };
-                let Some(layer) = doc.layer(lid) else {
-                    continue;
-                };
-                if !layer.visible || layer.opacity <= 0.0 {
-                    continue;
-                }
-                let surf = match &item.base {
-                    photon_painter_engine::TransformLayerSnapshot::Raster(s) => s,
-                    photon_painter_engine::TransformLayerSnapshot::Vector(v) => &v.cache,
-                    photon_painter_engine::TransformLayerSnapshot::Text(t) => &t.cache,
-                };
-                let mut layer_rgba = surf.copy_rect_rgba8(rect, None);
-                if let Some(mask) = layer.mask.as_ref() {
-                    bake_linked_mask_alpha(&mut layer_rgba, rx0, ry0, rw, rh, mask);
-                }
-                alpha_over_rgba8(&mut raw, &layer_rgba, layer.opacity);
-            }
-            (primary_id, bo, bt, aq, raw, 1.0)
-        }
-        TransformTarget::SelectionOnly { .. } => return None,
+    let ids = sess.target.layer_ids();
+    let layer_id = *ids.first()?;
+    let cleared = match &sess.target {
+        TransformTarget::RasterSelection { cleared_base, .. } => Some((layer_id, cleared_base)),
+        _ => None,
     };
-    let (moving_ds, dw, dh) = downsample_rgba_to_max_edge(raw, rw, rh, MAX_LIVE_PREVIEW_EDGE);
+    let (below_overview, below_tiles, above_quads, _) = build_below_above_preview_for_ids(doc, &ids, cleared, true)?;
+    let (moving_ds, dw, dh) = transform_source::render(doc, sess, rect)?;
+    let opacity = 1.;
     let pw = dw + 2;
     let ph = dh + 2;
     let mut padded = vec![0u8; (pw as usize).saturating_mul(ph as usize).saturating_mul(4)];
@@ -1915,10 +1856,10 @@ fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSess
     let pw_f = pw as f32;
     let ph_f = ph as f32;
     let tex_uv_rect = [
-        (1.0 + (sess.src_bounds[0] - f64::from(rx0)) * sx) as f32 / pw_f,
-        (1.0 + (sess.src_bounds[1] - f64::from(ry0)) * sy) as f32 / ph_f,
-        (1.0 + (sess.src_bounds[2] - f64::from(rx0)) * sx) as f32 / pw_f,
-        (1.0 + (sess.src_bounds[3] - f64::from(ry0)) * sy) as f32 / ph_f,
+        (1.0 + (sess.paint_bounds[0] - f64::from(rx0)) * sx) as f32 / pw_f,
+        (1.0 + (sess.paint_bounds[1] - f64::from(ry0)) * sy) as f32 / ph_f,
+        (1.0 + (sess.paint_bounds[2] - f64::from(rx0)) * sx) as f32 / pw_f,
+        (1.0 + (sess.paint_bounds[3] - f64::from(ry0)) * sy) as f32 / ph_f,
     ];
     let corners_uv = transform_corners_uv(doc, sess);
     let warp_grid = build_warp_grid(doc, sess);
@@ -1926,7 +1867,9 @@ fn build_transform_gpu_preview(doc: &PainterDocument, sess: &ActiveTransformSess
         doc_id: doc.id,
         layer_id,
         target_kind: sess.target.kind(),
-        src_bounds: sess.src_bounds,
+        target_ids: sess.target.layer_ids(),
+        revision: sess.source_revision,
+        src_bounds: sess.paint_bounds,
         source_id: NEXT_TRANSFORM_SOURCE_ID.fetch_add(1, Ordering::Relaxed),
         below_overview,
         below_tiles,
@@ -1950,7 +1893,7 @@ fn build_warp_grid(doc: &PainterDocument, sess: &ActiveTransformSession) -> Opti
     let cols = (mesh.cols() as u32 * 16).clamp(24, 64);
     let rows = (mesh.rows() as u32 * 16).clamp(24, 64);
     let matrix = sess.effective_matrix().unwrap_or_else(|| TransformMatrix::Affine(sess.params.to_affine()));
-    let [sx0, sy0, sx1, sy1] = sess.src_bounds;
+    let [sx0, sy0, sx1, sy1] = sess.paint_bounds;
     let sw = sx1 - sx0;
     let sh = sy1 - sy0;
     let dw = f64::from(doc.size.width.max(1));
@@ -1962,8 +1905,13 @@ fn build_warp_grid(doc: &PainterDocument, sess: &ActiveTransformSession) -> Opti
         let v = f64::from(r) / f64::from(rows);
         for c in 0..=cols {
             let u = f64::from(c) / f64::from(cols);
-            let wuv = mesh.eval_uv(u, v);
-            let src_pt = [sx0 + sw * wuv[0], sy0 + sh * wuv[1]];
+            // Extend the edge displacement across the stroke outside the path's mesh.
+            let [gx, gy, gx1, gy1] = sess.src_bounds;
+            let (gw, gh) = ((gx1 - gx).max(1e-9), (gy1 - gy).max(1e-9));
+            let (x, y) = (sx0 + sw * u, sy0 + sh * v);
+            let (gu, gv) = (((x - gx) / gw).clamp(0., 1.), ((y - gy) / gh).clamp(0., 1.));
+            let wuv = mesh.eval_uv(gu, gv);
+            let src_pt = [x + (wuv[0] - gu) * gw, y + (wuv[1] - gv) * gh];
             let doc_pt = matrix.apply_point(src_pt).unwrap_or(src_pt);
             pos_doc_uv.push([(doc_pt[0] / dw) as f32, (doc_pt[1] / dh) as f32]);
             src_uv.push([u as f32, v as f32]);
@@ -1975,7 +1923,7 @@ fn build_warp_grid(doc: &PainterDocument, sess: &ActiveTransformSession) -> Opti
 fn transform_corners_uv(doc: &PainterDocument, sess: &ActiveTransformSession) -> [[f32; 2]; 4] {
     let dw = f64::from(doc.size.width.max(1));
     let dh = f64::from(doc.size.height.max(1));
-    sess.transformed_corners().map(|[x, y]| [(x / dw) as f32, (y / dh) as f32])
+    sess.paint_corners().map(|[x, y]| [(x / dw) as f32, (y / dh) as f32])
 }
 
 fn sync_transform_gpu_preview(
@@ -1987,7 +1935,12 @@ fn sync_transform_gpu_preview(
     let layer_id = sess.target.layer_id().unwrap_or(0);
     let kind = sess.target.kind();
     let needs_build = c.transform_preview.as_ref().is_none_or(|tp| {
-        tp.doc_id != doc.id || tp.layer_id != layer_id || tp.target_kind != kind || tp.src_bounds != sess.src_bounds
+        tp.doc_id != doc.id
+            || tp.layer_id != layer_id
+            || tp.target_kind != kind
+            || tp.revision != sess.source_revision
+            || tp.target_ids != sess.target.layer_ids()
+            || tp.src_bounds != sess.paint_bounds
     });
     if needs_build {
         c.transform_preview = build_transform_gpu_preview(doc, sess);

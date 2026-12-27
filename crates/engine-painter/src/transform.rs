@@ -102,6 +102,31 @@ pub enum TransformTarget {
 }
 
 impl TransformTarget {
+    pub fn painted_bounds(&self, mut bounds: [f64; 4]) -> [f64; 4] {
+        let mut include = |surface: &TiledSurface| {
+            if let Some(r) = surface.content_bounds() {
+                bounds = [
+                    bounds[0].min(f64::from(r.x0)),
+                    bounds[1].min(f64::from(r.y0)),
+                    bounds[2].max(f64::from(r.x1)),
+                    bounds[3].max(f64::from(r.y1)),
+                ];
+            }
+        };
+        match self {
+            Self::VectorLayer { base, .. } => include(&base.cache),
+            Self::MultiLayer { items } => {
+                for item in items {
+                    if let TransformLayerSnapshot::Vector(base) = &item.base {
+                        include(&base.cache);
+                    }
+                }
+            }
+            _ => {}
+        }
+        bounds
+    }
+
     pub const fn kind(&self) -> TransformTargetKind {
         match self {
             Self::RasterLayer { .. } => TransformTargetKind::Raster,
@@ -160,6 +185,9 @@ pub struct ActiveTransformSession {
     pub target: TransformTarget,
     /// Original axis-aligned source bounds `[x0, y0, x1, y1]` in document pixels.
     pub src_bounds: [f64; 4],
+    /// Union with rendered coverage, frozen once before the first preview frame.
+    pub paint_bounds: [f64; 4],
+    pub source_revision: u64,
     pub params: TransformParams,
     /// `true` when updated with `"preview": true` and full CPU pixel resampling has not yet flushed to `doc`.
     pub deferred: bool,
@@ -178,6 +206,20 @@ fn rect_from_f64_bounds(b: [f64; 4]) -> PixelRect {
 }
 
 impl ActiveTransformSession {
+    pub fn paint_bounds_rect(&self) -> PixelRect {
+        rect_from_f64_bounds(self.paint_bounds)
+    }
+
+    /// Project coverage using the original path's matrix, including perspective.
+    pub fn paint_corners(&self) -> [[f64; 2]; 4] {
+        if self.paint_bounds == self.src_bounds {
+            return self.transformed_corners();
+        }
+        let [x0, y0, x1, y1] = self.paint_bounds;
+        let Some(matrix) = self.effective_matrix() else { return self.transformed_corners() };
+        [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|p| matrix.apply_point(p).unwrap_or(p))
+    }
+
     /// Returns the axis-aligned integer pixel bounds enclosing [`Self::src_bounds`].
     pub fn src_bounds_rect(&self) -> PixelRect {
         rect_from_f64_bounds(self.src_bounds)
@@ -189,7 +231,7 @@ impl ActiveTransformSession {
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for [x, y] in self.transformed_corners() {
+        for [x, y] in self.paint_corners() {
             min_x = min_x.min(x);
             min_y = min_y.min(y);
             max_x = max_x.max(x);
@@ -223,13 +265,13 @@ impl ActiveTransformSession {
 
     /// Returns the 8 transform handles `[TL, T, TR, R, BR, B, BL, L]` in document pixels.
     pub fn transformed_handles(&self) -> [[f64; 2]; 8] {
-        let [tl, tr, br, bl] = self.transformed_corners();
+        let [tl, tr, br, bl] = self.paint_corners();
         [tl, midpoint(tl, tr), tr, midpoint(tr, br), br, midpoint(br, bl), bl, midpoint(bl, tl)]
     }
 
     /// Returns the rotation handle position offset outward from the top-center handle.
     pub fn rotation_handle_pos(&self, offset_px: f64) -> [f64; 2] {
-        let [tl, tr, br, bl] = self.transformed_corners();
+        let [tl, tr, br, bl] = self.paint_corners();
         let top_mid = midpoint(tl, tr);
         let bot_mid = midpoint(bl, br);
         let dx = top_mid[0] - bot_mid[0];

@@ -419,6 +419,8 @@ mod tests {
         ActiveTransformSession {
             doc_id: 1,
             target: TransformTarget::SelectionOnly { base: Default::default() },
+            source_revision: 0,
+            paint_bounds: [100., 100., 200., 200.],
             src_bounds: [100.0, 100.0, 200.0, 200.0],
             params,
             deferred: false,

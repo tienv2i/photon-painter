@@ -33,6 +33,7 @@ fn transform_summary(sess: &ActiveTransformSession) -> Value {
         "layer_id": sess.target.layer_id(),
         "layer_ids": sess.target.layer_ids(),
         "src_bounds": sess.src_bounds,
+        "paint_bounds":sess.paint_bounds,
         "corners": sess.transformed_corners(),
         "handles": sess.transformed_handles(),
         "mode": sess.params.mode.id(),
@@ -276,7 +277,7 @@ fn apply_transform_to_doc(session: &mut Session, sess: &mut ActiveTransformSessi
     };
 
     let pad = transform_dirty_pad(sess);
-    let src_rect = sess.src_bounds_rect().inflate(pad).intersect(&doc_bounds);
+    let src_rect = sess.paint_bounds_rect().inflate(pad).intersect(&doc_bounds);
     let current_rect = sess.transformed_bounds_rect().inflate(pad).intersect(&doc_bounds);
     let prev_rect = sess.last_applied_bounds.unwrap_or(src_rect);
     let dirty = prev_rect.union(&current_rect).intersect(&doc_bounds);
@@ -507,8 +508,16 @@ fn build_transform_session(session: &mut Session, args: &Value) -> Result<Active
     if mode == TransformMode::Warp {
         params.warp_mesh = Some(WarpMesh::identity());
     }
-    let mut sess =
-        ActiveTransformSession { doc_id, target, src_bounds, params, deferred: false, last_applied_bounds: None };
+    let mut sess = ActiveTransformSession {
+        doc_id,
+        paint_bounds: target.painted_bounds(src_bounds),
+        source_revision: session.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |doc| doc.revision),
+        target,
+        src_bounds,
+        params,
+        deferred: false,
+        last_applied_bounds: None,
+    };
     apply_warp_style_args(&mut sess, args, "painter.transform.begin")?;
     Ok(sess)
 }
@@ -1069,7 +1078,7 @@ pub fn handle_transform_cancel(session: &mut Session, _args: &Value) -> Result<V
         return Ok(json!({ "cancelled": false }));
     };
     let doc_id = sess.doc_id;
-    let src_rect = sess.src_bounds_rect();
+    let src_rect = sess.paint_bounds_rect();
     let pad = transform_dirty_pad(&sess);
     let last_applied = sess.last_applied_bounds;
     let restored = restore_transform_target(session, sess);
