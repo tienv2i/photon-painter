@@ -424,7 +424,22 @@ impl PainterApp {
                     return Task::none();
                 }
                 keyboard::key::Named::Delete | keyboard::key::Named::Backspace => {
-                    self.handle_delete_shortcut(modifiers);
+                    self.handle_delete_shortcut(named, modifiers);
+                    return Task::none();
+                }
+                keyboard::key::Named::Insert
+                    if !self.snapshot.splash_open && self.snapshot.active_doc.is_some() && modifiers.is_empty() =>
+                {
+                    self.exec(
+                        "key.insert.new_layer",
+                        CommandInvocation::new("painter.layer.add", serde_json::json!({})),
+                    );
+                    return Task::none();
+                }
+                keyboard::key::Named::PageUp | keyboard::key::Named::PageDown
+                    if !self.snapshot.splash_open && self.snapshot.active_doc.is_some() && modifiers.is_empty() =>
+                {
+                    self.handle_layer_step_shortcut(matches!(named, keyboard::key::Named::PageUp));
                     return Task::none();
                 }
                 keyboard::key::Named::F6 if !self.snapshot.splash_open => {
@@ -484,14 +499,51 @@ impl PainterApp {
         Task::none()
     }
 
-    fn handle_delete_shortcut(&mut self, modifiers: keyboard::Modifiers) {
+    fn handle_layer_step_shortcut(&mut self, up: bool) {
+        let rows = &self.snapshot.all_layer_rows;
+        if rows.is_empty() {
+            return;
+        }
+        let cur_idx = rows.iter().position(|r| r.is_primary || r.selected || r.active);
+        let next_idx = match cur_idx {
+            Some(i) if up => i.saturating_sub(1),
+            Some(i) => (i + 1).min(rows.len() - 1),
+            None => 0,
+        };
+        if Some(next_idx) != cur_idx
+            && let Some(target) = rows.get(next_idx)
+        {
+            self.exec(
+                "key.layer.step",
+                CommandInvocation::new(
+                    "painter.layer.select",
+                    serde_json::json!({ "id": target.id, "mode": "replace" }),
+                ),
+            );
+        }
+    }
+
+    fn handle_delete_shortcut(&mut self, named: keyboard::key::Named, modifiers: keyboard::Modifiers) {
         if self.snapshot.splash_open {
             return;
         }
-        if self.snapshot.active_doc.is_some() && !modifiers.shift() && (modifiers.alt() ^ modifiers.command()) {
-            let source = if modifiers.alt() { "fg" } else { "bg" };
-            self.exec("key.fill", CommandInvocation::new("painter.edit.fill", serde_json::json!({ "source": source })));
-            return;
+        let is_backspace = matches!(named, keyboard::key::Named::Backspace);
+        if self.snapshot.active_doc.is_some() {
+            if is_backspace && modifiers.shift() && !modifiers.alt() && !modifiers.command() {
+                self.exec(
+                    "key.fill.fg",
+                    CommandInvocation::new("painter.edit.fill", serde_json::json!({ "contents": "foreground" })),
+                );
+                return;
+            }
+            if !modifiers.shift() && (modifiers.alt() ^ modifiers.command()) {
+                let contents = if modifiers.alt() { "foreground" } else { "background" };
+                self.exec(
+                    "key.fill",
+                    CommandInvocation::new("painter.edit.fill", serde_json::json!({ "contents": contents })),
+                );
+                return;
+            }
         }
         let path_nodes_selected =
             matches!(self.snapshot.active_tool, PainterTool::PathSelect | PainterTool::DirectSelect)
@@ -519,12 +571,17 @@ impl PainterApp {
             }
         } else if self.snapshot.active_doc.as_ref().is_some_and(|d| d.has_selection) {
             self.exec("key.delete", CommandInvocation::new("painter.select.delete", serde_json::json!({})));
-        } else if matches!(
-            self.snapshot.active_tool,
-            PainterTool::PathSelect | PainterTool::DirectSelect | PainterTool::Move
-        ) && self.active_vector_layer_deletable()
+        } else if is_backspace && modifiers.is_empty() && self.snapshot.active_doc.is_some() {
+            self.exec(
+                "key.fill.bg",
+                CommandInvocation::new("painter.edit.fill", serde_json::json!({ "contents": "background" })),
+            );
+        } else if matches!(self.snapshot.active_tool, PainterTool::PathSelect | PainterTool::DirectSelect)
+            && self.active_vector_layer_deletable()
         {
             self.exec("key.delete.vector_layer", CommandInvocation::new("painter.layer.delete", serde_json::json!({})));
+        } else if !is_backspace && modifiers.is_empty() && self.snapshot.active_doc.is_some() {
+            self.exec("key.delete.clear_layer", CommandInvocation::new("painter.select.delete", serde_json::json!({})));
         }
     }
 
@@ -838,6 +895,9 @@ fn physical_code_to_key(code: keyboard::key::Code) -> Option<keyboard::Key> {
         Code::Escape => return Some(keyboard::Key::Named(Named::Escape)),
         Code::Backspace => return Some(keyboard::Key::Named(Named::Backspace)),
         Code::Delete => return Some(keyboard::Key::Named(Named::Delete)),
+        Code::Insert => return Some(keyboard::Key::Named(Named::Insert)),
+        Code::PageUp => return Some(keyboard::Key::Named(Named::PageUp)),
+        Code::PageDown => return Some(keyboard::Key::Named(Named::PageDown)),
         Code::F5 => return Some(keyboard::Key::Named(Named::F5)),
         Code::F6 => return Some(keyboard::Key::Named(Named::F6)),
         Code::F7 => return Some(keyboard::Key::Named(Named::F7)),

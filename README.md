@@ -22,7 +22,7 @@
 ## Why Photon Painter?
 
 - **Responsive painting**: Smooth, low-latency brushwork powered by your GPU, designed to handle large canvases and multi-layer artwork comfortably.
-- **Familiar controls**: Switch freely between **Krita** (default), **Photoshop**, and **Hybrid** navigation and shortcut schemes.
+- **Familiar Krita Paint controls**: Unified **Krita Paint** canvas navigation, Pop-up Palette, and keyboard shortcuts out of the box (fully customizable in Settings).
 - **All-in-one studio**: Paint raster art, draw crisp editable vectors, retouch photos, adjust colors, and export to web or print formats in a single app.
 - **Private, local AI tools**: Optional background removal and watermark cleanup run locally on your machine using downloadable models.
 - **Bilingual & themeable**: Full **English** and **Tiếng Việt** interface, with **Dark**, **Light**, and **High Contrast** themes.

@@ -622,22 +622,6 @@ impl PainterApp {
             self.panning = true;
             return Task::none();
         }
-        if btn == mouse::Button::Right && self.snapshot.active_tool == PainterTool::Zoom {
-            let fit_zoom = self.compute_fit_zoom(ev.stage_size);
-            self.exec(
-                "canvas.zoom",
-                CommandInvocation::new(
-                    "painter.view.zoomStep",
-                    serde_json::json!({
-                        "delta": -120.0,
-                        "fit_zoom": fit_zoom,
-                        "anchor_stage": [ev.stage_pos.x, ev.stage_pos.y],
-                        "stage_size": [ev.stage_size.width, ev.stage_size.height],
-                    }),
-                ),
-            );
-            return Task::none();
-        }
         if btn == mouse::Button::Right && self.magnetic_lasso.is_active() {
             self.magnetic_lasso = Default::default();
             return Task::none();
@@ -667,17 +651,6 @@ impl PainterApp {
             && !self.rotating_view
             && self.drag_box.is_none()
         {
-            let on_pasteboard = self.snapshot.active_doc.as_ref().is_some_and(|doc| {
-                let [dx, dy] = ev.doc_pos;
-                dx.is_finite()
-                    && dy.is_finite()
-                    && (dx < 0.0 || dy < 0.0 || dx >= f64::from(doc.width) || dy >= f64::from(doc.height))
-            });
-            if on_pasteboard {
-                self.brush_picker_anchor = None;
-                self.snapshot.brush_picker_anchor = None;
-                return Task::none();
-            }
             self.brush_picker_anchor = Some(self.last_pointer.unwrap_or(ev.stage_pos));
             self.snapshot.brush_picker_anchor = self.brush_picker_anchor;
             return Task::none();
@@ -726,8 +699,8 @@ impl PainterApp {
         }
         match self.snapshot.active_tool {
             PainterTool::Brush | PainterTool::Eraser => {
-                // Krita: Ctrl/Alt+Left-click samples color.
-                if self.modifiers.alt() || self.modifiers.command() {
+                // Krita: Ctrl+Left-click samples color.
+                if self.modifiers.command() {
                     self.eyedropping = true;
                     self.exec_eyedrop_hot(
                         "canvas.eyedrop",

@@ -1290,6 +1290,7 @@ fn cmd_pointer_create(s: &mut Session, params: &Value) -> Result<Value> {
     let p: P = parse_params("ui.pointer.create", params)?;
     let slot = s.slot_mut::<VirtualPointerSlot>()?;
     let state = slot.create(&p.id, &p.owner, p.window_id.as_deref())?;
+    slot.inspect_requested = true;
     serde_json::to_value(state).map_err(|e| vp_err("ui.pointer", e.to_string()))
 }
 

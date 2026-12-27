@@ -50,6 +50,8 @@ Photon Painter uses one unified **Krita Paint** control standard across the Tool
 | **`Alt + Click`** *(on Clone Stamp / Spot Healing)* | Set clone/healing source point |
 | **`[` / `]`** *(with `Shift`)* | Decrease / increase brush size *(hardness with `Shift`)* |
 | **`X` / `D` / `/` / `F5`** | Swap FG/BG / Reset FG/BG / Lock Alpha / Brush Settings |
+| **`Insert` / `PageUp` / `PageDown`** | Add new Raster layer / Select layer above / below |
+| **`Delete` / `Shift + Backspace` / `Backspace`** | Clear selection or active raster layer / Fill FG / Fill BG |
 | **Move: `Ctrl + Click/Drag`** | Temporarily invert *Current Layer* ↔ *Layer with Content* |
 | **Move: `Ctrl + Alt + Click`** | Cycle overlapping layers under cursor |
 | **Move: `Shift + Click` / `Shift + Drag`** | Toggle multi-select / constrain axis (`45°`) |

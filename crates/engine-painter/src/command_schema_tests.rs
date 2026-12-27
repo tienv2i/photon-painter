@@ -221,3 +221,47 @@ fn strict_enum_and_bounds_validation_rejects_invalid_and_preserves_state_and_red
     );
     Ok(())
 }
+
+#[test]
+fn shape_create_auto_enables_stroke_when_stroke_width_or_color_is_provided() -> Result<()> {
+    let mut session = new_session()?;
+    let out = session.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({
+            "x0": 10, "y0": 10, "x1": 60, "y1": 50,
+            "fill_color": [40, 120, 240, 255],
+            "stroke_color": [20, 20, 20, 255],
+            "stroke_width": 12
+        }),
+    ))?;
+    let lid = out.data["layer_id"].as_u64().ok_or_else(|| EngineError::Failed("missing layer_id".into()))?;
+    let doc =
+        session.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+    let node = doc.layer(lid).ok_or_else(|| EngineError::Failed("missing layer".into()))?;
+    if let crate::LayerKind::Vector(v) = &node.kind {
+        assert!(v.stroke.as_ref().is_some_and(|s| s.enabled && (s.width - 12.0).abs() < 1e-3));
+    } else {
+        return Err(EngineError::Failed("expected vector layer".into()));
+    }
+
+    // Explicit stroke_enabled: false overrides stroke_width/stroke_color hints.
+    let out2 = session.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({
+            "x0": 10, "y0": 10, "x1": 60, "y1": 50,
+            "stroke_color": [20, 20, 20, 255],
+            "stroke_width": 12,
+            "stroke_enabled": false
+        }),
+    ))?;
+    let lid2 = out2.data["layer_id"].as_u64().ok_or_else(|| EngineError::Failed("missing layer_id".into()))?;
+    let doc2 =
+        session.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("missing doc".into()))?;
+    let node2 = doc2.layer(lid2).ok_or_else(|| EngineError::Failed("missing layer".into()))?;
+    if let crate::LayerKind::Vector(v) = &node2.kind {
+        assert!(v.stroke.is_none());
+    } else {
+        return Err(EngineError::Failed("expected vector layer".into()));
+    }
+    Ok(())
+}

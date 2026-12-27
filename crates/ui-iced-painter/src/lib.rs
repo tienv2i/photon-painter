@@ -6440,14 +6440,18 @@ mod tests {
         let _ = app.on_stage_press(mouse::Button::Right, make_ev(6.0, 120.0, 0.0, 50.0));
         assert!(app.brush_picker_anchor.is_none(), "left ruler right-click must not open brush picker");
 
-        // Right-click on pasteboard (outside 200x200 canvas) must NOT open Brush Picker.
+        // Krita Paint: right-click on pasteboard (outside 200x200 canvas) opens Pop-up Palette.
         let _ = app.on_stage_press(mouse::Button::Right, make_ev(300.0, 250.0, -10.0, 50.0));
-        assert!(app.brush_picker_anchor.is_none(), "pasteboard left right-click must not open brush picker");
+        assert!(app.brush_picker_anchor.is_some(), "pasteboard left right-click must open pop-up palette");
+        app.brush_picker_anchor = None;
+        app.snapshot.brush_picker_anchor = None;
         let _ = app.on_stage_press(mouse::Button::Right, make_ev(300.0, 250.0, 220.0, 50.0));
-        assert!(app.brush_picker_anchor.is_none(), "pasteboard right right-click must not open brush picker");
-        // Right-click inside canvas opens Brush Picker.
+        assert!(app.brush_picker_anchor.is_some(), "pasteboard right right-click must open pop-up palette");
+        app.brush_picker_anchor = None;
+        app.snapshot.brush_picker_anchor = None;
+        // Right-click inside canvas opens Pop-up Palette.
         let _ = app.on_stage_press(mouse::Button::Right, make_ev(300.0, 250.0, 100.0, 100.0));
-        assert!(app.brush_picker_anchor.is_some(), "canvas right-click must open brush picker");
+        assert!(app.brush_picker_anchor.is_some(), "canvas right-click must open pop-up palette");
         app.brush_picker_anchor = None;
         app.snapshot.brush_picker_anchor = None;
 

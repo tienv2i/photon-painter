@@ -493,9 +493,14 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
             None
         };
         let stroke_width = args.get("stroke_width").and_then(Value::as_f64).unwrap_or(f64::from(ws.shape_stroke_width));
+        let explicit_stroke_hint = (args.get("stroke_width").and_then(Value::as_f64).is_some_and(|w| w > 0.0))
+            || (args.get("stroke_color").is_some() && stroke_width > 0.0);
         let stroke_enabled = kind == ShapeKind::Line
             || (kind == ShapeKind::Grid && grid_style == crate::tools::GridDrawStyle::Lines)
-            || args.get("stroke_enabled").and_then(Value::as_bool).unwrap_or(ws.shape_stroke_enabled);
+            || args
+                .get("stroke_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(ws.shape_stroke_enabled || explicit_stroke_hint);
         let stroke = stroke_enabled.then(|| ShapeStroke {
             enabled: true,
             width: stroke_width.max(1.0) as f32,
