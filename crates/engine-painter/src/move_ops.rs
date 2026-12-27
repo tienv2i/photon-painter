@@ -202,24 +202,21 @@ pub fn handle_layer_pick_at(session: &mut Session, args: &Value) -> Result<Value
         hits.first().copied()
     };
     let hit = candidate.and_then(|(id, locked)| (!locked).then_some(id));
-    if select && let Some(id) = hit {
-        doc.push_layer_selection_history();
-        if toggle {
-            let mut sel = doc.move_layer_ids().to_vec();
-            if let Some(pos) = sel.iter().position(|&x| x == id) {
-                if sel.len() > 1 {
-                    sel.remove(pos);
+    if select {
+        if let Some(id) = hit {
+            if toggle {
+                let mut ids = doc.move_layer_ids().to_vec();
+                if let Some(i) = ids.iter().position(|&x| x == id) {
+                    ids.remove(i);
+                } else {
+                    ids.insert(0, id);
                 }
-            } else {
-                sel.insert(0, id);
+                doc.select_objects(ids);
+            } else if !doc.move_layer_ids().contains(&id) {
+                doc.select_objects(vec![id]);
             }
-            doc.active_layer_id = sel.first().copied();
-            doc.move_layer_selection = if sel.len() > 1 { sel } else { Vec::new() };
-            doc.set_edit_target(LayerEditTarget::Content);
-        } else if !doc.move_layer_ids().contains(&id) {
-            doc.move_layer_selection.clear();
-            doc.active_layer_id = Some(id);
-            doc.set_edit_target(LayerEditTarget::Content);
+        } else if !toggle && !cycle && candidate.is_none() {
+            doc.select_objects(Vec::new());
         }
     }
     Ok(json!({
@@ -275,14 +272,7 @@ pub fn handle_layer_select_rect(session: &mut Session, args: &Value) -> Result<V
             ids.push(id);
         }
     }
-    if !ids.is_empty() {
-        doc.push_layer_selection_history();
-        if let Some(&id) = ids.first() {
-            doc.active_layer_id = Some(id);
-            doc.set_edit_target(LayerEditTarget::Content);
-        }
-        doc.move_layer_selection = if ids.len() > 1 { ids } else { Vec::new() };
-    }
+    doc.select_objects(ids);
     Ok(json!({ "layer_ids": doc.move_layer_ids() }))
 }
 
@@ -374,7 +364,7 @@ pub fn handle_layer_align(session: &mut Session, args: &Value) -> Result<Value> 
     let dpi = doc.dpi;
     let primary = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".into()))?;
     let mut layers = Vec::new();
-    for &id in doc.move_layer_ids() {
+    for id in crate::transform::collect_top_selected_layer_ids(doc) {
         let Some(layer) = doc.layer(id) else {
             continue;
         };

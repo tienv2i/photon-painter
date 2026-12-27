@@ -102,7 +102,7 @@ pub fn handle_layer_via_cut(session: &mut Session, _args: &Value) -> Result<Valu
 pub fn handle_layer_duplicate(session: &mut Session, args: &Value) -> Result<Value> {
     if args.get("id").is_none() {
         let use_via_copy = session.slot::<PainterDocumentSlot>()?.active_doc().is_some_and(|doc| {
-            doc.move_layer_ids().len() <= 1
+            doc.move_layer_ids().len() == 1
                 && doc.selection.as_ref().is_some_and(|s: &SelectionMask| !s.is_empty())
                 && doc.active_layer().is_some_and(|l| matches!(l.kind, LayerKind::Raster(_)))
         });
@@ -118,7 +118,7 @@ pub fn handle_layer_duplicate(session: &mut Session, args: &Value) -> Result<Val
     }
     let sel = doc.move_layer_ids().to_vec();
     if sel.len() <= 1 {
-        let id = resolve_target_id(args, doc.active_layer_id)?;
+        let id = resolve_target_id(args, doc.move_layer_ids().first().copied())?;
         let new_id = duplicate_layer(doc, id).map_err(EngineError::Failed)?;
         return Ok(json!({ "layer_id": new_id, "source_id": id, "layer_count": doc.layers.len() }));
     }
@@ -139,7 +139,7 @@ pub fn handle_layer_duplicate(session: &mut Session, args: &Value) -> Result<Val
 pub fn handle_layer_merge_down(session: &mut Session, args: &Value) -> Result<Value> {
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".into()))?;
-    let id = resolve_target_id(args, doc.active_layer_id)?;
+    let id = resolve_target_id(args, doc.move_layer_ids().first().copied())?;
     let merged_id = merge_down(doc, id).map_err(EngineError::Failed)?;
     Ok(json!({ "layer_id": merged_id, "layer_count": doc.layers.len() }))
 }
@@ -168,7 +168,7 @@ pub fn handle_layer_group(session: &mut Session, args: &Value) -> Result<Value> 
         vec![id]
     } else {
         let sel = doc.move_layer_ids().to_vec();
-        if sel.is_empty() { vec![resolve_target_id(args, doc.active_layer_id)?] } else { sel }
+        if sel.is_empty() { vec![resolve_target_id(args, doc.move_layer_ids().first().copied())?] } else { sel }
     };
     let group_id = group_layers(doc, &ids, name).map_err(EngineError::Failed)?;
     doc.move_layer_selection.clear();
@@ -178,7 +178,7 @@ pub fn handle_layer_group(session: &mut Session, args: &Value) -> Result<Value> 
 pub fn handle_layer_ungroup(session: &mut Session, args: &Value) -> Result<Value> {
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".into()))?;
-    let id = resolve_target_id(args, doc.active_layer_id)?;
+    let id = resolve_target_id(args, doc.move_layer_ids().first().copied())?;
     let active_id = ungroup_layer(doc, id).map_err(EngineError::Failed)?;
     Ok(json!({ "active_layer_id": active_id, "layer_count": doc.layers.len() }))
 }
@@ -191,7 +191,7 @@ pub fn handle_layer_toggle_lock(session: &mut Session, args: &Value) -> Result<V
         vec![id]
     } else {
         let sel = doc.move_layer_ids().to_vec();
-        if sel.is_empty() { vec![resolve_target_id(args, doc.active_layer_id)?] } else { sel }
+        if sel.is_empty() { vec![resolve_target_id(args, doc.move_layer_ids().first().copied())?] } else { sel }
     };
     let primary_id = ids[0];
     let locked = args.get("locked").and_then(Value::as_bool);
@@ -210,7 +210,7 @@ pub fn handle_layer_toggle_lock_alpha(session: &mut Session, args: &Value) -> Re
         vec![id]
     } else {
         let sel = doc.move_layer_ids().to_vec();
-        if sel.is_empty() { vec![resolve_target_id(args, doc.active_layer_id)?] } else { sel }
+        if sel.is_empty() { vec![resolve_target_id(args, doc.move_layer_ids().first().copied())?] } else { sel }
     };
     let primary_id = ids[0];
     let lock_alpha = args.get("lock_alpha").and_then(Value::as_bool);
@@ -224,7 +224,7 @@ pub fn handle_layer_toggle_lock_alpha(session: &mut Session, args: &Value) -> Re
 pub fn handle_layer_reorder(session: &mut Session, args: &Value) -> Result<Value> {
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".into()))?;
-    let id = resolve_target_id(args, doc.active_layer_id)?;
+    let id = resolve_target_id(args, doc.move_layer_ids().first().copied())?;
     let action = if let Some(value) = args.get("drop_at") {
         let (parent_id, index) = value
             .as_u64()
@@ -277,7 +277,7 @@ pub fn handle_layer_rename(session: &mut Session, args: &Value) -> Result<Value>
         .ok_or_else(|| invalid("painter.layer.rename", "missing string `name`"))?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".into()))?;
-    let id = resolve_target_id(args, doc.active_layer_id)?;
+    let id = resolve_target_id(args, doc.move_layer_ids().first().copied())?;
     let saved = rename_layer(doc, id, name).map_err(EngineError::Failed)?;
     Ok(json!({ "layer_id": id, "name": saved }))
 }
@@ -292,7 +292,7 @@ pub fn handle_layer_set_expanded(session: &mut Session, args: &Value) -> Result<
         let count = set_all_groups_expanded(doc, next);
         return Ok(json!({ "all": true, "expanded": next, "count": count }));
     }
-    let id = resolve_target_id(args, doc.active_layer_id)?;
+    let id = resolve_target_id(args, doc.move_layer_ids().first().copied())?;
     let next = set_layer_expanded(doc, id, expanded).map_err(EngineError::Failed)?;
     Ok(json!({ "layer_id": id, "expanded": next }))
 }
@@ -306,7 +306,7 @@ pub fn handle_layer_set_label_color(session: &mut Session, args: &Value) -> Resu
         .ok_or_else(|| invalid("painter.layer.setLabelColor", format!("unknown label color `{raw}`")))?;
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".into()))?;
-    let id = resolve_target_id(args, doc.active_layer_id)?;
+    let id = resolve_target_id(args, doc.move_layer_ids().first().copied())?;
     let saved = set_layer_label_color(doc, id, color).map_err(EngineError::Failed)?;
     Ok(json!({ "layer_id": id, "color": saved.key() }))
 }
@@ -336,7 +336,7 @@ pub fn handle_layer_move_to(session: &mut Session, args: &Value) -> Result<Value
     };
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".into()))?;
-    let id = resolve_target_id(args, doc.active_layer_id)?;
+    let id = resolve_target_id(args, doc.move_layer_ids().first().copied())?;
     let moved = move_layer_relative(doc, id, target_id, pos).map_err(EngineError::Failed)?;
     Ok(json!({ "layer_id": id, "target_id": target_id, "position": pos_raw, "moved": moved }))
 }

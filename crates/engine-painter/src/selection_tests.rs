@@ -563,3 +563,34 @@ fn select_op_xor_rect_lasso_and_options_set() -> Result<()> {
 mod refine;
 mod smart;
 mod studio;
+
+#[test]
+fn selection_tools_roundtrip_every_mask_byte() -> Result<()> {
+    for (tool, params) in [
+        ("rect", json!({"x":0,"y":0,"width":35,"height":40,"feather":2})),
+        ("rect", json!({"x":0,"y":0,"width":35,"height":40,"shape":"ellipse"})),
+        ("lasso", json!({"points":[[0,0],[60,14],[30,60]]})),
+        ("brush", json!({"points":[[10,10],[50,30]],"size":12})),
+        ("magic_wand", json!({"x":12,"y":12})),
+        ("quick", json!({"x":12,"y":12})),
+        ("similarColor", json!({"x":12,"y":12})),
+        ("all", json!({})),
+    ] {
+        let mut s = boot();
+        new_doc_with_blocks(&mut s)?;
+        s.execute(CommandInvocation::new(format!("painter.select.{tool}"), params))?;
+        let mask = |s: &Session| -> Result<_> {
+            Ok(s.slot::<PainterDocumentSlot>()?.active_doc().and_then(|d| d.selection.clone()))
+        };
+        let original = mask(&s)?;
+        assert!(original.is_some(), "{tool}");
+        s.execute(CommandInvocation::new("painter.select.deselect", json!({})))?;
+        assert!(mask(&s)?.is_none());
+        s.undo()?;
+        assert!(original == mask(&s)?, "undo {tool}");
+        s.redo()?;
+        s.execute(CommandInvocation::new("painter.select.reselect", json!({})))?;
+        assert!(original == mask(&s)?, "reselect {tool}");
+    }
+    Ok(())
+}

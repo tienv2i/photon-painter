@@ -626,42 +626,30 @@ pub fn handle_layer_select(session: &mut Session, args: &Value) -> Result<Value>
         return Err(EngineError::Failed(format!("layer {id} not found")));
     };
     let has_mask = layer.mask.is_some();
-    match mode {
+    let ids = match mode {
         "toggle" => {
             let mut sel = doc.move_layer_ids().to_vec();
-            if let Some(pos) = sel.iter().position(|&x| x == id) {
-                if sel.len() > 1 {
-                    sel.remove(pos);
-                }
+            if let Some(i) = sel.iter().position(|&x| x == id) {
+                sel.remove(i);
             } else {
                 sel.insert(0, id);
             }
-            doc.active_layer_id = sel.first().copied();
-            doc.move_layer_selection = if sel.len() > 1 { sel } else { Vec::new() };
+            sel
         }
         "range" => {
             let mut order = Vec::new();
             collect_visible_layer_order(&doc.layers, &mut order);
-            let anchor = doc.active_layer_id.unwrap_or(id);
+            let anchor = doc.move_layer_ids().first().copied().unwrap_or(id);
+            let mut ids = vec![id];
             if let (Some(a), Some(b)) = (order.iter().position(|&x| x == anchor), order.iter().position(|&x| x == id)) {
-                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                let mut sel: Vec<u64> = order[lo..=hi].to_vec();
-                if let Some(pos) = sel.iter().position(|&x| x == id) {
-                    sel.remove(pos);
-                    sel.insert(0, id);
-                }
-                doc.active_layer_id = Some(id);
-                doc.move_layer_selection = if sel.len() > 1 { sel } else { Vec::new() };
-            } else {
-                doc.move_layer_selection.clear();
-                doc.active_layer_id = Some(id);
+                ids.extend(order[a.min(b)..=a.max(b)].iter().copied().filter(|&x| x != id));
             }
+            ids
         }
-        _ => {
-            doc.move_layer_selection.clear();
-            doc.active_layer_id = Some(id);
-        }
-    }
+        "replace" => vec![id],
+        _ => return Err(invalid("painter.layer.select", "unknown selection mode")),
+    };
+    doc.select_objects(ids);
     if let Some(t) = args.get("target").and_then(Value::as_str).and_then(crate::mask::LayerEditTarget::parse) {
         let next = if t == crate::mask::LayerEditTarget::Mask && has_mask {
             crate::mask::LayerEditTarget::Mask

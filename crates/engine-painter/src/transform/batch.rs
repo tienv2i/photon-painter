@@ -239,10 +239,7 @@ pub fn any_layer_locked(layer: &LayerNode) -> bool {
 /// Collects top-most selected layer IDs without double-counting descendants of a selected Group.
 #[must_use]
 pub fn collect_top_selected_layer_ids(doc: &PainterDocument) -> Vec<u64> {
-    let raw: Vec<u64> = {
-        let sel = doc.move_layer_ids();
-        if sel.is_empty() { doc.active_layer_id.into_iter().collect() } else { sel.to_vec() }
-    };
+    let raw = doc.move_layer_ids().to_vec();
     let selected_set: HashSet<u64> = raw.iter().copied().collect();
     let mut out = Vec::with_capacity(raw.len());
     for id in raw {

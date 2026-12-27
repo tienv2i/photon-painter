@@ -397,6 +397,9 @@ pub struct PainterDocument {
     pub active_layer_id: Option<u64>,
     #[serde(skip)]
     pub move_layer_selection: Vec<u64>,
+    /// The paint target left behind when the object selection was explicitly cleared.
+    #[serde(skip)]
+    pub(crate) unselected_target: Option<u64>,
     #[serde(skip)]
     pub selection_history: Vec<(Option<u64>, Vec<u64>)>,
     #[serde(default)]
@@ -485,6 +488,12 @@ const fn default_symmetry_visible() -> bool {
 
 impl PainterDocument {
     pub fn move_layer_ids(&self) -> &[u64] {
+        if self.unselected_target.is_some()
+            && self.unselected_target == self.active_layer_id
+            && self.move_layer_selection.is_empty()
+        {
+            return &[];
+        }
         if self.move_layer_selection.first().copied() == self.active_layer_id && !self.move_layer_selection.is_empty() {
             &self.move_layer_selection
         } else {
@@ -508,7 +517,8 @@ impl PainterDocument {
             unique.remove(pos);
             unique.insert(0, pref);
         }
-        self.active_layer_id = unique.first().copied();
+        self.unselected_target = if unique.is_empty() { self.active_layer_id } else { None };
+        self.active_layer_id = unique.first().copied().or(self.active_layer_id);
         self.move_layer_selection = if unique.len() > 1 { unique } else { Vec::new() };
     }
 
@@ -542,8 +552,15 @@ impl PainterDocument {
         out
     }
 
-    pub fn push_layer_selection_history(&mut self) {
-        let entry = (self.active_layer_id, self.move_layer_selection.clone());
+    pub fn select_objects(&mut self, ids: Vec<u64>) {
+        if self.move_layer_ids() == ids {
+            return;
+        }
+        let entry = (self.active_layer_id, self.move_layer_ids().to_vec());
+        self.set_layer_selection(ids, None);
+        if !self.move_layer_ids().is_empty() {
+            self.set_edit_target(LayerEditTarget::Content);
+        }
         if self.selection_history.last() == Some(&entry) {
             return;
         }
@@ -555,14 +572,14 @@ impl PainterDocument {
 
     pub fn undo_layer_selection(&mut self) -> bool {
         while let Some((prev_active, prev_sel)) = self.selection_history.pop() {
-            if prev_active == self.active_layer_id && prev_sel == self.move_layer_selection {
+            if prev_active == self.active_layer_id && prev_sel == self.move_layer_ids() {
                 continue;
             }
             if prev_active.is_some_and(|id| self.layer(id).is_none()) {
                 continue;
             }
             self.active_layer_id = prev_active;
-            self.move_layer_selection = prev_sel.into_iter().filter(|id| self.layer(*id).is_some()).collect();
+            self.set_layer_selection(prev_sel, prev_active);
             return true;
         }
         false
@@ -591,6 +608,7 @@ impl PainterDocument {
             layers: vec![bg_layer],
             active_layer_id: Some(1),
             move_layer_selection: Vec::new(),
+            unselected_target: None,
             selection_history: Vec::new(),
             edit_target: LayerEditTarget::Content,
             selection: None,
@@ -679,6 +697,7 @@ impl PainterDocument {
             layers,
             active_layer_id,
             move_layer_selection: Vec::new(),
+            unselected_target: None,
             selection_history: Vec::new(),
             edit_target: LayerEditTarget::Content,
             selection: None,
@@ -1090,7 +1109,9 @@ impl PainterDocument {
         }
         let removed = remove_layer_rec(&mut self.layers, id);
         if removed {
-            if self.active_layer_id == Some(id) {
+            if self.active_layer_id.is_some_and(|active| self.layer(active).is_none()) {
+                self.unselected_target = None;
+                self.move_layer_selection.clear();
                 self.active_layer_id = self.layers.last().map(|l| l.id);
             }
             self.touch();

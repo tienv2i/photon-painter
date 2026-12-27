@@ -470,3 +470,31 @@ fn group_blend_mode_syncs_pass_through_and_cross_parent_multiselect_groups_all()
     }
     Ok(())
 }
+
+#[test]
+fn empty_marquee_keeps_paint_target_and_pixel_mask_only() -> Result<()> {
+    let mut s = painter_session();
+    s.execute(CommandInvocation::new("painter.doc.new", json!({"width":120,"height":80,"bg_preset":"transparent"})))?;
+    s.execute(CommandInvocation::new("painter.layer.add", json!({})))?;
+    s.execute(CommandInvocation::new("painter.select.all", json!({})))?;
+    let target = active_doc(&s)?.active_layer_id;
+    for add in [true, false] {
+        s.execute(CommandInvocation::new(
+            "painter.layer.selectRect",
+            json!({"x0":10,"y0":10,"x1":20,"y1":20,"add":add}),
+        ))?;
+        let doc = active_doc(&s)?;
+        assert_eq!(doc.move_layer_ids().len(), usize::from(add));
+        assert_eq!(doc.active_layer_id, target);
+        assert!(doc.selection.is_some());
+    }
+    for command in ["painter.layer.delete", "painter.layer.duplicate", "painter.layer.group", "painter.transform.begin"]
+    {
+        assert!(s.execute(CommandInvocation::new(command, json!({}))).is_err(), "{command}");
+    }
+    s.execute(CommandInvocation::new("painter.layer.selectionUndo", json!({})))?;
+    assert_eq!(active_doc(&s)?.move_layer_ids(), target.as_slice());
+    s.execute(CommandInvocation::new("painter.layer.select", json!({"id":target,"mode":"toggle"})))?;
+    assert!(active_doc(&s)?.move_layer_ids().is_empty());
+    Ok(())
+}

@@ -89,6 +89,7 @@ impl PainterApp {
     }
 
     pub(super) fn begin_move_gesture(&mut self, ev: StagePointerEvent) {
+        self.pending_box_click = None;
         if self.begin_move_transform(ev) {
             return;
         }
@@ -161,6 +162,9 @@ impl PainterApp {
                     return;
                 }
                 let inside_box = self.point_in_move_box(ev.doc_pos, ev.stage_size);
+                if inside_box && !shift_pick {
+                    self.pending_box_click = Some((ev.doc_pos, tol));
+                }
                 if (shift_pick || !inside_box) && !self.pick_or_start_marquee(ev, tol, shift_pick, None) {
                     return;
                 }

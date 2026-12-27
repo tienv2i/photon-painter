@@ -2895,6 +2895,15 @@ impl PainterApp {
     }
 
     fn finish_left_move_and_outline_drags(&mut self) {
+        if let Some(([x, y], tol)) = self.pending_box_click.take()
+            && !self.moving_layer
+            && self.move_start_doc_pos.is_some()
+        {
+            self.exec(
+                "canvas.move.box_click",
+                CommandInvocation::new("painter.layer.pickAt", serde_json::json!({"x":x,"y":y,"tol":tol})),
+            );
+        }
         self.move_start_doc_pos = None;
         self.move_float_copy = false;
         self.temp_move_cmd = false;

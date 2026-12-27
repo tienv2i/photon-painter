@@ -40,7 +40,7 @@ fn parse_extract_selection(args: &Value, cmd: &str) -> Result<Option<ExtractSele
 fn can_extract_raster_selection(doc: &crate::PainterDocument, quick_mask: bool) -> bool {
     !quick_mask
         && doc.edit_target == LayerEditTarget::Content
-        && doc.move_layer_ids().len() <= 1
+        && doc.move_layer_ids().len() == 1
         && doc.selection.as_ref().is_some_and(|s| !s.is_empty())
         && doc.active_layer().is_some_and(|l| matches!(l.kind, LayerKind::Raster(_)) && !l.locked && l.visible)
 }
@@ -344,7 +344,7 @@ pub fn handle_layer_move(session: &mut Session, args: &Value) -> Result<Value> {
 
 fn collect_move_bases(doc: &crate::PainterDocument) -> Result<Vec<MoveLayerBase>> {
     let mut bases = Vec::new();
-    for &id in doc.move_layer_ids() {
+    for id in crate::transform::collect_top_selected_layer_ids(doc) {
         let Some(layer) = doc.layer(id) else {
             continue;
         };
