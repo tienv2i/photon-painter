@@ -1,5 +1,7 @@
 # Hướng dẫn kết nối MCP & Điều khiển CLI (`photon-painter-cli`)
 
+Lần đầu sử dụng? Hãy thử [vẽ và xuất ảnh PNG bằng CLI hoặc MCP](cli-mcp-quickstart.md).
+
 **Photon Painter** cung cấp công cụ dòng lệnh không giao diện (**headless CLI**) `photon-painter-cli` và máy chủ **MCP (Model Context Protocol)** theo mô hình **Code Mode**, cho phép bạn và các AI Agent (Claude, Cursor, VS Code, Antigravity, v.v.) tự động hóa toàn bộ hơn 570 lệnh của engine — cả ở chế độ **chạy nền độc lập (headless)** lẫn **điều khiển trực tiếp cửa sổ GUI đang mở (`--attach`)**.
 
 ---
@@ -46,7 +48,7 @@ photon-painter --control-port 7880
 photon-painter --new-window --control-port 7881
 ```
 
-Khi dùng `--attach auto`, CLI tự động đọc `instance.json`, kiểm tra phiên GUI còn sống và kết nối vào đúng cổng đó.
+Khi dùng `--attach auto`, CLI đọc `instance.json` và tìm phiên GUI đang chạy. Riêng `--attach auto mcp` có thể chạy độc lập khi chưa tìm thấy GUI và tự kết nối khi GUI xuất hiện. Hai phiên có tài liệu riêng. Để cố định đích kết nối, hãy truyền địa chỉ và cổng cụ thể.
 
 ---
 
@@ -225,7 +227,7 @@ photon-painter-cli commands --query "painter.layer." --names-only
 # Tìm lệnh theo nhiều từ khóa (tất cả từ khóa phải khớp) và xem schema chi tiết
 photon-painter-cli commands --query "new doc"
 
-# Xem danh sách lệnh đang khả dụng trên cửa sổ GUI đang mở
+# Liệt kê mã lệnh khớp từ khóa trên GUI, kể cả lệnh đang bị vô hiệu hóa
 photon-painter-cli --attach auto commands --query "filter" --names-only
 ```
 
@@ -393,7 +395,7 @@ Bạn luôn có thể tra cứu danh sách đầy đủ và schema chính xác n
 - **`error: no live photon-painter instance found for --attach auto`**
   - Ứng dụng GUI `photon-painter` chưa được mở, hoặc file `instance.json` đã bị xóa/không cùng `XDG_RUNTIME_DIR`. Hãy mở `photon-painter` trước hoặc truyền trực tiếp địa chỉ `--attach 127.0.0.1:7879`.
 - **`screenshot requires --attach <control_addr>`**
-  - Lệnh `screenshot` (cả CLI lẫn MCP tool) chỉ chụp được từ cửa sổ GUI đang chạy. Nếu bạn đang chạy headless và muốn xem kết quả vẽ, hãy xuất ảnh bằng lệnh `painter.doc.export`.
+  - CLI `screenshot` và MCP `screenshot` với `source: "window"` cần cửa sổ GUI đang chạy. Khi chạy độc lập, hãy gọi MCP `screenshot` với `{"source":"canvas"}` hoặc dùng `painter.doc.export` trong cùng phiên với lệnh vẽ.
 - **MCP Client không khởi động được server (`ENOENT` / command not found)**
   - Nhiều ứng dụng GUI không nạp `~/.local/bin` vào `PATH`. Hãy chạy `which photon-painter-cli` và điền đường dẫn tuyệt đối vào trường `"command"` trong file cấu hình MCP.
 - **Lỗi `too many operations` hoặc `command budget exceeded` khi chạy MCP `execute`**
