@@ -389,7 +389,7 @@ pub fn view<'a>(
                     base,
                     *anchor,
                     *anchor_h,
-                    224.0,
+                    240.0,
                     max_popover_h,
                     content.map(PainterMsg::Studio),
                     window_size,

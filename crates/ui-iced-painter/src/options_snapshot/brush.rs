@@ -142,6 +142,7 @@ pub(super) fn build_brush_options(
     controls.push(OptionControlSpec::OptionGroup {
         id: "brush.geometry".into(),
         icon: geometry_icon,
+        tooltip: String::new(),
         active: ws.geometry != Geometry::Freehand,
         open: false,
         enabled: has_doc,
@@ -214,6 +215,7 @@ pub(super) fn build_brush_options(
     controls.push(OptionControlSpec::OptionGroup {
         id: "brush.stabilizer".into(),
         icon: IconId::CurvaturePen,
+        tooltip: String::new(),
         active: ws.brush_stabilizer_mode != StabilizerMode::None,
         open: false,
         enabled: true,
@@ -286,6 +288,7 @@ pub(super) fn build_brush_options(
     controls.push(OptionControlSpec::OptionGroup {
         id: "brush.symmetry".into(),
         icon: IconId::MirrorHorizontal,
+        tooltip: String::new(),
         active: sym.is_active(),
         open: false,
         enabled: has_doc,

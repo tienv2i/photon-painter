@@ -2862,11 +2862,15 @@ mod tests {
                 |c| matches!(c, photon_painter_ui_kit::OptionControlSpec::Dropdown { id, .. } if id == "shape.kind")
             )
         );
-        assert!(
-            app.snapshot.options_bar.controls.iter().any(
-                |c| matches!(c, photon_painter_ui_kit::OptionControlSpec::Dropdown { id, .. } if id == "shape.op")
-            )
-        );
+        assert!(app.snapshot.options_bar.controls.iter().any(|c| matches!(
+            c,
+            photon_painter_ui_kit::OptionControlSpec::OptionGroup { id, controls, .. }
+                if id == "shape.path_ops"
+                    && controls.iter().any(|inner| matches!(
+                        inner,
+                        photon_painter_ui_kit::OptionControlSpec::Dropdown { id, .. } if id == "shape.op"
+                    ))
+        )));
         assert!(app.snapshot.options_bar.controls.iter().any(
             |c| matches!(c, photon_painter_ui_kit::OptionControlSpec::Scrubber { id, .. } if id == "shape.stroke")
         ));
@@ -2881,6 +2885,100 @@ mod tests {
         app.exec("t.type", CommandInvocation::new("painter.tool.select", json!({ "tool": "type" })));
         app.exec("t.type_dlg", CommandInvocation::new("painter.dialog.type", json!({ "x": 40, "y": 80 })));
         assert!(app.snapshot.ui_dialog.is_some());
+    }
+
+    #[test]
+    fn compact_shape_toolbar_keeps_secondary_controls_inside_groups() {
+        use photon_painter_ui_kit::OptionControlSpec;
+
+        let group_child_ids = |app: &PainterApp, group_id: &str| -> Option<(bool, Vec<String>)> {
+            app.snapshot.options_bar.controls.iter().find_map(|c| match c {
+                OptionControlSpec::OptionGroup { id, active, controls, .. } if id == group_id => {
+                    let ids = controls
+                        .iter()
+                        .filter_map(|inner| match inner {
+                            OptionControlSpec::Dropdown { id, .. }
+                            | OptionControlSpec::Toggle { id, .. }
+                            | OptionControlSpec::Scrubber { id, .. }
+                            | OptionControlSpec::IconAction { id, .. } => Some(id.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    Some((*active, ids))
+                }
+                _ => None,
+            })
+        };
+
+        let session = Arc::new(Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(session, 0, [1280.0, 800.0]);
+        app.exec("d.new", CommandInvocation::new("painter.doc.new", json!({ "width": 400, "height": 300 })));
+        app.exec("t.shape", CommandInvocation::new("painter.tool.select", json!({ "tool": "shape" })));
+
+        // Secondary stroke style dropdowns & Merge Path toggle are folded into OptionGroups.
+        let top_ids: Vec<&str> = app
+            .snapshot
+            .options_bar
+            .controls
+            .iter()
+            .filter_map(|c| match c {
+                OptionControlSpec::Dropdown { id, .. }
+                | OptionControlSpec::Toggle { id, .. }
+                | OptionControlSpec::Scrubber { id, .. }
+                | OptionControlSpec::OptionGroup { id, .. }
+                | OptionControlSpec::IconAction { id, .. }
+                | OptionControlSpec::ColorSwatch { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        for folded in ["shape.dash", "shape.cap", "shape.join", "shape.align", "shape.op", "shape.add_active"] {
+            assert!(!top_ids.contains(&folded), "{folded} should be folded inside an OptionGroup");
+        }
+        assert!(top_ids.contains(&"shape.stroke_style"));
+        assert!(top_ids.contains(&"shape.path_ops"));
+        assert!(top_ids.contains(&"shape.corners"));
+
+        let (style_active, style_children) = group_child_ids(&app, "shape.stroke_style").unwrap_or((false, Vec::new()));
+        assert!(!style_active);
+        assert_eq!(style_children, vec!["shape.dash", "shape.cap", "shape.join", "shape.align"]);
+
+        app.exec("s.dash", CommandInvocation::new("painter.shape.set", json!({ "stroke_dash": "dashed" })));
+        assert_eq!(group_child_ids(&app, "shape.stroke_style").map(|(a, _)| a), Some(true));
+
+        let (ops_active, ops_children) = group_child_ids(&app, "shape.path_ops").unwrap_or((false, Vec::new()));
+        assert!(!ops_active);
+        assert_eq!(ops_children, vec!["shape.op", "shape.add_active"]);
+
+        // Unlinking rectangle corners keeps all 4 corner scrubbers inside `shape.corners`.
+        app.exec("s.unlink", CommandInvocation::new("painter.shape.set", json!({ "corners_linked": false })));
+        let (corners_active, corner_children) = group_child_ids(&app, "shape.corners").unwrap_or((false, Vec::new()));
+        assert!(corners_active);
+        assert_eq!(
+            corner_children,
+            vec!["shape.corners_linked", "shape.corner_tl", "shape.corner_tr", "shape.corner_br", "shape.corner_bl"]
+        );
+
+        // Star keeps Points inline and folds ratio + outer/inner radii into `shape.geometry`.
+        app.exec("s.star", CommandInvocation::new("painter.shape.set", json!({ "kind": "star" })));
+        let (_, star_children) = group_child_ids(&app, "shape.geometry").unwrap_or((false, Vec::new()));
+        assert_eq!(star_children, vec!["shape.star_ratio", "shape.radius", "shape.inner_radius"]);
+
+        // Grid folds style + cols + rows into `shape.grid`.
+        app.exec("s.grid", CommandInvocation::new("painter.shape.set", json!({ "kind": "grid" })));
+        let (_, grid_children) = group_child_ids(&app, "shape.grid").unwrap_or((false, Vec::new()));
+        assert_eq!(grid_children, vec!["shape.grid.style", "shape.grid.cols", "shape.grid.rows"]);
+
+        // Opening the OptionGroup popover renders cleanly.
+        let _ = app.handle_studio_event(StudioEvent::ToggleToolbarPopover {
+            id: "shape.stroke_style".into(),
+            anchor_x: 320.0,
+            anchor_y: 56.0,
+            anchor_h: 24.0,
+        });
+        assert_eq!(
+            app.snapshot.active_toolbar_popover.as_ref().map(|(id, _, _)| id.as_str()),
+            Some("shape.stroke_style")
+        );
     }
 
     #[test]

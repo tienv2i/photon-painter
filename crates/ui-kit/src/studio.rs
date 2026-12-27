@@ -597,6 +597,8 @@ pub enum OptionControlSpec {
     OptionGroup {
         id: String,
         icon: IconId,
+        #[serde(default)]
+        tooltip: String,
         active: bool,
         open: bool,
         enabled: bool,

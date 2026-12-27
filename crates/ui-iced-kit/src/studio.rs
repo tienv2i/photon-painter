@@ -1410,7 +1410,7 @@ fn option_control_widget_with_tip<'a>(
             let boxed = container(ti).height(Length::Fixed(24.0)).align_y(Alignment::Center);
             with_tip_pos_enabled(tokens, boxed, tip, tip_pos, show_tooltips)
         }
-        OptionControlSpec::OptionGroup { id, icon, active, open, enabled, controls } => {
+        OptionControlSpec::OptionGroup { id, icon, tooltip, active, open, enabled, controls } => {
             let selected = *active || *open;
             let color = if !enabled {
                 tokens.text_muted
@@ -1434,7 +1434,7 @@ fn option_control_widget_with_tip<'a>(
             .into();
             let trigger: Element<'a, StudioEvent> =
                 if *enabled { PopoverTriggerWidget::new(id.clone(), body).into() } else { body };
-            let tip = group_tip(controls);
+            let tip = group_tip(tooltip, controls);
             with_tip_pos_enabled(tokens, trigger, &tip, tip_pos, show_tooltips)
         }
         OptionControlSpec::PopoverTrigger { id, label, tooltip: tip, width, open, enabled, brush_tip } => {
