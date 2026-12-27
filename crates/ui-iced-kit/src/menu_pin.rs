@@ -15,6 +15,7 @@ pub(crate) struct AnchoredMenuPin<'a, Message, Theme = iced::Theme, Renderer = i
     preceding_labels: Vec<String>,
     metrics: MenuBarMetrics,
     strip_left_pad: f32,
+    left_offset: f32,
     item_spacing: f32,
     pos_y: f32,
     main_w: f32,
@@ -35,6 +36,7 @@ impl<'a, Message, Theme, Renderer> AnchoredMenuPin<'a, Message, Theme, Renderer>
             preceding_labels,
             metrics,
             strip_left_pad: 8.0,
+            left_offset: 0.0,
             item_spacing: 2.0,
             pos_y,
             main_w,
@@ -56,12 +58,17 @@ impl<'a, Message, Theme, Renderer> AnchoredMenuPin<'a, Message, Theme, Renderer>
             preceding_labels,
             metrics,
             strip_left_pad: 8.0,
+            left_offset: 0.0,
             item_spacing: 2.0,
             pos_y,
             main_w,
             sub_w,
             is_submenu: true,
         }
+    }
+    pub(crate) fn with_left_offset(mut self, left_offset: f32) -> Self {
+        self.left_offset = left_offset.max(0.0);
+        self
     }
 }
 
@@ -93,7 +100,7 @@ where
         let limits = limits.width(Length::Fill).height(Length::Fill);
         let bounds = limits.max();
 
-        let mut btn_x = self.strip_left_pad;
+        let mut btn_x = self.strip_left_pad + self.left_offset;
         for lbl in &self.preceding_labels {
             let para = Renderer::Paragraph::with_text(text::Text {
                 content: lbl.as_str(),

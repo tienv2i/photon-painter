@@ -186,6 +186,24 @@ impl WindowChromeConfig {
     pub const fn active_top_inset(&self, fullscreen: bool) -> f32 {
         if self.custom_titlebar && !fullscreen { WindowChromeMetrics::standard().total_top_inset() } else { 0.0 }
     }
+
+    /// Horizontal width consumed by left-side window control buttons + gap in the unified MenuBar.
+    pub fn menubar_left_cluster_width(&self) -> f32 {
+        if !self.custom_titlebar || self.buttons.left.is_empty() {
+            return 0.0;
+        }
+        let n = self.buttons.left.len() as f32;
+        n * 24.0 + (n - 1.0).max(0.0) * 4.0 + 10.0
+    }
+
+    /// Horizontal width consumed by right-side window control buttons + gap in the unified MenuBar.
+    pub fn menubar_right_cluster_width(&self) -> f32 {
+        if !self.custom_titlebar || self.buttons.right.is_empty() {
+            return 0.0;
+        }
+        let n = self.buttons.right.len() as f32;
+        n * 24.0 + (n - 1.0).max(0.0) * 4.0 + 10.0
+    }
 }
 
 /// Snapshot of display/desktop environment variables used to decide custom CSD vs OS SSD.
@@ -217,12 +235,13 @@ pub fn is_wayland_env(wayland_display: Option<&str>, wayland_socket: Option<&str
     non_empty(wayland_display) || non_empty(wayland_socket)
 }
 
-/// Pure decision helper: whether to use the shared client-side `window_titlebar`.
+/// Pure decision helper: whether to use the shared client-side unified MenuBar/titlebar chrome.
 ///
 /// - `PHOTON_CZ_CSD=1/true/yes` forces custom titlebar on any desktop.
 /// - `PHOTON_CZ_CSD=0/false/no` keeps native OS/WM decorations everywhere.
-/// - Default: enabled automatically on **GNOME Wayland** (where Mutter omits `xdg-decoration` SSD)
-///   and disabled everywhere else (KDE/Sway/Hyprland Wayland SSD, X11, Windows, macOS).
+/// - Default: enabled automatically on **GNOME Wayland** and **KDE Plasma Wayland** so the
+///   MenuBar, centered document title, and window controls share one compact theme-matched row,
+///   and disabled on X11, Sway/Hyprland, Windows, and macOS.
 pub fn should_use_custom_window_chrome(session: DesktopSessionEnv<'_>) -> bool {
     if let Some(raw) = session.csd_override {
         if is_truthy_env(raw) {
@@ -233,7 +252,10 @@ pub fn should_use_custom_window_chrome(session: DesktopSessionEnv<'_>) -> bool {
         }
     }
     is_wayland_env(session.wayland_display, session.wayland_socket)
-        && is_gnome_desktop(session.xdg_current_desktop, session.xdg_session_desktop)
+        && matches!(
+            classify_desktop_env(session.xdg_current_desktop, session.xdg_session_desktop),
+            DesktopEnv::Gnome | DesktopEnv::Kde
+        )
 }
 
 fn is_truthy_env(value: &str) -> bool {
@@ -289,6 +311,70 @@ pub fn parse_double_click_action(raw: &str) -> TitlebarDoubleClickAction {
     }
 }
 
+/// Parses KDE Plasma `~/.config/kwinrc` (`[org.kde.kdecoration2]` `ButtonsOnLeft` / `ButtonsOnRight`).
+///
+/// KDecoration2 button codes: `I` = Minimize, `A` = Maximize, `X` = Close (other codes like
+/// `M` menu, `S` sticky, `H` help, `F`/`B` keep-above/below are ignored).
+pub fn parse_kwinrc_button_layout(raw: &str) -> Option<WindowButtonLayout> {
+    let mut in_section = false;
+    let mut left_raw: Option<&str> = None;
+    let mut right_raw: Option<&str> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = trimmed.eq_ignore_ascii_case("[org.kde.kdecoration2]");
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("ButtonsOnLeft=") {
+            left_raw = Some(rest.trim());
+        } else if let Some(rest) = trimmed.strip_prefix("ButtonsOnRight=") {
+            right_raw = Some(rest.trim());
+        }
+    }
+    if left_raw.is_none() && right_raw.is_none() {
+        return None;
+    }
+    let parse_codes = |codes: &str| -> Vec<WindowControlButton> {
+        codes
+            .chars()
+            .filter_map(|c| match c {
+                'I' => Some(WindowControlButton::Minimize),
+                'A' => Some(WindowControlButton::Maximize),
+                'X' => Some(WindowControlButton::Close),
+                _ => None,
+            })
+            .collect()
+    };
+    let left = left_raw.map_or_else(Vec::new, parse_codes);
+    let mut right = right_raw.map_or_else(
+        || vec![WindowControlButton::Minimize, WindowControlButton::Maximize, WindowControlButton::Close],
+        parse_codes,
+    );
+    if right_raw.is_none() {
+        right.retain(|btn| !left.contains(btn));
+    }
+    if left.is_empty() && right.is_empty() {
+        return None;
+    }
+    Some(WindowButtonLayout { left, right })
+}
+
+#[cfg(target_os = "linux")]
+fn query_kde_kwinrc_button_layout() -> Option<WindowButtonLayout> {
+    let base = env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env::var("HOME").ok().map(|home| format!("{home}/.config")))?;
+    let content = std::fs::read_to_string(format!("{base}/kwinrc")).ok()?;
+    parse_kwinrc_button_layout(&content)
+}
+
 /// Detects the active window chrome configuration for this desktop session.
 pub fn detect_window_chrome_config() -> WindowChromeConfig {
     #[cfg(target_os = "linux")]
@@ -308,9 +394,24 @@ pub fn detect_window_chrome_config() -> WindowChromeConfig {
         if !custom_titlebar {
             return WindowChromeConfig { custom_titlebar: false, ..WindowChromeConfig::default() };
         }
-        let buttons = query_portal_button_layout().or_else(query_gsettings_button_layout).unwrap_or_default();
-        let double_click = query_gsettings_double_click_action().unwrap_or_default();
-        WindowChromeConfig { custom_titlebar: true, buttons, double_click }
+        match classify_desktop_env(xdg_current.as_deref(), xdg_session.as_deref()) {
+            DesktopEnv::Kde => {
+                let buttons = query_kde_kwinrc_button_layout().unwrap_or_default();
+                WindowChromeConfig {
+                    custom_titlebar: true,
+                    buttons,
+                    double_click: TitlebarDoubleClickAction::ToggleMaximize,
+                }
+            }
+            DesktopEnv::Gnome => {
+                let buttons = query_portal_button_layout().or_else(query_gsettings_button_layout).unwrap_or_default();
+                let double_click = query_gsettings_double_click_action().unwrap_or_default();
+                WindowChromeConfig { custom_titlebar: true, buttons, double_click }
+            }
+            DesktopEnv::Wlroots | DesktopEnv::Other => {
+                WindowChromeConfig { custom_titlebar: true, ..WindowChromeConfig::default() }
+            }
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -630,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_chrome_enables_automatically_only_on_gnome_wayland_unless_overridden() {
+    fn custom_chrome_enables_automatically_on_gnome_and_kde_wayland_unless_overridden() {
         let gnome_wayland = DesktopSessionEnv {
             xdg_current_desktop: Some("GNOME"),
             xdg_session_desktop: Some("gnome"),
@@ -641,17 +742,54 @@ mod tests {
         assert!(should_use_custom_window_chrome(gnome_wayland));
         assert!(!should_use_custom_window_chrome(DesktopSessionEnv { csd_override: Some("0"), ..gnome_wayland }));
         assert!(!should_use_custom_window_chrome(DesktopSessionEnv { wayland_display: None, ..gnome_wayland }));
-        assert!(!should_use_custom_window_chrome(DesktopSessionEnv {
+        let kde_wayland = DesktopSessionEnv {
             xdg_current_desktop: Some("KDE"),
             xdg_session_desktop: Some("plasma"),
+            ..gnome_wayland
+        };
+        assert!(should_use_custom_window_chrome(kde_wayland));
+        assert!(!should_use_custom_window_chrome(DesktopSessionEnv { csd_override: Some("0"), ..kde_wayland }));
+        assert!(!should_use_custom_window_chrome(DesktopSessionEnv { wayland_display: None, ..kde_wayland }));
+        assert!(!should_use_custom_window_chrome(DesktopSessionEnv {
+            xdg_current_desktop: Some("Hyprland"),
+            xdg_session_desktop: Some("hyprland"),
             ..gnome_wayland
         }));
         assert!(should_use_custom_window_chrome(DesktopSessionEnv {
-            xdg_current_desktop: Some("KDE"),
-            xdg_session_desktop: Some("plasma"),
+            xdg_current_desktop: Some("Hyprland"),
+            xdg_session_desktop: Some("hyprland"),
             csd_override: Some("1"),
             ..gnome_wayland
         }));
+    }
+
+    #[test]
+    fn parses_kde_kwinrc_button_layout() {
+        let right = parse_kwinrc_button_layout("[org.kde.kdecoration2]\nButtonsOnLeft=MS\nButtonsOnRight=HIAX\n");
+        assert_eq!(
+            right,
+            Some(WindowButtonLayout {
+                left: vec![],
+                right: vec![WindowControlButton::Minimize, WindowControlButton::Maximize, WindowControlButton::Close],
+            })
+        );
+        let left = parse_kwinrc_button_layout("[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=\n");
+        assert_eq!(
+            left,
+            Some(WindowButtonLayout {
+                left: vec![WindowControlButton::Close, WindowControlButton::Minimize, WindowControlButton::Maximize],
+                right: vec![],
+            })
+        );
+        let left_only_key = parse_kwinrc_button_layout("[org.kde.kdecoration2]\nButtonsOnLeft=X\n");
+        assert_eq!(
+            left_only_key,
+            Some(WindowButtonLayout {
+                left: vec![WindowControlButton::Close],
+                right: vec![WindowControlButton::Minimize, WindowControlButton::Maximize],
+            })
+        );
+        assert_eq!(parse_kwinrc_button_layout("[Windows]\nPlacement=Centered\n"), None);
     }
 
     #[test]

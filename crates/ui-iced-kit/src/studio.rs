@@ -334,18 +334,8 @@ pub fn themed_menubar_with_chrome<'a, M: Clone + 'a>(
         items.into()
     } else {
         let menu_labels: Vec<String> = model.menus.iter().map(|top| top.label.clone()).collect();
-        let left_btns_w = if chrome.buttons.left.is_empty() {
-            0.0
-        } else {
-            let n = chrome.buttons.left.len() as f32;
-            n * 24.0 + (n - 1.0).max(0.0) * 4.0 + 10.0
-        };
-        let right_btns_w = if chrome.buttons.right.is_empty() {
-            0.0
-        } else {
-            let n = chrome.buttons.right.len() as f32;
-            n * 24.0 + (n - 1.0).max(0.0) * 4.0 + 10.0
-        };
+        let left_btns_w = chrome.menubar_left_cluster_width();
+        let right_btns_w = chrome.menubar_right_cluster_width();
         let title_el: Element<'a, M> = container(
             text(title_label.clone())
                 .size(tokens.raw.font_size_sm)
@@ -378,6 +368,31 @@ pub fn menubar_dropdown_overlay<'a, Message: 'a>(
     model: &'a MenuBarModel,
     open_menu_id: &'a str,
     open_submenu_id: Option<&'a str>,
+    window_size: Size,
+    map_event: fn(StudioEvent) -> Message,
+) -> Element<'a, Message> {
+    menubar_dropdown_overlay_with_left_offset(
+        tokens,
+        base,
+        model,
+        open_menu_id,
+        open_submenu_id,
+        0.0,
+        window_size,
+        map_event,
+    )
+}
+
+/// Renders an open dropdown menu anchored beneath its top MenuBar button with an optional left
+/// offset (e.g. when left-side CSD window buttons precede the MenuBar strip).
+#[allow(clippy::too_many_arguments)]
+pub fn menubar_dropdown_overlay_with_left_offset<'a, Message: 'a>(
+    tokens: ThemeTokens,
+    base: Element<'a, Message>,
+    model: &'a MenuBarModel,
+    open_menu_id: &'a str,
+    open_submenu_id: Option<&'a str>,
+    left_offset: f32,
     window_size: Size,
     map_event: fn(StudioEvent) -> Message,
 ) -> Element<'a, Message> {
@@ -471,7 +486,9 @@ pub fn menubar_dropdown_overlay<'a, Message: 'a>(
         .into();
 
     let anchored_menu: Element<'a, StudioEvent> =
-        AnchoredMenuPin::main_menu(menu_card, preceding_labels.clone(), m, anchor_y, menu_w).into();
+        AnchoredMenuPin::main_menu(menu_card, preceding_labels.clone(), m, anchor_y, menu_w)
+            .with_left_offset(left_offset)
+            .into();
 
     let mut overlay_stack =
         stack![base, dismiss.map(map_event), anchored_menu.map(map_event)].width(Length::Fill).height(Length::Fill);
@@ -494,7 +511,9 @@ pub fn menubar_dropdown_overlay<'a, Message: 'a>(
         );
         let sub_card = build_submenu_card(tokens, m, children, sub_w, sub_avail_h);
         let anchored_sub: Element<'a, StudioEvent> =
-            AnchoredMenuPin::submenu(sub_card, preceding_labels, m, sub_y, menu_w, sub_w).into();
+            AnchoredMenuPin::submenu(sub_card, preceding_labels, m, sub_y, menu_w, sub_w)
+                .with_left_offset(left_offset)
+                .into();
         overlay_stack = overlay_stack.push(anchored_sub.map(map_event));
     }
 

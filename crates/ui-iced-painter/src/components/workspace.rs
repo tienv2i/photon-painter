@@ -211,6 +211,7 @@ pub fn view<'a>(
     gpu: CanvasGpuView<'a>,
     window_size: Size,
 ) -> Element<'a, PainterMsg> {
+    let menubar_left_offset = gpu.chrome.menubar_left_cluster_width();
     let menu_bar = studio::themed_menubar_with_chrome(
         tokens,
         &snap.menu_bar,
@@ -349,12 +350,13 @@ pub fn view<'a>(
     };
 
     let base: Element<'a, PainterMsg> = if let Some(open_id) = snap.open_menu_id.as_deref() {
-        studio::menubar_dropdown_overlay(
+        studio::menubar_dropdown_overlay_with_left_offset(
             tokens,
             base_with_tab_menu,
             &snap.menu_bar,
             open_id,
             snap.hovered_submenu_id.as_deref(),
+            menubar_left_offset,
             window_size,
             PainterMsg::Studio,
         )

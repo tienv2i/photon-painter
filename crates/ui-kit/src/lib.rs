@@ -42,8 +42,8 @@ pub use desktop::{
     DesktopEnv, DesktopSessionEnv, FontScaleWatcher, MAX_FONT_SCALE, MIN_FONT_SCALE, TitlebarDoubleClickAction,
     WindowButtonLayout, WindowChromeConfig, WindowChromeMetrics, WindowControlButton, WindowResizeEdge,
     classify_desktop_env, detect_desktop_env, detect_system_font_scale, detect_window_chrome_config,
-    effective_ui_scale_multiplier, is_wayland_session, parse_kcmfonts_dpi_scale, resolve_ui_scale,
-    spawn_wayland_font_scale_watcher,
+    effective_ui_scale_multiplier, is_wayland_session, parse_kcmfonts_dpi_scale, parse_kwinrc_button_layout,
+    resolve_ui_scale, spawn_wayland_font_scale_watcher,
 };
 pub use dialog::{
     DialogButtonModel, DialogFieldGroupModel, DialogFieldModel, DialogMetrics, DialogTabModel, DialogViewModel,
