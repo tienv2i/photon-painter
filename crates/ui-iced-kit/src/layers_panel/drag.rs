@@ -20,21 +20,44 @@ struct List<'a> {
     rows: &'a [LayerRowSpec],
     accent: iced::Color,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropTarget {
+    Line { target: u64, above: bool },
+    IntoGroup(u64),
+}
+
 #[derive(Default)]
 struct Drag {
     source: Option<u64>,
-    hover: Option<u64>,
+    hover: Option<DropTarget>,
 }
 
 impl Drag {
-    fn finish(&mut self, target: Option<u64>, above: bool) -> Option<StudioEvent> {
+    fn finish(&mut self, target: Option<DropTarget>) -> Option<StudioEvent> {
         self.hover = None;
         let source = self.source.take()?;
-        let target = target.filter(|&id| id != source)?;
-        Some(StudioEvent::RunCommand {
-            command_id: "painter.layer.reorder".into(),
-            params: json!({"id":source,"drop_at":target,"drop_above":above}),
-        })
+        let target = target?;
+        match target {
+            DropTarget::IntoGroup(group_id) if group_id != source => Some(StudioEvent::RunCommand {
+                command_id: "painter.layer.reorder".into(),
+                params: json!({ "id": source, "parent_id": group_id }),
+            }),
+            DropTarget::Line { target, above } if target != source => Some(StudioEvent::RunCommand {
+                command_id: "painter.layer.reorder".into(),
+                params: json!({ "id": source, "drop_at": target, "drop_above": above }),
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn classify_drop_target(row: &LayerRowSpec, bounds: Rectangle, cursor_y: f32) -> DropTarget {
+    let h = bounds.height.max(1.0);
+    let frac = ((cursor_y - bounds.y) / h).clamp(0.0, 1.0);
+    if row.is_group && (0.25..=0.75).contains(&frac) {
+        DropTarget::IntoGroup(row.id)
+    } else {
+        DropTarget::Line { target: row.id, above: frac < 0.5 }
     }
 }
 
@@ -86,11 +109,12 @@ impl Widget<StudioEvent, Theme, iced::Renderer> for List<'_> {
     ) {
         let st = tree.state.downcast_mut::<Drag>();
         let hit = || {
+            let pos = cursor.position_over(*viewport)?;
             layout
                 .children()
                 .zip(self.rows)
-                .find(|(node, _)| cursor.is_over(node.bounds()) && cursor.is_over(*viewport))
-                .map(|(_, row)| row.id)
+                .find(|(node, _)| node.bounds().contains(pos))
+                .map(|(node, row)| classify_drop_target(row, node.bounds(), pos.y))
         };
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -118,7 +142,9 @@ impl Widget<StudioEvent, Theme, iced::Renderer> for List<'_> {
                 return;
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if st.source.is_some() => {
-                let next = hit().filter(|&id| Some(id) != st.source);
+                let next = hit().filter(|t| match t {
+                    DropTarget::IntoGroup(id) | DropTarget::Line { target: id, .. } => Some(*id) != st.source,
+                });
                 if next != st.hover {
                     st.hover = next;
                     shell.request_redraw();
@@ -126,9 +152,7 @@ impl Widget<StudioEvent, Theme, iced::Renderer> for List<'_> {
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if st.source.is_some() => {
                 let target = hit();
-                let position = |id| self.rows.iter().position(|row| Some(row.id) == id);
-                let above = position(st.source) > position(target);
-                if let Some(ev) = st.finish(target, above) {
+                if let Some(ev) = st.finish(target) {
                     shell.publish(ev);
                 }
                 shell.capture_event();
@@ -179,16 +203,33 @@ impl Widget<StudioEvent, Theme, iced::Renderer> for List<'_> {
         self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
 
         let drag = tree.state.downcast_ref::<Drag>();
-        if let Some(id) = drag.hover
-            && let Some((node, index)) =
-                layout.children().zip(0..).find(|(_, i)| self.rows.get(*i).is_some_and(|r| r.id == id))
-        {
-            let mut bounds = node.bounds();
-            if self.rows.iter().position(|r| Some(r.id) == drag.source).is_some_and(|s| s < index) {
-                bounds.y += bounds.height;
+        if let Some(target) = drag.hover {
+            let target_id = match target {
+                DropTarget::IntoGroup(id) | DropTarget::Line { target: id, .. } => id,
+            };
+            if let Some((node, _)) =
+                layout.children().zip(0..).find(|(_, i)| self.rows.get(*i).is_some_and(|r| r.id == target_id))
+            {
+                let bounds = node.bounds();
+                match target {
+                    DropTarget::IntoGroup(_) => {
+                        let fill = iced::Color { a: 0.16, ..self.accent };
+                        renderer.fill_quad(
+                            renderer::Quad {
+                                bounds,
+                                border: iced::Border { color: self.accent, width: 1.5, radius: 4.0.into() },
+                                ..Default::default()
+                            },
+                            fill,
+                        );
+                    }
+                    DropTarget::Line { above, .. } => {
+                        let y = if above { bounds.y } else { bounds.y + bounds.height - 2.0 };
+                        let line = Rectangle { x: bounds.x, y, width: bounds.width, height: 2.0 };
+                        renderer.fill_quad(renderer::Quad { bounds: line, ..Default::default() }, self.accent);
+                    }
+                }
             }
-            bounds.height = 2.0;
-            renderer.fill_quad(renderer::Quad { bounds, ..Default::default() }, self.accent);
         }
     }
     fn overlay<'b>(
@@ -205,17 +246,31 @@ impl Widget<StudioEvent, Theme, iced::Renderer> for List<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drag, StudioEvent};
+    use super::{Drag, DropTarget, StudioEvent};
     #[test]
     fn drop_only_once_on_different_row() {
         let mut d = Drag { source: Some(7), hover: None };
-        assert!(d.finish(Some(7), false).is_none());
+        assert!(d.finish(Some(DropTarget::Line { target: 7, above: false })).is_none());
         d.source = Some(7);
-        assert!(d.finish(None, false).is_none());
+        assert!(d.finish(None).is_none());
         d.source = Some(7);
-        assert!(
-            matches!(d.finish(Some(9),true),Some(StudioEvent::RunCommand{params,..}) if params["id"]==7 && params["drop_at"]==9)
-        );
-        assert!(d.finish(Some(9), true).is_none());
+        assert!(matches!(
+            d.finish(Some(DropTarget::Line { target: 9, above: true })),
+            Some(StudioEvent::RunCommand { params, .. })
+                if params["id"] == 7 && params["drop_at"] == 9 && params["drop_above"] == true
+        ));
+        assert!(d.finish(Some(DropTarget::Line { target: 9, above: true })).is_none());
+    }
+
+    #[test]
+    fn drop_into_group_emits_parent_id() {
+        let mut d = Drag { source: Some(7), hover: None };
+        assert!(matches!(
+            d.finish(Some(DropTarget::IntoGroup(3))),
+            Some(StudioEvent::RunCommand { params, .. })
+                if params["id"] == 7 && params["parent_id"] == 3
+        ));
+        d.source = Some(3);
+        assert!(d.finish(Some(DropTarget::IntoGroup(3))).is_none());
     }
 }

@@ -1,5 +1,7 @@
 //! Tool rail and right sidebar snapshot builders.
 
+use std::collections::HashSet;
+
 use photon_painter_engine::painter::{BlurBrushMode, RetouchState, ToneMode};
 use photon_painter_engine::{
     AdjustmentData, BlendMode, ChannelMask, ChannelTarget, ColorMode, IconId, LassoMode, LayerEditTarget, LayerKind,
@@ -8,7 +10,7 @@ use photon_painter_engine::{
 };
 use photon_painter_ui_kit::{
     ArrangeActionSpec, ArrangePanelSpec, BrushDynamicsUiSpec, BrushPresetEntrySpec, BrushesPanelSpec, ChannelRowKind,
-    ChannelRowSpec, ChannelsPanelSpec, ColorPanelSpec, HistoryEntrySpec, HistoryPanelSpec, LayerRowSpec,
+    ChannelRowSpec, ChannelsPanelSpec, ColorPanelSpec, HistoryEntrySpec, HistoryPanelSpec, LayerRowKind, LayerRowSpec,
     LayersPanelSpec, NavigatorPanelSpec, OptionControlSpec, PathRowSpec, PathsPanelSpec, RightSidebarSpec,
     SidebarGroupSpec, SidebarPanelTab, SwatchEntrySpec, SwatchesPanelSpec, ToolItemSpec, ToolRailSpec, ToolSectionSpec,
     ToolSlotSpec, format_hex_rgb, rgb_to_hsv,
@@ -479,6 +481,9 @@ pub(crate) fn build_layers_panel(
             bg_clone_label: tr("painter.layers.bg_clone"),
             fg_rgba,
             add_kind_tooltip: tr("painter.layers.add_kind_tip"),
+            selected_children_tooltip: tr("painter.layers.selected_children_tip"),
+            hidden_by_parent_tooltip: tr("painter.layers.hidden_by_parent"),
+            locked_by_parent_tooltip: tr("painter.layers.locked_by_parent"),
             rows: Vec::new(),
         };
     };
@@ -559,33 +564,88 @@ pub(crate) fn build_layers_panel(
         bg_clone_label: tr("painter.layers.bg_clone"),
         fg_rgba,
         add_kind_tooltip: tr("painter.layers.add_kind_tip"),
+        selected_children_tooltip: tr("painter.layers.selected_children_tip"),
+        hidden_by_parent_tooltip: tr("painter.layers.hidden_by_parent"),
+        locked_by_parent_tooltip: tr("painter.layers.locked_by_parent"),
         rows,
     }
 }
 
-fn has_selected_descendant(node: &LayerNode, selected: &[u64]) -> bool {
-    match &node.kind {
-        LayerKind::Group { children, .. } => {
-            children.iter().any(|c| selected.contains(&c.id) || has_selected_descendant(c, selected))
+fn layer_row_kind_and_meta(kind: &LayerKind, expanded: bool) -> (LayerRowKind, &'static str, IconId) {
+    match kind {
+        LayerKind::Raster(_) => (LayerRowKind::Raster, "painter.layers.kind.raster", IconId::Layers),
+        LayerKind::Vector(_) => (LayerRowKind::Vector, "painter.layers.kind.vector", IconId::Shape),
+        LayerKind::Blend(_) => (LayerRowKind::Blend, "painter.layers.kind.blend", IconId::BlendTool),
+        LayerKind::Text(_) => (LayerRowKind::Text, "painter.layers.kind.text", IconId::Text),
+        LayerKind::Group { vector_layer: true, .. } => {
+            (LayerRowKind::VectorGroup, "painter.layers.kind.vector_group", IconId::Paths)
         }
-        _ => false,
+        LayerKind::Group { vector_layer: false, .. } => (
+            LayerRowKind::Group,
+            "painter.layers.kind.group",
+            if expanded { IconId::FolderOpen } else { IconId::Folder },
+        ),
+        LayerKind::SolidFill { .. } => (LayerRowKind::SolidFill, "painter.layers.kind.solid_fill", IconId::Fill),
+        LayerKind::GradientFill(_) => {
+            (LayerRowKind::GradientFill, "painter.layers.kind.gradient_fill", IconId::Gradient)
+        }
+        LayerKind::Adjustment(_) => (LayerRowKind::Adjustment, "painter.layers.kind.adjustment", IconId::Adjustments),
+        LayerKind::Clone { .. } => (LayerRowKind::Clone, "painter.layers.kind.clone", IconId::CloneStamp),
+        LayerKind::File(_) => (LayerRowKind::File, "painter.layers.kind.file", IconId::NewFile),
     }
 }
 
-pub(crate) fn collect_layer_rows(
-    doc: &PainterDocument,
-    layers: &[LayerNode],
+struct LayerWalkCtx<'a> {
+    doc: &'a PainterDocument,
+    selected: HashSet<u64>,
+    primary_id: Option<u64>,
     include_collapsed: bool,
     editing_mask: bool,
+    tr: &'a dyn Fn(&str) -> String,
+}
+
+struct LayerWalkScope {
+    parent_id: Option<u64>,
     depth: usize,
-    tr: &dyn Fn(&str) -> String,
+    parent_visible: bool,
+    parent_locked: bool,
+    ancestor_continues: Vec<bool>,
+    path_prefix: String,
+}
+
+fn count_selected_in_slice(layers: &[LayerNode], selected: &HashSet<u64>) -> usize {
+    let mut total = 0;
+    for l in layers {
+        if selected.contains(&l.id) {
+            total += 1;
+        }
+        match &l.kind {
+            LayerKind::Group { children, .. } => total += count_selected_in_slice(children, selected),
+            LayerKind::Blend(blend) => total += count_selected_in_slice(&blend.keys, selected),
+            _ => {}
+        }
+    }
+    total
+}
+
+fn walk_layer_rows(
+    ctx: &LayerWalkCtx<'_>,
+    layers: &[LayerNode],
+    scope: &LayerWalkScope,
     out: &mut Vec<LayerRowSpec>,
-) {
+) -> usize {
+    let mut selected_in_slice = 0;
     for (rev_idx, l) in layers.iter().rev().enumerate() {
         let orig_idx = layers.len() - 1 - rev_idx;
+        let is_last_sibling = rev_idx + 1 == layers.len();
         let above = layers.get(orig_idx + 1);
         let is_clipping_base = !l.clip_to_below && above.is_some_and(|a| a.clip_to_below);
-        let is_active = Some(l.id) == doc.active_layer_id;
+        let is_active_doc = Some(l.id) == ctx.doc.active_layer_id;
+        let selected = ctx.selected.contains(&l.id);
+        let is_primary = selected && ctx.primary_id == Some(l.id);
+        if selected {
+            selected_in_slice += 1;
+        }
         let is_group = matches!(l.kind, LayerKind::Group { .. } | LayerKind::Blend(_));
         let is_vector_layer = l.kind.is_vector_layer();
         let child_count = match &l.kind {
@@ -593,51 +653,51 @@ pub(crate) fn collect_layer_rows(
             LayerKind::Blend(b) => b.keys.len().min(u16::MAX as usize) as u16,
             _ => 0,
         };
-        let kind_icon = match &l.kind {
-            LayerKind::Raster(_) => IconId::Layers,
-            LayerKind::Vector(_) => IconId::Shape,
-            LayerKind::Blend(_) => IconId::Shape,
-            LayerKind::Text(_) => IconId::Text,
-            LayerKind::Group { vector_layer: true, .. } => IconId::Paths,
-            LayerKind::Group { vector_layer: false, .. } => {
-                if l.expanded {
-                    IconId::FolderOpen
-                } else {
-                    IconId::Folder
-                }
-            }
-            LayerKind::SolidFill { .. } => IconId::Fill,
-            LayerKind::GradientFill(_) => IconId::Gradient,
-            LayerKind::Adjustment(_) => IconId::Adjustments,
-            LayerKind::Clone { .. } => IconId::CloneStamp,
-            LayerKind::File(_) => IconId::FolderOpen,
-        };
+        let (kind, kind_i18n, kind_icon) = layer_row_kind_and_meta(&l.kind, l.expanded);
         let fill_swatch = match &l.kind {
             LayerKind::SolidFill { color } => Some(*color),
             _ => None,
         };
+        let effective_visible = scope.parent_visible && l.visible;
+        let effective_locked = scope.parent_locked || l.locked;
+        let is_default_blend = if matches!(l.kind, LayerKind::Group { .. }) {
+            l.blend == BlendMode::PassThrough
+        } else {
+            l.blend == BlendMode::Normal
+        };
+        let path_label =
+            if scope.path_prefix.is_empty() { l.name.clone() } else { format!("{} / {}", scope.path_prefix, l.name) };
+        let row_idx = out.len();
         out.push(LayerRowSpec {
             id: l.id,
             name: l.name.clone(),
-            kind_label: l.kind.kind_name().to_string(),
-            blend_label: tr(l.blend.i18n_key()),
+            kind_label: (ctx.tr)(kind_i18n),
+            kind,
+            blend_label: (ctx.tr)(l.blend.i18n_key()),
+            is_default_blend,
             opacity_pct: (l.opacity * 100.0).round().clamp(0.0, 100.0) as u8,
             visible: l.visible,
-            active: {
-                let sel = doc.move_layer_ids();
-                sel.contains(&l.id) || (!l.expanded && has_selected_descendant(l, sel))
-            },
+            effective_visible,
+            active: selected,
+            selected,
+            is_primary,
+            selected_descendants: 0,
             locked: l.locked,
+            effective_locked,
             lock_alpha: l.lock_alpha,
             is_group,
             is_vector_layer,
             child_count,
             expanded: l.expanded,
-            depth: depth.min(255) as u8,
+            parent_id: scope.parent_id,
+            depth: scope.depth.min(255) as u8,
+            is_last_sibling,
+            ancestor_continues: scope.ancestor_continues.clone(),
+            path_label: path_label.clone(),
             has_mask: l.mask.is_some(),
             mask_enabled: l.mask.as_ref().is_some_and(|m| m.enabled),
             mask_linked: l.mask.as_ref().is_none_or(|m| m.linked),
-            editing_mask: is_active && editing_mask && l.mask.is_some(),
+            editing_mask: is_active_doc && ctx.editing_mask && l.mask.is_some(),
             clip_to_below: l.clip_to_below,
             inherit_alpha: l.inherit_alpha,
             is_clipping_base,
@@ -654,18 +714,66 @@ pub(crate) fn collect_layer_rows(
                     | LayerKind::Text(_)
                     | LayerKind::Group { vector_layer: true, .. }
             ),
-            can_merge_down: photon_painter_engine::painter::can_merge_down(doc, l.id),
+            can_merge_down: photon_painter_engine::painter::can_merge_down(ctx.doc, l.id),
         });
-        match &l.kind {
-            LayerKind::Group { children, .. } if l.expanded || include_collapsed => {
-                collect_layer_rows(doc, children, include_collapsed, editing_mask, depth + 1, tr, out);
-            }
-            LayerKind::Blend(blend) if l.expanded || include_collapsed => {
-                collect_layer_rows(doc, &blend.keys, include_collapsed, editing_mask, depth + 1, tr, out);
-            }
-            _ => {}
+
+        let children_slice: Option<&[LayerNode]> = match &l.kind {
+            LayerKind::Group { children, .. } => Some(children),
+            LayerKind::Blend(blend) => Some(&blend.keys),
+            _ => None,
+        };
+        if let Some(children) = children_slice {
+            let desc_selected = if l.expanded || ctx.include_collapsed {
+                let mut child_ancestors = scope.ancestor_continues.clone();
+                if scope.depth > 0 {
+                    child_ancestors.push(!is_last_sibling);
+                }
+                let child_scope = LayerWalkScope {
+                    parent_id: Some(l.id),
+                    depth: scope.depth + 1,
+                    parent_visible: effective_visible,
+                    parent_locked: effective_locked,
+                    ancestor_continues: child_ancestors,
+                    path_prefix: path_label,
+                };
+                walk_layer_rows(ctx, children, &child_scope, out)
+            } else {
+                count_selected_in_slice(children, &ctx.selected)
+            };
+            out[row_idx].selected_descendants = desc_selected.min(u16::MAX as usize) as u16;
+            selected_in_slice += desc_selected;
         }
     }
+    selected_in_slice
+}
+
+pub(crate) fn collect_layer_rows(
+    doc: &PainterDocument,
+    layers: &[LayerNode],
+    include_collapsed: bool,
+    editing_mask: bool,
+    depth: usize,
+    tr: &dyn Fn(&str) -> String,
+    out: &mut Vec<LayerRowSpec>,
+) {
+    let sel_slice = doc.move_layer_ids();
+    let ctx = LayerWalkCtx {
+        doc,
+        selected: sel_slice.iter().copied().collect(),
+        primary_id: sel_slice.first().copied(),
+        include_collapsed,
+        editing_mask,
+        tr,
+    };
+    let scope = LayerWalkScope {
+        parent_id: None,
+        depth,
+        parent_visible: true,
+        parent_locked: false,
+        ancestor_continues: Vec::new(),
+        path_prefix: String::new(),
+    };
+    let _ = walk_layer_rows(&ctx, layers, &scope, out);
 }
 
 pub(crate) fn summary_tab(id: &str, label: String, icon: IconId, summary_lines: Vec<String>) -> SidebarPanelTab {

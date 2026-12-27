@@ -371,6 +371,76 @@ fn layers_lock_arrange_strip<'a>(
     .into()
 }
 
+const MAX_VISUAL_DEPTH: usize = 5;
+const TREE_INDENT_PX: f32 = 14.0;
+const TREE_GUIDE_HEIGHT_PX: f32 = 30.0;
+
+fn layer_subtitle_text(item: &LayerRowSpec) -> String {
+    let mut parts = vec![item.kind_label.clone()];
+    if item.opacity_pct < 100 {
+        parts.push(format!("{}%", item.opacity_pct));
+    }
+    if !item.is_default_blend && !item.blend_label.is_empty() {
+        parts.push(item.blend_label.clone());
+    }
+    parts.join(" · ")
+}
+
+fn tree_indent_guides<'a>(tokens: ThemeTokens, item: &'a LayerRowSpec) -> Option<Element<'a, StudioEvent>> {
+    let visual_depth = usize::from(item.depth).min(MAX_VISUAL_DEPTH);
+    if visual_depth == 0 {
+        return None;
+    }
+    let guide_col = Color { a: 0.65, ..tokens.border };
+    let mut guides = row![].spacing(0).align_y(Alignment::Center);
+    let ancestor_cols = visual_depth.saturating_sub(1);
+    for col in 0..ancestor_cols {
+        let continues = item.ancestor_continues.get(col).copied().unwrap_or(false);
+        let cell: Element<'a, StudioEvent> = if continues {
+            container(container(space()).width(Length::Fixed(1.0)).height(Length::Fixed(TREE_GUIDE_HEIGHT_PX)).style(
+                move |_| container::Style {
+                    background: Some(Background::Color(guide_col)),
+                    ..container::Style::default()
+                },
+            ))
+            .width(Length::Fixed(TREE_INDENT_PX))
+            .height(Length::Fixed(TREE_GUIDE_HEIGHT_PX))
+            .align_x(iced::alignment::Horizontal::Center)
+            .into()
+        } else {
+            space::horizontal().width(Length::Fixed(TREE_INDENT_PX)).into()
+        };
+        guides = guides.push(cell);
+    }
+
+    // Final branch column: L-connector for last sibling, T-connector otherwise.
+    let half_h = TREE_GUIDE_HEIGHT_PX * 0.5;
+    let v_line_h = if item.is_last_sibling { half_h } else { TREE_GUIDE_HEIGHT_PX };
+    let v_line = container(space()).width(Length::Fixed(1.0)).height(Length::Fixed(v_line_h)).style(move |_| {
+        container::Style { background: Some(Background::Color(guide_col)), ..container::Style::default() }
+    });
+    let h_tick =
+        container(space()).width(Length::Fixed(TREE_INDENT_PX * 0.5)).height(Length::Fixed(1.0)).style(move |_| {
+            container::Style { background: Some(Background::Color(guide_col)), ..container::Style::default() }
+        });
+    let branch_right = column![space::vertical().height(Length::Fixed(half_h - 0.5)), h_tick]
+        .width(Length::Fixed(TREE_INDENT_PX * 0.5))
+        .height(Length::Fixed(TREE_GUIDE_HEIGHT_PX));
+    let branch_col = row![
+        space::horizontal().width(Length::Fixed(TREE_INDENT_PX * 0.5 - 1.0)),
+        container(v_line)
+            .width(Length::Fixed(1.0))
+            .height(Length::Fixed(TREE_GUIDE_HEIGHT_PX))
+            .align_y(iced::alignment::Vertical::Top),
+        branch_right,
+    ]
+    .spacing(0)
+    .width(Length::Fixed(TREE_INDENT_PX))
+    .height(Length::Fixed(TREE_GUIDE_HEIGHT_PX));
+
+    Some(guides.push(branch_col).into())
+}
+
 fn layer_row_widget<'a>(
     tokens: ThemeTokens,
     layers: &'a LayersPanelSpec,
@@ -379,8 +449,20 @@ fn layer_row_widget<'a>(
     mask_thumb: Option<&'a image::Handle>,
 ) -> Element<'a, StudioEvent> {
     let lid = item.id;
+    let is_selected = item.selected || item.active;
     let vis_icon = if item.visible { IconId::Eye } else { IconId::EyeOff };
-    let vis_color = if item.visible { tokens.text } else { tokens.text_muted };
+    let vis_color = if !item.visible {
+        tokens.text_muted
+    } else if !item.effective_visible {
+        Color { a: 0.42, ..tokens.text_muted }
+    } else {
+        tokens.text
+    };
+    let vis_tip = if item.visible && !item.effective_visible && !layers.hidden_by_parent_tooltip.is_empty() {
+        &layers.hidden_by_parent_tooltip
+    } else {
+        &layers.visibility_tooltip
+    };
     let vis_btn = with_tip(
         tokens,
         button(center(vector_icon_widget(vis_icon, 12.0, vis_color)))
@@ -389,10 +471,21 @@ fn layer_row_widget<'a>(
             .padding(0)
             .style(flat_row_style(tokens, false))
             .on_press(StudioEvent::ToggleLayerVisibility(lid)),
-        &layers.visibility_tooltip,
+        vis_tip,
     );
 
     let mut row_items = row![].spacing(3).align_y(Alignment::Center).width(Length::Fill);
+
+    // Fixed 2px primary-layer accent bar (transparent when non-primary to keep columns stable)
+    let primary_bar_col = if item.is_primary { tokens.accent } else { Color::TRANSPARENT };
+    row_items =
+        row_items.push(container(space()).width(Length::Fixed(2.0)).height(Length::Fixed(28.0)).style(move |_| {
+            container::Style {
+                background: Some(Background::Color(primary_bar_col)),
+                border: Border { radius: 1.0.into(), ..Border::default() },
+                ..container::Style::default()
+            }
+        }));
 
     // Optional PhotoCraft color label strip on the left edge
     if let Some(tag_rgba) = item.label_color {
@@ -409,15 +502,17 @@ fn layer_row_widget<'a>(
 
     row_items = row_items.push(vis_btn);
 
-    if item.depth > 0 {
-        row_items = row_items.push(space::horizontal().width(Length::Fixed(f32::from(item.depth) * 12.0)));
+    if let Some(guides) = tree_indent_guides(tokens, item) {
+        row_items = row_items.push(guides);
     }
     if item.clip_to_below {
         row_items = row_items.push(vector_icon_widget(IconId::ClippingMask, 11.0, tokens.accent));
     }
-    if item.is_group {
+
+    // Reserve identical 16px chevron slot for every row so hierarchy columns stay aligned
+    let chevron_slot: Element<'a, StudioEvent> = if item.is_group {
         let chev = if item.expanded { IconId::ChevronDown } else { IconId::ChevronRight };
-        let expand_btn = button(center(vector_icon_widget(chev, 10.0, tokens.text_muted)))
+        button(center(vector_icon_widget(chev, 10.0, tokens.text_muted)))
             .width(Length::Fixed(16.0))
             .height(Length::Fixed(24.0))
             .padding(0)
@@ -425,9 +520,12 @@ fn layer_row_widget<'a>(
             .on_press(StudioEvent::RunCommand {
                 command_id: "painter.layer.setExpanded".to_string(),
                 params: json!({ "id": lid }),
-            });
-        row_items = row_items.push(expand_btn);
-    }
+            })
+            .into()
+    } else {
+        space::horizontal().width(Length::Fixed(16.0)).into()
+    };
+    row_items = row_items.push(chevron_slot);
 
     // 26x26 Layer Thumbnail / Kind Preview (Ctrl+Click loads selection, Click selects layer content)
     row_items = row_items.push(with_tip(
@@ -466,8 +564,7 @@ fn layer_row_widget<'a>(
         row_items = row_items.push(link_btn).push(mask_btn);
     }
 
-    // Name / Inline Rename
-
+    // Name / Inline Rename (always includes 14px kind icon so kind stays visible alongside thumbnail)
     let is_renaming = layers.renaming_layer_id == Some(lid);
     let center_el: Element<'a, StudioEvent> = if is_renaming {
         text_input(&item.name, &layers.rename_draft)
@@ -479,16 +576,18 @@ fn layer_row_widget<'a>(
             .style(move |_, st| tokens.input_style(st))
             .into()
     } else {
-        let name_fg = if item.visible { tokens.text } else { tokens.text_muted };
-        let display_name = if item.is_vector_layer && !item.expanded && item.child_count > 0 {
-            format!("{} ({})", item.name, item.child_count)
+        let name_fg = if item.effective_visible { tokens.text } else { tokens.text_muted };
+        let kind_icon_fg = if item.is_group {
+            tokens.accent
+        } else if item.effective_visible {
+            tokens.text_muted
         } else {
-            item.name.clone()
+            Color { a: 0.5, ..tokens.text_muted }
         };
         let name_widget: Element<'a, StudioEvent> = if item.is_clipping_base {
             let line_col = name_fg;
             column![
-                text(display_name).size(tokens.raw.font_size_sm).color(name_fg).wrapping(text::Wrapping::None),
+                text(item.name.clone()).size(tokens.raw.font_size_sm).color(name_fg).wrapping(text::Wrapping::None),
                 container(space()).width(Length::Fill).height(Length::Fixed(1.0)).style(move |_| container::Style {
                     background: Some(Background::Color(line_col)),
                     ..container::Style::default()
@@ -497,29 +596,94 @@ fn layer_row_widget<'a>(
             .spacing(0)
             .into()
         } else {
-            text(display_name).size(tokens.raw.font_size_sm).color(name_fg).wrapping(text::Wrapping::None).into()
+            text(item.name.clone()).size(tokens.raw.font_size_sm).color(name_fg).wrapping(text::Wrapping::None).into()
         };
-        let label_col = column![
-            name_widget,
-            text(format!("{} · {}%", item.blend_label, item.opacity_pct))
-                .size(10.0)
-                .color(tokens.text_muted)
-                .wrapping(text::Wrapping::None),
+
+        let mut title_row = row![
+            container(center(vector_icon_widget(item.kind_icon, 13.0, kind_icon_fg)))
+                .width(Length::Fixed(15.0))
+                .height(Length::Fixed(15.0)),
+            container(name_widget).width(Length::Fill).clip(true),
         ]
-        .spacing(1)
+        .spacing(4)
+        .align_y(Alignment::Center)
         .width(Length::Fill);
 
-        let full_tip = format!("{} ({} · {}%)", item.name, item.blend_label, item.opacity_pct);
-        let select_btn = mouse_area(container(label_col).width(Length::Fill).clip(true).padding([2, 5]))
+        if item.is_group {
+            let count_pill = container(
+                text(item.child_count.to_string()).size(9.5).color(tokens.text_muted).wrapping(text::Wrapping::None),
+            )
+            .padding([0, 4])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(tokens.surface_alt)),
+                border: Border { color: tokens.border, width: 1.0, radius: tokens.raw.radius_sm.into() },
+                ..container::Style::default()
+            });
+            title_row = title_row.push(count_pill);
+        }
+
+        if item.is_group && !item.expanded && item.selected_descendants > 0 && !is_selected {
+            let accent = tokens.accent;
+            let sel_badge = container(
+                text(format!("{}", item.selected_descendants)).size(9.5).color(accent).wrapping(text::Wrapping::None),
+            )
+            .padding([0, 4])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color { a: 0.14, ..accent })),
+                border: Border { color: accent, width: 1.0, radius: tokens.raw.radius_sm.into() },
+                ..container::Style::default()
+            });
+            title_row = title_row.push(with_tip(tokens, sel_badge, &layers.selected_children_tooltip));
+        }
+
+        let subtitle = layer_subtitle_text(item);
+        let label_col =
+            column![title_row, text(subtitle).size(10.0).color(tokens.text_muted).wrapping(text::Wrapping::None),]
+                .spacing(1)
+                .width(Length::Fill);
+
+        let full_path = if item.path_label.is_empty() { &item.name } else { &item.path_label };
+        let full_tip = format!("{full_path} ({} · {} · {}%)", item.kind_label, item.blend_label, item.opacity_pct);
+        let select_btn = mouse_area(container(label_col).width(Length::Fill).clip(true).padding([2, 4]))
             .interaction(iced::mouse::Interaction::Grab)
             .on_press(StudioEvent::SelectLayer(lid));
         container(with_tip(tokens, select_btn, &full_tip)).width(Length::Fill).clip(true).into()
     };
     row_items = row_items.push(center_el);
 
-    // Status badges (Inherit Alpha, Lock Alpha, Lock, fx)
+    // Status badges (Inherit Alpha, Lock Alpha, Lock / Inherited Lock, fx)
+    if let Some(badges) = layer_row_status_badges(tokens, layers, item) {
+        row_items = row_items.push(badges);
+    }
+
+    let row_box = container(row_items).width(Length::Fill).padding([1, 2]).style(move |_| {
+        if is_selected {
+            container::Style {
+                background: Some(Background::Color(rgba(tokens.raw.surface_selected))),
+                border: Border { color: Color::TRANSPARENT, width: 0.0, radius: tokens.raw.radius_sm.into() },
+                ..container::Style::default()
+            }
+        } else {
+            container::Style::default()
+        }
+    });
+
+    mouse_area(row_box).on_right_press(StudioEvent::OpenLayerContextMenu(lid)).into()
+}
+
+fn layer_row_status_badges<'a>(
+    tokens: ThemeTokens,
+    layers: &'a LayersPanelSpec,
+    item: &'a LayerRowSpec,
+) -> Option<Element<'a, StudioEvent>> {
+    let lid = item.id;
+    let has_any = item.inherit_alpha || item.lock_alpha || item.locked || item.effective_locked || item.has_effects;
+    if !has_any {
+        return None;
+    }
+    let mut badges = row![].spacing(2).align_y(Alignment::Center);
     if item.inherit_alpha {
-        row_items = row_items.push(with_tip(
+        badges = badges.push(with_tip(
             tokens,
             mini_icon_btn(
                 tokens,
@@ -535,7 +699,7 @@ fn layer_row_widget<'a>(
         ));
     }
     if item.lock_alpha {
-        row_items = row_items.push(with_tip(
+        badges = badges.push(with_tip(
             tokens,
             mini_icon_btn(
                 tokens,
@@ -551,7 +715,7 @@ fn layer_row_widget<'a>(
         ));
     }
     if item.locked {
-        row_items = row_items.push(with_tip(
+        badges = badges.push(with_tip(
             tokens,
             mini_icon_btn(
                 tokens,
@@ -565,6 +729,12 @@ fn layer_row_widget<'a>(
             ),
             &layers.lock_tooltip,
         ));
+    } else if item.effective_locked {
+        let muted_lock =
+            container(center(vector_icon_widget(IconId::Lock, 11.0, Color { a: 0.48, ..tokens.text_muted })))
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(22.0));
+        badges = badges.push(with_tip(tokens, muted_lock, &layers.locked_by_parent_tooltip));
     }
     if item.has_effects {
         let fx_badge = button(center(vector_icon_widget(IconId::Effects, 12.0, tokens.accent)))
@@ -576,22 +746,9 @@ fn layer_row_widget<'a>(
                 command_id: "painter.effectsDialog.open".to_string(),
                 params: json!({ "id": lid }),
             });
-        row_items = row_items.push(fx_badge);
+        badges = badges.push(fx_badge);
     }
-
-    let row_box = container(row_items).width(Length::Fill).padding([1, 2]).style(move |_| {
-        if item.active {
-            container::Style {
-                background: Some(Background::Color(rgba(tokens.raw.surface_selected))),
-                border: Border { color: Color::TRANSPARENT, width: 0.0, radius: tokens.raw.radius_sm.into() },
-                ..container::Style::default()
-            }
-        } else {
-            container::Style::default()
-        }
-    });
-
-    mouse_area(row_box).on_right_press(StudioEvent::OpenLayerContextMenu(lid)).into()
+    Some(badges.into())
 }
 
 fn layer_thumbnail_tile<'a>(
@@ -903,4 +1060,70 @@ fn background_color_popover<'a>(tokens: ThemeTokens, layers: &'a LayersPanelSpec
             ..container::Style::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::layer_subtitle_text;
+    use photon_painter_engine_ui::IconId;
+    use photon_painter_ui_kit::{LayerRowKind, LayerRowSpec};
+
+    fn sample_row() -> LayerRowSpec {
+        LayerRowSpec {
+            id: 1,
+            name: "Renamed".into(),
+            kind_label: "Vector".into(),
+            kind: LayerRowKind::Vector,
+            blend_label: "Normal".into(),
+            is_default_blend: true,
+            opacity_pct: 100,
+            visible: true,
+            effective_visible: true,
+            active: false,
+            selected: false,
+            is_primary: false,
+            selected_descendants: 0,
+            locked: false,
+            effective_locked: false,
+            lock_alpha: false,
+            is_group: false,
+            is_vector_layer: false,
+            child_count: 0,
+            expanded: true,
+            parent_id: None,
+            depth: 0,
+            is_last_sibling: true,
+            ancestor_continues: Vec::new(),
+            path_label: "Renamed".into(),
+            has_mask: false,
+            mask_enabled: true,
+            mask_linked: true,
+            editing_mask: false,
+            clip_to_below: false,
+            inherit_alpha: false,
+            is_clipping_base: false,
+            has_effects: false,
+            label_color: None,
+            fill_swatch: None,
+            kind_icon: IconId::Shape,
+            can_rasterize: true,
+            can_merge_down: false,
+        }
+    }
+
+    #[test]
+    fn subtitle_shows_kind_and_omits_default_opacity_and_blend() {
+        let mut row = sample_row();
+        assert_eq!(layer_subtitle_text(&row), "Vector");
+
+        row.opacity_pct = 75;
+        assert_eq!(layer_subtitle_text(&row), "Vector · 75%");
+
+        row.is_default_blend = false;
+        row.blend_label = "Multiply".into();
+        assert_eq!(layer_subtitle_text(&row), "Vector · 75% · Multiply");
+
+        row.opacity_pct = 100;
+        assert_eq!(layer_subtitle_text(&row), "Vector · Multiply");
+    }
 }

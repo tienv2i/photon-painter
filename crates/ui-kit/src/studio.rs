@@ -683,18 +683,50 @@ pub struct OptionsBarSpec {
     pub secondary_commit: Option<SessionExtraActionSpec>,
 }
 
+/// Stable semantic kind for a row inside [`LayersPanelSpec`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerRowKind {
+    #[default]
+    Raster,
+    Vector,
+    Text,
+    Blend,
+    Group,
+    VectorGroup,
+    SolidFill,
+    GradientFill,
+    Adjustment,
+    Clone,
+    File,
+}
+
 /// Interactive row inside [`LayersPanelSpec`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayerRowSpec {
     pub id: u64,
     pub name: String,
     pub kind_label: String,
+    #[serde(default)]
+    pub kind: LayerRowKind,
     pub blend_label: String,
+    #[serde(default = "default_true_row")]
+    pub is_default_blend: bool,
     pub opacity_pct: u8,
     pub visible: bool,
+    #[serde(default = "default_true_row")]
+    pub effective_visible: bool,
     pub active: bool,
     #[serde(default)]
+    pub selected: bool,
+    #[serde(default)]
+    pub is_primary: bool,
+    #[serde(default)]
+    pub selected_descendants: u16,
+    #[serde(default)]
     pub locked: bool,
+    #[serde(default)]
+    pub effective_locked: bool,
     #[serde(default)]
     pub lock_alpha: bool,
     #[serde(default)]
@@ -706,7 +738,15 @@ pub struct LayerRowSpec {
     #[serde(default = "default_true_row")]
     pub expanded: bool,
     #[serde(default)]
+    pub parent_id: Option<u64>,
+    #[serde(default)]
     pub depth: u8,
+    #[serde(default)]
+    pub is_last_sibling: bool,
+    #[serde(default)]
+    pub ancestor_continues: Vec<bool>,
+    #[serde(default)]
+    pub path_label: String,
     #[serde(default)]
     pub has_mask: bool,
     #[serde(default)]
@@ -854,6 +894,12 @@ pub struct LayersPanelSpec {
     pub fg_rgba: [u8; 4],
     #[serde(default)]
     pub add_kind_tooltip: String,
+    #[serde(default)]
+    pub selected_children_tooltip: String,
+    #[serde(default)]
+    pub hidden_by_parent_tooltip: String,
+    #[serde(default)]
+    pub locked_by_parent_tooltip: String,
     pub rows: Vec<LayerRowSpec>,
 }
 
@@ -2077,24 +2123,35 @@ mod tests {
 
     #[test]
     fn layer_context_menu_preserves_multi_selection_for_active_rows() {
-        use super::{LayerContextLabels, LayerRowSpec, MenuNode, build_layer_row_context_menu};
+        use super::{LayerContextLabels, LayerRowKind, LayerRowSpec, MenuNode, build_layer_row_context_menu};
         use photon_painter_engine_ui::IconId;
 
         let mut row = LayerRowSpec {
             id: 42,
             name: "L2".to_string(),
             kind_label: "Raster".to_string(),
+            kind: LayerRowKind::Raster,
             blend_label: "Normal".to_string(),
+            is_default_blend: true,
             opacity_pct: 100,
             visible: true,
+            effective_visible: true,
             active: true,
+            selected: true,
+            is_primary: true,
+            selected_descendants: 0,
             locked: false,
+            effective_locked: false,
             lock_alpha: false,
             is_group: false,
             is_vector_layer: false,
             child_count: 0,
             expanded: true,
+            parent_id: None,
             depth: 0,
+            is_last_sibling: true,
+            ancestor_continues: Vec::new(),
+            path_label: "L2".to_string(),
             has_mask: false,
             mask_enabled: true,
             mask_linked: true,
@@ -2122,9 +2179,37 @@ mod tests {
         assert_eq!(find_params(&active_menu, "layer.ctx.delete"), Some(serde_json::json!({})));
 
         row.active = false;
+        row.selected = false;
         let inactive_menu = build_layer_row_context_menu(&row, true, false, &labels);
         assert_eq!(find_params(&inactive_menu, "layer.ctx.group"), Some(serde_json::json!({ "id": 42 })));
         assert_eq!(find_params(&inactive_menu, "layer.ctx.duplicate"), Some(serde_json::json!({ "id": 42 })));
         assert_eq!(find_params(&inactive_menu, "layer.ctx.delete"), Some(serde_json::json!({ "id": 42 })));
+    }
+
+    #[test]
+    fn layer_row_spec_deserializes_legacy_json_with_defaults() {
+        use super::{LayerRowKind, LayerRowSpec};
+        let legacy = serde_json::json!({
+            "id": 7,
+            "name": "Legacy",
+            "kind_label": "Raster",
+            "blend_label": "Normal",
+            "opacity_pct": 100,
+            "visible": true,
+            "active": false
+        });
+        let parsed: Result<LayerRowSpec, _> = serde_json::from_value(legacy);
+        assert!(parsed.is_ok());
+        if let Ok(row) = parsed {
+            assert_eq!(row.kind, LayerRowKind::Raster);
+            assert!(row.is_default_blend);
+            assert!(row.effective_visible);
+            assert!(!row.effective_locked);
+            assert!(!row.selected);
+            assert!(!row.is_primary);
+            assert_eq!(row.selected_descendants, 0);
+            assert_eq!(row.parent_id, None);
+            assert!(row.ancestor_continues.is_empty());
+        }
     }
 }
