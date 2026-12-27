@@ -279,17 +279,31 @@ fn combine_selection_into_alpha(
 }
 
 pub fn handle_select_save_to_channel(session: &mut Session, args: &Value) -> Result<Value> {
+    let cmd = "painter.select.save_to_channel";
+    let parsed_op: Option<SelectOp> = match args.get("op") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = v.as_str().ok_or_else(|| invalid(cmd, "`op` must be a string"))?;
+            if raw.eq_ignore_ascii_case("new") {
+                None
+            } else {
+                Some(SelectOp::from_id(raw).ok_or_else(|| invalid(cmd, format!("unknown op `{raw}`")))?)
+            }
+        }
+    };
+    let indicates = match args.get("indicates") {
+        None | Some(Value::Null) => ChannelIndicates::MaskedAreas,
+        Some(v) => v
+            .as_str()
+            .and_then(ChannelIndicates::parse)
+            .ok_or_else(|| invalid(cmd, format!("unknown indicates `{v}`")))?,
+    };
+
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
-    let raw_op = args.get("op").and_then(Value::as_str).unwrap_or("new");
     let has_target = args.get("id").is_some() || args.get("index").is_some();
 
-    let (id, index, name) = if raw_op == "new" || !has_target {
-        let indicates = args
-            .get("indicates")
-            .and_then(Value::as_str)
-            .and_then(ChannelIndicates::parse)
-            .unwrap_or(ChannelIndicates::MaskedAreas);
+    let (id, index, name) = if parsed_op.is_none() || !has_target {
         let id = doc.alloc_alpha_channel_id();
         let name = args
             .get("name")
@@ -304,7 +318,7 @@ pub fn handle_select_save_to_channel(session: &mut Session, args: &Value) -> Res
         (id, doc.alpha_channels.len() - 1, name)
     } else {
         let idx = resolve_alpha_index(doc, args)?;
-        let op = SelectOp::parse(Some(raw_op));
+        let op = parsed_op.unwrap_or(SelectOp::Replace);
         let sel = doc.selection.clone();
         let doc_size = doc.size;
         combine_selection_into_alpha(&mut doc.alpha_channels[idx], sel.as_ref(), doc_size, op);
@@ -484,18 +498,34 @@ fn selection_from_layer_node(layer: &LayerNode, size: PixelSize) -> Option<Selec
 }
 
 pub fn handle_select_from_layer(session: &mut Session, args: &Value) -> Result<Value> {
+    let cmd = "painter.select.fromLayer";
+    let target = match args.get("target") {
+        None | Some(Value::Null) => "content",
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| invalid(cmd, "`target` must be a string"))?;
+            if s.eq_ignore_ascii_case("content") {
+                "content"
+            } else if s.eq_ignore_ascii_case("mask") {
+                "mask"
+            } else {
+                return Err(invalid(cmd, format!("unknown target `{s}`")));
+            }
+        }
+    };
+    let op = match args.get("op") {
+        None | Some(Value::Null) => SelectOp::Replace,
+        Some(v) => v.as_str().and_then(SelectOp::from_id).ok_or_else(|| invalid(cmd, format!("unknown op `{v}`")))?,
+    };
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(no_doc)?;
     let lid = args
         .get("id")
         .and_then(Value::as_u64)
         .or(doc.active_layer_id)
-        .ok_or_else(|| invalid("painter.select.fromLayer", "no target layer"))?;
-    let target = args.get("target").and_then(Value::as_str).unwrap_or("content");
-    let op = SelectOp::parse(args.get("op").and_then(Value::as_str));
+        .ok_or_else(|| invalid(cmd, "no target layer"))?;
     let layer = doc.layer(lid).ok_or_else(|| EngineError::Failed(format!("layer {lid} not found")))?;
 
-    let loaded = if target.eq_ignore_ascii_case("mask") {
+    let loaded = if target == "mask" {
         let mask = layer.mask.as_ref().ok_or_else(|| EngineError::Failed(format!("layer {lid} has no mask")))?;
         selection_from_layer_mask(mask, doc.size)
     } else {

@@ -68,9 +68,9 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     "dpi": { "type": "integer", "minimum": 1, "maximum": 2400 },
                     "title": { "type": "string" },
                     "transparent": { "type": "boolean" },
-                    "bg_preset": { "type": "string", "enum": ["white", "black", "transparent", "custom"] },
-                    "bg_mode": { "type": "string", "enum": ["as_first_layer", "locked_background", "none"] },
-                    "color_mode": { "type": "string", "enum": ["rgb8", "rgb16", "cmyk", "grayscale"] },
+                    "bg_preset": { "type": "string", "enum": ["white", "black", "transparent"] },
+                    "bg_mode": { "type": "string", "enum": ["as_first_layer", "as_canvas_color"] },
+                    "color_mode": { "type": "string", "enum": ["rgb8", "rgb16", "rgb32f", "cmyk", "grayscale"] },
                     "add_empty_layer": { "type": "boolean" }
                 }
             }),

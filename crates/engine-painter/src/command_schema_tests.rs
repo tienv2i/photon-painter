@@ -133,3 +133,91 @@ fn consecutive_shapes_create_independent_siblings() -> Result<()> {
 fn slot_layers_len(doc: &crate::doc::PainterDocument) -> usize {
     doc.layers.len()
 }
+
+#[test]
+fn strict_enum_and_bounds_validation_rejects_invalid_and_preserves_state_and_redo() -> Result<()> {
+    let mut session = new_session()?;
+    let base_id = session
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| d.active_layer_id)
+        .ok_or_else(|| EngineError::Failed("missing active layer".into()))?;
+    // Seed an undoable step and undo it so Redo stack is non-empty.
+    session.execute(CommandInvocation::new("painter.layer.rename", json!({ "name": "Renamed" })))?;
+    session.undo()?;
+    assert!(session.can_redo());
+
+    let doc_count_before = session.slot::<PainterDocumentSlot>()?.documents.len();
+    let rev_before = session.slot::<PainterDocumentSlot>()?.active_doc().map(|d| d.revision);
+
+    // 1. brush.set stabilizer_mode
+    let err = session.execute(CommandInvocation::new("painter.brush.set", json!({ "stabilizer_mode": "INVALID" })));
+    assert!(matches!(err, Err(EngineError::InvalidParams { .. })));
+    assert!(
+        session.execute(CommandInvocation::new("painter.brush.set", json!({ "stabilizer_mode": "weighted" }))).is_ok()
+    );
+
+    // 2. doc.new bg_mode, bg_preset, color_mode, width=0, height=0
+    for bad in [
+        json!({ "bg_mode": "INVALID" }),
+        json!({ "bg_preset": "INVALID" }),
+        json!({ "color_mode": "INVALID" }),
+        json!({ "width": 0, "height": 64 }),
+        json!({ "width": 64, "height": 0 }),
+    ] {
+        let err = session.execute(CommandInvocation::new("painter.doc.new", bad));
+        assert!(matches!(err, Err(EngineError::InvalidParams { .. })));
+    }
+    assert_eq!(session.slot::<PainterDocumentSlot>()?.documents.len(), doc_count_before);
+
+    // 3. select.fromLayer op, target
+    for bad in [json!({ "op": "INVALID" }), json!({ "target": "INVALID" })] {
+        let err = session.execute(CommandInvocation::new("painter.select.fromLayer", bad));
+        assert!(matches!(err, Err(EngineError::InvalidParams { .. })));
+    }
+
+    // 4. select.save_to_channel indicates, op
+    for bad in [json!({ "indicates": "INVALID" }), json!({ "op": "INVALID" })] {
+        let err = session.execute(CommandInvocation::new("painter.select.save_to_channel", bad));
+        assert!(matches!(err, Err(EngineError::InvalidParams { .. })));
+    }
+
+    // 5. layer.select schema + invalid mode/target
+    let lp = props(&session, "painter.layer.select")?;
+    assert!(lp.get("id").is_some() && lp.get("mode").is_some() && lp.get("target").is_some());
+    for bad in [json!({ "id": base_id, "mode": "INVALID" }), json!({ "id": base_id, "target": "INVALID" })] {
+        let err = session.execute(CommandInvocation::new("painter.layer.select", bad));
+        assert!(matches!(err, Err(EngineError::InvalidParams { .. })));
+    }
+
+    // Document revision and Redo stack must remain untouched after all rejected calls!
+    assert_eq!(session.slot::<PainterDocumentSlot>()?.active_doc().map(|d| d.revision), rev_before);
+    assert!(session.can_redo(), "InvalidParams must not clear Redo stack");
+
+    // Valid controls succeed cleanly.
+    assert!(
+        session
+            .execute(CommandInvocation::new(
+                "painter.select.fromLayer",
+                json!({ "id": base_id, "target": "content", "op": "replace" }),
+            ))
+            .is_ok()
+    );
+    assert!(
+        session
+            .execute(CommandInvocation::new(
+                "painter.select.save_to_channel",
+                json!({ "name": "Mask1", "indicates": "selected_areas", "op": "new" }),
+            ))
+            .is_ok()
+    );
+    assert!(
+        session
+            .execute(CommandInvocation::new(
+                "painter.doc.new",
+                json!({ "width": 64, "height": 64, "bg_preset": "transparent", "bg_mode": "as_canvas_color", "color_mode": "rgb8" }),
+            ))
+            .is_ok()
+    );
+    Ok(())
+}

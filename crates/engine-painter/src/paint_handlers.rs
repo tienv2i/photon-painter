@@ -676,11 +676,6 @@ pub fn handle_tool_eyedrop(session: &mut Session, args: &Value) -> Result<Value>
 }
 
 fn apply_brush_dynamics_args(ws: &mut PainterState, args: &Value) {
-    if let Some(mode) =
-        args.get("stabilizer_mode").and_then(Value::as_str).and_then(crate::stabilizer::StabilizerMode::from_id)
-    {
-        ws.brush_stabilizer_mode = mode;
-    }
     if let Some(smoothing) = args.get("smoothing").and_then(Value::as_f64) {
         ws.brush_smoothing = (smoothing as f32).clamp(0.0, 100.0);
     }
@@ -802,8 +797,46 @@ fn apply_eraser_mode_arg(ws: &mut PainterState, args: &Value) {
     }
 }
 
+fn apply_brush_enum_args(ws: &mut PainterState, args: &Value) -> Result<()> {
+    let tip = match args.get("tip_shape") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(BrushTipShape::from_id)
+                .ok_or_else(|| invalid("painter.brush.set", format!("unknown tip_shape `{v}`")))?,
+        ),
+    };
+    let blend = match args.get("blend_mode") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(BrushBlendMode::from_id)
+                .ok_or_else(|| invalid("painter.brush.set", format!("unknown blend_mode `{v}`")))?,
+        ),
+    };
+    let stab = match args.get("stabilizer_mode") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(crate::stabilizer::StabilizerMode::from_id)
+                .ok_or_else(|| invalid("painter.brush.set", format!("unknown stabilizer_mode `{v}`")))?,
+        ),
+    };
+    if let Some(tip) = tip {
+        ws.brush_tip_shape = tip;
+    }
+    if let Some(mode) = blend {
+        ws.brush_blend_mode = mode;
+    }
+    if let Some(mode) = stab {
+        ws.brush_stabilizer_mode = mode;
+    }
+    Ok(())
+}
+
 pub fn handle_brush_set(session: &mut Session, args: &Value) -> Result<Value> {
     let ws = session.slot_mut::<PainterState>()?;
+    apply_brush_enum_args(ws, args)?;
     if let Some(size) = args.get("size").and_then(Value::as_f64) {
         ws.brush_size = (size as f32).clamp(1.0, 1000.0);
     }
@@ -835,14 +868,6 @@ pub fn handle_brush_set(session: &mut Session, args: &Value) -> Result<Value> {
     }
     if let Some(spacing) = args.get("spacing").and_then(Value::as_f64) {
         ws.brush_spacing = (spacing as f32).clamp(0.01, 5.0);
-    }
-    if let Some(raw_tip) = args.get("tip_shape").and_then(Value::as_str) {
-        ws.brush_tip_shape = BrushTipShape::from_id(raw_tip)
-            .ok_or_else(|| invalid("painter.brush.set", format!("unknown tip_shape `{raw_tip}`")))?;
-    }
-    if let Some(raw_mode) = args.get("blend_mode").and_then(Value::as_str) {
-        ws.brush_blend_mode = BrushBlendMode::from_id(raw_mode)
-            .ok_or_else(|| invalid("painter.brush.set", format!("unknown blend_mode `{raw_mode}`")))?;
     }
     apply_brush_dynamics_args(ws, args);
     apply_taper_args(ws, args)?;

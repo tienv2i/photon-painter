@@ -20,22 +20,54 @@ fn invalid(command: &str, msg: impl Into<String>) -> EngineError {
     EngineError::InvalidParams { command: command.to_string(), message: msg.into() }
 }
 
+fn parse_doc_dim(args: &Value, key: &str, default: u32, max: u32) -> Result<u32> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let n =
+                v.as_u64().ok_or_else(|| invalid("painter.doc.new", format!("`{key}` must be a positive integer")))?;
+            if n == 0 || n > u64::from(max) {
+                return Err(invalid("painter.doc.new", format!("`{key}` must be in 1..={max}, got {n}")));
+            }
+            Ok(n as u32)
+        }
+    }
+}
+
 pub fn handle_doc_new(session: &mut Session, args: &Value) -> Result<Value> {
-    let width = args.get("width").and_then(Value::as_u64).unwrap_or(1920).clamp(1, 32_768) as u32;
-    let height = args.get("height").and_then(Value::as_u64).unwrap_or(1080).clamp(1, 32_768) as u32;
-    let dpi = args.get("dpi").and_then(Value::as_u64).unwrap_or(72).clamp(1, 2400) as u16;
+    let width = parse_doc_dim(args, "width", 1920, 32_768)?;
+    let height = parse_doc_dim(args, "height", 1080, 32_768)?;
+    let dpi = parse_doc_dim(args, "dpi", 72, 2400)? as u16;
     let title =
         args.get("title").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or("Untitled-1").to_string();
     let transparent = args.get("transparent").and_then(Value::as_bool).unwrap_or(false);
-    let bg_preset = args
-        .get("bg_preset")
-        .and_then(Value::as_str)
-        .and_then(DocBgPreset::from_key)
-        .unwrap_or(if transparent { DocBgPreset::Transparent } else { DocBgPreset::White });
-    let bg_mode =
-        args.get("bg_mode").and_then(Value::as_str).and_then(DocBgMode::from_key).unwrap_or(DocBgMode::AsFirstLayer);
-    let color_mode =
-        args.get("color_mode").and_then(Value::as_str).and_then(ColorMode::from_key).unwrap_or(ColorMode::Rgb8);
+    let bg_preset = match args.get("bg_preset") {
+        None | Some(Value::Null) => {
+            if transparent {
+                DocBgPreset::Transparent
+            } else {
+                DocBgPreset::White
+            }
+        }
+        Some(v) => v
+            .as_str()
+            .and_then(DocBgPreset::from_key)
+            .ok_or_else(|| invalid("painter.doc.new", format!("unknown bg_preset `{v}`")))?,
+    };
+    let bg_mode = match args.get("bg_mode") {
+        None | Some(Value::Null) => DocBgMode::AsFirstLayer,
+        Some(v) => v
+            .as_str()
+            .and_then(DocBgMode::from_key)
+            .ok_or_else(|| invalid("painter.doc.new", format!("unknown bg_mode `{v}`")))?,
+    };
+    let color_mode = match args.get("color_mode") {
+        None | Some(Value::Null) => ColorMode::Rgb8,
+        Some(v) => v
+            .as_str()
+            .and_then(ColorMode::from_key)
+            .ok_or_else(|| invalid("painter.doc.new", format!("unknown color_mode `{v}`")))?,
+    };
     let add_empty_layer = args.get("add_empty_layer").and_then(Value::as_bool).unwrap_or(false);
 
     let draft = NewDocumentDraft {
@@ -619,7 +651,24 @@ fn collect_visible_layer_order(layers: &[crate::doc::LayerNode], out: &mut Vec<u
 pub fn handle_layer_select(session: &mut Session, args: &Value) -> Result<Value> {
     let id =
         args.get("id").and_then(Value::as_u64).ok_or_else(|| invalid("painter.layer.select", "missing layer `id`"))?;
-    let mode = args.get("mode").and_then(Value::as_str).unwrap_or("replace");
+    let mode = match args.get("mode") {
+        None | Some(Value::Null) => "replace",
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| invalid("painter.layer.select", "`mode` must be a string"))?;
+            if !matches!(s, "replace" | "toggle" | "range") {
+                return Err(invalid("painter.layer.select", format!("unknown selection mode `{s}`")));
+            }
+            s
+        }
+    };
+    let parsed_target = match args.get("target") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(crate::mask::LayerEditTarget::parse)
+                .ok_or_else(|| invalid("painter.layer.select", format!("unknown edit target `{v}`")))?,
+        ),
+    };
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
     let Some(layer) = doc.layer(id) else {
@@ -650,7 +699,7 @@ pub fn handle_layer_select(session: &mut Session, args: &Value) -> Result<Value>
         _ => return Err(invalid("painter.layer.select", "unknown selection mode")),
     };
     doc.select_objects(ids);
-    if let Some(t) = args.get("target").and_then(Value::as_str).and_then(crate::mask::LayerEditTarget::parse) {
+    if let Some(t) = parsed_target {
         let next = if t == crate::mask::LayerEditTarget::Mask && has_mask {
             crate::mask::LayerEditTarget::Mask
         } else {

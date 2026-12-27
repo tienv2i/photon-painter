@@ -47,10 +47,19 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             handlers::handle_layer_add_vector,
             true,
         ),
-        cmd(
+        cmd_schema(
             "painter.layer.select",
             "Select Layer",
-            "Set active layer by id",
+            "Set active layer selection by id, mode, and edit target",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1 },
+                    "mode": { "type": "string", "enum": ["replace", "toggle", "range"] },
+                    "target": { "type": "string", "enum": ["content", "mask"] }
+                }
+            }),
             has_active_doc,
             handlers::handle_layer_select,
             false,
