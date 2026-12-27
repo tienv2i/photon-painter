@@ -90,6 +90,7 @@ See [docs/shortcuts.md](docs/shortcuts.md) for the full shortcut cheat sheet.
 - [Getting Started](docs/getting-started.md) — Installing, first launch, opening/saving files, themes, languages, and projects
 - [Features Guide](docs/features.md) — Painting, drawing aids, vectors, retouching, AI tools, and supported formats
 - [Shortcuts & Controls](docs/shortcuts.md) — Mouse gestures and keyboard shortcuts for Krita, Photoshop, and Hybrid modes
+- [CLI & MCP Quickstart](docs/cli-mcp-quickstart.md) (Tiếng Việt) — Draw and export a PNG from the terminal or an AI assistant. See also the [CLI & MCP reference](docs/mcp-and-cli.md).
 
 ### For Developers
 
