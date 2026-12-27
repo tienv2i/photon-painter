@@ -288,3 +288,53 @@ fn two_edits_after_open_undo_twice_and_redo_twice() -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn interactive_first_edit_restores_pre_dab_pixels() -> Result<()> {
+    for (kind, tool) in [
+        ("stroke", "brush"),
+        ("stroke", "eraser"),
+        ("retouch", "dodge"),
+        ("retouch", "blur"),
+        ("retouch", "spot_healing"),
+    ] {
+        let mut s = new_session();
+        let run = |s: &mut Session, id: &str, args: Value| s.execute(CommandInvocation::new(id, args));
+        run(&mut s, "painter.doc.new", json!({"width":520,"height":80}))?;
+        run(&mut s, "painter.stroke.apply", json!({"points":[[256,0],[256,79]],"size":24,"color":[60,100,140,255]}))?;
+        run(&mut s, "painter.doc.new", json!({"width":40,"height":40}))?;
+        run(&mut s, "painter.doc.select", json!({"id":1}))?;
+        let pixels = |s: &Session| -> Result<Vec<u8>> {
+            Ok(flatten_document(
+                s.slot::<PainterDocumentSlot>()?
+                    .active_doc()
+                    .ok_or_else(|| EngineError::Failed("missing doc".into()))?,
+            ))
+        };
+        let before = pixels(&s)?;
+        run(&mut s, &format!("painter.{kind}.begin"), json!({"tool":tool,"x":150,"y":40}))?;
+        run(&mut s, &format!("painter.{kind}.move"), json!({"x":360,"y":40}))?;
+        run(&mut s, &format!("painter.{kind}.end"), json!({}))?;
+        let after = pixels(&s)?;
+        s.undo()?;
+        assert!(pixels(&s)? == before, "undo {tool}");
+        s.redo()?;
+        assert!(pixels(&s)? == after, "redo {tool}");
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_deselect_preserves_redo() -> Result<()> {
+    let mut s = new_session();
+    s.execute(CommandInvocation::new("painter.doc.new", json!({"width":32,"height":32})))?;
+    s.execute(CommandInvocation::new("painter.select.all", json!({})))?;
+    s.undo()?;
+    let depth = s.history_depth();
+    assert!(matches!(
+        s.execute(CommandInvocation::new("painter.select.deselect", json!({}))),
+        Err(EngineError::Disabled { .. })
+    ));
+    assert_eq!(depth, s.history_depth());
+    s.redo()
+}

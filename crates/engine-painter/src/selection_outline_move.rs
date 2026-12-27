@@ -39,6 +39,7 @@ fn no_doc() -> EngineError {
 pub fn handle_select_outline_move_begin(session: &mut Session, args: &Value) -> Result<Value> {
     let preview = args.get("preview").and_then(Value::as_bool).unwrap_or(false);
     let _ = handle_select_outline_move_cancel(session, &json!({}));
+    session.prepare_history_baseline();
     let mv = {
         let slot = session.slot::<PainterDocumentSlot>()?;
         let doc = slot.active_doc().ok_or_else(no_doc)?;

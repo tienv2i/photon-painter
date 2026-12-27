@@ -230,6 +230,7 @@ pub fn handle_retouch_begin(session: &mut Session, args: &Value) -> Result<Value
         RetouchStrokeConfig::from_state(retouch, tool, brush, offset)
     };
 
+    session.prepare_history_baseline();
     let (mut active, dirty, revision) = {
         let docs = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = docs.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
@@ -305,7 +306,9 @@ pub fn handle_retouch_end(session: &mut Session, _args: &Value) -> Result<Value>
         .take()
         .ok_or_else(|| EngineError::Failed("no active retouch stroke to commit".to_string()))?;
 
-    if active.dirty {
+    if !active.dirty {
+        session.mark_command_unchanged();
+    } else {
         let rev = {
             let docs = session.slot_mut::<PainterDocumentSlot>()?;
             if let Some(doc) = docs.active_doc_mut().filter(|d| d.id == active.doc_id) {

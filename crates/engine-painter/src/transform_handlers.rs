@@ -515,6 +515,7 @@ fn build_transform_session(session: &mut Session, args: &Value) -> Result<Active
 
 /// Begins a live Free Transform (`Ctrl+T`) session on the active layer or selection.
 pub fn handle_transform_begin(session: &mut Session, args: &Value) -> Result<Value> {
+    session.prepare_history_baseline();
     let _ = handle_transform_cancel(session, &json!({}));
     let sess = build_transform_session(session, args)?;
     let summary = transform_summary(&sess);

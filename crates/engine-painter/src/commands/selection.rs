@@ -45,7 +45,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             "painter.select.deselect",
             "Deselect",
             "Clear active selection mask",
-            has_active_doc,
+            crate::selection_stroke_fill::has_selection,
             selection_handlers::handle_select_deselect,
             true,
         ),

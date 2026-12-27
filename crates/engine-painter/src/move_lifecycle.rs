@@ -25,7 +25,10 @@ fn cancel_transient_edit_sessions(session: &mut Session) -> Result<()> {
     let (has_stroke, has_sel_move, has_path_edit, has_corner, has_bend, has_multi) = {
         let ws = session.slot::<PainterState>()?;
         (
-            ws.active_stroke.is_some() || ws.active_mask_stroke.is_some() || ws.active_layer_mask_stroke.is_some(),
+            ws.active_selection_brush.is_some()
+                || ws.active_stroke.is_some()
+                || ws.active_mask_stroke.is_some()
+                || ws.active_layer_mask_stroke.is_some(),
             ws.active_selection_move.is_some(),
             ws.active_path_edit.is_some(),
             ws.active_live_corner.is_some(),
@@ -33,6 +36,9 @@ fn cancel_transient_edit_sessions(session: &mut Session) -> Result<()> {
             ws.active_multi_node_edit.is_some(),
         )
     };
+    if session.slot::<crate::retouch::RetouchState>()?.active.is_some() {
+        crate::retouch_handlers::handle_retouch_cancel(session, &json!({}))?;
+    }
     if has_stroke {
         let _ = handle_stroke_cancel(session, &json!({}));
     }
@@ -147,10 +153,14 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
             ws.crop_rect_doc_id = None;
         }
         cancel_transient_edit_sessions(session)?;
-    } else if matches!(id, "engine.history.undo" | "engine.history.redo")
-        && session.slot::<PainterState>()?.active_transform.is_some()
-    {
-        let _ = handle_transform_cancel(session, &json!({}));
+    } else if matches!(
+        id,
+        "engine.history.undo" | "engine.history.redo" | "painter.stroke.begin" | "painter.retouch.begin"
+    ) {
+        cancel_transient_edit_sessions(session)?;
+        if session.slot::<PainterState>()?.active_transform.is_some() {
+            handle_transform_cancel(session, &json!({}))?;
+        }
     }
 
     let ws = session.slot::<PainterState>()?;

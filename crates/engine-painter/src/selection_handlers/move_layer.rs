@@ -374,6 +374,7 @@ fn move_bounds(doc: &crate::PainterDocument, bases: &[MoveLayerBase]) -> Option<
 }
 
 pub fn handle_layer_move_begin(session: &mut Session, args: &Value) -> Result<Value> {
+    session.prepare_history_baseline();
     let _ = handle_layer_move_cancel(session, &json!({}));
     let duplicate = args.get("duplicate").and_then(Value::as_bool).unwrap_or(false);
     let extract_mode = parse_extract_selection(args, "painter.layer.moveBegin")?;

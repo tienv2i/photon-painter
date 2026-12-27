@@ -233,6 +233,7 @@ pub fn handle_stroke_begin(session: &mut Session, args: &Value) -> Result<Value>
 
     // Restore any orphaned mid-stroke state cleanly before starting a new stroke.
     cancel_orphaned_stroke(session);
+    session.prepare_history_baseline();
 
     if selection_brush_selected(session, args)? {
         let (params, subtract) = crate::selection_brush::brush_config(session.slot_mut::<PainterState>()?, args);
@@ -374,7 +375,9 @@ pub fn handle_stroke_end(session: &mut Session, _args: &Value) -> Result<Value> 
             }
         }
     }
-    if active.dab_count > 0 {
+    if active.dirty_bounds.is_empty() {
+        session.mark_command_unchanged();
+    } else if active.dab_count > 0 {
         crate::recorder::on_stroke_committed(session);
     }
     Ok(json!({

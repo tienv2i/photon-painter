@@ -69,6 +69,7 @@ pub struct Session {
     redo: Vec<HistoryState>,
     current_history: HistoryState,
     history_baseline_dirty: bool,
+    unchanged: bool,
     max_history: usize,
     next_history_id: u64,
     journal: Vec<JournalEntry>,
@@ -102,6 +103,7 @@ impl Session {
             redo: Vec::new(),
             current_history: HistoryState { id: 1, label: "Initial".to_string(), snapshots: initial_snaps },
             history_baseline_dirty: false,
+            unchanged: false,
             max_history: DEFAULT_MAX_HISTORY,
             next_history_id: 2,
             journal: Vec::new(),
@@ -292,7 +294,13 @@ impl Session {
         } else {
             None
         };
-        let data = (spec.run)(self, &cmd.params)?;
+        let parent = std::mem::take(&mut self.unchanged);
+        let result = (spec.run)(self, &cmd.params);
+        let unchanged = std::mem::replace(&mut self.unchanged, parent);
+        let data = result?;
+        if unchanged {
+            return Ok(CommandOutput { command_id: cmd.id.clone(), data });
+        }
 
         if spec.undoable {
             if let Some(snaps) = before_snaps {
@@ -372,12 +380,23 @@ impl Session {
         Ok(out)
     }
 
-    pub fn undo(&mut self) -> Result<()> {
-        let prev = self.undo.pop_back().ok_or(EngineError::HistoryEmpty("undo"))?;
+    /// Signal a successful no-op to the current handler's history and journal.
+    pub fn mark_command_unchanged(&mut self) {
+        self.unchanged = true;
+    }
+
+    /// Freeze a dirty baseline before an interactive edit writes its first preview.
+    /// Does not create a history step or discard redo.
+    pub fn prepare_history_baseline(&mut self) {
         if self.history_baseline_dirty {
             self.current_history.snapshots = capture_snapshots(&mut self.slots, &self.slot_meta);
             self.history_baseline_dirty = false;
         }
+    }
+
+    pub fn undo(&mut self) -> Result<()> {
+        let prev = self.undo.pop_back().ok_or(EngineError::HistoryEmpty("undo"))?;
+        self.prepare_history_baseline();
         let cur = std::mem::replace(&mut self.current_history, prev);
         self.redo.push(cur);
         restore_snapshots(&mut self.slots, &self.slot_meta, &self.current_history.snapshots);
@@ -393,10 +412,7 @@ impl Session {
 
     pub fn redo(&mut self) -> Result<()> {
         let next = self.redo.pop().ok_or(EngineError::HistoryEmpty("redo"))?;
-        if self.history_baseline_dirty {
-            self.current_history.snapshots = capture_snapshots(&mut self.slots, &self.slot_meta);
-            self.history_baseline_dirty = false;
-        }
+        self.prepare_history_baseline();
         let cur = std::mem::replace(&mut self.current_history, next);
         self.undo.push_back(cur);
         restore_snapshots(&mut self.slots, &self.slot_meta, &self.current_history.snapshots);
