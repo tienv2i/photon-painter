@@ -93,6 +93,7 @@ fn geometric_boolean_subtract_intersect_exclude_verify_pixels() -> Result<()> {
 fn geometric_boolean_works_inside_layer_group_without_leaking_layers() -> Result<()> {
     let mut session = boot_painter();
     session.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })))?;
+    session.execute(CommandInvocation::new("painter.layer.addVector", json!({})))?;
     session.execute(CommandInvocation::new(
         "painter.shape.create",
         json!({ "kind": "rectangle", "x0": 8.0, "y0": 8.0, "x1": 40.0, "y1": 40.0, "fill_color": [200, 0, 0, 255], "new_layer": true }),
@@ -101,7 +102,7 @@ fn geometric_boolean_works_inside_layer_group_without_leaking_layers() -> Result
         "painter.shape.create",
         json!({ "kind": "rectangle", "x0": 24.0, "y0": 8.0, "x1": 56.0, "y1": 40.0, "fill_color": [0, 0, 200, 255], "new_layer": true }),
     ))?;
-    // Both shapes are already grouped inside the auto-created Vector Layer container.
+    // Both shapes are already grouped inside the explicit Vector Layer container.
     {
         let slot = session.slot::<PainterDocumentSlot>()?;
         let doc = slot.active_doc().ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;

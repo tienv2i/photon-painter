@@ -316,6 +316,7 @@ mod tests {
             "painter.stroke.apply",
             json!({ "points": [[16.0, 16.0], [48.0, 16.0]], "size": 12.0 }),
         ))?;
+        session.execute(CommandInvocation::new("painter.layer.addVector", json!({})))?;
         session.execute(CommandInvocation::new(
             "painter.shape.create",
             json!({ "kind": "rectangle", "x0": 20.0, "y0": 30.0, "x1": 70.0, "y1": 70.0, "fill_color": [220, 50, 50, 255] }),

@@ -498,3 +498,32 @@ fn empty_marquee_keeps_paint_target_and_pixel_mask_only() -> Result<()> {
     assert!(active_doc(&s)?.move_layer_ids().is_empty());
     Ok(())
 }
+
+#[test]
+fn drawing_in_groups_obeys_parent_locks_and_never_regroups() -> Result<()> {
+    let mut s = painter_session();
+    s.execute(CommandInvocation::new("painter.doc.new", json!({"width":128,"height":128})))?;
+    let shape =
+        || CommandInvocation::new("painter.shape.create", json!({"kind":"rectangle","x0":8,"x1":34,"y0":8,"y1":24}));
+    let first = s.execute(shape())?.data["layer_id"].clone();
+    let group =
+        s.execute(CommandInvocation::new("painter.layer.group", json!({"ids":[first]})))?.data["group_id"].clone();
+    let second = s.execute(shape())?.data["layer_id"].clone();
+    let third = s.execute(shape())?.data["layer_id"].clone();
+    let doc = active_doc(&s)?;
+    assert_eq!(doc.layers.len(), 2);
+    assert!(
+        matches!(&doc.layers[1].kind, LayerKind::Group{children,..} if children.len()==3 && children[1].id==second && children[2].id==third)
+    );
+    s.execute(CommandInvocation::new("painter.layer.toggleLock", json!({"id":group,"locked":true})))?;
+    assert!(s.execute(shape()).is_err());
+    s.undo()?;
+    s.execute(CommandInvocation::new("painter.layer.ungroup", json!({"id":group})))?;
+    let new = s.execute(shape())?.data["layer_id"].clone();
+    assert_eq!(active_doc(&s)?.layers.len(), 5);
+    s.undo()?;
+    assert_eq!(active_doc(&s)?.layers.len(), 4);
+    s.redo()?;
+    assert_eq!(active_doc(&s)?.active_layer_id, new.as_u64());
+    Ok(())
+}

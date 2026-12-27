@@ -918,6 +918,7 @@ fn raster_selection_accessors_return_cleared_base_and_floating() {
 #[test]
 fn multi_layer_and_group_free_transform_scales_commits_and_cancels_atomically() {
     let mut s = painter_session();
+    assert!(s.execute(CommandInvocation::new("painter.layer.addVector", json!({}))).is_ok());
     let r1 = s.execute(CommandInvocation::new(
         "painter.shape.create",
         json!({ "kind": "rectangle", "x0": 10.0, "y0": 10.0, "x1": 20.0, "y1": 20.0, "fill_color": [255, 0, 0, 255] }),

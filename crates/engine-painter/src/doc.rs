@@ -930,76 +930,51 @@ impl PainterDocument {
         find_vector_container_target(&self.layers, id, false).is_some()
     }
 
-    /// Resolves where a new vector/text object should be inserted based on `active_layer_id`.
-    pub fn resolve_vector_insert_target(&self) -> Result<VectorInsertTarget, String> {
-        let Some(active_id) = self.active_layer_id else {
-            return Ok(VectorInsertTarget::CreateNew { insert_idx: self.layers.len() });
-        };
-        if let Some((container_id, insert_idx, locked)) = find_vector_container_target(&self.layers, active_id, false) {
-            if locked {
-                return Err("active vector layer is locked".to_string());
-            }
-            return Ok(VectorInsertTarget::Existing { container_id, insert_idx });
+    /// Resolve the immediate parent before allocating an ID. Explicit groups accept children.
+    pub(crate) fn vector_insert_target(&self) -> Result<(Option<u64>, usize), String> {
+        let Some(id) = self.active_layer_id else { return Ok((None, self.layers.len())) };
+        let (parent, index) =
+            crate::layer_ops::find_parent_and_index(&self.layers, id).ok_or("missing active layer")?;
+        if self.layer_locked_in_tree(id) {
+            return Err("active layer or ancestor is locked".into());
         }
-        if let Some(top_idx) = self.layers.iter().position(|l| l.id == active_id) {
-            let layer = &self.layers[top_idx];
-            if matches!(layer.kind, LayerKind::Vector(_)) {
-                if layer.locked {
-                    return Err("active vector layer is locked".to_string());
-                }
-                return Ok(VectorInsertTarget::UpgradeStandalone { top_idx });
-            }
+        match self.layer(id).map(|l| &l.kind) {
+            Some(LayerKind::Group { children, .. }) => Ok((Some(id), children.len())),
+            Some(_) => Ok((parent, index + 1)),
+            None => Err("missing layer".into()),
         }
-        let insert_idx =
-            find_top_level_ancestor_index(&self.layers, active_id).map_or(self.layers.len(), |idx| idx + 1);
-        Ok(VectorInsertTarget::CreateNew { insert_idx })
     }
 
-    /// Inserts a vector/text child object into the active Vector Layer, or creates a new Vector Layer container
-    /// wrapping `child` right above the active non-vector layer. Returns `(child_id, created_container_id)`.
-    pub fn insert_into_vector_layer(&mut self, child: LayerNode) -> Result<(u64, Option<u64>), String> {
-        let child_id = child.id;
-        let created_container = match self.resolve_vector_insert_target()? {
-            VectorInsertTarget::Existing { container_id, insert_idx } => {
-                let Some(container) = self.layer_mut(container_id) else {
-                    return Err(format!("vector layer {container_id} not found"));
-                };
-                let LayerKind::Group { children, .. } = &mut container.kind else {
-                    return Err(format!("layer {container_id} is not a vector layer"));
-                };
-                let at = insert_idx.min(children.len());
-                children.insert(at, child);
-                None
+    pub(crate) fn layer_locked_in_tree(&self, id: u64) -> bool {
+        let mut next = Some(id);
+        while let Some(current) = next {
+            if self.layer(current).is_none_or(|l| l.locked) {
+                return true;
             }
-            VectorInsertTarget::UpgradeStandalone { top_idx } => {
-                let existing = self.layers.remove(top_idx);
-                let vid = self.alloc_layer_id();
-                let mut container = LayerNode::new(
-                    vid,
-                    format!("Vector Layer {vid}"),
-                    LayerKind::Group { children: vec![existing, child], pass_through: false, vector_layer: true },
-                );
-                container.expanded = false;
-                self.layers.insert(top_idx, container);
-                Some(vid)
-            }
-            VectorInsertTarget::CreateNew { insert_idx } => {
-                let vid = self.alloc_layer_id();
-                let mut container = LayerNode::new(
-                    vid,
-                    format!("Vector Layer {vid}"),
-                    LayerKind::Group { children: vec![child], pass_through: false, vector_layer: true },
-                );
-                container.expanded = false;
-                let at = insert_idx.min(self.layers.len());
-                self.layers.insert(at, container);
-                Some(vid)
-            }
-        };
-        self.active_layer_id = Some(child_id);
-        self.move_layer_selection = vec![child_id];
-        self.edit_target = LayerEditTarget::Content;
-        Ok((child_id, created_container))
+            next = crate::layer_ops::find_parent_and_index(&self.layers, current).and_then(|(p, _)| p);
+        }
+        false
+    }
+
+    pub(crate) fn insert_vector_object(
+        &mut self,
+        target: (Option<u64>, usize),
+        child: LayerNode,
+    ) -> Result<u64, String> {
+        if !matches!(child.kind, LayerKind::Vector(_) | LayerKind::Text(_)) {
+            return Err("expected vector or text".into());
+        }
+        let id = child.id;
+        let (parent, index) = target;
+        let layers = crate::layer_ops::children_vec_mut(&mut self.layers, parent).ok_or("invalid parent")?;
+        if index > layers.len() {
+            return Err("invalid layer index".into());
+        }
+        layers.insert(index, child);
+        self.set_layer_selection(vec![id], Some(id));
+        self.set_edit_target(LayerEditTarget::Content);
+        self.channel_target = ChannelTarget::Composite;
+        Ok(id)
     }
 
     /// Appends a non-destructive adjustment layer (with an initial Reveal All mask) and selects it.
@@ -1585,14 +1560,6 @@ fn assign_missing_ids(layers: &[LayerNode], next_id: &mut u64) {
     }
 }
 
-/// Insertion destination resolved for new vector/text objects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VectorInsertTarget {
-    Existing { container_id: u64, insert_idx: usize },
-    UpgradeStandalone { top_idx: usize },
-    CreateNew { insert_idx: usize },
-}
-
 fn find_vector_container_target(
     layers: &[LayerNode],
     target_id: u64,
@@ -1626,10 +1593,6 @@ fn subtree_has_id(node: &LayerNode, id: u64) -> bool {
         return children.iter().any(|c| subtree_has_id(c, id));
     }
     false
-}
-
-fn find_top_level_ancestor_index(layers: &[LayerNode], target_id: u64) -> Option<usize> {
-    layers.iter().position(|l| subtree_has_id(l, target_id))
 }
 
 fn find_layer(layers: &[LayerNode], id: u64) -> Option<&LayerNode> {

@@ -666,7 +666,7 @@ fn children_vec(layers: &[LayerNode], parent_id: Option<u64>) -> Option<&[LayerN
     None
 }
 
-fn children_vec_mut(layers: &mut Vec<LayerNode>, parent_id: Option<u64>) -> Option<&mut Vec<LayerNode>> {
+pub(crate) fn children_vec_mut(layers: &mut Vec<LayerNode>, parent_id: Option<u64>) -> Option<&mut Vec<LayerNode>> {
     let Some(pid) = parent_id else {
         return Some(layers);
     };

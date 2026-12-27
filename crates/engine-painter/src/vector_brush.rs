@@ -402,6 +402,7 @@ pub fn handle_vector_brush_commit(session: &mut Session, args: &Value) -> Result
                 return Err(EngineError::Failed("active vector layer missing".to_string()));
             }
         } else {
+            let target = doc.vector_insert_target().map_err(EngineError::Failed)?;
             let id = doc.alloc_layer_id();
             let name = format!("Vector Brush {id}");
             let mut path = VectorPath::default();
@@ -411,7 +412,7 @@ pub fn handle_vector_brush_commit(session: &mut Session, args: &Value) -> Result
             data.rebuild_cache(bounds);
             let dirty = vector_data_dirty_rect(&data, doc_size);
             let node = LayerNode::new(id, name, LayerKind::Vector(data));
-            let (child_id, _) = doc.insert_into_vector_layer(node).map_err(EngineError::Failed)?;
+            let child_id = doc.insert_vector_object(target, node).map_err(EngineError::Failed)?;
             (child_id, dirty)
         };
         doc.touch();
@@ -681,7 +682,7 @@ mod tests {
             .execute(CommandInvocation::new("painter.layer.reorder", json!({ "id": raster_id, "parent_id": vec_id })));
         assert!(drop_res.is_err(), "raster layer must not be allowed inside a Vector Layer");
 
-        // Creating Text while on a Raster layer auto-creates a new Vector Layer container.
+        // Creating Text while on a Raster layer creates a sibling.
         assert!(session.execute(CommandInvocation::new("painter.layer.select", json!({ "id": raster_id }))).is_ok());
         assert!(
             session
@@ -693,7 +694,7 @@ mod tests {
         );
         let top_after_text =
             session.slot::<PainterDocumentSlot>().ok().and_then(|d| d.active_doc()).map(|d| d.layers.len());
-        assert_eq!(top_after_text, Some(3), "Text on Raster creates a new Vector Layer container");
+        assert_eq!(top_after_text, Some(3), "Text on Raster creates a sibling");
     }
 
     #[test]

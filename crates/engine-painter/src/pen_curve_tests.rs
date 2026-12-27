@@ -303,7 +303,7 @@ fn wave3_stroke_styles_alignment_dash_arrowhead_and_swap_fill_stroke() -> Result
 }
 
 #[test]
-fn shape_and_pen_auto_mode_float_on_raster_and_create_vector_on_vector_layer() -> Result<()> {
+fn shape_grid_pen_and_vector_brush_create_siblings() -> Result<()> {
     let mut s = session();
     new_doc(&mut s)?;
     let raster_id = {
@@ -328,7 +328,7 @@ fn shape_and_pen_auto_mode_float_on_raster_and_create_vector_on_vector_layer() -
     assert_eq!(shape_res.data["floated"], json!(false));
     assert_ne!(shape_res.data["layer_id"], json!(raster_id));
 
-    // 2. Subsequent Grid, Pen, and VectorBrush all reuse the active Vector Layer without spawning extra top-level layers.
+    // 2. Grid, Pen, and VectorBrush each create a sibling.
     let top_after_shape = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| d.layers.len());
     assert_eq!(top_after_shape, 2);
 
@@ -351,16 +351,13 @@ fn shape_and_pen_auto_mode_float_on_raster_and_create_vector_on_vector_layer() -
 
     let docs = s.slot::<PainterDocumentSlot>()?;
     let doc = docs.active_doc().ok_or_else(|| failed("no doc"))?;
-    assert_eq!(doc.layers.len(), 2, "Shape + Grid + Pen + VectorBrush must reuse 1 Vector Layer");
-    let crate::LayerKind::Group { children, vector_layer: true, .. } = &doc.layers[1].kind else {
-        return Err(failed("expected top-level Vector Layer container"));
-    };
-    assert_eq!(children.len(), 4, "all 4 vector objects must live inside the same Vector Layer");
+    assert_eq!(doc.layers.len(), 5);
+    assert!(doc.layers[1..].iter().all(|l| matches!(l.kind, crate::LayerKind::Vector(_))));
     Ok(())
 }
 
 #[test]
-fn standalone_vector_layer_upgrades_in_place_without_extra_top_level_layer() -> Result<()> {
+fn standalone_vector_layer_keeps_its_parent_and_id() -> Result<()> {
     let mut s = session();
     new_doc(&mut s)?;
     // Insert a standalone top-level LayerKind::Vector (like an imported SVG leaf) and select it.
@@ -398,7 +395,7 @@ fn standalone_vector_layer_upgrades_in_place_without_extra_top_level_layer() -> 
         id
     };
 
-    // Creating a new shape while standalone Vector is active upgrades it in-place into 1 Vector Layer container.
+    // Creating a new shape while standalone Vector is active adds a sibling.
     s.execute(CommandInvocation::new(
         "painter.shape.create",
         json!({ "kind": "ellipse", "x0": 40.0, "y0": 40.0, "x1": 80.0, "y1": 80.0, "fill_color": [0, 255, 0, 255] }),
@@ -406,12 +403,8 @@ fn standalone_vector_layer_upgrades_in_place_without_extra_top_level_layer() -> 
 
     let docs = s.slot::<PainterDocumentSlot>()?;
     let doc = docs.active_doc().ok_or_else(|| failed("no doc"))?;
-    assert_eq!(doc.layers.len(), 2, "must not add an extra top-level Vector Layer");
-    let crate::LayerKind::Group { children, vector_layer: true, .. } = &doc.layers[1].kind else {
-        return Err(failed("standalone vector layer must upgrade in place to Vector Layer container"));
-    };
-    assert_eq!(children.len(), 2);
-    assert_eq!(children[0].id, standalone_id);
+    assert_eq!(doc.layers.len(), 3);
+    assert_eq!(doc.layers[1].id, standalone_id);
     Ok(())
 }
 

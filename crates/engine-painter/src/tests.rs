@@ -476,6 +476,7 @@ fn vector_boolean_combine_break_apart_fill_rule_and_toggle_closed_work_headlessl
     let mut session = boot_painter_session();
     session.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })))?;
     // Create two overlapping vector rectangles on separate layers.
+    session.execute(CommandInvocation::new("painter.layer.addVector", json!({})))?;
     session.execute(CommandInvocation::new(
         "painter.shape.create",
         json!({ "kind": "rectangle", "x0": 8.0, "y0": 8.0, "x1": 40.0, "y1": 40.0, "fill_color": [220, 40, 40, 255], "new_layer": true }),
@@ -484,7 +485,7 @@ fn vector_boolean_combine_break_apart_fill_rule_and_toggle_closed_work_headlessl
         "painter.shape.create",
         json!({ "kind": "rectangle", "x0": 24.0, "y0": 8.0, "x1": 56.0, "y1": 40.0, "fill_color": [40, 40, 220, 255], "new_layer": true }),
     ))?;
-    // Both overlapping rectangles land inside a single auto-created Vector Layer container.
+    // Both overlapping rectangles land inside a single explicit Vector Layer container.
     let vec_children = |s: &Session| -> Option<usize> {
         s.slot::<PainterDocumentSlot>().ok()?.active_doc()?.layers.get(1).and_then(|l| match &l.kind {
             crate::LayerKind::Group { children, vector_layer: true, .. } => Some(children.len()),

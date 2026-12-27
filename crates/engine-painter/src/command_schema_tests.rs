@@ -93,7 +93,7 @@ fn brush_set_schema_declares_color_and_handler_applies_color_and_fg_color_alias(
 }
 
 #[test]
-fn consecutive_shapes_reuse_single_vector_layer_container() -> Result<()> {
+fn consecutive_shapes_create_independent_siblings() -> Result<()> {
     let mut session = new_session()?;
     let before = {
         let slot = session.slot::<PainterDocumentSlot>()?;
@@ -119,7 +119,14 @@ fn consecutive_shapes_reuse_single_vector_layer_container() -> Result<()> {
         let slot = session.slot::<PainterDocumentSlot>()?;
         slot_layers_len(slot.active_doc().ok_or(EngineError::Failed("missing doc".into()))?)
     };
-    assert_eq!(after2, after1, "second shape must reuse active Vector Layer without spawning an extra top-level layer");
+    assert_eq!(after2, after1 + 1);
+    let txt = session.execute(CommandInvocation::new("painter.text.create", json!({"body":"Label","x":5,"y":6})))?;
+    let doc = session.slot::<PainterDocumentSlot>()?.active_doc().ok_or(EngineError::Failed("missing doc".into()))?;
+    assert_eq!(doc.layers.len(), before + 3);
+    for (node, out) in doc.layers[before..].iter().zip([out1, out2, txt]) {
+        assert_eq!(node.id, out.data["layer_id"]);
+        assert!(!doc.is_inside_vector_layer(node.id));
+    }
     Ok(())
 }
 

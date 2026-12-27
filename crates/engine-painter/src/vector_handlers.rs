@@ -631,11 +631,12 @@ fn create_vector_grid_layer(
             doc.touch();
             (doc.id, doc.revision, active_id, total)
         } else {
+            let target = doc.vector_insert_target().map_err(EngineError::Failed)?;
             let id = doc.alloc_layer_id();
             let path = VectorPath { subpaths: subs, fill_rule: FillRule::NonZero, inverted: false };
             let data = VectorLayerData::new(path, fill_color, stroke, bounds);
             let node = LayerNode::new(id, label, LayerKind::Vector(data));
-            let (child_id, _) = doc.insert_into_vector_layer(node).map_err(EngineError::Failed)?;
+            let child_id = doc.insert_vector_object(target, node).map_err(EngineError::Failed)?;
             doc.touch();
             (doc.id, doc.revision, child_id, sub_count)
         }
@@ -733,11 +734,12 @@ fn upsert_vector_subpath(
             (doc.id, doc.revision, dirty, active_id, count)
         } else {
             let dirty = subpath_dirty_rect(&sub, stroke, bounds);
+            let target = doc.vector_insert_target().map_err(EngineError::Failed)?;
             let id = doc.alloc_layer_id();
             let path = VectorPath { subpaths: vec![sub], fill_rule: FillRule::NonZero, inverted: false };
             let data = VectorLayerData::new_live(path, fill_color, stroke, live_shape, bounds);
             let node = LayerNode::new(id, format!("{layer_name} {id}"), LayerKind::Vector(data));
-            let (child_id, _) = doc.insert_into_vector_layer(node).map_err(EngineError::Failed)?;
+            let child_id = doc.insert_vector_object(target, node).map_err(EngineError::Failed)?;
             doc.touch();
             (doc.id, doc.revision, dirty, child_id, 1)
         }
@@ -1403,10 +1405,11 @@ pub fn handle_text_create(session: &mut Session, args: &Value) -> Result<Value> 
     let bounds = PixelRect::from_size(doc.size);
     data.rebuild_cache(bounds, doc.dpi, system_loaded);
 
+    let target = doc.vector_insert_target().map_err(EngineError::Failed)?;
     let id = doc.alloc_layer_id();
     let snippet: String = body.lines().next().unwrap_or("Text").chars().take(18).collect();
-    let (child_id, _) = doc
-        .insert_into_vector_layer(LayerNode::new(id, snippet, LayerKind::Text(data)))
+    let child_id = doc
+        .insert_vector_object(target, LayerNode::new(id, snippet, LayerKind::Text(data)))
         .map_err(EngineError::Failed)?;
     doc.touch();
     Ok(json!({ "layer_id": child_id, "family": family, "size_pt": size_pt, "x": x, "y": y }))

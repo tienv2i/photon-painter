@@ -629,6 +629,7 @@ mod tests {
         let mut session = Session::from_install(install);
 
         session.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 240, "height": 120 })))?;
+        session.execute(CommandInvocation::new("painter.layer.addVector", json!({})))?;
         let created = session.execute(CommandInvocation::new(
             "painter.text.create",
             json!({ "body": "O", "x": 20.0, "y": 10.0, "size_pt": 72.0, "color": [30, 80, 220, 255] }),
