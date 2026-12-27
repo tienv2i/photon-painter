@@ -527,3 +527,35 @@ fn drawing_in_groups_obeys_parent_locks_and_never_regroups() -> Result<()> {
     assert_eq!(active_doc(&s)?.active_layer_id, new.as_u64());
     Ok(())
 }
+
+#[test]
+fn group_preflight_and_strict_vector_operations_are_atomic() -> Result<()> {
+    let mut s = painter_session();
+    s.execute(CommandInvocation::new("painter.doc.new", json!({"width":96,"height":96})))?;
+    let parent = s.execute(CommandInvocation::new("painter.layer.addVector", json!({})))?.data["layer_id"].clone();
+    let shape = |x: i32| {
+        CommandInvocation::new("painter.shape.create", json!({"kind":"rectangle","x0":x,"x1":x+18,"y0":15,"y1":40}))
+    };
+    let a = s.execute(shape(4))?.data["layer_id"].clone();
+    let b = s.execute(shape(12))?.data["layer_id"].clone();
+    let before = active_doc(&s)?.layers.clone();
+    for cmd in [
+        CommandInvocation::new("painter.path.boolean", json!({"op":"combine","include_below":false})),
+        CommandInvocation::new("painter.path.combineLayers", json!({"include_below":false})),
+        CommandInvocation::new("painter.layer.group", json!({"ids":[a,999]})),
+        CommandInvocation::new("painter.layer.group", json!({"ids":[1,a]})),
+    ] {
+        assert!(s.execute(cmd).is_err());
+        assert!(active_doc(&s)?.layers == before);
+    }
+    let nested = s.execute(CommandInvocation::new("painter.layer.group", json!({"ids":[a,b]})))?.data["group_id"]
+        .as_u64()
+        .unwrap_or(0);
+    assert!(active_doc(&s)?.layer(nested).is_some_and(|l| l.kind.is_vector_layer()));
+    assert_eq!(crate::layer_ops::find_parent_and_index(&active_doc(&s)?.layers, nested), Some((parent.as_u64(), 0)));
+    s.undo()?;
+    assert!(active_doc(&s)?.layers == before);
+    s.execute(CommandInvocation::new("painter.layer.select", json!({"id":a,"mode":"toggle"})))?;
+    s.execute(CommandInvocation::new("painter.path.combineLayers", json!({"include_below":false})))?;
+    Ok(())
+}

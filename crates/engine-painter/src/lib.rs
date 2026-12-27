@@ -184,7 +184,7 @@ mod wave4_tests;
 mod wave6_tests;
 pub use blend_tool::{BlendFirstPick, BlendWidgetGeometry, blend_widget_geometry, project_widget_value};
 pub use vector_blend::{can_replace_spine as can_replace_blend_spine, has_active_blend};
-pub use vector_ops::{can_boolean_vectors, can_break_apart_vector, can_combine_vector_layers};
+pub use vector_ops::{can_boolean_vectors, can_break_apart_vector, can_combine_vector_layers, selected_path_actions};
 
 use photon_painter_engine_core::registry::Install;
 use photon_painter_engine_core::{Result, Session};

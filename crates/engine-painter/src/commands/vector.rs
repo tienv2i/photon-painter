@@ -224,7 +224,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 "required": ["op"],
                 "properties": {
                     "op": { "type": "string", "enum": ["combine", "subtract", "intersect", "exclude", "divide"] },
-                    "scope": { "type": "string", "enum": ["all", "selected_subpaths"] }
+                    "scope": { "type": "string", "enum": ["all", "selected_subpaths"] },"include_below":{"type":"boolean","default":true,"description":"Allow legacy fallback to a lower vector sibling"}
                 }
             }),
             has_active_vector_layer,
@@ -235,7 +235,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             "painter.path.combineLayers",
             "Combine Vector Layers",
             "Merge selected vector layers into a single compound vector path layer",
-            json!({ "type": "object", "properties": {} }),
+            json!({ "type": "object", "properties": {"include_below":{"type":"boolean","default":true,"description":"Allow legacy fallback to a lower vector sibling"}} }),
             has_active_vector_layer,
             crate::vector_ops::handle_path_combine_layers,
             true,

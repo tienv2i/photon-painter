@@ -209,6 +209,9 @@ pub fn group_layers(doc: &mut PainterDocument, ids: &[u64], name: Option<String>
     if ids.is_empty() {
         return Err("no layers specified to group".to_string());
     }
+    if ids.iter().any(|&id| doc.layer_locked_in_tree(id)) {
+        return Err("missing or locked group member".into());
+    }
     let mut ordered_ids = Vec::new();
     collect_matching_ids_in_paint_order(&doc.layers, ids, &mut ordered_ids);
     if ordered_ids.is_empty() {
@@ -224,6 +227,10 @@ pub fn group_layers(doc: &mut PainterDocument, ids: &[u64], name: Option<String>
         .count();
     let insert_idx = (dest_idx + 1).saturating_sub(same_parent_at_or_below);
 
+    let all_in_vector = ordered_ids.iter().all(|&id| doc.is_inside_vector_layer(id));
+    if dest_parent.is_some_and(|id| doc.is_inside_vector_layer(id)) && !all_in_vector {
+        return Err("cannot move ordinary layers into a vector group".into());
+    }
     let mut children = Vec::with_capacity(ordered_ids.len());
     for &id in &ordered_ids {
         if let Some((parent_id, idx)) = find_parent_and_index(&doc.layers, id)
@@ -238,13 +245,15 @@ pub fn group_layers(doc: &mut PainterDocument, ids: &[u64], name: Option<String>
 
     let group_id = doc.alloc_layer_id();
     let label = name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Group {group_id}"));
-    let all_in_vector = !ordered_ids.is_empty() && ordered_ids.iter().all(|&id| doc.is_inside_vector_layer(id));
+
     let mut group = LayerNode::new(
         group_id,
         label,
         LayerKind::Group { children, pass_through: !all_in_vector, vector_layer: all_in_vector },
     );
-    group.blend = BlendMode::PassThrough;
+    if !all_in_vector {
+        group.blend = BlendMode::PassThrough;
+    }
 
     let dest_container =
         children_vec_mut(&mut doc.layers, dest_parent).ok_or_else(|| "parent container not found".to_string())?;
@@ -258,6 +267,9 @@ pub fn group_layers(doc: &mut PainterDocument, ids: &[u64], name: Option<String>
 
 /// Ungroups `target_id` (or its enclosing parent group if `target_id` is a child inside a group).
 pub fn ungroup_layer(doc: &mut PainterDocument, target_id: u64) -> Result<Option<u64>, String> {
+    if doc.layer_locked_in_tree(target_id) {
+        return Err("missing or locked layer".into());
+    }
     let target_is_group = doc.layer(target_id).is_some_and(|l| matches!(l.kind, LayerKind::Group { .. }));
     let group_id = if target_is_group {
         target_id
@@ -319,16 +331,25 @@ pub fn reorder_layer(doc: &mut PainterDocument, target_id: u64, action: ReorderA
     let (parent_id, idx) =
         find_parent_and_index(&doc.layers, target_id).ok_or_else(|| format!("layer {target_id} not found"))?;
 
+    if doc.layer_locked_in_tree(target_id) {
+        return Err("missing or locked layer".into());
+    }
     let moved = match action {
         ReorderAction::Up | ReorderAction::Down | ReorderAction::Top | ReorderAction::Bottom => {
             reorder_within_container(&mut doc.layers, parent_id, idx, action)?
         }
         ReorderAction::IntoGroup(explicit_gid) => {
             let gid = resolve_target_group(&doc.layers, parent_id, idx, explicit_gid)?;
+            if doc.layer_locked_in_tree(gid) {
+                return Err("missing or locked destination".into());
+            }
             move_layer_to_parent(&mut doc.layers, target_id, Some(gid), None)?
         }
         ReorderAction::OutOfGroup => move_layer_out_of_group(&mut doc.layers, target_id, parent_id)?,
         ReorderAction::MoveTo { parent_id: dest_parent, index } => {
+            if dest_parent.is_some_and(|id| doc.layer_locked_in_tree(id)) {
+                return Err("missing or locked destination".into());
+            }
             move_layer_to_parent(&mut doc.layers, target_id, dest_parent, index)?
         }
     };
@@ -557,44 +578,24 @@ pub fn move_layer_relative(
     {
         return Err("cannot move a group into itself or its descendant".to_string());
     }
-    let (src_parent, src_idx) =
-        find_parent_and_index(&doc.layers, source_id).ok_or_else(|| format!("layer {source_id} not found"))?;
-    let target_is_group = find_node(&doc.layers, target_id).is_some_and(|n| matches!(n.kind, LayerKind::Group { .. }));
-    if position == MovePosition::Into && !target_is_group {
-        return Err(format!("target layer {target_id} is not a group"));
+    let (src_parent, src_idx) = find_parent_and_index(&doc.layers, source_id).ok_or("missing source")?;
+    let (parent, index) = find_parent_and_index(&doc.layers, target_id).ok_or("missing destination")?;
+    let action = if position == MovePosition::Into {
+        ReorderAction::IntoGroup(Some(target_id))
+    } else {
+        let adjusted = index - usize::from(src_parent == parent && src_idx < index);
+        ReorderAction::MoveTo {
+            parent_id: parent,
+            index: Some(adjusted + usize::from(position == MovePosition::Above)),
+        }
+    };
+    reorder_layer(doc, source_id, action)?;
+    if position == MovePosition::Into
+        && let Some(group) = doc.layer_mut(target_id)
+    {
+        group.expanded = true;
     }
-
-    let node = {
-        let src_vec =
-            children_vec_mut(&mut doc.layers, src_parent).ok_or_else(|| "source container not found".to_string())?;
-        src_vec.remove(src_idx)
-    };
-
-    let (dst_parent, insert_idx) = match position {
-        MovePosition::Into => {
-            if let Some(grp) = doc.layer_mut(target_id) {
-                grp.expanded = true;
-            }
-            let dst_len = children_vec(&doc.layers, Some(target_id)).map_or(0, <[LayerNode]>::len);
-            (Some(target_id), dst_len)
-        }
-        MovePosition::Above => {
-            let (tp, ti) =
-                find_parent_and_index(&doc.layers, target_id).ok_or_else(|| format!("target {target_id} not found"))?;
-            (tp, ti + 1)
-        }
-        MovePosition::Below => {
-            let (tp, ti) =
-                find_parent_and_index(&doc.layers, target_id).ok_or_else(|| format!("target {target_id} not found"))?;
-            (tp, ti)
-        }
-    };
-
-    let dst_vec =
-        children_vec_mut(&mut doc.layers, dst_parent).ok_or_else(|| "destination container not found".to_string())?;
-    dst_vec.insert(insert_idx.min(dst_vec.len()), node);
-    doc.active_layer_id = Some(source_id);
-    doc.touch();
+    doc.set_layer_selection(vec![source_id], Some(source_id));
     Ok(true)
 }
 

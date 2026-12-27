@@ -744,7 +744,9 @@ fn build_arrange_panel_spec(
         let lid = d.active_layer_id?;
         matches!(d.layer(lid)?.kind, LayerKind::Vector(_)).then_some(lid)
     });
-    let pf_enabled = has_doc && active_vector.is_some();
+    let pf_enabled = has_doc
+        && active_vector.is_some()
+        && doc.is_some_and(|d| photon_painter_engine::painter::selected_path_actions(d).0);
     let pf_scope = if node_mode { "selected_subpaths" } else { "all" };
     let pathfinder_actions = vec![
         ArrangeActionSpec {
@@ -752,7 +754,7 @@ fn build_arrange_panel_spec(
             icon: IconId::SelectAdd,
             tooltip: tr("painter.arrange.pathfinder.unite"),
             command_id: "painter.path.boolean".to_string(),
-            params: json!({ "op": "combine", "scope": pf_scope }),
+            params: json!({ "op": "combine", "scope": pf_scope,"include_below":false }),
             active: false,
             enabled: pf_enabled,
         },
@@ -761,7 +763,7 @@ fn build_arrange_panel_spec(
             icon: IconId::SelectSubtract,
             tooltip: tr("painter.arrange.pathfinder.subtract"),
             command_id: "painter.path.boolean".to_string(),
-            params: json!({ "op": "subtract", "scope": pf_scope }),
+            params: json!({ "op": "subtract", "scope": pf_scope,"include_below":false }),
             active: false,
             enabled: pf_enabled,
         },
@@ -770,7 +772,7 @@ fn build_arrange_panel_spec(
             icon: IconId::SelectIntersect,
             tooltip: tr("painter.arrange.pathfinder.intersect"),
             command_id: "painter.path.boolean".to_string(),
-            params: json!({ "op": "intersect", "scope": pf_scope }),
+            params: json!({ "op": "intersect", "scope": pf_scope,"include_below":false }),
             active: false,
             enabled: pf_enabled,
         },
@@ -779,7 +781,7 @@ fn build_arrange_panel_spec(
             icon: IconId::SelectReplace,
             tooltip: tr("painter.arrange.pathfinder.exclude"),
             command_id: "painter.path.boolean".to_string(),
-            params: json!({ "op": "exclude", "scope": pf_scope }),
+            params: json!({ "op": "exclude", "scope": pf_scope,"include_below":false }),
             active: false,
             enabled: pf_enabled,
         },
@@ -788,7 +790,7 @@ fn build_arrange_panel_spec(
             icon: IconId::AnchorGrid,
             tooltip: tr("painter.arrange.pathfinder.divide"),
             command_id: "painter.path.boolean".to_string(),
-            params: json!({ "op": "divide", "scope": pf_scope }),
+            params: json!({ "op": "divide", "scope": pf_scope,"include_below":false }),
             active: false,
             enabled: pf_enabled,
         },

@@ -577,7 +577,7 @@ pub(crate) fn build_options_bar(
                     icon,
                     tooltip: tr(tip_key),
                     command_id: "painter.path.boolean".to_string(),
-                    params: json!({ "op": op }),
+                    params: json!({ "op": op,"include_below":false }),
                     active: false,
                     enabled: can_bool,
                 });

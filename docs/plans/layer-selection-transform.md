@@ -1,8 +1,25 @@
 # Photon Painter — Lịch sử chỉnh sửa, vùng chọn, Transform và cây lớp
 
-Kế hoạch đang hoạt động · Mốc khảo sát `82e1bf7` · Chưa triển khai các Wave bên dưới.
+Kế hoạch đang hoạt động · Mốc khảo sát `82e1bf7` · Điểm dừng theo yêu cầu sau W5. W6–W8 còn lại.
 
 Mục tiêu là bảo toàn các chỉnh sửa, cho người dùng biết chính xác đối tượng nào sẽ thay đổi, hiển thị đủ nét viền trong lúc kéo và chỉ tạo nhóm khi có yêu cầu. Kế hoạch này thay phần tự tạo nhóm của [thiết kế cũ](archive/vector-layer-container.md). Giữ khả năng đọc và chỉnh sửa nhóm vector đã có.
+
+## Tiến độ lưu ngày 27/12/2026
+
+| Wave | Mốc mã nguồn | Đã kiểm tra |
+|---|---|---|
+| W1 | `f6ac1f3` | CI 799 test. So từng pixel Undo/Redo bằng CLI trên 5 công cụ sau mở PNG, Invert và quay lại tab. Cả 15 ca đều khớp. Deselect khi không có mask trả Disabled và giữ Redo. |
+| W2 | `c5b0835` | CI 801 test. So mask của 8 cách chọn, thử Replace/Add rỗng, toggle lớp cuối và Selection Undo. Layer ID để vẽ có thể còn khi tập chọn rỗng. |
+| W3 | `56c96e0` | CI chuẩn 802 test. Khung `paint_bounds` bao nét viền, `src_bounds` giữ hình học. Đã chụp X11 trong lúc kéo ở Fit, 100%, 200% và đa chọn Fit. Kích thước vùng đỏ chênh tối đa 1 px. |
+| W4 | `03b0982` | CI 803 test. Lớp độc lập, nhóm chỉ định, khóa cha, Ungroup rồi vẽ thêm, Undo/Redo. |
+| W5 | Commit chứa điểm dừng này | CI 804 test. Kiểm tra cây trước khi di chuyển và tạo nhóm. GUI gửi `include_below: false` với Boolean/Combine. CLI/MCP mặc định `true` để giữ script cũ. |
+
+**Khi tiếp tục** bắt đầu từ W6. Đọc lại các tiêu chí chưa đánh dấu bên dưới. W1–W5 đã có mã và test hồi quy, vẫn cần nghiệm thu tích hợp ở W8. Chạy `cargo build -p photon-painter -p photon-painter-cli` trước khi thử GUI vì binary QA gần nhất được build trong W3. Chạy CI với cấu hình mặc định của repo. Khi tắt tối ưu hóa, test bicubic đã vượt ngưỡng 2 giây.
+
+- Còn kiểm chứng trên binary mới các luồng GUI và MCP cho W4–W5, đặc biệt nhóm vector lồng, Boolean nhiều subpath và kéo khác cha. Phân biệt nhấp lên Background trắng có pixel với vùng trong suốt. Kiểm tra lại độ chính xác khi scale không đều, warp, perspective, mask, FX và tài liệu thưa. Đường dựng nền GPU vẫn có thể flatten toàn bộ lớp dưới.
+- Dữ liệu làm việc tại `/mnt/data/AI-Workspace/temp/photon-qa/`. Log CI lần đạt theo thứ tự là `ci1.log`, `ci2b.log`, `ci3c.log`, `ci4.log`, `ci5.log`. Có `verify1`, `orig/` và `retest/` chứa ảnh đối chứng và script. `retest/oldperf` chỉ đo RPC lúc máy đang build, cần chạy lại cả hai bản lúc rảnh. Các script `run.py`, `mcptest.py`, `checkui.py` là bản nháp để nghiệm thu, không phải kết quả.
+- Dùng thư mục cấu hình XDG riêng khi thử. Trong `retest/`, đặt biến môi trường `C` trỏ tuyệt đối đến CLI và `A="$C --attach 127.0.0.1:18672"`, chạy `bash go tf.py` hoặc `bash go multi.py` khi cổng trống. Script mở cửa sổ X11 riêng và đóng khi kết thúc. Không dùng ID cố định từ tài liệu cũ.
+- Giữ kế hoạch trong `docs/plans/` tới khi W8 đạt. Chưa push.
 
 ## Bằng chứng và giới hạn
 

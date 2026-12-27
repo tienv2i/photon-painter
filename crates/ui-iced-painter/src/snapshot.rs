@@ -785,7 +785,7 @@ impl PainterSnapshot {
                 has_vector_layer: !selected_vector_ids.is_empty(),
                 has_blend_layer: matches!(active_kind, Some(LayerKind::Blend(_))),
                 has_live_shape: has_selected_live_shape,
-                can_boolean_vector: photon_painter_engine::painter::can_boolean_vectors(doc),
+                can_boolean_vector: photon_painter_engine::painter::selected_path_actions(doc).0,
                 can_break_apart_vector: photon_painter_engine::painter::can_break_apart_vector(doc),
                 can_rasterize: matches!(
                     active_kind,
@@ -837,7 +837,8 @@ impl PainterSnapshot {
         let has_blend_layer = active_doc_ref.is_some_and(photon_painter_engine::painter::has_active_blend);
         let can_replace_blend_spine =
             active_doc_ref.is_some_and(photon_painter_engine::painter::can_replace_blend_spine);
-        let can_combine_vector = active_doc_ref.is_some_and(photon_painter_engine::painter::can_combine_vector_layers);
+        let (strict_boolean, can_combine_vector) =
+            active_doc_ref.map_or((false, false), photon_painter_engine::painter::selected_path_actions);
         let can_break_apart_vector = active_doc_ref.is_some_and(photon_painter_engine::painter::can_break_apart_vector);
         let guides_locked = doc_visible && docs.active_doc().is_some_and(|d| d.guides_locked);
         let has_guides = doc_visible && docs.active_doc().is_some_and(|d| !d.guides.is_empty());
@@ -866,6 +867,7 @@ impl PainterSnapshot {
                 has_vector_layer,
                 has_text_layer: doc_visible && active_doc.as_ref().is_some_and(|d| d.active_text.is_some()),
                 can_boolean_vector,
+                strict_boolean,
                 has_blend_layer,
                 can_replace_blend_spine,
                 can_combine_vector,

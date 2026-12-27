@@ -70,19 +70,21 @@ fn splice_layer_in_tree_rec(layers: &mut Vec<LayerNode>, target_id: u64, replace
 
 /// Collects target vector layer IDs in bottom-to-top document order (works at root and inside groups).
 pub(crate) fn collect_target_vector_ids(doc: &PainterDocument) -> Vec<u64> {
-    let mut ids: Vec<u64> = doc
-        .move_layer_selection
+    vector_targets(doc, true)
+}
+
+fn vector_targets(doc: &PainterDocument, include_below: bool) -> Vec<u64> {
+    let mut ids: Vec<_> = doc
+        .move_layer_ids()
         .iter()
         .copied()
         .filter(|&id| doc.layer(id).is_some_and(|l| matches!(l.kind, LayerKind::Vector(_))))
         .collect();
-    if let Some(active) = doc.active_layer_id
-        && doc.layer(active).is_some_and(|l| matches!(l.kind, LayerKind::Vector(_)))
-        && !ids.contains(&active)
-    {
-        ids.push(active);
+    if !include_below && ids.len() != doc.move_layer_ids().len() {
+        return Vec::new();
     }
-    if ids.len() == 1
+    if include_below
+        && ids.len() == 1
         && let Some(active) = ids.first().copied()
         && let Some(below) = find_sibling_below_vector_rec(&doc.layers, active)
     {
@@ -92,6 +94,27 @@ pub(crate) fn collect_target_vector_ids(doc: &PainterDocument) -> Vec<u64> {
     collect_doc_vector_order_rec(&doc.layers, &mut order);
     ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
     ids
+}
+
+pub fn selected_path_actions(doc: &PainterDocument) -> (bool, bool) {
+    let ids = vector_targets(doc, false);
+    if ids.iter().any(|&id| doc.layer_locked_in_tree(id)) {
+        return (false, false);
+    }
+    let multiple = ids.len() >= 2;
+    (
+        multiple
+            || ids
+                .first()
+                .and_then(|&id| doc.layer(id))
+                .is_some_and(|l| matches!(&l.kind, LayerKind::Vector(v) if v.path.subpaths.len()>=2)),
+        multiple,
+    )
+}
+
+fn include_below(args: &Value, cmd: &str) -> Result<bool> {
+    args.get("include_below")
+        .map_or(Ok(true), |v| v.as_bool().ok_or_else(|| invalid(cmd, "include_below must be boolean")))
 }
 
 /// Returns true if `painter.path.boolean` or `painter.path.blend` has >=2 target vector layers or subpaths.
@@ -271,6 +294,9 @@ fn apply_geometric_boolean(doc: &mut PainterDocument, action: BooleanAction) -> 
 }
 
 fn apply_geometric_boolean_ids(doc: &mut PainterDocument, action: BooleanAction, ids: &[u64]) -> Result<(u64, usize)> {
+    if ids.iter().any(|&id| doc.layer_locked_in_tree(id)) {
+        return Err(EngineError::Failed("locked vector".into()));
+    }
     if ids.is_empty() {
         return Err(EngineError::Failed("no vector layer selected".to_string()));
     }
@@ -335,8 +361,11 @@ fn apply_geometric_boolean_ids(doc: &mut PainterDocument, action: BooleanAction,
     Ok((base_id, sub_count))
 }
 
-fn combine_vector_layers_compound(doc: &mut PainterDocument) -> Result<(u64, usize)> {
-    let ids = collect_target_vector_ids(doc);
+fn combine_vector_layers_compound(doc: &mut PainterDocument, below: bool) -> Result<(u64, usize)> {
+    let ids = vector_targets(doc, below);
+    if ids.iter().any(|&id| doc.layer_locked_in_tree(id)) {
+        return Err(EngineError::Failed("locked vector".into()));
+    }
     if ids.len() < 2 {
         return Err(EngineError::Failed("need at least 2 vector layers to combine".to_string()));
     }
@@ -382,6 +411,7 @@ pub fn handle_path_boolean(session: &mut Session, args: &Value) -> Result<Value>
     })?;
     let action = BooleanAction::from_key(raw)
         .ok_or_else(|| invalid("painter.path.boolean", format!("unknown boolean op `{raw}`")))?;
+    let below = include_below(args, "painter.path.boolean")?;
     let selected_only = match args.get("scope") {
         None => false,
         Some(v) => match v.as_str() {
@@ -409,10 +439,21 @@ pub fn handle_path_boolean(session: &mut Session, args: &Value) -> Result<Value>
     let (layer_id, subpath_count) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        if selected_only && !below {
+            let selected: std::collections::HashSet<_> = nodes.iter().map(|n| (n.layer_id, n.subpath_idx)).collect();
+            if selected.len() < 2
+                || nodes
+                    .iter()
+                    .any(|n| !doc.move_layer_ids().contains(&n.layer_id) || doc.layer_locked_in_tree(n.layer_id))
+            {
+                return Err(EngineError::Failed("select two editable subpaths".into()));
+            }
+        }
         if selected_only && !nodes.is_empty() {
             apply_boolean_selected_subpaths(doc, action, &nodes)?
         } else {
-            apply_geometric_boolean(doc, action)?
+            let ids = vector_targets(doc, below);
+            apply_geometric_boolean_ids(doc, action, &ids)?
         }
     };
     if let Ok(ws) = session.slot_mut::<PainterState>() {
@@ -422,10 +463,11 @@ pub fn handle_path_boolean(session: &mut Session, args: &Value) -> Result<Value>
     Ok(json!({ "layer_id": layer_id, "op": raw, "subpaths": subpath_count }))
 }
 
-pub fn handle_path_combine_layers(session: &mut Session, _args: &Value) -> Result<Value> {
+pub fn handle_path_combine_layers(session: &mut Session, args: &Value) -> Result<Value> {
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-    let (layer_id, subpath_count) = combine_vector_layers_compound(doc)?;
+    let (layer_id, subpath_count) =
+        combine_vector_layers_compound(doc, include_below(args, "painter.path.combineLayers")?)?;
     Ok(json!({ "layer_id": layer_id, "subpaths": subpath_count }))
 }
 
