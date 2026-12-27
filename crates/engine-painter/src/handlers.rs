@@ -175,6 +175,7 @@ pub fn handle_doc_export(session: &mut Session, args: &Value) -> Result<Value> {
         save_document_to_path(doc, Path::new(path_str), quality)?
     };
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
+    let session_id = slot.autosave_session_id.clone();
     slot.record_recent(Path::new(&report.path));
     if let Some(doc) = slot.active_doc_mut()
         && (matches!(report.format.as_str(), "pcz" | "ora") || mark_saved)
@@ -188,8 +189,9 @@ pub fn handle_doc_export(session: &mut Session, args: &Value) -> Result<Value> {
             }
         }
         if !(report.format == "ora" && crate::io::ora_export_is_lossy(doc)) {
-            doc.dirty = false;
-            crate::autosave::clear_autosave_for_doc(doc.id);
+            doc.mark_saved();
+            let tracked = doc.autosave_path.take();
+            crate::autosave::clear_autosave_for_session_doc(&session_id, doc.id, tracked.as_deref());
         }
     }
     Ok(json!({
@@ -348,9 +350,10 @@ fn maybe_close_or_prompt(
     let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
     let for_app_exit = args.get("for_app_exit").and_then(Value::as_bool).unwrap_or(false);
     let clear_paths = matches!(scope, CloseScope::Single(_) | CloseScope::All);
-    let (dirty, splash_open, active_id) = {
+    let (scope, dirty, splash_open, active_id) = {
         let slot = session.slot::<PainterDocumentSlot>()?;
-        (slot.dirty_targets_for_scope(&scope), slot.splash_open, slot.active_id)
+        let resolved = slot.resolve_close_scope(scope);
+        (resolved.clone(), slot.dirty_targets_for_scope(&resolved), slot.splash_open, slot.active_id)
     };
     if !force && !dirty.is_empty() {
         let queue = dirty.iter().map(|(id, _)| *id).collect();
@@ -358,6 +361,7 @@ fn maybe_close_or_prompt(
         slot.pending_unsaved =
             Some(PendingUnsavedClose { scope, queue, closed_count: 0, needs_save_dialog: false, for_app_exit });
         open_unsaved_dialog(session, &dirty)?;
+        session.mark_command_unchanged();
         return Ok(json!({
             "closed": if bool_closed_result { json!(false) } else { json!(0) },
             "prompted": true,
@@ -368,14 +372,17 @@ fn maybe_close_or_prompt(
     }
     let (res, closed_ids) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let session_id = slot.autosave_session_id.clone();
         slot.pending_unsaved = None;
-        let before_ids: Vec<u64> = slot.documents.iter().map(|d| d.id).collect();
+        let before_docs: Vec<(u64, Option<std::path::PathBuf>)> =
+            slot.documents.iter().map(|d| (d.id, d.autosave_path.clone())).collect();
         let closed = slot.close_by_scope(&scope);
-        let closed_ids: Vec<u64> =
-            before_ids.into_iter().filter(|id| !slot.documents.iter().any(|d| d.id == *id)).collect();
-        if !closed_ids.is_empty() {
-            for id in &closed_ids {
-                crate::autosave::clear_autosave_for_doc(*id);
+        let closed_docs: Vec<(u64, Option<std::path::PathBuf>)> =
+            before_docs.into_iter().filter(|(id, _)| !slot.documents.iter().any(|d| d.id == *id)).collect();
+        let closed_ids: Vec<u64> = closed_docs.iter().map(|(id, _)| *id).collect();
+        if !closed_docs.is_empty() {
+            for (id, tracked) in &closed_docs {
+                crate::autosave::clear_autosave_for_session_doc(&session_id, *id, tracked.as_deref());
             }
             if bool_closed_result {
                 for id in &closed_ids {
@@ -421,11 +428,17 @@ pub fn handle_doc_close_right(session: &mut Session, args: &Value) -> Result<Val
 pub fn handle_doc_close_saved(session: &mut Session, _args: &Value) -> Result<Value> {
     let (closed, splash_open, active_id) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
-        let before_ids: Vec<u64> = slot.documents.iter().map(|d| d.id).collect();
+        let session_id = slot.autosave_session_id.clone();
+        let before_docs: Vec<(u64, Option<std::path::PathBuf>)> =
+            slot.documents.iter().map(|d| (d.id, d.autosave_path.clone())).collect();
         let closed = slot.close_saved();
-        let closed_ids: Vec<u64> =
-            before_ids.into_iter().filter(|id| !slot.documents.iter().any(|d| d.id == *id)).collect();
-        if !closed_ids.is_empty() {
+        let closed_docs: Vec<(u64, Option<std::path::PathBuf>)> =
+            before_docs.into_iter().filter(|(id, _)| !slot.documents.iter().any(|d| d.id == *id)).collect();
+        let closed_ids: Vec<u64> = closed_docs.iter().map(|(id, _)| *id).collect();
+        if !closed_docs.is_empty() {
+            for (id, tracked) in &closed_docs {
+                crate::autosave::clear_autosave_for_session_doc(&session_id, *id, tracked.as_deref());
+            }
             slot.mark_closed_outside_history(&closed_ids);
         }
         (closed, slot.splash_open, slot.active_id)
@@ -441,13 +454,20 @@ pub fn handle_doc_close_all(session: &mut Session, args: &Value) -> Result<Value
 }
 
 fn process_unsaved_save_item(slot: &mut PainterDocumentSlot, doc_id: u64) -> Result<Option<u64>> {
-    let Some((is_dirty, existing_path)) =
-        slot.documents.iter().find(|d| d.id == doc_id).map(|d| (d.dirty, d.file_path.clone()))
+    let session_id = slot.autosave_session_id.clone();
+    let Some((is_dirty, existing_path, is_lossy_ora, tracked_autosave)) =
+        slot.documents.iter().find(|d| d.id == doc_id).map(|d| {
+            let lossy_ora = d.file_path.as_deref().is_some_and(|p| {
+                Path::new(p).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ora"))
+            }) && crate::io::ora_export_is_lossy(d);
+            (d.dirty, d.file_path.clone(), lossy_ora, d.autosave_path.clone())
+        })
     else {
         return Ok(None);
     };
     if !is_dirty {
         if slot.close_by_id(Some(doc_id)) {
+            crate::autosave::clear_autosave_for_session_doc(&session_id, doc_id, tracked_autosave.as_deref());
             slot.mark_closed_outside_history(&[doc_id]);
             if let Some(p) = slot.pending_unsaved.as_mut() {
                 p.closed_count += 1;
@@ -455,15 +475,22 @@ fn process_unsaved_save_item(slot: &mut PainterDocumentSlot, doc_id: u64) -> Res
         }
         return Ok(None);
     }
-    if let Some(path_str) = existing_path {
-        let doc = slot
-            .documents
-            .iter_mut()
-            .find(|d| d.id == doc_id)
-            .ok_or_else(|| EngineError::Failed("pending document disappeared".to_string()))?;
-        let report = save_document_to_path(doc, Path::new(&path_str), 92)?;
-        doc.dirty = false;
-        slot.record_recent(Path::new(&report.path));
+    if let Some(path_str) = existing_path
+        && !is_lossy_ora
+    {
+        let (report_path, tracked) = {
+            let doc = slot
+                .documents
+                .iter_mut()
+                .find(|d| d.id == doc_id)
+                .ok_or_else(|| EngineError::Failed("pending document disappeared".to_string()))?;
+            let report = save_document_to_path(doc, Path::new(&path_str), 92)?;
+            doc.mark_saved();
+            let tracked = doc.autosave_path.take();
+            (report.path, tracked)
+        };
+        crate::autosave::clear_autosave_for_session_doc(&session_id, doc_id, tracked.as_deref());
+        slot.record_recent(Path::new(&report_path));
         if slot.close_by_id(Some(doc_id)) {
             slot.mark_closed_outside_history(&[doc_id]);
             if let Some(p) = slot.pending_unsaved.as_mut() {
@@ -482,6 +509,7 @@ fn process_unsaved_save_item(slot: &mut PainterDocumentSlot, doc_id: u64) -> Res
 fn resolve_unsaved_save_queue(session: &mut Session) -> Result<Value> {
     let (pending, splash_open, active_id) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let session_id = slot.autosave_session_id.clone();
         let Some(p) = slot.pending_unsaved.as_mut() else {
             return Err(EngineError::Failed("no pending unsaved-changes close operation".to_string()));
         };
@@ -504,11 +532,16 @@ fn resolve_unsaved_save_queue(session: &mut Session) -> Result<Value> {
             .pending_unsaved
             .take()
             .ok_or_else(|| EngineError::Failed("pending unsaved state missing".to_string()))?;
-        let before_ids: Vec<u64> = slot.documents.iter().map(|d| d.id).collect();
+        let before_docs: Vec<(u64, Option<std::path::PathBuf>)> =
+            slot.documents.iter().map(|d| (d.id, d.autosave_path.clone())).collect();
         let extra = slot.close_by_scope(&pending.scope);
-        let closed_ids: Vec<u64> =
-            before_ids.into_iter().filter(|id| !slot.documents.iter().any(|d| d.id == *id)).collect();
-        if !closed_ids.is_empty() {
+        let closed_docs: Vec<(u64, Option<std::path::PathBuf>)> =
+            before_docs.into_iter().filter(|(id, _)| !slot.documents.iter().any(|d| d.id == *id)).collect();
+        let closed_ids: Vec<u64> = closed_docs.iter().map(|(id, _)| *id).collect();
+        if !closed_docs.is_empty() {
+            for (id, tracked) in &closed_docs {
+                crate::autosave::clear_autosave_for_session_doc(&session_id, *id, tracked.as_deref());
+            }
             slot.mark_closed_outside_history(&closed_ids);
         }
         let mut completed = pending;
@@ -539,18 +572,21 @@ pub fn handle_doc_unsaved_resolve(session: &mut Session, args: &Value) -> Result
         "discard" => {
             let (closed, splash_open, active_id, should_clear) = {
                 let slot = session.slot_mut::<PainterDocumentSlot>()?;
+                let session_id = slot.autosave_session_id.clone();
                 let pending = slot
                     .pending_unsaved
                     .take()
                     .ok_or_else(|| EngineError::Failed("no pending unsaved-changes close operation".to_string()))?;
                 let clear = matches!(pending.scope, CloseScope::Single(_) | CloseScope::All);
-                let before_ids: Vec<u64> = slot.documents.iter().map(|d| d.id).collect();
+                let before_docs: Vec<(u64, Option<std::path::PathBuf>)> =
+                    slot.documents.iter().map(|d| (d.id, d.autosave_path.clone())).collect();
                 let closed = slot.close_by_scope(&pending.scope);
-                let closed_ids: Vec<u64> =
-                    before_ids.into_iter().filter(|id| !slot.documents.iter().any(|d| d.id == *id)).collect();
-                if !closed_ids.is_empty() {
-                    for id in &closed_ids {
-                        crate::autosave::clear_autosave_for_doc(*id);
+                let closed_docs: Vec<(u64, Option<std::path::PathBuf>)> =
+                    before_docs.into_iter().filter(|(id, _)| !slot.documents.iter().any(|d| d.id == *id)).collect();
+                let closed_ids: Vec<u64> = closed_docs.iter().map(|(id, _)| *id).collect();
+                if !closed_docs.is_empty() {
+                    for (id, tracked) in &closed_docs {
+                        crate::autosave::clear_autosave_for_session_doc(&session_id, *id, tracked.as_deref());
                     }
                     slot.mark_closed_outside_history(&closed_ids);
                 }
@@ -1647,6 +1683,7 @@ pub fn handle_fonts_load_system(session: &mut Session, _args: &Value) -> Result<
 
 pub fn handle_doc_save(session: &mut Session, _args: &Value) -> Result<Value> {
     let docs = session.slot_mut::<PainterDocumentSlot>()?;
+    let session_id = docs.autosave_session_id.clone();
     let Some(doc) = docs.active_doc_mut() else {
         return Err(EngineError::Failed("no active document to save".to_string()));
     };
@@ -1657,9 +1694,10 @@ pub fn handle_doc_save(session: &mut Session, _args: &Value) -> Result<Value> {
     };
     let report = save_document_to_path(doc, Path::new(&existing_path), 92)?;
     if !(report.format == "ora" && crate::io::ora_export_is_lossy(doc)) {
-        doc.dirty = false;
+        doc.mark_saved();
         doc.capture_last_saved_snapshot();
-        crate::autosave::clear_autosave_for_doc(doc.id);
+        let tracked = doc.autosave_path.take();
+        crate::autosave::clear_autosave_for_session_doc(&session_id, doc.id, tracked.as_deref());
     }
     docs.record_recent(Path::new(&report.path));
     Ok(json!({ "path": report.path, "bytes_written": report.bytes_written }))

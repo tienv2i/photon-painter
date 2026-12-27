@@ -412,6 +412,10 @@ pub struct PainterDocument {
     pub revision: u64,
     #[serde(skip)]
     pub(crate) pixel_revision: u64,
+    #[serde(skip)]
+    pub(crate) saved_pixel_revision: Option<u64>,
+    #[serde(skip)]
+    pub(crate) autosave_path: Option<PathBuf>,
     pub zoom_override: Option<f32>,
     pub pan: [f32; 2],
     /// Non-destructive canvas view rotation in degrees, normalized to `(-180, 180]`.
@@ -616,6 +620,8 @@ impl PainterDocument {
             dirty: false,
             revision: 1,
             pixel_revision: 0,
+            saved_pixel_revision: Some(0),
+            autosave_path: None,
             zoom_override: None,
             pan: [0.0, 0.0],
             view_rotation_deg: 0.0,
@@ -666,10 +672,10 @@ impl PainterDocument {
                 bg.name = "Canvas Color".to_string();
             }
             doc.add_raster_layer(Some("Layer 1".to_string()));
-            doc.dirty = false;
+            doc.mark_saved();
         } else if draft.add_empty_layer {
             doc.add_raster_layer(Some("Layer 1".to_string()));
-            doc.dirty = false;
+            doc.mark_saved();
         }
         doc
     }
@@ -705,6 +711,8 @@ impl PainterDocument {
             dirty: false,
             revision: 1,
             pixel_revision: 0,
+            saved_pixel_revision: Some(0),
+            autosave_path: None,
             zoom_override: None,
             pan: [0.0, 0.0],
             view_rotation_deg: 0.0,
@@ -799,8 +807,7 @@ impl PainterDocument {
         let assistant = crate::assistants::DrawingAssistant { id, kind, visible: true };
         self.assistants.push(assistant.clone());
         self.assistants_visible = true;
-        self.dirty = true;
-        self.revision = self.revision.wrapping_add(1);
+        self.touch();
         assistant
     }
 
@@ -809,8 +816,7 @@ impl PainterDocument {
         let before = self.assistants.len();
         self.assistants.retain(|a| a.id != id);
         if self.assistants.len() != before {
-            self.dirty = true;
-            self.revision = self.revision.wrapping_add(1);
+            self.touch();
             true
         } else {
             false
@@ -822,8 +828,7 @@ impl PainterDocument {
         let n = self.assistants.len();
         if n > 0 {
             self.assistants.clear();
-            self.dirty = true;
-            self.revision = self.revision.wrapping_add(1);
+            self.touch();
         }
         n
     }
@@ -875,6 +880,13 @@ impl PainterDocument {
         self.dirty = true;
         self.pixel_revision = NEXT_PIXEL_REVISION.fetch_add(1, Ordering::Relaxed);
         self.touch_selection();
+    }
+
+    /// Marks the document clean at its current `pixel_revision` so subsequent Undo/Redo
+    /// transitions accurately reflect whether the in-memory state matches what was last saved.
+    pub fn mark_saved(&mut self) {
+        self.dirty = false;
+        self.saved_pixel_revision = Some(self.pixel_revision);
     }
 
     pub fn set_selection(&mut self, selection: Option<SelectionMask>, remember_previous: bool) {
@@ -1882,6 +1894,8 @@ pub struct PainterDocumentSlot {
     pub(crate) opened_outside_history: BTreeSet<u64>,
     #[serde(skip)]
     pub(crate) closed_outside_history: BTreeSet<u64>,
+    #[serde(skip)]
+    pub(crate) autosave_session_id: String,
 }
 
 const fn default_next_preset_id() -> u64 {
@@ -1910,6 +1924,7 @@ impl Default for PainterDocumentSlot {
             pending_unsaved: None,
             opened_outside_history: BTreeSet::new(),
             closed_outside_history: BTreeSet::new(),
+            autosave_session_id: crate::autosave::next_autosave_session_id(),
         }
     }
 }
@@ -1951,6 +1966,7 @@ impl PainterDocumentSlot {
         restored.pending_unsaved.clone_from(&live.pending_unsaved);
         restored.opened_outside_history.clone_from(&live.opened_outside_history);
         restored.closed_outside_history.clone_from(&live.closed_outside_history);
+        restored.autosave_session_id.clone_from(&live.autosave_session_id);
 
         // Never resurrect documents closed outside undo history.
         restored.documents.retain(|doc| !live.closed_outside_history.contains(&doc.id));
@@ -1967,11 +1983,14 @@ impl PainterDocumentSlot {
                 doc.original_snapshot.clone_from(&current.original_snapshot);
                 doc.last_saved_snapshot.clone_from(&current.last_saved_snapshot);
 
-                if current.pixel_revision == doc.pixel_revision {
-                    doc.dirty = current.dirty;
-                    doc.file_path.clone_from(&current.file_path);
-                    doc.title.clone_from(&current.title);
-                }
+                // Always preserve live file identity, save checkpoint, and autosave tracking across Undo/Redo
+                // so Save As -> Undo never reverts `file_path` to the original file, and Undo after Save
+                // marks the document dirty when the restored content differs from the last saved revision.
+                doc.file_path.clone_from(&current.file_path);
+                doc.title.clone_from(&current.title);
+                doc.saved_pixel_revision = current.saved_pixel_revision;
+                doc.autosave_path.clone_from(&current.autosave_path);
+                doc.dirty = doc.saved_pixel_revision != Some(doc.pixel_revision);
             }
         }
 
@@ -2334,6 +2353,17 @@ impl PainterDocumentSlot {
                 self.documents.iter().skip(pos + 1).filter(|d| d.dirty).map(|d| (d.id, d.title.clone())).collect()
             }
             CloseScope::All => self.documents.iter().filter(|d| d.dirty).map(|d| (d.id, d.title.clone())).collect(),
+        }
+    }
+
+    /// Resolves any `None` target in `scope` against the current `active_id` so deferred
+    /// unsaved-close resolution never closes a different tab after `active_id` shifts.
+    pub fn resolve_close_scope(&self, scope: CloseScope) -> CloseScope {
+        match scope {
+            CloseScope::Single(None) => CloseScope::Single(self.active_id),
+            CloseScope::Others(None) => CloseScope::Others(self.active_id),
+            CloseScope::Right(None) => CloseScope::Right(self.active_id),
+            other => other,
         }
     }
 

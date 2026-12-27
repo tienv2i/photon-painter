@@ -835,7 +835,7 @@ pub fn build_shape_subpath(spec: ShapeBuildSpec) -> VectorSubpath {
             }
         }
         ShapeKind::Star => {
-            let pts = polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), spec.star_ratio.clamp(0.15, 0.9));
+            let pts = polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), spec.star_ratio.clamp(0.1, 0.95));
             match spec.vertex_radii.as_deref() {
                 Some(vr) => crate::live_corners::build_rounded_polygon_radii(&pts, vr, spec.op),
                 None if spec.corner_radius > 0.5 || spec.inner_corner_radius > 0.5 => {

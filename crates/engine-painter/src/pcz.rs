@@ -159,7 +159,7 @@ pub fn open_pcz_file_with_title_mode(
     {
         doc.title = name.to_string();
     }
-    doc.dirty = false;
+    doc.mark_saved();
     doc.move_layer_selection.clear();
     if doc.active_layer_id.is_none_or(|aid| doc.layer(aid).is_none()) {
         doc.active_layer_id = doc.layers.last().map(|l| l.id);

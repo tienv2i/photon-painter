@@ -127,6 +127,8 @@ mod selection_stroke_fill;
 pub mod svg_export;
 pub use selection_extra_handlers::can_reselect;
 pub use selection_stroke_fill::can_fill as can_fill_selection;
+#[cfg(test)]
+mod audit_regression_tests;
 pub mod path_paint_ops;
 pub mod recorder;
 pub mod selection_outline_move;

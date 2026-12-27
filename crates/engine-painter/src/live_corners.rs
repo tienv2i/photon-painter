@@ -48,7 +48,7 @@ pub fn live_polygon_vertices(spec: &LiveShapeSpec) -> Vec<(f64, f64)> {
         ShapeKind::Triangle => vec![(min_x + w * 0.5, min_y), (min_x + w, min_y + h), (min_x, min_y + h)],
         ShapeKind::Polygon => polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), 1.0),
         ShapeKind::Star => {
-            polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), spec.star_inner_ratio.clamp(0.15, 0.9))
+            polygon_vertices(min_x, min_y, w, h, spec.sides.clamp(3, 64), spec.star_inner_ratio.clamp(0.1, 0.95))
         }
         _ => Vec::new(),
     }

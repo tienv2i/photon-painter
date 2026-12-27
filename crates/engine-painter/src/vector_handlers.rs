@@ -32,106 +32,218 @@ fn num_arg(args: &Value, key: &str) -> Option<f64> {
     args.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok())))
 }
 
-fn apply_shape_corner_args(ws: &mut PainterState, args: &Value) {
-    if let Some(linked) = args.get("corners_linked").and_then(Value::as_bool) {
-        ws.shape_corners_linked = linked;
-        if linked {
-            let r = ws.shape_corner_radius;
-            ws.shape_corner_radii = [r; 4];
+fn parse_opt_f64_in_range(cmd: &str, args: &Value, key: &str, min: f64, max: f64) -> Result<Option<f64>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v.as_f64().ok_or_else(|| invalid(cmd, format!("`{key}` must be a number")))?;
+            if !n.is_finite() || n < min || n > max {
+                return Err(invalid(cmd, format!("`{key}` must be in {min}..={max}, got {n}")));
+            }
+            Ok(Some(n))
         }
     }
-    if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
-        let clamped = (r as f32).clamp(0.0, 16_384.0);
-        if matches!(ws.shape_kind, ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle) {
-            ws.shape_polygon_corner_radius = clamped;
-        } else {
-            ws.shape_corner_radius = clamped;
-            ws.shape_corner_radii = [clamped; 4];
+}
+
+fn parse_opt_u32_in_range(cmd: &str, args: &Value, key: &str, min: u32, max: u32) -> Result<Option<u32>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| invalid(cmd, format!("`{key}` must be an integer in {min}..={max}")))?;
+            if n < u64::from(min) || n > u64::from(max) {
+                return Err(invalid(cmd, format!("`{key}` must be in {min}..={max}, got {n}")));
+            }
+            Ok(Some(n as u32))
         }
     }
-    if let Some(ir) = args.get("inner_corner_radius").and_then(Value::as_f64) {
-        ws.shape_star_inner_corner_radius = (ir as f32).clamp(0.0, 16_384.0);
+}
+
+fn parse_opt_corner_radii(cmd: &str, args: &Value) -> Result<Option<[f64; 4]>> {
+    match args.get("corner_radii") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let arr = v
+                .as_array()
+                .filter(|a| a.len() == 4)
+                .ok_or_else(|| invalid(cmd, "`corner_radii` must be an array of 4 numbers"))?;
+            let mut out = [0.0; 4];
+            for (i, elem) in arr.iter().enumerate() {
+                let n = elem.as_f64().ok_or_else(|| invalid(cmd, "`corner_radii` elements must be numbers"))?;
+                if !n.is_finite() || !(0.0..=16_384.0).contains(&n) {
+                    return Err(invalid(cmd, format!("`corner_radii[{i}]` must be in 0..=16384, got {n}")));
+                }
+                out[i] = n;
+            }
+            Ok(Some(out))
+        }
     }
-    if let Some(arr) = args.get("corner_radii").and_then(Value::as_array)
-        && arr.len() == 4
+}
+
+fn parse_opt_star_ratio(cmd: &str, args: &Value) -> Result<Option<f64>> {
+    let a = parse_opt_f64_in_range(cmd, args, "star_ratio", 0.1, 0.95)?;
+    let b = parse_opt_f64_in_range(cmd, args, "star_inner_ratio", 0.1, 0.95)?;
+    if let (Some(va), Some(vb)) = (a, b)
+        && (va - vb).abs() > 1e-6
     {
-        for (i, v) in arr.iter().enumerate() {
-            if let Some(x) = v.as_f64() {
-                ws.shape_corner_radii[i] = (x as f32).clamp(0.0, 16_384.0);
+        return Err(invalid(cmd, format!("conflicting `star_ratio` ({va}) and `star_inner_ratio` ({vb})")));
+    }
+    Ok(a.or(b))
+}
+
+fn parse_opt_enum<T>(cmd: &str, args: &Value, key: &str, parse: fn(&str) -> Option<T>) -> Result<Option<T>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let raw = v.as_str().ok_or_else(|| invalid(cmd, format!("`{key}` must be a string")))?;
+            parse(raw).map(Some).ok_or_else(|| invalid(cmd, format!("unknown {key} `{raw}`")))
+        }
+    }
+}
+
+#[derive(Default)]
+struct ValidatedShapeArgs {
+    kind: Option<ShapeKind>,
+    corners_linked: Option<bool>,
+    corner_radius: Option<f64>,
+    inner_corner_radius: Option<f64>,
+    corner_radii: Option<[f64; 4]>,
+    corner_individual: [Option<f64>; 4],
+    sides: Option<u32>,
+    star_ratio: Option<f64>,
+    fill_enabled: Option<bool>,
+    stroke_enabled: Option<bool>,
+    stroke_width: Option<f64>,
+    stroke_cap: Option<StrokeCap>,
+    stroke_join: Option<StrokeJoin>,
+    stroke_align: Option<StrokeAlign>,
+    stroke_dash: Option<StrokeDash>,
+    arrowhead: Option<ArrowheadKind>,
+    path_op: Option<PathOp>,
+    add_to_active: Option<bool>,
+}
+
+impl ValidatedShapeArgs {
+    fn parse(cmd: &str, args: &Value) -> Result<Self> {
+        Ok(Self {
+            kind: parse_opt_enum(cmd, args, "kind", ShapeKind::from_id)?,
+            corners_linked: args.get("corners_linked").and_then(Value::as_bool),
+            corner_radius: parse_opt_f64_in_range(cmd, args, "corner_radius", 0.0, 16_384.0)?,
+            inner_corner_radius: parse_opt_f64_in_range(cmd, args, "inner_corner_radius", 0.0, 16_384.0)?,
+            corner_radii: parse_opt_corner_radii(cmd, args)?,
+            corner_individual: [
+                parse_opt_f64_in_range(cmd, args, "corner_tl", 0.0, 16_384.0)?,
+                parse_opt_f64_in_range(cmd, args, "corner_tr", 0.0, 16_384.0)?,
+                parse_opt_f64_in_range(cmd, args, "corner_br", 0.0, 16_384.0)?,
+                parse_opt_f64_in_range(cmd, args, "corner_bl", 0.0, 16_384.0)?,
+            ],
+            sides: parse_opt_u32_in_range(cmd, args, "sides", 3, 64)?,
+            star_ratio: parse_opt_star_ratio(cmd, args)?,
+            fill_enabled: args.get("fill_enabled").and_then(Value::as_bool),
+            stroke_enabled: args.get("stroke_enabled").and_then(Value::as_bool),
+            stroke_width: parse_opt_f64_in_range(cmd, args, "stroke_width", 0.0, 100.0)?,
+            stroke_cap: parse_opt_enum(cmd, args, "stroke_cap", StrokeCap::from_id)?,
+            stroke_join: parse_opt_enum(cmd, args, "stroke_join", StrokeJoin::from_id)?,
+            stroke_align: parse_opt_enum(cmd, args, "stroke_align", StrokeAlign::from_id)?,
+            stroke_dash: parse_opt_enum(cmd, args, "stroke_dash", StrokeDash::from_id)?,
+            arrowhead: parse_opt_enum(cmd, args, "arrowhead", ArrowheadKind::from_id)?,
+            path_op: parse_opt_enum(cmd, args, "path_op", PathOp::from_key)?,
+            add_to_active: args.get("add_to_active").and_then(Value::as_bool),
+        })
+    }
+
+    fn apply_to_state(&self, ws: &mut PainterState) {
+        if let Some(kind) = self.kind {
+            ws.shape_kind = kind;
+        }
+        if let Some(linked) = self.corners_linked {
+            ws.shape_corners_linked = linked;
+            if linked {
+                let r = ws.shape_corner_radius;
+                ws.shape_corner_radii = [r; 4];
             }
         }
-        ws.shape_corner_radius = ws.shape_corner_radii[0];
-        ws.shape_corners_linked = false;
-    }
-    for (i, key) in ["corner_tl", "corner_tr", "corner_br", "corner_bl"].into_iter().enumerate() {
-        if let Some(v) = args.get(key).and_then(Value::as_f64) {
-            ws.shape_corner_radii[i] = (v as f32).clamp(0.0, 16_384.0);
+        if let Some(r) = self.corner_radius {
+            let clamped = r as f32;
+            if matches!(ws.shape_kind, ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle) {
+                ws.shape_polygon_corner_radius = clamped;
+            } else {
+                ws.shape_corner_radius = clamped;
+                ws.shape_corner_radii = [clamped; 4];
+            }
+        }
+        if let Some(ir) = self.inner_corner_radius {
+            ws.shape_star_inner_corner_radius = ir as f32;
+        }
+        if let Some(arr) = self.corner_radii {
+            ws.shape_corner_radii = arr.map(|x| x as f32);
+            ws.shape_corner_radius = ws.shape_corner_radii[0];
             ws.shape_corners_linked = false;
+        }
+        for (i, val) in self.corner_individual.into_iter().enumerate() {
+            if let Some(v) = val {
+                ws.shape_corner_radii[i] = v as f32;
+                ws.shape_corners_linked = false;
+            }
+        }
+        if let Some(s) = self.sides {
+            ws.shape_sides = s;
+        }
+        if let Some(sr) = self.star_ratio {
+            ws.shape_star_inner_ratio = sr as f32;
+        }
+        if let Some(fe) = self.fill_enabled {
+            ws.shape_fill_enabled = fe;
+        }
+        if let Some(se) = self.stroke_enabled {
+            ws.shape_stroke_enabled = se;
+        }
+        if let Some(sw) = self.stroke_width {
+            ws.shape_stroke_width = sw as f32;
+            if self.stroke_enabled.is_none() {
+                ws.shape_stroke_enabled = sw > 0.0;
+            }
+        }
+        if let Some(cap) = self.stroke_cap {
+            ws.shape_stroke_cap = cap;
+        }
+        if let Some(join) = self.stroke_join {
+            ws.shape_stroke_join = join;
+        }
+        if let Some(align) = self.stroke_align {
+            ws.shape_stroke_align = align;
+        }
+        if let Some(dash) = self.stroke_dash {
+            ws.shape_stroke_dash = dash;
+        }
+        if let Some(arrow) = self.arrowhead {
+            ws.shape_arrowhead = arrow;
+        }
+        if let Some(op) = self.path_op {
+            ws.shape_path_op = op;
+        }
+        if let Some(add) = self.add_to_active {
+            ws.shape_add_to_active = add;
         }
     }
 }
 
 pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
+    let parsed = ValidatedShapeArgs::parse("painter.shape.set", args)?;
     let ws = session.slot_mut::<PainterState>()?;
-    if let Some(raw) = args.get("kind").and_then(Value::as_str) {
-        ws.shape_kind =
-            ShapeKind::from_id(raw).ok_or_else(|| invalid("painter.shape.set", format!("unknown shape `{raw}`")))?;
-    }
-    apply_shape_corner_args(ws, args);
-    if let Some(s) = args.get("sides").and_then(Value::as_u64) {
-        ws.shape_sides = (s as u32).clamp(3, 64);
-    }
-    if let Some(sr) = args.get("star_inner_ratio").and_then(Value::as_f64) {
-        ws.shape_star_inner_ratio = (sr as f32).clamp(0.1, 0.95);
-    }
-    if let Some(fe) = args.get("fill_enabled").and_then(Value::as_bool) {
-        ws.shape_fill_enabled = fe;
-    }
-    if let Some(se) = args.get("stroke_enabled").and_then(Value::as_bool) {
-        ws.shape_stroke_enabled = se;
-    }
-    if let Some(sw) = args.get("stroke_width").and_then(Value::as_f64) {
-        ws.shape_stroke_width = (sw as f32).clamp(0.0, 100.0);
-        if sw > 0.0 && args.get("stroke_enabled").is_none() {
-            ws.shape_stroke_enabled = true;
-        } else if sw <= 0.0 && args.get("stroke_enabled").is_none() {
-            ws.shape_stroke_enabled = false;
-        }
-    }
-    if let Some(raw_cap) = args.get("stroke_cap").and_then(Value::as_str) {
-        ws.shape_stroke_cap = StrokeCap::from_id(raw_cap)
-            .ok_or_else(|| invalid("painter.shape.set", format!("unknown stroke_cap `{raw_cap}`")))?;
-    }
-    if let Some(raw_join) = args.get("stroke_join").and_then(Value::as_str) {
-        ws.shape_stroke_join = StrokeJoin::from_id(raw_join)
-            .ok_or_else(|| invalid("painter.shape.set", format!("unknown stroke_join `{raw_join}`")))?;
-    }
-    if let Some(raw_align) = args.get("stroke_align").and_then(Value::as_str) {
-        ws.shape_stroke_align = StrokeAlign::from_id(raw_align)
-            .ok_or_else(|| invalid("painter.shape.set", format!("unknown stroke_align `{raw_align}`")))?;
-    }
-    if let Some(raw_dash) = args.get("stroke_dash").and_then(Value::as_str) {
-        ws.shape_stroke_dash = StrokeDash::from_id(raw_dash)
-            .ok_or_else(|| invalid("painter.shape.set", format!("unknown stroke_dash `{raw_dash}`")))?;
-    }
-    if let Some(raw_arrow) = args.get("arrowhead").and_then(Value::as_str) {
-        ws.shape_arrowhead = ArrowheadKind::from_id(raw_arrow)
-            .ok_or_else(|| invalid("painter.shape.set", format!("unknown arrowhead `{raw_arrow}`")))?;
-    }
-    if let Some(raw_op) = args.get("path_op").and_then(Value::as_str) {
-        ws.shape_path_op =
-            PathOp::from_key(raw_op).ok_or_else(|| invalid("painter.shape.set", format!("unknown op `{raw_op}`")))?;
-    }
-    if let Some(add) = args.get("add_to_active").and_then(Value::as_bool) {
-        ws.shape_add_to_active = add;
-    }
+    parsed.apply_to_state(ws);
     let ws = session.slot::<PainterState>()?;
+    let effective_corner_radius = match ws.shape_kind {
+        ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle => ws.shape_polygon_corner_radius,
+        _ => ws.shape_corner_radius,
+    };
     Ok(json!({
         "kind": ws.shape_kind.id(),
-        "corner_radius": ws.shape_corner_radius,
+        "corner_radius": effective_corner_radius,
+        "inner_corner_radius": ws.shape_star_inner_corner_radius,
         "corner_radii": ws.shape_corner_radii,
         "corners_linked": ws.shape_corners_linked,
         "sides": ws.shape_sides,
+        "star_ratio": ws.shape_star_inner_ratio,
         "star_inner_ratio": ws.shape_star_inner_ratio,
         "fill_enabled": ws.shape_fill_enabled,
         "stroke_enabled": ws.shape_stroke_enabled,
@@ -148,61 +260,63 @@ pub fn handle_shape_set(session: &mut Session, args: &Value) -> Result<Value> {
 
 fn apply_live_shape_geom_args(
     live: &mut LiveShapeSpec,
-    args: &Value,
+    parsed: &ValidatedShapeArgs,
     ws_radii: [f64; 4],
     ws_linked: bool,
     new_kind: Option<ShapeKind>,
 ) -> bool {
     let mut geom_changed = false;
     if let Some(kind) = new_kind
-        && args.get("kind").is_some()
+        && parsed.kind.is_some()
         && kind != live.kind
         && kind != ShapeKind::Grid
     {
         live.kind = kind;
         geom_changed = true;
     }
-    let max_r = crate::live_corners::max_corner_radius(live).max(200.0);
-    if let Some(r) = args.get("corner_radius").and_then(Value::as_f64) {
-        let c = r.clamp(0.0, max_r);
+    if let Some(c) = parsed.corner_radius {
         live.corner_radius = c;
         if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
             live.corner_radii = Some([c; 4]);
-        } else if live.kind != ShapeKind::Star {
+        } else if live.kind == ShapeKind::Star {
+            if let Some(vr) = live.vertex_radii.as_mut() {
+                for (i, slot) in vr.iter_mut().enumerate() {
+                    if i % 2 == 0 {
+                        *slot = c;
+                    }
+                }
+            }
+        } else {
             live.vertex_radii = None;
         }
         geom_changed = true;
     }
-    if let Some(ir) = args.get("inner_corner_radius").and_then(Value::as_f64) {
-        live.inner_corner_radius = ir.clamp(0.0, max_r);
+    if let Some(ir) = parsed.inner_corner_radius {
+        live.inner_corner_radius = ir;
         if let Some(vr) = live.vertex_radii.as_mut() {
             for (i, slot) in vr.iter_mut().enumerate() {
                 if i % 2 == 1 {
-                    *slot = live.inner_corner_radius;
+                    *slot = ir;
                 }
             }
         }
         geom_changed = true;
     }
     if matches!(live.kind, ShapeKind::Rectangle | ShapeKind::RoundedRect)
-        && (args.get("corner_radii").is_some()
-            || args.get("corner_tl").is_some()
-            || args.get("corner_tr").is_some()
-            || args.get("corner_br").is_some()
-            || args.get("corner_bl").is_some()
-            || args.get("corners_linked").is_some())
+        && (parsed.corner_radii.is_some()
+            || parsed.corner_individual.iter().any(Option::is_some)
+            || parsed.corners_linked.is_some())
     {
-        live.corner_radii =
-            if ws_linked { Some([live.corner_radius; 4]) } else { Some(ws_radii.map(|v| v.clamp(0.0, max_r))) };
+        live.corner_radii = if ws_linked { Some([live.corner_radius; 4]) } else { Some(ws_radii) };
         geom_changed = true;
     }
-    if let Some(s) = args.get("sides").and_then(Value::as_u64) {
-        live.sides = (s as u32).clamp(3, 64);
+    if let Some(s) = parsed.sides {
+        live.sides = s;
         live.vertex_radii = None;
         geom_changed = true;
     }
-    if let Some(sr) = args.get("star_inner_ratio").and_then(Value::as_f64) {
-        live.star_inner_ratio = sr.clamp(0.1, 0.95);
+    if let Some(sr) = parsed.star_ratio {
+        live.star_inner_ratio = sr;
         geom_changed = true;
     }
     geom_changed
@@ -211,7 +325,7 @@ fn apply_live_shape_geom_args(
 #[allow(clippy::too_many_arguments)]
 fn apply_shape_style_to_vector_data(
     data: &mut VectorLayerData,
-    args: &Value,
+    parsed: &ValidatedShapeArgs,
     fg_color: photon_painter_engine_ui::Rgba8,
     bg_color: photon_painter_engine_ui::Rgba8,
     ws_stroke: ShapeStroke,
@@ -221,7 +335,7 @@ fn apply_shape_style_to_vector_data(
 ) -> bool {
     let mut touched = false;
     if let Some(ref mut live) = data.live_shape
-        && apply_live_shape_geom_args(live, args, ws_radii, ws_linked, new_kind)
+        && apply_live_shape_geom_args(live, parsed, ws_radii, ws_linked, new_kind)
     {
         let regenerated = live.to_subpath();
         if data.path.subpaths.is_empty() {
@@ -231,41 +345,41 @@ fn apply_shape_style_to_vector_data(
         }
         touched = true;
     }
-    if let Some(fe) = args.get("fill_enabled").and_then(Value::as_bool) {
+    if let Some(fe) = parsed.fill_enabled {
         data.fill_color = if fe { Some(data.fill_color.unwrap_or(fg_color)) } else { None };
         touched = true;
     }
-    if args.get("stroke_enabled").is_some()
-        || args.get("stroke_width").is_some()
-        || args.get("stroke_cap").is_some()
-        || args.get("stroke_join").is_some()
-        || args.get("stroke_align").is_some()
-        || args.get("stroke_dash").is_some()
-        || args.get("arrowhead").is_some()
+    if parsed.stroke_enabled.is_some()
+        || parsed.stroke_width.is_some()
+        || parsed.stroke_cap.is_some()
+        || parsed.stroke_join.is_some()
+        || parsed.stroke_align.is_some()
+        || parsed.stroke_dash.is_some()
+        || parsed.arrowhead.is_some()
     {
         let mut st = data.stroke.unwrap_or(ShapeStroke { color: bg_color, ..ws_stroke });
-        if let Some(se) = args.get("stroke_enabled").and_then(Value::as_bool) {
+        if let Some(se) = parsed.stroke_enabled {
             st.enabled = se;
         }
-        if let Some(sw) = args.get("stroke_width").and_then(Value::as_f64) {
-            st.width = (sw as f32).clamp(0.0, 100.0);
-            if args.get("stroke_enabled").is_none() {
+        if let Some(sw) = parsed.stroke_width {
+            st.width = sw as f32;
+            if parsed.stroke_enabled.is_none() {
                 st.enabled = sw > 0.0;
             }
         }
-        if let Some(raw) = args.get("stroke_cap").and_then(Value::as_str).and_then(StrokeCap::from_id) {
+        if let Some(raw) = parsed.stroke_cap {
             st.cap = raw;
         }
-        if let Some(raw) = args.get("stroke_join").and_then(Value::as_str).and_then(StrokeJoin::from_id) {
+        if let Some(raw) = parsed.stroke_join {
             st.join = raw;
         }
-        if let Some(raw) = args.get("stroke_align").and_then(Value::as_str).and_then(StrokeAlign::from_id) {
+        if let Some(raw) = parsed.stroke_align {
             st.align = raw;
         }
-        if let Some(raw) = args.get("stroke_dash").and_then(Value::as_str).and_then(StrokeDash::from_id) {
+        if let Some(raw) = parsed.stroke_dash {
             st.dash = raw;
         }
-        if let Some(raw) = args.get("arrowhead").and_then(Value::as_str).and_then(ArrowheadKind::from_id) {
+        if let Some(raw) = parsed.arrowhead {
             st.arrowhead = raw;
         }
         data.stroke = Some(st);
@@ -276,7 +390,24 @@ fn apply_shape_style_to_vector_data(
 
 /// Live-updates the active vector layer's parametric `LiveShapeSpec` and/or stroke & fill styling (undoable).
 pub fn handle_shape_update_live(session: &mut Session, args: &Value) -> Result<Value> {
-    let _ = handle_shape_set(session, args)?;
+    let parsed = ValidatedShapeArgs::parse("painter.shape.updateLive", args)?;
+    {
+        let slot = session.slot::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        if doc.selected_vector_layer_ids().is_empty() {
+            if let Some(layer) = doc.active_layer() {
+                if layer.locked {
+                    return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+                }
+                return Err(EngineError::Failed("active layer is not a Vector layer".to_string()));
+            }
+            return Err(EngineError::Failed("no active layer".to_string()));
+        }
+    }
+    {
+        let ws = session.slot_mut::<PainterState>()?;
+        parsed.apply_to_state(ws);
+    }
     let (fg_color, bg_color, ws_stroke, ws_radii, ws_linked) = {
         let ws = session.slot::<PainterState>()?;
         (
@@ -302,15 +433,6 @@ pub fn handle_shape_update_live(session: &mut Session, args: &Value) -> Result<V
         let doc_size = doc.size;
         let bounds = PixelRect::from_size(doc_size);
         let target_ids = doc.selected_vector_layer_ids();
-        if target_ids.is_empty() {
-            if let Some(layer) = doc.active_layer() {
-                if layer.locked {
-                    return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
-                }
-                return Err(EngineError::Failed("active layer is not a Vector layer".to_string()));
-            }
-            return Err(EngineError::Failed("no active layer".to_string()));
-        }
         let mut dirty: Option<PixelRect> = None;
         let mut updated_ids: Vec<u64> = Vec::with_capacity(target_ids.len());
         let mut has_live = false;
@@ -321,7 +443,7 @@ pub fn handle_shape_update_live(session: &mut Session, args: &Value) -> Result<V
             {
                 let old_dirty = vector_data_dirty_rect(data, doc_size);
                 let _ = apply_shape_style_to_vector_data(
-                    data, args, fg_color, bg_color, ws_stroke, ws_radii, ws_linked, None,
+                    data, &parsed, fg_color, bg_color, ws_stroke, ws_radii, ws_linked, None,
                 );
                 data.rebuild_cache(bounds);
                 let new_dirty = vector_data_dirty_rect(data, doc_size);
@@ -465,6 +587,15 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         args.get("x1").and_then(Value::as_f64).ok_or_else(|| invalid("painter.shape.create", "missing `x1`"))?;
     let mut y1 =
         args.get("y1").and_then(Value::as_f64).ok_or_else(|| invalid("painter.shape.create", "missing `y1`"))?;
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return Err(invalid("painter.shape.create", "`x0`, `y0`, `x1`, `y1` must be finite numbers"));
+    }
+
+    let parsed = ValidatedShapeArgs::parse("painter.shape.create", args)?;
+    let parsed_grid_style =
+        parse_opt_enum("painter.shape.create", args, "grid_style", crate::tools::GridDrawStyle::from_id)?;
+    let parsed_cols = parse_opt_u32_in_range("painter.shape.create", args, "cols", 1, 128)?;
+    let parsed_rows = parse_opt_u32_in_range("painter.shape.create", args, "rows", 1, 128)?;
 
     let (
         kind,
@@ -479,6 +610,7 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         grid_cols,
         grid_rows,
         grid_style,
+        star_ratio,
     ) = {
         let ws = session.slot::<PainterState>()?;
         if ws.snap_enabled
@@ -490,26 +622,17 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
             (x0, y0) = snap_point_to_guides(x0, y0, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
             (x1, y1) = snap_point_to_guides(x1, y1, &doc.guides, DEFAULT_SNAP_THRESHOLD_PX);
         }
-        let kind = args.get("kind").and_then(Value::as_str).and_then(ShapeKind::from_id).unwrap_or(ws.shape_kind);
-        let corner_radius = args.get("corner_radius").and_then(Value::as_f64).unwrap_or_else(|| match kind {
+        let kind = parsed.kind.unwrap_or(ws.shape_kind);
+        let corner_radius = parsed.corner_radius.unwrap_or_else(|| match kind {
             ShapeKind::RoundedRect => f64::from(ws.shape_corner_radius),
             ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Triangle => f64::from(ws.shape_polygon_corner_radius),
             _ => 0.0,
         });
-        let inner_corner_radius = args
-            .get("inner_corner_radius")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| if kind == ShapeKind::Star { f64::from(ws.shape_star_inner_corner_radius) } else { 0.0 })
-            .clamp(0.0, 16_384.0);
-        let corner_radii = if let Some(arr) = args.get("corner_radii").and_then(Value::as_array)
-            && arr.len() == 4
-        {
-            Some([
-                arr[0].as_f64().unwrap_or(corner_radius).clamp(0.0, 16_384.0),
-                arr[1].as_f64().unwrap_or(corner_radius).clamp(0.0, 16_384.0),
-                arr[2].as_f64().unwrap_or(corner_radius).clamp(0.0, 16_384.0),
-                arr[3].as_f64().unwrap_or(corner_radius).clamp(0.0, 16_384.0),
-            ])
+        let inner_corner_radius = parsed.inner_corner_radius.unwrap_or_else(|| {
+            if kind == ShapeKind::Star { f64::from(ws.shape_star_inner_corner_radius) } else { 0.0 }
+        });
+        let corner_radii = if let Some(arr) = parsed.corner_radii {
+            Some(arr)
         } else if !ws.shape_corners_linked && matches!(kind, ShapeKind::Rectangle | ShapeKind::RoundedRect) {
             Some(ws.shape_corner_radii.map(f64::from))
         } else if kind == ShapeKind::RoundedRect || (kind == ShapeKind::Rectangle && corner_radius > 0.0) {
@@ -517,16 +640,12 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         } else {
             None
         };
-        let sides = args.get("sides").and_then(Value::as_u64).map_or(ws.shape_sides, |s| s as u32);
-        let op = args.get("path_op").and_then(Value::as_str).and_then(PathOp::from_key).unwrap_or(ws.shape_path_op);
-        let grid_style = args
-            .get("grid_style")
-            .and_then(Value::as_str)
-            .and_then(crate::tools::GridDrawStyle::from_id)
-            .unwrap_or(ws.grid_style);
-        let grid_cols = args.get("cols").and_then(Value::as_u64).map_or(ws.grid_cols, |v| v.clamp(1, 128) as u16);
-        let grid_rows = args.get("rows").and_then(Value::as_u64).map_or(ws.grid_rows, |v| v.clamp(1, 128) as u16);
-        let fill_color = if args.get("fill_enabled").and_then(Value::as_bool).unwrap_or(ws.shape_fill_enabled)
+        let sides = parsed.sides.unwrap_or(ws.shape_sides);
+        let op = parsed.path_op.unwrap_or(ws.shape_path_op);
+        let grid_style = parsed_grid_style.unwrap_or(ws.grid_style);
+        let grid_cols = parsed_cols.map_or(ws.grid_cols, |v| v as u16);
+        let grid_rows = parsed_rows.map_or(ws.grid_rows, |v| v as u16);
+        let fill_color = if parsed.fill_enabled.unwrap_or(ws.shape_fill_enabled)
             && kind != ShapeKind::Line
             && !(kind == ShapeKind::Grid && grid_style == crate::tools::GridDrawStyle::Lines)
         {
@@ -534,49 +653,28 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
         } else {
             None
         };
-        let stroke_width = args.get("stroke_width").and_then(Value::as_f64).unwrap_or(f64::from(ws.shape_stroke_width));
-        let explicit_stroke_hint = (args.get("stroke_width").and_then(Value::as_f64).is_some_and(|w| w > 0.0))
-            || (args.get("stroke_color").is_some() && stroke_width > 0.0);
+        let stroke_width = parsed.stroke_width.unwrap_or(f64::from(ws.shape_stroke_width));
+        let explicit_stroke_hint =
+            parsed.stroke_width.is_some_and(|w| w > 0.0) || (args.get("stroke_color").is_some() && stroke_width > 0.0);
         let stroke_enabled = kind == ShapeKind::Line
             || (kind == ShapeKind::Grid && grid_style == crate::tools::GridDrawStyle::Lines)
-            || args
-                .get("stroke_enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(ws.shape_stroke_enabled || explicit_stroke_hint);
+            || parsed.stroke_enabled.unwrap_or(ws.shape_stroke_enabled || explicit_stroke_hint);
         let stroke = stroke_enabled.then(|| ShapeStroke {
             enabled: true,
             width: stroke_width.max(1.0) as f32,
             color: args.get("stroke_color").and_then(parse_rgba).unwrap_or(ws.bg_color),
-            cap: args
-                .get("stroke_cap")
-                .and_then(Value::as_str)
-                .and_then(StrokeCap::from_id)
-                .unwrap_or(ws.shape_stroke_cap),
-            join: args
-                .get("stroke_join")
-                .and_then(Value::as_str)
-                .and_then(StrokeJoin::from_id)
-                .unwrap_or(ws.shape_stroke_join),
-            align: args
-                .get("stroke_align")
-                .and_then(Value::as_str)
-                .and_then(StrokeAlign::from_id)
-                .unwrap_or(ws.shape_stroke_align),
-            dash: args
-                .get("stroke_dash")
-                .and_then(Value::as_str)
-                .and_then(StrokeDash::from_id)
-                .unwrap_or(ws.shape_stroke_dash),
+            cap: parsed.stroke_cap.unwrap_or(ws.shape_stroke_cap),
+            join: parsed.stroke_join.unwrap_or(ws.shape_stroke_join),
+            align: parsed.stroke_align.unwrap_or(ws.shape_stroke_align),
+            dash: parsed.stroke_dash.unwrap_or(ws.shape_stroke_dash),
             arrowhead: if kind == ShapeKind::Line {
-                args.get("arrowhead")
-                    .and_then(Value::as_str)
-                    .and_then(ArrowheadKind::from_id)
-                    .unwrap_or(ws.shape_arrowhead)
+                parsed.arrowhead.unwrap_or(ws.shape_arrowhead)
             } else {
                 ArrowheadKind::None
             },
         });
-        let add_to_active = args.get("add_to_active").and_then(Value::as_bool).unwrap_or(ws.shape_add_to_active);
+        let add_to_active = parsed.add_to_active.unwrap_or(ws.shape_add_to_active);
+        let star_ratio = parsed.star_ratio.unwrap_or_else(|| f64::from(ws.shape_star_inner_ratio));
         (
             kind,
             corner_radius,
@@ -590,6 +688,7 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
             grid_cols,
             grid_rows,
             grid_style,
+            star_ratio,
         )
     };
     if kind == ShapeKind::Grid {
@@ -605,11 +704,6 @@ pub fn handle_shape_create(session: &mut Session, args: &Value) -> Result<Value>
             add_to_active,
         );
     }
-    let star_ratio = args
-        .get("star_ratio")
-        .or_else(|| args.get("star_inner_ratio"))
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| session.slot::<PainterState>().map_or(0.45, |ws| f64::from(ws.shape_star_inner_ratio)));
 
     let live_spec = LiveShapeSpec {
         kind,

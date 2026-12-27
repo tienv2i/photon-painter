@@ -45,7 +45,6 @@ use iced::{
 use photon_painter_automation::{InstanceGuard, LiveControlServer, default_instance_file};
 use photon_painter_engine::{
     CommandInvocation, CommandSource, EngineError, MarqueeMode, PainterTool, Session, resolve_startup_path,
-    set_autosave_instance_id,
 };
 use photon_painter_system_dialog::{SystemClipboard, SystemDialogKind, SystemDialogManager};
 use photon_painter_ui_iced_kit::{
@@ -79,9 +78,6 @@ pub fn run_gui_with_options(
     let _ = start_time;
     if !new_window && file_open::try_forward_to_existing_instance(&initial_files) {
         return Ok(());
-    }
-    if new_window {
-        set_autosave_instance_id(std::process::id());
     }
     let effective_port = control_port.unwrap_or(if new_window { 0 } else { file_open::DEFAULT_CONTROL_PORT });
     let mut session = Session::painter_desktop();
