@@ -363,6 +363,7 @@ pub fn apply_affine_to_layer_node(
                 &mut vec_data.live_shape,
                 TransformMatrix::Affine(affine),
             );
+            vec_data.record_linear_transform(affine);
             vec_data.rebuild_cache(doc_bounds);
         }
         LayerKind::Text(text_data) => {

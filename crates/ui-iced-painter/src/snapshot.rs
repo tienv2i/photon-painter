@@ -16,8 +16,10 @@ use photon_painter_ui_kit::transform_overlay::WarpOverlaySpec;
 use photon_painter_ui_kit::{
     BrushCursorSpec, BrushPopoverSpec, BrushesPanelSpec, DialogViewModel, DocumentTabBarSpec, DocumentTabSpec,
     InlineTextOverlayMode, InlineTextOverlaySpec, LayerContextLabels, MenuBarModel, MenuNode, NewDocumentDialogSpec,
-    OptionControlSpec, OptionsBarSpec, RightSidebarSpec, SplashSpec, TabContextLabels, ToolRailSpec,
-    TransformOverlaySpec, build_layer_row_context_menu, build_tab_context_menu,
+    OptionControlSpec, OptionsBarSpec, RightSidebarSpec, SelectionContextFlags, SelectionContextLabels, SplashSpec,
+    TabContextLabels, ToolRailSpec, TransformOverlaySpec, VectorShapeContextFlags, VectorShapeContextLabels,
+    build_layer_row_context_menu, build_selection_context_menu, build_tab_context_menu,
+    build_vector_shape_context_menu,
 };
 
 use crate::menus::{MenuEnableFlags, build_painter_menu_bar};
@@ -217,6 +219,12 @@ pub struct PainterSnapshot {
     pub layer_context_items: Vec<MenuNode>,
     pub add_layer_menu: Option<Point>,
     pub add_layer_menu_items: Vec<MenuNode>,
+    pub selection_context_menu: Option<Point>,
+    pub selection_context_items: Vec<MenuNode>,
+    pub vector_shape_context_flags: VectorShapeContextFlags,
+    pub vector_shape_context_labels: VectorShapeContextLabels,
+    pub vector_shape_context_menu: Option<(Point, [f64; 2])>,
+    pub vector_shape_context_items: Vec<MenuNode>,
     pub all_layer_rows: Vec<photon_painter_ui_kit::LayerRowSpec>,
     pub brush_picker_anchor: Option<Point>,
     pub popup_palette_open: bool,
@@ -384,6 +392,12 @@ impl Default for PainterSnapshot {
             layer_context_items: Vec::new(),
             add_layer_menu: None,
             add_layer_menu_items: Vec::new(),
+            selection_context_menu: None,
+            selection_context_items: Vec::new(),
+            vector_shape_context_flags: VectorShapeContextFlags::default(),
+            vector_shape_context_labels: VectorShapeContextLabels::default(),
+            vector_shape_context_menu: None,
+            vector_shape_context_items: Vec::new(),
             all_layer_rows: Vec::new(),
             brush_picker_anchor: None,
             popup_palette_open: false,
@@ -858,6 +872,85 @@ impl PainterSnapshot {
         let has_guides = doc_visible && docs.active_doc().is_some_and(|d| !d.guides.is_empty());
         let symmetry_mode =
             doc_visible.then(|| docs.active_doc().map(|d| d.symmetry_mode)).flatten().unwrap_or(SymmetryMode::Off);
+        let can_reselect = doc_visible && photon_painter_engine::painter::can_reselect(session).is_ok();
+        let can_reset_vector_transform = doc_visible
+            && active_doc_ref.is_some_and(|d| {
+                d.active_layer().is_some_and(|l| {
+                    matches!(&l.kind, photon_painter_engine::painter::LayerKind::Vector(v) if v.cumulative_linear.is_some())
+                })
+            });
+        let active_layer_locked =
+            doc_visible && active_doc_ref.is_some_and(|d| d.active_layer().is_some_and(|l| l.locked));
+        let can_reorder_layers = doc_visible && active_doc_ref.is_some_and(|d| d.layers.len() >= 2);
+        let active_is_text = doc_visible && active_doc.as_ref().is_some_and(|d| d.active_text.is_some());
+        let vector_shape_context_flags = VectorShapeContextFlags {
+            has_doc: doc_visible,
+            active_is_vector: has_vector_layer,
+            active_is_text,
+            active_locked: active_layer_locked,
+            has_clipboard: ws.clipboard.is_some(),
+            can_reorder: can_reorder_layers,
+            can_reset_transform: can_reset_vector_transform,
+            cursor_doc: None,
+        };
+        let vector_shape_context_labels = VectorShapeContextLabels {
+            header: tr("painter.ctx.shape.header"),
+            transform: tr("painter.menu.edit.transform"),
+            rotate_90_cw: tr("painter.ctx.shape.rotate_90_cw"),
+            rotate_90_ccw: tr("painter.ctx.shape.rotate_90_ccw"),
+            rotate_180: tr("painter.ctx.shape.rotate_180"),
+            mirror_h: tr("painter.ctx.shape.mirror_h"),
+            mirror_v: tr("painter.ctx.shape.mirror_v"),
+            reset_transform: tr("painter.ctx.shape.reset_transform"),
+            cut: tr("painter.menu.edit.cut"),
+            copy: tr("painter.menu.edit.copy"),
+            paste: tr("painter.menu.edit.paste"),
+            paste_at_cursor: tr("painter.ctx.shape.paste_at_cursor"),
+            bring_to_front: tr("painter.ctx.shape.bring_to_front"),
+            raise: tr("painter.ctx.shape.raise"),
+            lower: tr("painter.ctx.shape.lower"),
+            send_to_back: tr("painter.ctx.shape.send_to_back"),
+            convert_to_vector_selection: tr("painter.ctx.shape.convert_to_vector_selection"),
+            text: tr("painter.ctx.shape.text"),
+            text_edit: tr("painter.ctx.shape.text_edit"),
+            text_to_path: tr("painter.text.to_path"),
+        };
+        let vector_shape_context_items =
+            build_vector_shape_context_menu(vector_shape_context_flags, &vector_shape_context_labels);
+        let selection_context_items = build_selection_context_menu(
+            SelectionContextFlags {
+                has_doc: doc_visible,
+                has_selection,
+                can_reselect,
+                active_is_vector: has_vector_layer,
+                show_selection_edges: ws.show_selection_edges,
+                show_global_selection_mask: ws.quick_mask,
+            },
+            &SelectionContextLabels {
+                header: tr("painter.ctx.selection.header"),
+                select_all: tr("painter.cmd.select_all"),
+                deselect: tr("painter.cmd.deselect"),
+                reselect: tr("painter.menu.select.reselect"),
+                invert_selection: tr("painter.ctx.selection.invert"),
+                cut_to_new_layer: tr("painter.ctx.selection.cut_to_new_layer"),
+                copy_to_new_layer: tr("painter.ctx.selection.copy_to_new_layer"),
+                edit_selection: tr("painter.ctx.selection.edit"),
+                convert_to_raster: tr("painter.ctx.selection.convert_to_raster"),
+                convert_to_shape: tr("painter.ctx.selection.convert_to_shape"),
+                transform: tr("painter.menu.edit.transform"),
+                transform_selection: tr("painter.menu.edit.transform_selection"),
+                modify_feather: tr("painter.menu.select.modify.feather"),
+                modify_expand: tr("painter.menu.select.modify.expand"),
+                modify_contract: tr("painter.menu.select.modify.contract"),
+                modify_smooth: tr("painter.menu.select.modify.smooth"),
+                modify_border: tr("painter.menu.select.modify.border"),
+                modify_grow: tr("painter.menu.select.grow"),
+                modify_similar: tr("painter.menu.select.similar"),
+                trim_to_selection: tr("painter.ctx.selection.trim_to_selection"),
+                display_selection: tr("painter.ctx.selection.display_selection"),
+                show_global_mask: tr("painter.ctx.selection.show_global_mask"),
+            },
+        );
         let menu_bar = build_painter_menu_bar(
             &ui.i18n,
             ui.locale,
@@ -874,7 +967,7 @@ impl PainterSnapshot {
                 can_undo: session.can_undo(),
                 can_redo: session.can_redo(),
                 has_selection,
-                can_reselect: doc_visible && photon_painter_engine::painter::can_reselect(session).is_ok(),
+                can_reselect,
                 can_fill_selection: doc_visible && photon_painter_engine::painter::can_fill_selection(session).is_ok(),
                 has_clipboard: ws.clipboard.is_some(),
                 has_recent: !docs.recent_files.is_empty(),
@@ -1303,6 +1396,12 @@ impl PainterSnapshot {
             layer_context_items: Vec::new(),
             add_layer_menu: None,
             add_layer_menu_items: crate::menus::build_add_layer_menu(&ui.i18n, ui.locale, doc_visible),
+            selection_context_menu: None,
+            selection_context_items,
+            vector_shape_context_flags,
+            vector_shape_context_labels,
+            vector_shape_context_menu: None,
+            vector_shape_context_items,
             all_layer_rows,
             brush_picker_anchor: None,
             popup_palette_open: doc_visible && ws.popup_palette_open,
@@ -1550,6 +1649,17 @@ impl PainterSnapshot {
         } else {
             self.tab_context_menu = None;
             self.tab_context_items.clear();
+        }
+    }
+
+    pub fn apply_vector_shape_context(&mut self, menu: Option<(Point, [f64; 2])>) {
+        if let Some((pos, doc_pos)) = menu {
+            let mut flags = self.vector_shape_context_flags;
+            flags.cursor_doc = Some(doc_pos);
+            self.vector_shape_context_items = build_vector_shape_context_menu(flags, &self.vector_shape_context_labels);
+            self.vector_shape_context_menu = Some((pos, doc_pos));
+        } else {
+            self.vector_shape_context_menu = None;
         }
     }
 
@@ -1901,7 +2011,7 @@ pub(crate) fn project_live_corner_handles(doc: &PainterDocument, ws: &PainterSta
     if ws.active_tool != PainterTool::PathSelect {
         return (Vec::new(), None, None);
     }
-    let Some(lid) = doc.active_layer_id else {
+    let Some(lid) = doc.active_layer_id.filter(|id| doc.move_layer_ids().contains(id)) else {
         return (Vec::new(), None, None);
     };
     let Some(layer) = doc.layer(lid).filter(|l| !l.locked) else {
@@ -1943,8 +2053,13 @@ pub(crate) fn project_vector_overlay(
             | PainterTool::ConvertPoint
     );
     let show_handles = matches!(ws.active_tool, PainterTool::DirectSelect | PainterTool::ConvertPoint);
-    let (mut knots, mut wires) = if show_vector_overlay {
+    let overlay_layer_id = if ws.active_tool == PainterTool::PathSelect {
+        doc.active_layer_id.filter(|id| doc.move_layer_ids().contains(id))
+    } else {
         doc.active_layer_id
+    };
+    let (mut knots, mut wires) = if show_vector_overlay {
+        overlay_layer_id
             .and_then(|lid| {
                 let spine_owned;
                 let path_ref = match &doc.layer(lid)?.kind {

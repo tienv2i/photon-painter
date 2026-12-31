@@ -86,8 +86,8 @@ impl SystemDialogSpec {
         }
     }
 
-    /// Standard Painter Export / Save As preset supporting `.pcz`, `.ora`, `.psd`, `.svg`, `.pdf`, PNG, JPEG, WebP, TIFF/BMP.
-    pub fn painter_export() -> Self {
+    /// Standard Painter Save As preset defaulting to `.pcz` (`.pcz`, `.ora`, `.psd`, `.svg`, `.pdf`, PNG, JPEG, WebP, TIFF/BMP).
+    pub fn painter_save_as() -> Self {
         Self {
             title: None,
             default_file_name: Some("artwork.pcz".to_string()),
@@ -102,6 +102,26 @@ impl SystemDialogSpec {
                 FileFilterSpec { name: "JPEG Image (.jpg)", extensions: &["jpg", "jpeg"] },
                 FileFilterSpec { name: "WebP Image (.webp)", extensions: &["webp"] },
                 FileFilterSpec { name: "TIFF / BMP", extensions: &["tiff", "tif", "bmp"] },
+            ],
+        }
+    }
+
+    /// Standard Painter Export preset defaulting to `.png` (PNG, JPEG, WebP, TIFF/BMP, `.svg`, `.pdf`, `.psd`, `.ora`, `.pcz`).
+    pub fn painter_export() -> Self {
+        Self {
+            title: None,
+            default_file_name: Some("artwork.png".to_string()),
+            initial_directory: None,
+            filters: vec![
+                FileFilterSpec { name: "PNG Image (.png)", extensions: &["png"] },
+                FileFilterSpec { name: "JPEG Image (.jpg)", extensions: &["jpg", "jpeg"] },
+                FileFilterSpec { name: "WebP Image (.webp)", extensions: &["webp"] },
+                FileFilterSpec { name: "TIFF / BMP", extensions: &["tiff", "tif", "bmp"] },
+                FileFilterSpec { name: "Scalable Vector Graphics (.svg)", extensions: &["svg"] },
+                FileFilterSpec { name: "PDF Document (.pdf)", extensions: &["pdf"] },
+                FileFilterSpec { name: "Adobe Photoshop (.psd)", extensions: &["psd"] },
+                FileFilterSpec { name: "OpenRaster Multi-Layer (.ora)", extensions: &["ora"] },
+                FileFilterSpec { name: "Photon Painter Project (.pcz)", extensions: &["pcz"] },
             ],
         }
     }
@@ -490,8 +510,14 @@ mod tests {
         assert!(po.filters[0].extensions.contains(&"psd"));
         assert!(po.filters[0].extensions.contains(&"svg"));
 
+        let psa = SystemDialogSpec::painter_save_as();
+        assert_eq!(psa.default_file_name.as_deref(), Some("artwork.pcz"));
+        assert!(psa.filters[0].extensions.contains(&"pcz"));
+        assert_eq!(psa.filters.len(), 9);
+
         let pe = SystemDialogSpec::painter_export();
-        assert_eq!(pe.default_file_name.as_deref(), Some("artwork.pcz"));
+        assert_eq!(pe.default_file_name.as_deref(), Some("artwork.png"));
+        assert!(pe.filters[0].extensions.contains(&"png"));
         assert!(pe.filters.iter().any(|f| f.extensions.contains(&"pcz")));
         assert!(pe.filters.iter().any(|f| f.extensions.contains(&"psd")));
         assert!(pe.filters.iter().any(|f| f.extensions.contains(&"svg")));

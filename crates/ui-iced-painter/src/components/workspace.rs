@@ -226,6 +226,8 @@ pub fn view<'a>(
         && snap.tab_context_menu.is_none()
         && snap.layer_context_menu.is_none()
         && snap.add_layer_menu.is_none()
+        && snap.selection_context_menu.is_none()
+        && snap.vector_shape_context_menu.is_none()
         && snap.brush_picker_anchor.is_none()
         && snap.active_toolbar_popover.is_none();
     let options_bar =
@@ -312,6 +314,26 @@ pub fn view<'a>(
             root.into(),
             anchor,
             &snap.add_layer_menu_items,
+            snap.hovered_submenu_id.as_deref(),
+            window_size,
+            PainterMsg::Studio,
+        )
+    } else if let Some(anchor) = snap.selection_context_menu {
+        studio::context_menu_overlay(
+            tokens,
+            root.into(),
+            anchor,
+            &snap.selection_context_items,
+            snap.hovered_submenu_id.as_deref(),
+            window_size,
+            PainterMsg::Studio,
+        )
+    } else if let Some((anchor, _)) = snap.vector_shape_context_menu {
+        studio::context_menu_overlay(
+            tokens,
+            root.into(),
+            anchor,
+            &snap.vector_shape_context_items,
             snap.hovered_submenu_id.as_deref(),
             window_size,
             PainterMsg::Studio,

@@ -390,3 +390,54 @@ fn bug9_star_radius_and_ratio_consistent_between_command_and_geometry() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn integral_float_params_accepted_for_shape_sides_grid_and_warp_mesh() -> Result<()> {
+    let mut session = boot_painter();
+    session.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 128, "height": 128 })))?;
+
+    // Polygon/Star sides from float scrubbers (e.g. `6.0` / `8.0`) must succeed; fractional values must fail.
+    let set_poly =
+        session.execute(CommandInvocation::new("painter.shape.set", json!({ "kind": "polygon", "sides": 6.0 })))?;
+    assert_eq!(set_poly.data["sides"].as_u64(), Some(6));
+    assert_eq!(session.slot::<PainterState>()?.shape_sides, 6);
+
+    session.execute(CommandInvocation::new(
+        "painter.shape.create",
+        json!({ "kind": "star", "x0": 10.0, "y0": 10.0, "x1": 110.0, "y1": 110.0, "sides": 7.0 }),
+    ))?;
+    session.execute(CommandInvocation::new("painter.shape.updateLive", json!({ "sides": 9.0 })))?;
+    assert_eq!(session.slot::<PainterState>()?.shape_sides, 9);
+    assert!(matches!(
+        session.execute(CommandInvocation::new("painter.shape.set", json!({ "sides": 5.5 }))),
+        Err(EngineError::InvalidParams { .. })
+    ));
+
+    // Grid cols/rows from float scrubbers must succeed; fractional values must fail.
+    let grid = session
+        .execute(CommandInvocation::new("painter.view.grid", json!({ "link": false, "cols": 8.0, "rows": 5.0 })))?;
+    assert_eq!(grid.data["cols"].as_u64(), Some(8));
+    assert_eq!(grid.data["rows"].as_u64(), Some(5));
+    assert!(matches!(
+        session.execute(CommandInvocation::new("painter.view.grid", json!({ "cols": 4.5 }))),
+        Err(EngineError::InvalidParams { .. })
+    ));
+
+    // Free Transform warp_cols/warp_rows from float scrubbers must succeed; fractional values must fail.
+    session.execute(CommandInvocation::new("painter.transform.begin", json!({ "mode": "warp" })))?;
+    session
+        .execute(CommandInvocation::new("painter.transform.update", json!({ "warp_cols": 4.0, "warp_rows": 5.0 })))?;
+    let mesh_dims = session
+        .slot::<PainterState>()?
+        .active_transform
+        .as_ref()
+        .and_then(|t| t.params.warp_mesh.as_ref())
+        .map(|m| (m.cols(), m.rows()));
+    assert_eq!(mesh_dims, Some((4, 5)));
+    assert!(matches!(
+        session.execute(CommandInvocation::new("painter.transform.update", json!({ "warp_cols": 2.5 }))),
+        Err(EngineError::InvalidParams { .. })
+    ));
+    session.execute(CommandInvocation::new("painter.transform.cancel", json!({})))?;
+    Ok(())
+}

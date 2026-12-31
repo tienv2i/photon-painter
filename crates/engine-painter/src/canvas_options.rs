@@ -16,7 +16,13 @@ pub(crate) fn grid(session: &mut Session, args: &Value) -> Result<Value> {
         None => Ok(default),
     };
     let read_i64 = |key| match args.get(key) {
-        Some(v) => v.as_i64().map(Some).ok_or_else(|| invalid("painter.view.grid")),
+        Some(v) => v
+            .as_i64()
+            .or_else(|| {
+                v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && (-1e15..=1e15).contains(f)).map(|f| f as i64)
+            })
+            .map(Some)
+            .ok_or_else(|| invalid("painter.view.grid")),
         None => Ok(None),
     };
     let pixel = read_bool("pixel", ws.pixel_grid)?;

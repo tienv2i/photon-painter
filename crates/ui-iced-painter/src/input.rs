@@ -70,6 +70,17 @@ fn is_brush_resize_tool(tool: PainterTool) -> bool {
     )
 }
 
+fn is_selection_context_tool(tool: PainterTool) -> bool {
+    matches!(
+        tool,
+        PainterTool::MarqueeRect | PainterTool::Lasso | PainterTool::QuickSelect | PainterTool::SelectionBrush
+    )
+}
+
+fn is_vector_shape_context_tool(tool: PainterTool) -> bool {
+    matches!(tool, PainterTool::DirectSelect | PainterTool::PathSelect)
+}
+
 pub(crate) const fn is_ctrl_color_pick_tool(tool: PainterTool) -> bool {
     matches!(
         tool,
@@ -651,8 +662,50 @@ impl PainterApp {
             && !self.rotating_view
             && self.drag_box.is_none()
         {
-            self.brush_picker_anchor = Some(self.last_pointer.unwrap_or(ev.stage_pos));
-            self.snapshot.brush_picker_anchor = self.brush_picker_anchor;
+            if is_selection_context_tool(self.snapshot.active_tool) {
+                let anchor = self.window_pointer.unwrap_or(ev.stage_pos);
+                self.open_menu_id = None;
+                self.hovered_submenu_id = None;
+                self.tab_context_menu = None;
+                self.layer_context_menu = None;
+                self.add_layer_menu = None;
+                self.brush_picker_anchor = None;
+                self.vector_shape_context_menu = None;
+                self.selection_context_menu = Some(anchor);
+                self.snapshot.open_menu_id = None;
+                self.snapshot.hovered_submenu_id = None;
+                self.snapshot.apply_tab_context(None);
+                self.snapshot.apply_layer_context(None);
+                self.snapshot.add_layer_menu = None;
+                self.snapshot.brush_picker_anchor = None;
+                self.snapshot.apply_vector_shape_context(None);
+                self.snapshot.selection_context_menu = Some(anchor);
+            } else if is_vector_shape_context_tool(self.snapshot.active_tool) {
+                let anchor = self.window_pointer.unwrap_or(ev.stage_pos);
+                self.open_menu_id = None;
+                self.hovered_submenu_id = None;
+                self.tab_context_menu = None;
+                self.layer_context_menu = None;
+                self.add_layer_menu = None;
+                self.brush_picker_anchor = None;
+                self.selection_context_menu = None;
+                self.vector_shape_context_menu = Some((anchor, ev.doc_pos));
+                self.snapshot.open_menu_id = None;
+                self.snapshot.hovered_submenu_id = None;
+                self.snapshot.apply_tab_context(None);
+                self.snapshot.apply_layer_context(None);
+                self.snapshot.add_layer_menu = None;
+                self.snapshot.brush_picker_anchor = None;
+                self.snapshot.selection_context_menu = None;
+                self.snapshot.apply_vector_shape_context(self.vector_shape_context_menu);
+            } else {
+                self.selection_context_menu = None;
+                self.vector_shape_context_menu = None;
+                self.snapshot.selection_context_menu = None;
+                self.snapshot.apply_vector_shape_context(None);
+                self.brush_picker_anchor = Some(self.last_pointer.unwrap_or(ev.stage_pos));
+                self.snapshot.brush_picker_anchor = self.brush_picker_anchor;
+            }
             return Task::none();
         }
         if btn != mouse::Button::Left {

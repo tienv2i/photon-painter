@@ -422,9 +422,27 @@ pub fn menubar_dropdown_overlay_with_left_offset<'a, Message: 'a>(
                 rows = rows.push(container(divider(tokens)).padding([3, 8]).width(Length::Fill));
                 cur_y += 8.0;
             }
-            MenuNode::Action { id, label, shortcut, command_id, params, enabled, checked } => {
-                let row_el =
-                    menu_action_row(tokens, m, label, shortcut, command_id, params.clone(), *enabled, *checked, true);
+            MenuNode::Header { label } => {
+                rows = rows.push(menu_header_row(tokens, m, label));
+                cur_y += m.row_height;
+            }
+            MenuNode::Action { id, label, shortcut, command_id, params, enabled, checked, icon } => {
+                let row_el = menu_action_row(
+                    tokens,
+                    m,
+                    label,
+                    shortcut,
+                    command_id,
+                    params.clone(),
+                    *enabled,
+                    MenuRowOpts {
+                        checked: *checked,
+                        icon: *icon,
+                        reserve_icon_col: false,
+                        checkbox_box: false,
+                        clear_submenu_on_hover: true,
+                    },
+                );
                 let menu_item_id =
                     if id.starts_with(open_menu_id) && id.as_bytes().get(open_menu_id.len()) == Some(&b'.') {
                         format!("menu.{id}")
@@ -565,7 +583,10 @@ fn build_submenu_card<'a>(
             MenuNode::Separator => {
                 sub_col = sub_col.push(container(divider(tokens)).padding([3, 8]).width(Length::Fill));
             }
-            MenuNode::Action { label, shortcut, command_id, params, enabled, checked, .. } => {
+            MenuNode::Header { label } => {
+                sub_col = sub_col.push(menu_header_row(tokens, m, label));
+            }
+            MenuNode::Action { label, shortcut, command_id, params, enabled, checked, icon, .. } => {
                 sub_col = sub_col.push(menu_action_row(
                     tokens,
                     m,
@@ -574,8 +595,13 @@ fn build_submenu_card<'a>(
                     command_id,
                     params.clone(),
                     *enabled,
-                    *checked,
-                    false,
+                    MenuRowOpts {
+                        checked: *checked,
+                        icon: *icon,
+                        reserve_icon_col: false,
+                        checkbox_box: false,
+                        clear_submenu_on_hover: false,
+                    },
                 ));
             }
             MenuNode::Submenu { label, .. } => {
@@ -597,6 +623,54 @@ fn build_submenu_card<'a>(
     opaque(container(scrolled_sub).padding([4, 4]).width(Length::Fixed(sub_w)).style(move |_| tokens.popup_style()))
 }
 
+#[derive(Clone, Copy)]
+struct MenuRowOpts {
+    checked: Option<bool>,
+    icon: Option<IconId>,
+    reserve_icon_col: bool,
+    checkbox_box: bool,
+    clear_submenu_on_hover: bool,
+}
+
+fn menu_header_row<'a>(tokens: ThemeTokens, m: MenuBarMetrics, label: &str) -> Element<'a, StudioEvent> {
+    let inner = row![
+        text(label.to_string()).size(m.font_size).color(tokens.text_muted).wrapping(text::Wrapping::None),
+        container(divider(tokens)).width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+    container(inner)
+        .width(Length::Fill)
+        .height(Length::Fixed(m.row_height - 2.0))
+        .padding([0, 8])
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn menu_checkbox_box<'a>(tokens: ThemeTokens, is_checked: bool, enabled: bool) -> Element<'a, StudioEvent> {
+    let border_col = if is_checked && enabled { tokens.accent } else { tokens.border };
+    let bg_col = if is_checked && enabled { tokens.surface_alt } else { Color::TRANSPARENT };
+    let check_col = if enabled { tokens.accent } else { tokens.text_muted };
+    let radius = tokens.raw.radius_sm;
+    let inner: Element<'a, StudioEvent> = if is_checked {
+        vector_icon_widget(IconId::Check, 10.0, check_col)
+    } else {
+        space().width(Length::Fixed(10.0)).height(Length::Fixed(10.0)).into()
+    };
+    container(inner)
+        .width(Length::Fixed(14.0))
+        .height(Length::Fixed(14.0))
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(Background::Color(bg_col)),
+            border: Border { color: border_col, width: 1.0, radius: radius.into() },
+            ..Default::default()
+        })
+        .into()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn menu_action_row<'a>(
     tokens: ThemeTokens,
@@ -606,19 +680,29 @@ fn menu_action_row<'a>(
     command_id: &str,
     params: Value,
     enabled: bool,
-    checked: Option<bool>,
-    clear_submenu_on_hover: bool,
+    opts: MenuRowOpts,
 ) -> Element<'a, StudioEvent> {
     let fg = if enabled { tokens.text } else { tokens.text_muted };
-    let gutter: Element<'a, StudioEvent> = if checked == Some(true) {
-        container(vector_icon_widget(IconId::Check, 11.0, fg))
+    let gutter: Element<'a, StudioEvent> = match (opts.checked, opts.checkbox_box) {
+        (Some(is_checked), true) => menu_checkbox_box(tokens, is_checked, enabled),
+        (Some(true), false) => container(vector_icon_widget(IconId::Check, 11.0, fg))
             .width(Length::Fixed(14.0))
             .align_x(iced::alignment::Horizontal::Center)
-            .into()
-    } else {
-        space().width(Length::Fixed(14.0)).into()
+            .into(),
+        _ => space().width(Length::Fixed(14.0)).into(),
     };
     let mut r = row![gutter].spacing(6).align_y(Alignment::Center).width(Length::Fill).height(Length::Fill);
+    if opts.reserve_icon_col || opts.icon.is_some() {
+        let icon_el: Element<'a, StudioEvent> = if let Some(ic) = opts.icon {
+            container(vector_icon_widget(ic, 13.0, fg))
+                .width(Length::Fixed(16.0))
+                .align_x(iced::alignment::Horizontal::Center)
+                .into()
+        } else {
+            space().width(Length::Fixed(16.0)).into()
+        };
+        r = r.push(icon_el);
+    }
     let label_el = container(text(label.to_string()).size(m.font_size).color(fg).wrapping(text::Wrapping::None))
         .width(Length::Fill)
         .clip(true);
@@ -636,7 +720,7 @@ fn menu_action_row<'a>(
     if enabled {
         b = b.on_press(StudioEvent::RunCommand { command_id: command_id.to_string(), params });
     }
-    if clear_submenu_on_hover { mouse_area(b).on_enter(StudioEvent::HoverSubmenu(None)).into() } else { b.into() }
+    if opts.clear_submenu_on_hover { mouse_area(b).on_enter(StudioEvent::HoverSubmenu(None)).into() } else { b.into() }
 }
 
 /// Renders the seamless horizontal Document Tab Bar (`[Home icon] | [Doc 1 x] [Doc 2 x] [+]`).
@@ -833,6 +917,7 @@ pub fn context_menu_overlay<'a, Message: Clone + 'a>(
     let pos_x = anchor.x.clamp(4.0, (window_size.width - menu_w - 4.0).max(4.0));
     let pos_y = anchor.y.clamp(4.0, (window_size.height - clamped_h - 4.0).max(4.0));
 
+    let has_icons = items.iter().any(|n| matches!(n, MenuNode::Action { icon: Some(_), .. }));
     let mut rows = column![].spacing(1).width(Length::Fill);
     let mut sub_anchor: Option<(f32, &[MenuNode])> = None;
     let mut y_cursor = 4.0_f32;
@@ -842,7 +927,11 @@ pub fn context_menu_overlay<'a, Message: Clone + 'a>(
                 rows = rows.push(container(divider(tokens)).padding([3, 8]).width(Length::Fill));
                 y_cursor += 8.0;
             }
-            MenuNode::Action { label, shortcut, command_id, params, enabled, checked, .. } => {
+            MenuNode::Header { label } => {
+                rows = rows.push(menu_header_row(tokens, m, label));
+                y_cursor += m.row_height;
+            }
+            MenuNode::Action { label, shortcut, command_id, params, enabled, checked, icon, .. } => {
                 rows = rows.push(menu_action_row(
                     tokens,
                     m,
@@ -851,8 +940,13 @@ pub fn context_menu_overlay<'a, Message: Clone + 'a>(
                     command_id,
                     params.clone(),
                     *enabled,
-                    *checked,
-                    false,
+                    MenuRowOpts {
+                        checked: *checked,
+                        icon: *icon,
+                        reserve_icon_col: has_icons,
+                        checkbox_box: has_icons,
+                        clear_submenu_on_hover: true,
+                    },
                 ));
                 y_cursor += m.row_height + 1.0;
             }
@@ -864,16 +958,18 @@ pub fn context_menu_overlay<'a, Message: Clone + 'a>(
                 let sid = id.clone();
                 let enabled_val = *enabled;
                 let fg = if enabled_val { tokens.text } else { tokens.text_muted };
-                let row_inner = row![
-                    space().width(Length::Fixed(14.0)),
-                    text(label.clone()).size(m.font_size).color(fg).wrapping(text::Wrapping::None),
-                    space::horizontal(),
-                    vector_icon_widget(IconId::ChevronRight, 10.0, fg),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .width(Length::Fill)
-                .height(Length::Fill);
+                let mut row_inner = row![space().width(Length::Fixed(14.0))]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill)
+                    .height(Length::Fill);
+                if has_icons {
+                    row_inner = row_inner.push(space().width(Length::Fixed(16.0)));
+                }
+                row_inner = row_inner
+                    .push(text(label.clone()).size(m.font_size).color(fg).wrapping(text::Wrapping::None))
+                    .push(space::horizontal())
+                    .push(vector_icon_widget(IconId::ChevronRight, 10.0, fg));
                 let sub_btn = button(row_inner)
                     .width(Length::Fill)
                     .height(Length::Fixed(m.row_height))
@@ -914,25 +1010,43 @@ pub fn context_menu_overlay<'a, Message: Clone + 'a>(
             photon_painter_ui_kit::MENU_WIDTH_MAX_PX,
             window_size.width,
         );
-        let sub_h = children.len() as f32 * (m.row_height + 1.0) + 8.0;
+        let sub_h = children.iter().fold(8.0_f32, |acc, node| match node {
+            MenuNode::Separator => acc + 8.0,
+            _ => acc + m.row_height + 1.0,
+        });
         let sub_max_h = (window_size.height - 8.0).max(64.0);
         let fits_right = pos_x + menu_w + sub_w + 4.0 <= window_size.width;
         let sub_x = if fits_right { pos_x + menu_w - 2.0 } else { (pos_x - sub_w + 2.0).max(4.0) };
         let sub_y = (pos_y + row_y).clamp(4.0, (window_size.height - sub_h.min(sub_max_h) - 4.0).max(4.0));
+        let sub_has_icons = children.iter().any(|n| matches!(n, MenuNode::Action { icon: Some(_), .. }));
         let mut sub_rows = column![].spacing(1).width(Length::Fill);
         for child in children {
-            if let MenuNode::Action { label, shortcut, command_id, params, enabled, checked, .. } = child {
-                sub_rows = sub_rows.push(menu_action_row(
-                    tokens,
-                    m,
-                    label,
-                    shortcut,
-                    command_id,
-                    params.clone(),
-                    *enabled,
-                    *checked,
-                    false,
-                ));
+            match child {
+                MenuNode::Separator => {
+                    sub_rows = sub_rows.push(container(divider(tokens)).padding([3, 8]).width(Length::Fill));
+                }
+                MenuNode::Header { label } => {
+                    sub_rows = sub_rows.push(menu_header_row(tokens, m, label));
+                }
+                MenuNode::Action { label, shortcut, command_id, params, enabled, checked, icon, .. } => {
+                    sub_rows = sub_rows.push(menu_action_row(
+                        tokens,
+                        m,
+                        label,
+                        shortcut,
+                        command_id,
+                        params.clone(),
+                        *enabled,
+                        MenuRowOpts {
+                            checked: *checked,
+                            icon: *icon,
+                            reserve_icon_col: sub_has_icons,
+                            checkbox_box: sub_has_icons,
+                            clear_submenu_on_hover: false,
+                        },
+                    ));
+                }
+                MenuNode::Submenu { .. } => {}
             }
         }
         let scrolled_sub = container(
@@ -1138,8 +1252,18 @@ fn compact_icon_btn<'a>(
     b.into()
 }
 
-fn scrubber_change_params(param_key: &str, next: f32, preview_on_drag: bool) -> Value {
-    if preview_on_drag { json!({ param_key: next, "preview": true }) } else { json!({ param_key: next }) }
+fn scrubber_json_value(next: f32, step: f32) -> Value {
+    let val = f64::from(next);
+    if step >= 1.0 && step.fract() == 0.0 && val.is_finite() && val.fract() == 0.0 && (-1e15..=1e15).contains(&val) {
+        json!(val as i64)
+    } else {
+        json!(next)
+    }
+}
+
+fn scrubber_change_params(param_key: &str, next: f32, step: f32, preview_on_drag: bool) -> Value {
+    let val = scrubber_json_value(next, step);
+    if preview_on_drag { json!({ param_key: val, "preview": true }) } else { json!({ param_key: val }) }
 }
 
 fn scrubber_release_params() -> Value {
@@ -1349,6 +1473,7 @@ fn option_control_widget_with_tip<'a>(
             let cmd = command_id.clone();
             let key = param_key.clone();
             let preview = *preview_on_drag;
+            let step_val = *step;
             let mut scrub = CompactScrubber::new(
                 tokens,
                 label.clone(),
@@ -1361,7 +1486,7 @@ fn option_control_widget_with_tip<'a>(
                 *enabled,
                 move |next| StudioEvent::RunCommand {
                     command_id: cmd.clone(),
-                    params: scrubber_change_params(&key, next, preview),
+                    params: scrubber_change_params(&key, next, step_val, preview),
                 },
             );
             if preview {
@@ -1573,11 +1698,15 @@ fn option_control_widget_with_tip<'a>(
             let cmd = command_id.clone();
             let key = param_key.clone();
             let en = *enabled;
+            let step_val = *step;
             let s = slider(*min..=*max, *value, move |next| {
                 if !en {
                     return StudioEvent::CloseMenu;
                 }
-                StudioEvent::RunCommand { command_id: cmd.clone(), params: json!({ &key: next }) }
+                StudioEvent::RunCommand {
+                    command_id: cmd.clone(),
+                    params: json!({ &key: scrubber_json_value(next, step_val) }),
+                }
             })
             .step(*step)
             .width(Length::Fixed(68.0));
@@ -1862,6 +1991,10 @@ fn tool_slot_button<'a>(
     } else {
         center(vector_icon_widget(slot.active_item.icon, icon_px, fg)).into()
     };
+    let inspect_id = match (!has_flyout, &slot.active_item.sub_mode) {
+        (true, Some(sub)) => format!("tool.{id}.{sub}"),
+        _ => format!("tool.{id}"),
+    };
     let ev = if let Some((cmd, params)) = slot.active_item.flyout_command() {
         StudioEvent::RunCommand { command_id: cmd.to_string(), params }
     } else {
@@ -1882,7 +2015,7 @@ fn tool_slot_button<'a>(
     let inner: Element<'a, StudioEvent> =
         if has_flyout { ToolSlotTrigger::new(id.clone(), tipped).into() } else { tipped };
     crate::inspect::inspect_target(
-        crate::inspect::InspectMeta::new(format!("tool.{id}"), "tool_button")
+        crate::inspect::InspectMeta::new(inspect_id, "tool_button")
             .value_opt(slot.active.then(|| "active".to_string())),
         inner,
     )
@@ -2985,8 +3118,10 @@ mod tests {
 
     #[test]
     fn scrubber_preview_params_emit_preview_true_on_drag_and_false_on_release() {
-        assert_eq!(scrubber_change_params("scale_x", 1.5, true), json!({ "scale_x": 1.5, "preview": true }));
-        assert_eq!(scrubber_change_params("size", 24.0, false), json!({ "size": 24.0 }));
+        assert_eq!(scrubber_change_params("scale_x", 1.5, 0.05, true), json!({ "scale_x": 1.5, "preview": true }));
+        assert_eq!(scrubber_change_params("size", 24.0, 1.0, false), json!({ "size": 24 }));
+        assert_eq!(scrubber_change_params("sides", 6.0, 1.0, false)["sides"].as_u64(), Some(6));
+        assert_eq!(scrubber_change_params("warp_cols", 4.0, 1.0, false)["warp_cols"].as_u64(), Some(4));
         assert_eq!(scrubber_release_params(), json!({ "preview": false }));
 
         let tokens = ThemeTokens::from_mode(UiThemeMode::Dark);

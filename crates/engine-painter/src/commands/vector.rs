@@ -120,6 +120,15 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             vector_handlers::handle_shape_convert_to_path,
             true,
         ),
+        cmd_schema(
+            "painter.shape.resetTransform",
+            "Reset Shape Transformations",
+            "Reset accumulated rotation, mirror, scale, and skew on the active vector shape around its center",
+            json!({ "type": "object", "properties": {} }),
+            has_active_vector_layer,
+            crate::path_edit_shape_ops::handle_shape_reset_transform,
+            true,
+        ),
         cmd_quiet_schema(
             "painter.shape.cornerDragBegin",
             "Begin Live Corner Drag",

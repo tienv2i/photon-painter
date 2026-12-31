@@ -11,7 +11,7 @@ fn rail_follows_krita_toolbox_order_and_active_flyout() {
         ws.tool_rail_two_columns = two;
         let rail = build_tool_rail(&ws, &RetouchState::default(), &str::to_owned);
         assert_eq!(rail.two_columns, two);
-        assert_eq!(rail.sections.iter().map(|s| s.slots.len()).collect::<Vec<_>>(), [4, 9, 3, 3, 3]);
+        assert_eq!(rail.sections.iter().map(|s| s.slots.len()).collect::<Vec<_>>(), [4, 9, 3, 3, 10]);
         let ids =
             rail.sections.iter().flat_map(|s| &s.slots).map(|slot| slot.active_item.id.as_str()).collect::<Vec<_>>();
         assert_eq!(
@@ -37,8 +37,32 @@ fn rail_follows_krita_toolbox_order_and_active_flyout() {
                 "hand",
                 "rotate_view",
                 "marquee_rect",
+                "marquee_rect",
+                "lasso",
+                "lasso",
                 "lasso",
                 "quick_select",
+                "quick_select",
+                "quick_select",
+                "quick_select",
+                "selection_brush",
+            ]
+        );
+        let sel_sub_modes: Vec<Option<&str>> =
+            rail.sections[4].slots.iter().map(|s| s.active_item.sub_mode.as_deref()).collect();
+        assert_eq!(
+            sel_sub_modes,
+            [
+                Some("rect"),
+                Some("ellipse"),
+                Some("freehand"),
+                Some("polygonal"),
+                Some("magnetic"),
+                Some("quick_select"),
+                Some("magic_wand"),
+                Some("similar_color"),
+                Some("object_selection"),
+                None,
             ]
         );
         let brush = &rail.sections[1].slots[0];

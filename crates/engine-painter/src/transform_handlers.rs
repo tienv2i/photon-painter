@@ -329,11 +329,14 @@ fn restore_transform_target(session: &mut Session, sess: ActiveTransformSession)
         }
         TransformTarget::SelectionOnly { base } => {
             doc.selection = Some(base);
+            doc.dirty = sess.start_dirty;
             doc.touch_selection();
             return Some((doc.revision, doc_bounds));
         }
     }
-    doc.touch();
+    doc.pixel_revision = sess.start_pixel_revision;
+    doc.dirty = sess.start_dirty;
+    doc.touch_selection();
     Some((doc.revision, doc_bounds))
 }
 
@@ -508,10 +511,16 @@ fn build_transform_session(session: &mut Session, args: &Value) -> Result<Active
     if mode == TransformMode::Warp {
         params.warp_mesh = Some(WarpMesh::identity());
     }
+    let (source_revision, start_pixel_revision, start_dirty) = session
+        .slot::<PainterDocumentSlot>()?
+        .active_doc()
+        .map_or((0, 0, false), |doc| (doc.revision, doc.pixel_revision, doc.dirty));
     let mut sess = ActiveTransformSession {
         doc_id,
         paint_bounds: target.painted_bounds(src_bounds),
-        source_revision: session.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |doc| doc.revision),
+        source_revision,
+        start_pixel_revision,
+        start_dirty,
         target,
         src_bounds,
         params,
@@ -787,25 +796,29 @@ fn apply_warp_style_args(sess: &mut ActiveTransformSession, args: &Value, comman
     Ok(())
 }
 
+fn parse_warp_grid_dim(v: &Value, cmd: &str, msg: &str) -> Result<usize> {
+    v.as_u64()
+        .or_else(|| {
+            v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && (0.0..=12.0).contains(f)).map(|f| f as u64)
+        })
+        .filter(|&n| (1..=12).contains(&n))
+        .map(|n| n as usize)
+        .ok_or_else(|| invalid(cmd, msg))
+}
+
 fn apply_warp_updates(sess: &mut ActiveTransformSession, args: &Value) -> Result<()> {
     const CMD: &str = "painter.transform.update";
     apply_warp_style_args(sess, args, CMD)?;
 
     if let Some(cols_val) = args.get("warp_cols") {
-        let cols = cols_val
-            .as_u64()
-            .filter(|&v| (1..=12).contains(&v))
-            .ok_or_else(|| invalid(CMD, "`warp_cols` must be an integer in 1..=12"))? as usize;
+        let cols = parse_warp_grid_dim(cols_val, CMD, "`warp_cols` must be an integer in 1..=12")?;
         let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
         let rows = m.rows();
         m.set_grid(cols, rows);
         sess.params.warp_mesh = Some(m);
     }
     if let Some(rows_val) = args.get("warp_rows") {
-        let rows = rows_val
-            .as_u64()
-            .filter(|&v| (1..=12).contains(&v))
-            .ok_or_else(|| invalid(CMD, "`warp_rows` must be an integer in 1..=12"))? as usize;
+        let rows = parse_warp_grid_dim(rows_val, CMD, "`warp_rows` must be an integer in 1..=12")?;
         let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
         let cols = m.cols();
         m.set_grid(cols, rows);
@@ -816,14 +829,8 @@ fn apply_warp_updates(sess: &mut ActiveTransformSession, args: &Value) -> Result
             .as_array()
             .filter(|a| a.len() == 2)
             .ok_or_else(|| invalid(CMD, "`warp_grid` must be `[cols, rows]`"))?;
-        let cols = pair[0]
-            .as_u64()
-            .filter(|&v| (1..=12).contains(&v))
-            .ok_or_else(|| invalid(CMD, "`warp_grid` cols must be an integer in 1..=12"))? as usize;
-        let rows = pair[1]
-            .as_u64()
-            .filter(|&v| (1..=12).contains(&v))
-            .ok_or_else(|| invalid(CMD, "`warp_grid` rows must be an integer in 1..=12"))? as usize;
+        let cols = parse_warp_grid_dim(&pair[0], CMD, "`warp_grid` cols must be an integer in 1..=12")?;
+        let rows = parse_warp_grid_dim(&pair[1], CMD, "`warp_grid` rows must be an integer in 1..=12")?;
         let mut m = sess.params.warp_mesh.clone().unwrap_or_else(WarpMesh::identity);
         m.set_grid(cols, rows);
         sess.params.warp_mesh = Some(m);
@@ -1082,12 +1089,16 @@ pub fn handle_transform_cancel(session: &mut Session, _args: &Value) -> Result<V
     let pad = transform_dirty_pad(&sess);
     let last_applied = sess.last_applied_bounds;
     let restored = restore_transform_target(session, sess);
-    if let Some((rev, doc_bounds)) = restored
-        && let Some(applied) = last_applied
-    {
-        let dirty = applied.union(&src_rect.inflate(pad)).intersect(&doc_bounds);
-        if let Ok(ws) = session.slot_mut::<PainterState>() {
-            ws.record_dirty(doc_id, rev, Some(dirty));
+    if let Some((rev, doc_bounds)) = restored {
+        if let Some(applied) = last_applied {
+            let dirty = applied.union(&src_rect.inflate(pad)).intersect(&doc_bounds);
+            if let Ok(ws) = session.slot_mut::<PainterState>() {
+                ws.record_dirty(doc_id, rev, Some(dirty));
+            }
+        } else if let Ok(ws) = session.slot_mut::<PainterState>() {
+            ws.last_dirty_doc_id = 0;
+            ws.last_dirty_revision = 0;
+            ws.last_dirty_rect = None;
         }
     }
     Ok(json!({ "cancelled": restored.is_some() }))

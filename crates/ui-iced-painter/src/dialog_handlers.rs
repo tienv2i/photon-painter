@@ -492,7 +492,7 @@ impl PainterApp {
             })
             .unwrap_or((false, false, false));
         if needs_save_dialog {
-            return self.open_system_file_dialog(SystemDialogKind::SaveFile);
+            return self.open_save_file_dialog(false);
         }
         if !has_pending
             && let Some(win_id) = self.pending_exit_window.take()
@@ -583,6 +583,43 @@ impl PainterApp {
                     .ok()
                     .map(|ui| ui.i18n.tr(ui.locale, "painter.layers.copied_svg"))
             });
+        }
+        if output.is_some()
+            && matches!(cmd_id.as_str(), "engine.history.undo" | "engine.history.redo" | "painter.history.jump")
+        {
+            self.reset_transient_canvas_drags();
+            self.crop_draft = None;
+            self.renaming_layer = None;
+        } else if matches!(
+            cmd_id.as_str(),
+            "painter.transform.cancel"
+                | "painter.transform.commit"
+                | "painter.path.transformNodesCancel"
+                | "painter.path.transformNodesEnd"
+        ) {
+            self.transform_drag = None;
+            self.transform_interactive_cpu = false;
+            self.multi_node_transform_drag = None;
+        } else if cmd_id == "painter.layer.moveCancel" {
+            self.moving_layer = false;
+            self.move_start_doc_pos = None;
+            self.temp_move_cmd = false;
+        } else if cmd_id == "painter.shape.cornerDragCancel" {
+            self.dragging_live_corner = false;
+            self.last_path_step_at = None;
+            self.last_path_step_pos = None;
+        } else if cmd_id == "painter.path.moveNodeCancel" {
+            self.editing_path_node = false;
+            self.path_edit_force_break = false;
+        } else if cmd_id == "painter.path.bendSegmentCancel" {
+            self.bending_path_segment = false;
+            self.last_path_step_at = None;
+        } else if cmd_id == "painter.path.moveNodesCancel" {
+            self.moving_path_nodes = false;
+            self.last_path_step_at = None;
+        } else if cmd_id == "painter.select.outlineMoveCancel" {
+            self.moving_selection_outline = false;
+            self.selection_outline_start_doc_pos = None;
         }
         self.sync_gradient_stop_picker_command(&cmd_id);
         self.refresh_snapshot();
@@ -945,10 +982,9 @@ impl PainterApp {
     ) -> Option<Task<PainterMsg>> {
         match command_id {
             "painter.dialog.open" => Some(self.open_system_file_dialog(SystemDialogKind::OpenFile)),
-            "painter.dialog.export" => Some(self.open_system_file_dialog(SystemDialogKind::SaveFile)),
-            "painter.doc.save" if self.active_doc_has_no_path() => {
-                Some(self.open_system_file_dialog(SystemDialogKind::SaveFile))
-            }
+            "painter.dialog.saveAs" => Some(self.open_save_file_dialog(false)),
+            "painter.dialog.export" => Some(self.open_save_file_dialog(true)),
+            "painter.doc.save" if self.active_doc_has_no_path() => Some(self.open_save_file_dialog(false)),
             "painter.recorder.start" if params.get("dir").is_none() => Some(self.open_recorder_folder_dialog()),
             "painter.layer.addFile" if params.get("path").is_none() => Some(self.open_file_layer_dialog()),
             _ => None,
@@ -1255,6 +1291,8 @@ impl PainterApp {
             self.tab_context_menu = None;
             self.layer_context_menu = None;
             self.add_layer_menu = None;
+            self.selection_context_menu = None;
+            self.vector_shape_context_menu = None;
             self.brush_picker_anchor = None;
             self.last_stroke_doc_pos = None;
             self.renaming_layer = None;
@@ -1272,6 +1310,8 @@ impl PainterApp {
         self.snapshot.apply_layer_context(self.layer_context_menu);
         self.layer_context_menu = self.snapshot.layer_context_menu;
         self.snapshot.add_layer_menu = self.add_layer_menu;
+        self.snapshot.selection_context_menu = self.selection_context_menu;
+        self.snapshot.apply_vector_shape_context(self.vector_shape_context_menu);
         self.snapshot.brush_picker_anchor = self.brush_picker_anchor;
         self.snapshot.open_tool_flyout_anchor = self.open_tool_flyout_anchor;
         self.snapshot.system_dialog_open = self.system_dialogs.is_open();
@@ -1303,6 +1343,11 @@ impl PainterApp {
         }
     }
 
+    pub(crate) fn open_save_file_dialog(&mut self, export: bool) -> Task<PainterMsg> {
+        self.save_dialog_is_export = export;
+        self.open_system_file_dialog(SystemDialogKind::SaveFile)
+    }
+
     pub(crate) fn open_system_file_dialog(&mut self, kind: SystemDialogKind) -> Task<PainterMsg> {
         self.open_menu_id = None;
         self.hovered_submenu_id = None;
@@ -1324,11 +1369,15 @@ impl PainterApp {
                 PainterMsg::OpenFilesDialogFinished,
             ),
             SystemDialogKind::SaveFile => {
-                let mut spec = SystemDialogSpec::painter_export();
+                let (mut spec, default_ext) = if self.save_dialog_is_export {
+                    (SystemDialogSpec::painter_export(), "png")
+                } else {
+                    (SystemDialogSpec::painter_save_as(), "pcz")
+                };
                 if let Some(title) = self.snapshot.active_doc.as_ref().map(|d| d.title.as_str()) {
                     let stem = std::path::Path::new(title).file_stem().and_then(|s| s.to_str()).unwrap_or(title);
                     if !stem.trim().is_empty() {
-                        spec.default_file_name = Some(format!("{stem}.pcz"));
+                        spec.default_file_name = Some(format!("{stem}.{default_ext}"));
                     }
                 }
                 Task::perform(run_save_file_async(id, spec), PainterMsg::SystemDialogFinished)

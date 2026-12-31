@@ -19,6 +19,9 @@ pub type EnabledFn = fn(&Session) -> std::result::Result<(), String>;
 /// Module callback for finishing transient state before another command runs.
 pub type BeforeCommand = fn(&mut Session, &CommandSpec) -> Result<()>;
 
+/// Module callback invoked right after `Session::undo()` or `Session::redo()` restores snapshots.
+pub type AfterHistory = fn(&mut Session);
+
 /// Always-enabled predicate helper for commands without preconditions.
 pub fn always_enabled(_: &Session) -> std::result::Result<(), String> {
     Ok(())
@@ -161,6 +164,7 @@ pub struct Install {
     pub slots: Vec<SlotInit>,
     pub init_hooks: Vec<InitHook>,
     pub(crate) before_commands: Vec<BeforeCommand>,
+    pub(crate) after_history: Vec<AfterHistory>,
 }
 
 impl Install {
@@ -183,6 +187,12 @@ impl Install {
     pub fn add_before_command(&mut self, hook: BeforeCommand) {
         if !self.before_commands.iter().any(|registered| std::ptr::fn_addr_eq(*registered, hook)) {
             self.before_commands.push(hook);
+        }
+    }
+
+    pub fn add_after_history(&mut self, hook: AfterHistory) {
+        if !self.after_history.iter().any(|registered| std::ptr::fn_addr_eq(*registered, hook)) {
+            self.after_history.push(hook);
         }
     }
 

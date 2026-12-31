@@ -646,3 +646,70 @@ fn multi_selected_vectors_preserve_move_layer_ids_and_batch_edit_fill_and_stroke
     assert_eq!(swap.data["layer_ids"].as_array().map(Vec::len), Some(2));
     Ok(())
 }
+
+#[test]
+fn path_select_deselect_nodes_and_empty_marquee_clear_single_vector_layer_selection() -> Result<()> {
+    let mut session = rect_session()?;
+    session.execute(CommandInvocation::new("painter.tool.select", json!({ "tool": "path_select" })))?;
+    let layer_id = session
+        .slot::<crate::PainterDocumentSlot>()?
+        .active_doc()
+        .and_then(|d| d.active_layer_id)
+        .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("missing vector layer".into()))?;
+
+    // Initially the single active vector layer is selected.
+    {
+        let doc = session
+            .slot::<crate::PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+        assert_eq!(doc.move_layer_ids(), &[layer_id]);
+        assert_eq!(doc.selected_vector_layer_ids(), vec![layer_id]);
+    }
+
+    // Deselecting with clear_layers=true must clear move_layer_ids() and selected_vector_layer_ids().
+    session.execute(CommandInvocation::new("painter.path.deselectNodes", json!({ "clear_layers": true })))?;
+    {
+        let doc = session
+            .slot::<crate::PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+        assert!(doc.move_layer_ids().is_empty(), "deselectNodes(clear_layers=true) must clear single layer selection");
+        assert!(doc.selected_vector_layer_ids().is_empty());
+    }
+
+    // While deselected, hitTest with include_live_corners must NOT return live_corner.
+    let corner_hit = session.execute(CommandInvocation::new(
+        "painter.path.hitTest",
+        json!({ "x": 30.0, "y": 30.0, "tolerance": 16.0, "include_interior": true, "include_live_corners": true, "zoom": 1.0 }),
+    ))?;
+    assert_ne!(corner_hit.data["kind"], json!("live_corner"));
+
+    // Clicking the shape again re-selects the vector layer.
+    session.execute(CommandInvocation::new(
+        "painter.path.selectNode",
+        json!({ "layer_id": layer_id, "subpath_idx": 0, "whole_subpath": true, "additive": false }),
+    ))?;
+    {
+        let doc = session
+            .slot::<crate::PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+        assert_eq!(doc.move_layer_ids(), &[layer_id]);
+    }
+
+    // Whole-subpath marquee on empty canvas must also deselect the single vector layer.
+    session.execute(CommandInvocation::new(
+        "painter.path.selectNodesInRect",
+        json!({ "x0": 150.0, "y0": 150.0, "x1": 190.0, "y1": 190.0, "whole_subpath": true, "additive": false }),
+    ))?;
+    {
+        let doc = session
+            .slot::<crate::PainterDocumentSlot>()?
+            .active_doc()
+            .ok_or_else(|| photon_painter_engine_core::EngineError::Failed("no doc".into()))?;
+        assert!(doc.move_layer_ids().is_empty(), "empty whole_subpath marquee must clear single layer selection");
+        assert!(doc.selected_vector_layer_ids().is_empty());
+    }
+    Ok(())
+}

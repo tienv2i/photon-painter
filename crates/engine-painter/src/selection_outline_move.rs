@@ -142,9 +142,13 @@ pub fn handle_select_outline_move_end(session: &mut Session, _args: &Value) -> R
 }
 
 pub fn handle_select_outline_move_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some(mv) = session.slot_mut::<PainterState>()?.active_selection_move.take() else {
+    let ws = session.slot_mut::<PainterState>()?;
+    let Some(mv) = ws.active_selection_move.take() else {
         return Ok(json!({ "cancelled": false }));
     };
+    ws.last_dirty_doc_id = 0;
+    ws.last_dirty_revision = 0;
+    ws.last_dirty_rect = None;
     if let Ok(slot) = session.slot_mut::<PainterDocumentSlot>()
         && let Some(doc) = slot.active_doc_mut().filter(|d| d.id == mv.doc_id)
     {

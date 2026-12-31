@@ -221,7 +221,7 @@ mod tests {
         assert!(app.snapshot.active_doc.as_ref().is_some_and(|doc| doc.has_selection));
         for (locale, title) in [("en", "Fill…"), ("vi", "Tô màu…")] {
             app.exec("test.locale", CommandInvocation::new("ui.locale.set", json!({ "locale": locale })));
-            let _ = app.handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::F5), keyboard::Modifiers::SHIFT);
+            app.exec("test.fill_dlg", CommandInvocation::new("painter.dialog.edit.fill", json!({})));
             let dialog = app.snapshot.ui_dialog.as_ref();
             assert_eq!(dialog.map(|dlg| dlg.title.as_str()), Some(title));
             assert!(dialog.is_some_and(|dlg| dlg.fields.iter().any(|field| {
@@ -490,6 +490,67 @@ mod tests {
         let _ = app.handle_key_shortcut(keyboard::Key::Character("c".into()), keyboard::Modifiers::empty());
         assert!(app.lasso_draft.points.is_empty());
         assert_eq!(app.snapshot.active_tool, photon_painter_engine::PainterTool::Crop);
+    }
+
+    #[test]
+    fn polygonal_lasso_shift_z_and_backspace_undo_nodes_without_switching_to_zoom() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [800.0, 600.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "test",
+            CommandInvocation::new("painter.tool.select", json!({ "tool": "lasso", "sub_mode": "polygonal" })),
+        );
+        for [x, y] in [[20.0, 20.0], [100.0, 20.0], [100.0, 100.0]] {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Pressed(mouse::Button::Left),
+                doc_pos: [x, y],
+                stage_pos: Point::new(x as f32, y as f32),
+                stage_size: Size::new(800.0, 600.0),
+            });
+        }
+        assert_eq!(app.lasso_draft.points.len(), 3);
+
+        // Shift+Z removes the last placed polygon node without switching to Zoom tool.
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("Z".into()), keyboard::Modifiers::SHIFT);
+        assert_eq!(app.lasso_draft.points.len(), 2);
+        assert_eq!(app.snapshot.active_tool, photon_painter_engine::PainterTool::Lasso);
+
+        // Backspace also removes the last node.
+        let _ = app
+            .handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::Backspace), keyboard::Modifiers::empty());
+        assert_eq!(app.lasso_draft.points.len(), 1);
+
+        // Removing the final node clears the draft, and an extra Shift+Z still stays on Lasso (never jumps to Zoom).
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("z".into()), keyboard::Modifiers::SHIFT);
+        assert!(app.lasso_draft.points.is_empty());
+        let _ = app.handle_key_shortcut(keyboard::Key::Character("z".into()), keyboard::Modifiers::SHIFT);
+        assert_eq!(app.snapshot.active_tool, photon_painter_engine::PainterTool::Lasso);
+    }
+
+    #[test]
+    fn file_menu_exposes_save_as_and_export_as_with_distinct_shortcuts() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [800.0, 600.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })));
+        let file_menu = app.snapshot.menu_bar.menus.iter().find(|m| m.id == "file");
+        let items = file_menu.map(|m| m.items.as_slice()).unwrap_or(&[]);
+        let has_save_as = items.iter().any(|n| {
+            matches!(
+                n,
+                photon_painter_ui_kit::MenuNode::Action { id, command_id, shortcut, .. }
+                    if id == "file.save_as" && command_id == "painter.dialog.saveAs" && shortcut == "Ctrl+Shift+S"
+            )
+        });
+        let has_export = items.iter().any(|n| {
+            matches!(
+                n,
+                photon_painter_ui_kit::MenuNode::Action { id, command_id, shortcut, .. }
+                    if id == "file.export" && command_id == "painter.dialog.export" && shortcut == "Ctrl+Alt+S"
+            )
+        });
+        assert!(has_save_as, "File menu must include Save As… (Ctrl+Shift+S)");
+        assert!(has_export, "File menu must include Export As… (Ctrl+Alt+S)");
     }
 
     #[test]
@@ -976,5 +1037,64 @@ mod tests {
             app.snapshot.move_transform_controls().is_some(),
             "PathSelect must expose bounding-box transform controls even when move_show_transform == false"
         );
+    }
+
+    #[test]
+    fn path_select_click_outside_and_escape_deselect_hiding_overlays_and_reselect_restores() {
+        let session = Arc::new(Mutex::new(Session::painter()));
+        let (mut app, _) = PainterApp::boot(Arc::clone(&session), 0, [1000.0, 800.0]);
+        app.exec("test", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 200 })));
+        app.exec(
+            "test",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({ "kind": "rect", "x0": 30.0, "y0": 30.0, "x1": 130.0, "y1": 90.0 }),
+            ),
+        );
+        app.exec("test", CommandInvocation::new("painter.tool.select", json!({ "tool": "path_select" })));
+
+        assert!(app.snapshot.move_show_transform_box_uv.is_some());
+        assert!(!app.snapshot.vector_knots.is_empty());
+        assert!(!app.snapshot.live_corner_handles.is_empty());
+
+        let click = |app: &mut PainterApp, pos: [f64; 2]| {
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Pressed(mouse::Button::Left),
+                doc_pos: pos,
+                stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+                stage_size: Size::new(1000.0, 800.0),
+            });
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Released(mouse::Button::Left),
+                doc_pos: pos,
+                stage_pos: Point::new(pos[0] as f32, pos[1] as f32),
+                stage_size: Size::new(1000.0, 800.0),
+            });
+        };
+
+        // Click outside the shape -> deselects shape and hides transform box, wireframe, and live corners.
+        click(&mut app, [180.0, 180.0]);
+
+        assert!(
+            app.snapshot.move_show_transform_box_uv.is_none(),
+            "clicking outside in PathSelect must hide transform box"
+        );
+        assert!(app.snapshot.move_transform_controls().is_none());
+        assert!(app.snapshot.vector_knots.is_empty(), "clicking outside in PathSelect must hide wireframe");
+        assert!(app.snapshot.live_corner_handles.is_empty(), "clicking outside in PathSelect must hide live corners");
+
+        // Click inside the shape -> re-selects shape and restores overlays.
+        click(&mut app, [80.0, 60.0]);
+
+        assert!(app.snapshot.move_show_transform_box_uv.is_some(), "clicking shape must restore transform box");
+        assert!(!app.snapshot.vector_knots.is_empty(), "clicking shape must restore wireframe");
+        assert!(!app.snapshot.live_corner_handles.is_empty(), "clicking shape must restore live corners");
+
+        // Escape in PathSelect also deselects cleanly.
+        let _ =
+            app.handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty());
+        assert!(app.snapshot.move_show_transform_box_uv.is_none(), "Escape in PathSelect must deselect");
+        assert!(app.snapshot.vector_knots.is_empty());
+        assert!(app.snapshot.live_corner_handles.is_empty());
     }
 }

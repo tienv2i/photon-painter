@@ -49,7 +49,14 @@ fn parse_opt_u32_in_range(cmd: &str, args: &Value, key: &str, min: u32, max: u32
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {
-            let n = v.as_u64().ok_or_else(|| invalid(cmd, format!("`{key}` must be an integer in {min}..={max}")))?;
+            let n = v
+                .as_u64()
+                .or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 0.0 && *f <= f64::from(u32::MAX))
+                        .map(|f| f as u64)
+                })
+                .ok_or_else(|| invalid(cmd, format!("`{key}` must be an integer in {min}..={max}")))?;
             if n < u64::from(min) || n > u64::from(max) {
                 return Err(invalid(cmd, format!("`{key}` must be in {min}..={max}, got {n}")));
             }
@@ -1305,6 +1312,65 @@ pub fn handle_path_to_selection(session: &mut Session, _args: &Value) -> Result<
     doc.selection = (!mask.is_empty()).then_some(mask);
     doc.touch_selection();
     Ok(json!({ "layer_id": active_id, "selected": true }))
+}
+
+/// Converts the active raster `SelectionMask` contour into a new Vector Shape layer.
+pub fn handle_select_to_shape(session: &mut Session, args: &Value) -> Result<Value> {
+    let custom_name = args.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let fg_color = session.slot::<PainterState>().map_or(Rgba8::rgba(0, 0, 0, 255), |ws| ws.fg_color);
+    let (doc_id, rev, layer_id, subpaths_count) = {
+        let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        let Some(mask) = doc.selection.as_ref().filter(|m| !m.is_empty()) else {
+            return Err(EngineError::Failed("no active selection".to_string()));
+        };
+        let loops = crate::selection_stroke_fill::stroke::extract_contour_loops(mask, doc.size);
+        let mut subpaths = Vec::with_capacity(loops.len());
+        for pts in loops {
+            let simplified = simplify_closed_contour(&pts);
+            if simplified.len() >= 3 {
+                subpaths.push(VectorSubpath::polygon(&simplified, PathOp::Combine));
+            }
+        }
+        if subpaths.is_empty() {
+            return Err(EngineError::Failed("selection contour is empty".to_string()));
+        }
+        let sub_count = subpaths.len();
+        let bounds = PixelRect::from_size(doc.size);
+        let target = doc.vector_insert_target().map_err(EngineError::Failed)?;
+        let id = doc.alloc_layer_id();
+        let label = custom_name.map_or_else(|| format!("Selection Shape {id}"), str::to_string);
+        let path = VectorPath { subpaths, fill_rule: FillRule::EvenOdd, inverted: false };
+        let data = VectorLayerData::new(path, Some(fg_color), None, bounds);
+        let node = LayerNode::new(id, label, LayerKind::Vector(data));
+        let child_id = doc.insert_vector_object(target, node).map_err(EngineError::Failed)?;
+        doc.touch();
+        (doc.id, doc.revision, child_id, sub_count)
+    };
+    session.slot_mut::<PainterState>()?.record_dirty(doc_id, rev, None);
+    Ok(json!({ "layer_id": layer_id, "subpaths": subpaths_count }))
+}
+
+fn simplify_closed_contour(pts: &[crate::paint::StrokePoint]) -> Vec<(f64, f64)> {
+    let mut ring: Vec<(f64, f64)> = pts.iter().map(|p| (p.x, p.y)).collect();
+    if ring.len() >= 2 && ring.first() == ring.last() {
+        ring.pop();
+    }
+    if ring.len() < 3 {
+        return ring;
+    }
+    let mut out = Vec::with_capacity(ring.len());
+    let n = ring.len();
+    for i in 0..n {
+        let prev = ring[(i + n - 1) % n];
+        let curr = ring[i];
+        let next = ring[(i + 1) % n];
+        let cross = (curr.0 - prev.0) * (next.1 - curr.1) - (curr.1 - prev.1) * (next.0 - curr.0);
+        if cross.abs() > 1e-6 {
+            out.push(curr);
+        }
+    }
+    out
 }
 
 fn recolor_text_layers(session: &mut Session, layer_ids: &[u64], color: Rgba8) -> Result<usize> {

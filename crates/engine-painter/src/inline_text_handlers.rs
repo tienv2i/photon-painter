@@ -343,6 +343,7 @@ fn restore_inline_session(session: &mut Session, sess: ActiveInlineTextSession) 
 /// Begins a live on-canvas inline text editing session on an existing Text layer or a new Text layer.
 pub fn handle_inline_text_begin(session: &mut Session, args: &Value) -> Result<Value> {
     let _ = handle_inline_text_cancel(session, &json!({}));
+    session.prepare_history_baseline();
 
     let ws_snapshot = session.slot::<PainterState>()?.clone();
     let explicit_layer_id = args.get("layer_id").and_then(Value::as_u64);
@@ -488,6 +489,7 @@ pub fn handle_inline_text_commit(session: &mut Session, args: &Value) -> Result<
 
     if sess.is_new_layer && sess.draft.body.trim().is_empty() {
         restore_inline_session(session, sess);
+        session.mark_command_unchanged();
         return Ok(json!({ "committed": false, "removed_empty": true }));
     }
 

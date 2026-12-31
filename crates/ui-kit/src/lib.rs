@@ -65,11 +65,13 @@ pub use studio::{
     GradientSwatchStopSpec, HistoryEntrySpec, HistoryPanelSpec, LayerContextLabels, LayerRowKind, LayerRowSpec,
     LayersPanelSpec, NavigatorPanelSpec, NewDocumentDialogSpec, OptionControlSpec, OptionsBarSpec, PathRowSpec,
     PathsPanelSpec, PopupPaletteSlotSpec, PopupPaletteSpec, PresetCardSpec, PresetCategoryChipSpec, RecentFileItem,
-    RightSidebarSpec, SegmentedIconItemSpec, SessionExtraActionSpec, SidebarGroupSpec, SidebarPanelTab,
-    SnapshotEntrySpec, SplashSpec, StudioChoiceSpec, StudioChromeMetrics, SwatchEntrySpec, SwatchesPanelSpec,
-    TOOLBAR_POPOVER_GAP_PX, TOOLBAR_POPOVER_MARGIN_PX, TabContextLabels, ToolItemSpec, ToolRailSpec, ToolSectionSpec,
-    ToolSlotSpec, build_layer_row_context_menu, build_tab_context_menu, compute_toolbar_popover_origin, format_hex_rgb,
-    hsv_to_rgb, parse_hex_color, rgb_to_hsv, truncate_filename_preserving_ext, truncate_path_middle,
+    RightSidebarSpec, SegmentedIconItemSpec, SelectionContextFlags, SelectionContextLabels, SessionExtraActionSpec,
+    SidebarGroupSpec, SidebarPanelTab, SnapshotEntrySpec, SplashSpec, StudioChoiceSpec, StudioChromeMetrics,
+    SwatchEntrySpec, SwatchesPanelSpec, TOOLBAR_POPOVER_GAP_PX, TOOLBAR_POPOVER_MARGIN_PX, TabContextLabels,
+    ToolItemSpec, ToolRailSpec, ToolSectionSpec, ToolSlotSpec, VectorShapeContextFlags, VectorShapeContextLabels,
+    build_layer_row_context_menu, build_selection_context_menu, build_tab_context_menu,
+    build_vector_shape_context_menu, compute_toolbar_popover_origin, format_hex_rgb, hsv_to_rgb, parse_hex_color,
+    rgb_to_hsv, truncate_filename_preserving_ext, truncate_path_middle,
 };
 pub use studio_dialog::{
     STUDIO_COMPACT_BREAKPOINT_W, STUDIO_MEDIUM_BREAKPOINT_W, STUDIO_MIN_CANVAS_W, StudioDialogChromeLabels,

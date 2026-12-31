@@ -4,6 +4,7 @@
 //! future multi-pane views) drive their top menu bar and dropdown submenus strictly from
 //! engine state, command specs, and localized labels.
 
+use photon_painter_engine_ui::IconId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -31,7 +32,7 @@ impl Default for MenuBarMetrics {
     }
 }
 
-/// Action/checkbox/submenu node inside a top-level menu dropdown.
+/// Action/checkbox/submenu/header node inside a top-level or context menu dropdown.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MenuNode {
@@ -46,12 +47,17 @@ pub enum MenuNode {
         enabled: bool,
         #[serde(default)]
         checked: Option<bool>,
+        #[serde(default)]
+        icon: Option<IconId>,
     },
     Submenu {
         id: String,
         label: String,
         enabled: bool,
         children: Vec<MenuNode>,
+    },
+    Header {
+        label: String,
     },
     Separator,
 }
@@ -75,6 +81,10 @@ impl MenuBarModel {
         self.menus.iter().find(|m| m.id == id)
     }
 
+    pub fn header(label: impl Into<String>) -> MenuNode {
+        MenuNode::Header { label: label.into() }
+    }
+
     pub fn action(
         id: impl Into<String>,
         label: impl Into<String>,
@@ -91,6 +101,28 @@ impl MenuBarModel {
             params,
             enabled,
             checked: None,
+            icon: None,
+        }
+    }
+
+    pub fn action_with_icon(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        shortcut: impl Into<String>,
+        command_id: impl Into<String>,
+        params: Value,
+        enabled: bool,
+        icon: IconId,
+    ) -> MenuNode {
+        MenuNode::Action {
+            id: id.into(),
+            label: label.into(),
+            shortcut: shortcut.into(),
+            command_id: command_id.into(),
+            params,
+            enabled,
+            checked: None,
+            icon: Some(icon),
         }
     }
 
@@ -111,6 +143,30 @@ impl MenuBarModel {
             params,
             enabled,
             checked: Some(checked),
+            icon: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_with_icon(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        shortcut: impl Into<String>,
+        command_id: impl Into<String>,
+        params: Value,
+        enabled: bool,
+        checked: bool,
+        icon: IconId,
+    ) -> MenuNode {
+        MenuNode::Action {
+            id: id.into(),
+            label: label.into(),
+            shortcut: shortcut.into(),
+            command_id: command_id.into(),
+            params,
+            enabled,
+            checked: Some(checked),
+            icon: Some(icon),
         }
     }
 }
@@ -185,15 +241,20 @@ pub fn compute_menu_rows_width(
 /// Computes a content-fitted width for a hierarchical [`MenuNode`] list (top dropdown or submenu).
 #[must_use]
 pub fn compute_menu_nodes_width(nodes: &[MenuNode], font_size: f32, min_w: f32, max_w: f32, window_w: f32) -> f32 {
+    let has_icons = nodes.iter().any(|node| matches!(node, MenuNode::Action { icon: Some(_), .. }));
+    let icon_pad = if has_icons { 20.0 } else { 0.0 };
     let rows: Vec<(&str, &str, bool)> = nodes
         .iter()
         .filter_map(|node| match node {
             MenuNode::Action { label, shortcut, .. } => Some((label.as_str(), shortcut.as_str(), false)),
             MenuNode::Submenu { label, .. } => Some((label.as_str(), "", true)),
+            MenuNode::Header { label } => Some((label.as_str(), "", false)),
             MenuNode::Separator => None,
         })
         .collect();
-    compute_menu_rows_width(&rows, font_size, min_w, max_w, window_w)
+    let base = compute_menu_rows_width(&rows, font_size, min_w, max_w, window_w);
+    let viewport_cap = (window_w - MENU_VIEWPORT_MARGIN_PX).max(120.0);
+    (base + icon_pad).clamp(min_w, max_w).min(viewport_cap).ceil()
 }
 
 #[cfg(test)]

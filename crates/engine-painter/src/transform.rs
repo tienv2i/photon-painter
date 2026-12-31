@@ -188,6 +188,8 @@ pub struct ActiveTransformSession {
     /// Union with rendered coverage, frozen once before the first preview frame.
     pub paint_bounds: [f64; 4],
     pub source_revision: u64,
+    pub start_pixel_revision: u64,
+    pub start_dirty: bool,
     pub params: TransformParams,
     /// `true` when updated with `"preview": true` and full CPU pixel resampling has not yet flushed to `doc`.
     pub deferred: bool,
@@ -454,6 +456,9 @@ pub fn transform_vector_data_matrix(
         }
     }
     crate::live_corners::transform_live_shape_with_matrix(&mut next.live_shape, matrix);
+    if let TransformMatrix::Affine(affine) = matrix {
+        next.record_linear_transform(affine);
+    }
     next.rebuild_cache(doc_bounds);
     next
 }

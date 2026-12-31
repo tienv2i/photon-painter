@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::registry::{
-    BeforeCommand, CommandInfo, CommandRegistry, CommandSpec, Install, SlotInit, Table, always_enabled, parse_params,
+    AfterHistory, BeforeCommand, CommandInfo, CommandRegistry, CommandSpec, Install, SlotInit, Table, always_enabled,
+    parse_params,
 };
 use crate::{CommandInvocation, CommandOutput, CommandSource, EngineError, EngineEvent, Result};
 
@@ -65,6 +66,7 @@ pub struct Session {
     slots: BTreeMap<TypeId, Box<dyn Any + Send + Sync>>,
     slot_meta: Vec<SlotInit>,
     before_commands: Vec<BeforeCommand>,
+    after_history: Vec<AfterHistory>,
     undo: VecDeque<HistoryState>,
     redo: Vec<HistoryState>,
     current_history: HistoryState,
@@ -99,6 +101,7 @@ impl Session {
             slots,
             slot_meta: install.slots,
             before_commands: install.before_commands,
+            after_history: install.after_history,
             undo: VecDeque::new(),
             redo: Vec::new(),
             current_history: HistoryState { id: 1, label: "Initial".to_string(), snapshots: initial_snaps },
@@ -400,6 +403,10 @@ impl Session {
         let cur = std::mem::replace(&mut self.current_history, prev);
         self.redo.push(cur);
         restore_snapshots(&mut self.slots, &self.slot_meta, &self.current_history.snapshots);
+        for index in 0..self.after_history.len() {
+            let hook = self.after_history[index];
+            hook(self);
+        }
         self.revision = self.revision.saturating_add(1);
         self.events.push(EngineEvent::HistoryChanged {
             label: self.current_history.label.clone(),
@@ -416,6 +423,10 @@ impl Session {
         let cur = std::mem::replace(&mut self.current_history, next);
         self.undo.push_back(cur);
         restore_snapshots(&mut self.slots, &self.slot_meta, &self.current_history.snapshots);
+        for index in 0..self.after_history.len() {
+            let hook = self.after_history[index];
+            hook(self);
+        }
         self.revision = self.revision.saturating_add(1);
         self.events.push(EngineEvent::HistoryChanged {
             label: self.current_history.label.clone(),

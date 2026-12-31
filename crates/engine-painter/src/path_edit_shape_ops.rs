@@ -202,6 +202,34 @@ pub fn handle_path_convert_to_path(session: &mut Session, args: &Value) -> Resul
     Ok(json!({ "converted": true, "from": "live_shape", "layer_id": layer_id }))
 }
 
+/// Resets accumulated linear transformations (rotation, mirror, scale, skew) on the active
+/// unlocked vector shape layer around its current bounding-box center (`painter.shape.resetTransform`).
+pub fn handle_shape_reset_transform(session: &mut Session, _args: &Value) -> Result<Value> {
+    let (doc_id, layer_id, rev, dirty, reset) = {
+        let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        let lid = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
+        let doc_bounds = crate::geom::PixelRect::from_size(doc.size);
+        let layer = doc.layer_mut(lid).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
+        if layer.locked {
+            return Err(EngineError::Failed(format!("layer `{}` is locked", layer.name)));
+        }
+        let LayerKind::Vector(vec_data) = &mut layer.kind else {
+            return Err(EngineError::Failed(format!("layer `{}` is not a vector layer", layer.name)));
+        };
+        let reset = vec_data.reset_transform(doc_bounds);
+        if reset {
+            doc.rebuild_ancestor_blends(lid);
+            doc.touch();
+        }
+        (doc.id, lid, doc.revision, doc_bounds, reset)
+    };
+    if reset {
+        session.slot_mut::<crate::tools::PainterState>()?.record_dirty(doc_id, rev, Some(dirty));
+    }
+    Ok(json!({ "layer_id": layer_id, "reset": reset }))
+}
+
 #[cfg(test)]
 mod tests {
     use photon_painter_engine_core::{CommandInvocation, EngineError, Install, Result, Session};
@@ -338,6 +366,74 @@ mod tests {
         assert!(txt_res.data.is_object());
         let doc2 = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("no doc".into()))?;
         assert!(matches!(doc2.active_layer().map(|l| &l.kind), Some(LayerKind::Vector(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn reset_transform_restores_rotated_and_mirrored_vector_shape() -> Result<()> {
+        let mut s = setup_session()?;
+        s.execute(CommandInvocation::new(
+            "painter.shape.create",
+            json!({ "kind": "rectangle", "x0": 20, "y0": 30, "x1": 100, "y1": 70 }),
+        ))?;
+        let before = {
+            let doc =
+                s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("no doc".into()))?;
+            let Some(LayerKind::Vector(v)) = doc.active_layer().map(|l| &l.kind) else {
+                return Err(EngineError::Failed("expected vector".into()));
+            };
+            assert!(v.cumulative_linear.is_none());
+            v.path.subpaths[0].knots.iter().map(|k| k.anchor).collect::<Vec<_>>()
+        };
+
+        s.execute(CommandInvocation::new("painter.transform.each", json!({ "rotation_deg": 90.0 })))?;
+        s.execute(CommandInvocation::new("painter.transform.each", json!({ "flip_h": true })))?;
+        {
+            let doc =
+                s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("no doc".into()))?;
+            let Some(LayerKind::Vector(v)) = doc.active_layer().map(|l| &l.kind) else {
+                return Err(EngineError::Failed("expected vector".into()));
+            };
+            assert!(v.cumulative_linear.is_some());
+        }
+
+        let res = s.execute(CommandInvocation::new("painter.shape.resetTransform", json!({})))?;
+        assert_eq!(res.data["reset"], json!(true));
+        let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("no doc".into()))?;
+        let Some(LayerKind::Vector(v)) = doc.active_layer().map(|l| &l.kind) else {
+            return Err(EngineError::Failed("expected vector".into()));
+        };
+        assert!(v.cumulative_linear.is_none());
+        for (got, exp) in v.path.subpaths[0].knots.iter().map(|k| k.anchor).zip(before.iter()) {
+            assert!((got[0] - exp[0]).abs() < 1e-4 && (got[1] - exp[1]).abs() < 1e-4);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vector_cut_copy_and_paste_at_cursor_preserve_vector_layer() -> Result<()> {
+        let mut s = setup_session()?;
+        s.execute(CommandInvocation::new(
+            "painter.shape.create",
+            json!({ "kind": "rectangle", "x0": 10, "y0": 10, "x1": 50, "y1": 50 }),
+        ))?;
+        s.execute(CommandInvocation::new("painter.edit.copy", json!({})))?;
+        let pasted = s.execute(CommandInvocation::new("painter.edit.paste", json!({ "x": 140.0, "y": 150.0 })))?;
+        assert_eq!(pasted.data["kind"], json!("vector"));
+        let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("no doc".into()))?;
+        let Some(LayerKind::Vector(v)) = doc.active_layer().map(|l| &l.kind) else {
+            return Err(EngineError::Failed("expected pasted vector".into()));
+        };
+        let bounds =
+            crate::transform::compute_vector_bounds(v).ok_or_else(|| EngineError::Failed("no bounds".into()))?;
+        let cx = (bounds[0] + bounds[2]) * 0.5;
+        let cy = (bounds[1] + bounds[3]) * 0.5;
+        assert!((cx - 140.0).abs() < 1e-3 && (cy - 150.0).abs() < 1e-3);
+
+        let before_layers = doc.layers.len();
+        s.execute(CommandInvocation::new("painter.edit.cut", json!({})))?;
+        let doc2 = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(|| EngineError::Failed("no doc".into()))?;
+        assert_eq!(doc2.layers.len(), before_layers - 1);
         Ok(())
     }
 }

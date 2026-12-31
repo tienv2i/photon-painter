@@ -30,6 +30,7 @@ fn require_path_select(session: &Session) -> Result<()> {
 pub fn handle_shape_corner_drag_begin(session: &mut Session, args: &Value) -> Result<Value> {
     require_path_select(session)?;
     let _ = handle_shape_corner_drag_cancel(session, &json!({}));
+    session.prepare_history_baseline();
 
     let corner_idx =
         args.get("corner_idx")
@@ -38,7 +39,7 @@ pub fn handle_shape_corner_drag_begin(session: &mut Session, args: &Value) -> Re
     let zoom = num_arg(args, "zoom").unwrap_or(1.0).max(0.05);
     let single_corner = args.get("single_corner").and_then(Value::as_bool).unwrap_or(false);
 
-    let (doc_id, layer_id, pre_data, handle) = {
+    let (doc_id, layer_id, pre_data, handle, start_pixel_revision, start_dirty) = {
         let docs = session.slot::<PainterDocumentSlot>()?;
         let doc = docs.active_doc().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
         let lid = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
@@ -57,12 +58,20 @@ pub fn handle_shape_corner_drag_begin(session: &mut Session, args: &Value) -> Re
             .into_iter()
             .find(|h| h.corner_idx == corner_idx)
             .ok_or_else(|| invalid("painter.shape.cornerDragBegin", format!("corner_idx {corner_idx} not found")))?;
-        (doc.id, lid, data.clone(), handle)
+        (doc.id, lid, data.clone(), handle, doc.pixel_revision, doc.dirty)
     };
 
     let last_radius = handle.radius;
-    session.slot_mut::<PainterState>()?.active_live_corner =
-        Some(ActiveLiveCornerSession { doc_id, layer_id, handle, single_corner, pre_data, last_radius });
+    session.slot_mut::<PainterState>()?.active_live_corner = Some(ActiveLiveCornerSession {
+        doc_id,
+        layer_id,
+        handle,
+        single_corner,
+        pre_data,
+        last_radius,
+        start_pixel_revision,
+        start_dirty,
+    });
     Ok(json!({
         "hit": true,
         "layer_id": layer_id,
@@ -269,14 +278,22 @@ pub fn handle_shape_commit_corner_edit(session: &mut Session, args: &Value) -> R
 
 /// Cancels an active live-corner drag and restores the pristine pre-drag shape without adding an Undo step.
 pub fn handle_shape_corner_drag_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some(sess) = session.slot_mut::<PainterState>()?.active_live_corner.take() else {
+    let ws = session.slot_mut::<PainterState>()?;
+    let Some(sess) = ws.active_live_corner.take() else {
         return Ok(json!({ "cancelled": false }));
     };
+    ws.last_dirty_doc_id = 0;
+    ws.last_dirty_revision = 0;
+    ws.last_dirty_rect = None;
     if let Ok(docs) = session.slot_mut::<PainterDocumentSlot>()
         && let Some(doc) = docs.active_doc_mut().filter(|d| d.id == sess.doc_id)
         && let Some(layer) = doc.layer_mut(sess.layer_id)
     {
         layer.kind = LayerKind::Vector(sess.pre_data);
+        doc.rebuild_ancestor_blends(sess.layer_id);
+        doc.pixel_revision = sess.start_pixel_revision;
+        doc.dirty = sess.start_dirty;
+        doc.touch_selection();
         return Ok(json!({ "cancelled": true }));
     }
     Ok(json!({ "cancelled": false }))

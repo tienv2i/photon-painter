@@ -370,17 +370,15 @@ fn decoration_bars(
     let mut bars = Vec::new();
     let default_thick = (px_per_em * 0.065).max(1.2);
     if underline {
-        let (y_top, thick) = face.underline_metrics().map_or_else(
-            || (baseline_y + descent * 0.35, default_thick),
-            |m| (baseline_y - f64::from(m.position) * scale, (f64::from(m.thickness) * scale).max(1.2)),
-        );
+        let (y_top, thick) = face.underline_metrics().map_or((baseline_y + descent * 0.35, default_thick), |m| {
+            (baseline_y - f64::from(m.position) * scale, (f64::from(m.thickness) * scale).max(1.2))
+        });
         bars.push([line_start_x, y_top, line_start_x + line_w, y_top + thick]);
     }
     if strikethrough {
-        let (y_top, thick) = face.strikeout_metrics().map_or_else(
-            || (baseline_y - ascent * 0.36, default_thick),
-            |m| (baseline_y - f64::from(m.position) * scale, (f64::from(m.thickness) * scale).max(1.2)),
-        );
+        let (y_top, thick) = face.strikeout_metrics().map_or((baseline_y - ascent * 0.36, default_thick), |m| {
+            (baseline_y - f64::from(m.position) * scale, (f64::from(m.thickness) * scale).max(1.2))
+        });
         bars.push([line_start_x, y_top, line_start_x + line_w, y_top + thick]);
     }
     bars

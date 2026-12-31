@@ -197,6 +197,467 @@ pub fn build_tab_context_menu(tabs: &[DocumentTabSpec], target_id: u64, labels: 
     ]
 }
 
+/// Dynamic state flags driving the right-click Selection Actions context menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionContextFlags {
+    pub has_doc: bool,
+    pub has_selection: bool,
+    pub can_reselect: bool,
+    pub active_is_vector: bool,
+    pub show_selection_edges: bool,
+    pub show_global_selection_mask: bool,
+}
+
+/// Localized labels for the right-click Selection Actions context menu (Krita Paint standard).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SelectionContextLabels {
+    pub header: String,
+    pub select_all: String,
+    pub deselect: String,
+    pub reselect: String,
+    pub invert_selection: String,
+    pub cut_to_new_layer: String,
+    pub copy_to_new_layer: String,
+    pub edit_selection: String,
+    pub convert_to_raster: String,
+    pub convert_to_shape: String,
+    pub transform: String,
+    pub transform_selection: String,
+    pub modify_feather: String,
+    pub modify_expand: String,
+    pub modify_contract: String,
+    pub modify_smooth: String,
+    pub modify_border: String,
+    pub modify_grow: String,
+    pub modify_similar: String,
+    pub trim_to_selection: String,
+    pub display_selection: String,
+    pub show_global_mask: String,
+}
+
+/// Builds the Krita-style right-click "Selection Actions" context menu for active selection tools.
+pub fn build_selection_context_menu(flags: SelectionContextFlags, labels: &SelectionContextLabels) -> Vec<MenuNode> {
+    let has_doc = flags.has_doc;
+    let has_sel = has_doc && flags.has_selection;
+
+    vec![
+        MenuBarModel::header(labels.header.clone()),
+        MenuNode::Separator,
+        MenuBarModel::action_with_icon(
+            "sel.ctx.select_all",
+            labels.select_all.clone(),
+            "Ctrl+A",
+            "painter.select.all",
+            json!({}),
+            has_doc,
+            IconId::SelectAll,
+        ),
+        MenuBarModel::action_with_icon(
+            "sel.ctx.deselect",
+            labels.deselect.clone(),
+            "Ctrl+Shift+A",
+            "painter.select.deselect",
+            json!({}),
+            has_sel,
+            IconId::SelectDeselect,
+        ),
+        MenuBarModel::action_with_icon(
+            "sel.ctx.reselect",
+            labels.reselect.clone(),
+            "Ctrl+Shift+D",
+            "painter.select.reselect",
+            json!({}),
+            has_doc && flags.can_reselect,
+            IconId::SelectReselect,
+        ),
+        MenuBarModel::action_with_icon(
+            "sel.ctx.invert",
+            labels.invert_selection.clone(),
+            "Ctrl+Shift+I",
+            "painter.select.invert",
+            json!({}),
+            has_sel,
+            IconId::SelectInvert,
+        ),
+        MenuNode::Separator,
+        MenuBarModel::action_with_icon(
+            "sel.ctx.cut_to_new_layer",
+            labels.cut_to_new_layer.clone(),
+            "Ctrl+Shift+J",
+            "painter.layer.viaCut",
+            json!({}),
+            has_sel,
+            IconId::Scissors,
+        ),
+        MenuBarModel::action_with_icon(
+            "sel.ctx.copy_to_new_layer",
+            labels.copy_to_new_layer.clone(),
+            "Ctrl+Alt+J",
+            "painter.layer.viaCopy",
+            json!({}),
+            has_sel,
+            IconId::CopyLayer,
+        ),
+        MenuNode::Separator,
+        MenuBarModel::action_with_icon(
+            "sel.ctx.edit_selection",
+            labels.edit_selection.clone(),
+            "",
+            "painter.dialog.select.refineEdge",
+            json!({}),
+            has_sel,
+            IconId::EditSelection,
+        ),
+        MenuBarModel::action_with_icon(
+            "sel.ctx.convert_to_raster",
+            labels.convert_to_raster.clone(),
+            "",
+            "painter.path.toSelection",
+            json!({}),
+            has_doc && flags.active_is_vector,
+            IconId::ConvertToRaster,
+        ),
+        MenuBarModel::action_with_icon(
+            "sel.ctx.convert_to_shape",
+            labels.convert_to_shape.clone(),
+            "",
+            "painter.select.toShape",
+            json!({}),
+            has_sel,
+            IconId::ConvertToShape,
+        ),
+        MenuNode::Submenu {
+            id: "sel.ctx.transform".to_string(),
+            label: labels.transform.clone(),
+            enabled: has_sel,
+            children: vec![
+                MenuBarModel::action(
+                    "sel.ctx.transform.free",
+                    labels.transform_selection.clone(),
+                    "",
+                    "painter.transform.begin",
+                    json!({ "target": "selection" }),
+                    has_sel,
+                ),
+                MenuNode::Separator,
+                MenuBarModel::action(
+                    "sel.ctx.transform.feather",
+                    labels.modify_feather.clone(),
+                    "",
+                    "painter.dialog.select.feather",
+                    json!({}),
+                    has_sel,
+                ),
+                MenuBarModel::action(
+                    "sel.ctx.transform.expand",
+                    labels.modify_expand.clone(),
+                    "",
+                    "painter.dialog.select.expand",
+                    json!({}),
+                    has_sel,
+                ),
+                MenuBarModel::action(
+                    "sel.ctx.transform.contract",
+                    labels.modify_contract.clone(),
+                    "",
+                    "painter.dialog.select.contract",
+                    json!({}),
+                    has_sel,
+                ),
+                MenuBarModel::action(
+                    "sel.ctx.transform.smooth",
+                    labels.modify_smooth.clone(),
+                    "",
+                    "painter.dialog.select.smooth",
+                    json!({}),
+                    has_sel,
+                ),
+                MenuBarModel::action(
+                    "sel.ctx.transform.border",
+                    labels.modify_border.clone(),
+                    "",
+                    "painter.dialog.select.border",
+                    json!({}),
+                    has_sel,
+                ),
+                MenuNode::Separator,
+                MenuBarModel::action(
+                    "sel.ctx.transform.grow",
+                    labels.modify_grow.clone(),
+                    "",
+                    "painter.select.grow",
+                    json!({}),
+                    has_sel,
+                ),
+                MenuBarModel::action(
+                    "sel.ctx.transform.similar",
+                    labels.modify_similar.clone(),
+                    "",
+                    "painter.select.similar",
+                    json!({}),
+                    has_sel,
+                ),
+            ],
+        },
+        MenuNode::Separator,
+        MenuBarModel::action(
+            "sel.ctx.trim_to_selection",
+            labels.trim_to_selection.clone(),
+            "",
+            "painter.doc.crop",
+            json!({}),
+            has_sel,
+        ),
+        MenuNode::Separator,
+        MenuBarModel::check_with_icon(
+            "sel.ctx.display_selection",
+            labels.display_selection.clone(),
+            "Ctrl+H",
+            "painter.view.toggleSelectionEdges",
+            json!({}),
+            has_doc,
+            flags.show_selection_edges,
+            IconId::DisplaySelection,
+        ),
+        MenuBarModel::check(
+            "sel.ctx.show_global_mask",
+            labels.show_global_mask.clone(),
+            "",
+            "painter.select.quick_mask.toggle",
+            json!({}),
+            has_doc,
+            flags.show_global_selection_mask,
+        ),
+    ]
+}
+
+/// Dynamic state flags driving the right-click Vector Shape Actions context menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VectorShapeContextFlags {
+    pub has_doc: bool,
+    pub active_is_vector: bool,
+    pub active_is_text: bool,
+    pub active_locked: bool,
+    pub has_clipboard: bool,
+    pub can_reorder: bool,
+    pub can_reset_transform: bool,
+    pub cursor_doc: Option<[f64; 2]>,
+}
+
+/// Localized labels for the right-click Vector Shape Actions context menu (Krita Paint standard).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VectorShapeContextLabels {
+    pub header: String,
+    pub transform: String,
+    pub rotate_90_cw: String,
+    pub rotate_90_ccw: String,
+    pub rotate_180: String,
+    pub mirror_h: String,
+    pub mirror_v: String,
+    pub reset_transform: String,
+    pub cut: String,
+    pub copy: String,
+    pub paste: String,
+    pub paste_at_cursor: String,
+    pub bring_to_front: String,
+    pub raise: String,
+    pub lower: String,
+    pub send_to_back: String,
+    pub convert_to_vector_selection: String,
+    pub text: String,
+    pub text_edit: String,
+    pub text_to_path: String,
+}
+
+/// Builds the Krita-style right-click "Vector Shape Actions" context menu for Edit Shapes / Select Shapes tools.
+pub fn build_vector_shape_context_menu(
+    flags: VectorShapeContextFlags,
+    labels: &VectorShapeContextLabels,
+) -> Vec<MenuNode> {
+    let has_doc = flags.has_doc;
+    let has_shape = has_doc && (flags.active_is_vector || flags.active_is_text) && !flags.active_locked;
+    let can_reorder = has_shape && flags.can_reorder;
+    let can_paste = has_doc && flags.has_clipboard;
+    let paste_cursor_params = match flags.cursor_doc {
+        Some([x, y]) => json!({ "x": x, "y": y }),
+        None => json!({}),
+    };
+    let can_paste_at_cursor = can_paste && flags.cursor_doc.is_some();
+
+    vec![
+        MenuBarModel::header(labels.header.clone()),
+        MenuNode::Submenu {
+            id: "shape.ctx.transform".to_string(),
+            label: labels.transform.clone(),
+            enabled: has_doc,
+            children: vec![
+                MenuBarModel::action_with_icon(
+                    "shape.ctx.transform.rotate_90_cw",
+                    labels.rotate_90_cw.clone(),
+                    "",
+                    "painter.transform.each",
+                    json!({ "rotation_deg": 90.0 }),
+                    has_shape,
+                    IconId::RotateRight,
+                ),
+                MenuBarModel::action_with_icon(
+                    "shape.ctx.transform.rotate_90_ccw",
+                    labels.rotate_90_ccw.clone(),
+                    "",
+                    "painter.transform.each",
+                    json!({ "rotation_deg": -90.0 }),
+                    has_shape,
+                    IconId::RotateLeft,
+                ),
+                MenuBarModel::action(
+                    "shape.ctx.transform.rotate_180",
+                    labels.rotate_180.clone(),
+                    "",
+                    "painter.transform.each",
+                    json!({ "rotation_deg": 180.0 }),
+                    has_shape,
+                ),
+                MenuNode::Separator,
+                MenuBarModel::action_with_icon(
+                    "shape.ctx.transform.mirror_h",
+                    labels.mirror_h.clone(),
+                    "",
+                    "painter.transform.each",
+                    json!({ "flip_h": true }),
+                    has_shape,
+                    IconId::MirrorHorizontal,
+                ),
+                MenuBarModel::action_with_icon(
+                    "shape.ctx.transform.mirror_v",
+                    labels.mirror_v.clone(),
+                    "",
+                    "painter.transform.each",
+                    json!({ "flip_v": true }),
+                    has_shape,
+                    IconId::FlipV,
+                ),
+                MenuNode::Separator,
+                MenuBarModel::action(
+                    "shape.ctx.transform.reset",
+                    labels.reset_transform.clone(),
+                    "",
+                    "painter.shape.resetTransform",
+                    json!({}),
+                    has_shape && flags.can_reset_transform,
+                ),
+            ],
+        },
+        MenuNode::Separator,
+        MenuBarModel::action_with_icon(
+            "shape.ctx.cut",
+            labels.cut.clone(),
+            "Ctrl+X",
+            "painter.edit.cut",
+            json!({}),
+            has_doc && !flags.active_locked,
+            IconId::Scissors,
+        ),
+        MenuBarModel::action_with_icon(
+            "shape.ctx.copy",
+            labels.copy.clone(),
+            "Ctrl+C",
+            "painter.edit.copy",
+            json!({}),
+            has_doc,
+            IconId::CopyLayer,
+        ),
+        MenuBarModel::action_with_icon(
+            "shape.ctx.paste",
+            labels.paste.clone(),
+            "Ctrl+V",
+            "painter.edit.paste",
+            json!({}),
+            can_paste,
+            IconId::Paste,
+        ),
+        MenuBarModel::action_with_icon(
+            "shape.ctx.paste_at_cursor",
+            labels.paste_at_cursor.clone(),
+            "Ctrl+Alt+V",
+            "painter.edit.paste",
+            paste_cursor_params,
+            can_paste_at_cursor,
+            IconId::PasteAtCursor,
+        ),
+        MenuNode::Separator,
+        MenuBarModel::action_with_icon(
+            "shape.ctx.bring_to_front",
+            labels.bring_to_front.clone(),
+            "Ctrl+Shift+]",
+            "painter.layer.reorder",
+            json!({ "direction": "top" }),
+            can_reorder,
+            IconId::BringToFront,
+        ),
+        MenuBarModel::action_with_icon(
+            "shape.ctx.raise",
+            labels.raise.clone(),
+            "Ctrl+Alt+]",
+            "painter.layer.reorder",
+            json!({ "direction": "up" }),
+            can_reorder,
+            IconId::RaiseLayer,
+        ),
+        MenuBarModel::action_with_icon(
+            "shape.ctx.lower",
+            labels.lower.clone(),
+            "Ctrl+Alt+[",
+            "painter.layer.reorder",
+            json!({ "direction": "down" }),
+            can_reorder,
+            IconId::LowerLayer,
+        ),
+        MenuBarModel::action_with_icon(
+            "shape.ctx.send_to_back",
+            labels.send_to_back.clone(),
+            "Ctrl+Shift+[",
+            "painter.layer.reorder",
+            json!({ "direction": "bottom" }),
+            can_reorder,
+            IconId::SendToBack,
+        ),
+        MenuNode::Separator,
+        MenuBarModel::action_with_icon(
+            "shape.ctx.convert_to_vector_selection",
+            labels.convert_to_vector_selection.clone(),
+            "",
+            "painter.path.toSelection",
+            json!({}),
+            has_doc && flags.active_is_vector,
+            IconId::ConvertToShape,
+        ),
+        MenuNode::Separator,
+        MenuNode::Submenu {
+            id: "shape.ctx.text".to_string(),
+            label: labels.text.clone(),
+            enabled: has_doc,
+            children: vec![
+                MenuBarModel::action(
+                    "shape.ctx.text.edit",
+                    labels.text_edit.clone(),
+                    "",
+                    "painter.dialog.type",
+                    json!({}),
+                    has_doc && flags.active_is_text,
+                ),
+                MenuBarModel::action(
+                    "shape.ctx.text.to_path",
+                    labels.text_to_path.clone(),
+                    "",
+                    "painter.text.toPath",
+                    json!({}),
+                    has_doc && flags.active_is_text && !flags.active_locked,
+                ),
+            ],
+        },
+    ]
+}
+
 /// Geometry metrics for left vertical ToolRail, right Dock Sidebar, Home screen, and cohesive Studio padding.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StudioChromeMetrics {
@@ -2213,5 +2674,142 @@ mod tests {
             assert_eq!(row.parent_id, None);
             assert!(row.ancestor_continues.is_empty());
         }
+    }
+
+    #[test]
+    fn selection_context_menu_matches_krita_layout_and_flags() {
+        use super::{MenuNode, SelectionContextFlags, SelectionContextLabels, build_selection_context_menu};
+        let labels = SelectionContextLabels {
+            header: "Selection Actions".into(),
+            select_all: "Select All".into(),
+            deselect: "Deselect".into(),
+            reselect: "Reselect".into(),
+            invert_selection: "Invert Selection".into(),
+            cut_to_new_layer: "Cut Selection to New Layer".into(),
+            copy_to_new_layer: "Copy Selection to New Layer".into(),
+            edit_selection: "Edit Selection".into(),
+            convert_to_raster: "Convert to Raster Selection".into(),
+            convert_to_shape: "Convert to Shape".into(),
+            transform: "Transform".into(),
+            transform_selection: "Transform Selection".into(),
+            modify_feather: "Feather…".into(),
+            modify_expand: "Expand…".into(),
+            modify_contract: "Contract…".into(),
+            modify_smooth: "Smooth…".into(),
+            modify_border: "Border…".into(),
+            modify_grow: "Grow".into(),
+            modify_similar: "Similar".into(),
+            trim_to_selection: "Trim to Selection".into(),
+            display_selection: "Display Selection".into(),
+            show_global_mask: "Show Global Selection Mask".into(),
+        };
+        let items = build_selection_context_menu(
+            SelectionContextFlags {
+                has_doc: true,
+                has_selection: true,
+                can_reselect: false,
+                active_is_vector: false,
+                show_selection_edges: true,
+                show_global_selection_mask: false,
+            },
+            &labels,
+        );
+        assert!(matches!(items.first(), Some(MenuNode::Header { label }) if label == "Selection Actions"));
+        let find = |target: &str| {
+            items
+                .iter()
+                .find(|n| matches!(n, MenuNode::Action { id, .. } | MenuNode::Submenu { id, .. } if id == target))
+        };
+        assert!(matches!(find("sel.ctx.reselect"), Some(MenuNode::Action { enabled: false, .. })));
+        assert!(matches!(find("sel.ctx.convert_to_raster"), Some(MenuNode::Action { enabled: false, .. })));
+        assert!(matches!(find("sel.ctx.convert_to_shape"), Some(MenuNode::Action { enabled: true, .. })));
+        assert!(matches!(
+            find("sel.ctx.display_selection"),
+            Some(MenuNode::Action { checked: Some(true), icon: Some(_), shortcut, .. }) if shortcut == "Ctrl+H"
+        ));
+        assert!(matches!(
+            find("sel.ctx.show_global_mask"),
+            Some(MenuNode::Action { checked: Some(false), icon: None, .. })
+        ));
+        assert!(
+            matches!(find("sel.ctx.transform"), Some(MenuNode::Submenu { enabled: true, children, .. }) if children.len() == 10)
+        );
+    }
+
+    #[test]
+    fn vector_shape_context_menu_matches_krita_layout_and_flags() {
+        use super::{MenuNode, VectorShapeContextFlags, VectorShapeContextLabels, build_vector_shape_context_menu};
+        let labels = VectorShapeContextLabels {
+            header: "Vector Shape Actions".into(),
+            transform: "Transform".into(),
+            rotate_90_cw: "Rotate 90° CW".into(),
+            rotate_90_ccw: "Rotate 90° CCW".into(),
+            rotate_180: "Rotate 180°".into(),
+            mirror_h: "Mirror Horizontally".into(),
+            mirror_v: "Mirror Vertically".into(),
+            reset_transform: "Reset Transformations".into(),
+            cut: "Cut".into(),
+            copy: "Copy".into(),
+            paste: "Paste".into(),
+            paste_at_cursor: "Paste at Cursor".into(),
+            bring_to_front: "Bring to Front".into(),
+            raise: "Raise".into(),
+            lower: "Lower".into(),
+            send_to_back: "Send to Back".into(),
+            convert_to_vector_selection: "Convert Shapes to Vector Selection".into(),
+            text: "Text".into(),
+            text_edit: "Edit Text…".into(),
+            text_to_path: "Convert Text to Path".into(),
+        };
+        let items = build_vector_shape_context_menu(
+            VectorShapeContextFlags {
+                has_doc: true,
+                active_is_vector: true,
+                active_is_text: false,
+                active_locked: false,
+                has_clipboard: true,
+                can_reorder: true,
+                can_reset_transform: false,
+                cursor_doc: Some([120.0, 80.0]),
+            },
+            &labels,
+        );
+        assert!(matches!(items.first(), Some(MenuNode::Header { label }) if label == "Vector Shape Actions"));
+        let find = |target: &str| {
+            items
+                .iter()
+                .find(|n| matches!(n, MenuNode::Action { id, .. } | MenuNode::Submenu { id, .. } if id == target))
+        };
+        assert!(
+            matches!(find("shape.ctx.transform"), Some(MenuNode::Submenu { enabled: true, children, .. }) if children.len() == 8)
+        );
+        assert!(matches!(
+            find("shape.ctx.paste_at_cursor"),
+            Some(MenuNode::Action { enabled: true, shortcut, params, .. })
+                if shortcut == "Ctrl+Alt+V" && params["x"] == 120.0 && params["y"] == 80.0
+        ));
+        assert!(matches!(
+            find("shape.ctx.bring_to_front"),
+            Some(MenuNode::Action { enabled: true, shortcut, .. }) if shortcut == "Ctrl+Shift+]"
+        ));
+        assert!(matches!(
+            find("shape.ctx.raise"),
+            Some(MenuNode::Action { enabled: true, shortcut, .. }) if shortcut == "Ctrl+Alt+]"
+        ));
+        assert!(matches!(
+            find("shape.ctx.lower"),
+            Some(MenuNode::Action { enabled: true, shortcut, .. }) if shortcut == "Ctrl+Alt+["
+        ));
+        assert!(matches!(
+            find("shape.ctx.send_to_back"),
+            Some(MenuNode::Action { enabled: true, shortcut, .. }) if shortcut == "Ctrl+Shift+["
+        ));
+        assert!(matches!(
+            find("shape.ctx.convert_to_vector_selection"),
+            Some(MenuNode::Action { enabled: true, command_id, .. }) if command_id == "painter.path.toSelection"
+        ));
+        assert!(
+            matches!(find("shape.ctx.text"), Some(MenuNode::Submenu { enabled: true, children, .. }) if children.len() == 2)
+        );
     }
 }

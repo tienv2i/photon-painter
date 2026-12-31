@@ -10,11 +10,14 @@ use photon_painter_engine_core::{Result, Session};
 use serde_json::json;
 
 use crate::PainterState;
-use crate::inline_text_handlers::handle_inline_text_commit;
+use crate::doc::{LayerKind, PainterDocumentSlot};
+use crate::inline_text_handlers::{handle_inline_text_cancel, handle_inline_text_commit};
 use crate::live_corner_handlers::handle_shape_corner_drag_cancel;
 use crate::paint_handlers::handle_stroke_cancel;
 use crate::path_edit_handlers::handle_path_move_node_cancel;
-use crate::path_multi_ops::{handle_path_bend_cancel, handle_path_move_nodes_cancel};
+use crate::path_multi_ops::{
+    handle_path_bend_cancel, handle_path_move_nodes_cancel, handle_path_transform_nodes_cancel,
+};
 use crate::selection_handlers::{handle_layer_move_cancel, handle_layer_move_end};
 use crate::selection_outline_move::handle_select_outline_move_cancel;
 use crate::tools::PainterTool;
@@ -22,7 +25,7 @@ use crate::transform_handlers::{handle_transform_cancel, handle_transform_commit
 use crate::vector_handlers::handle_pen_cancel;
 
 fn cancel_transient_edit_sessions(session: &mut Session) -> Result<()> {
-    let (has_stroke, has_sel_move, has_path_edit, has_corner, has_bend, has_multi) = {
+    let (has_stroke, has_sel_move, has_path_edit, has_corner, has_bend, has_multi, has_multi_tx) = {
         let ws = session.slot::<PainterState>()?;
         (
             ws.active_selection_brush.is_some()
@@ -34,6 +37,7 @@ fn cancel_transient_edit_sessions(session: &mut Session) -> Result<()> {
             ws.active_live_corner.is_some(),
             ws.active_path_bend.is_some(),
             ws.active_multi_node_edit.is_some(),
+            ws.active_multi_node_transform.is_some(),
         )
     };
     if session.slot::<crate::retouch::RetouchState>()?.active.is_some() {
@@ -56,6 +60,9 @@ fn cancel_transient_edit_sessions(session: &mut Session) -> Result<()> {
     }
     if has_multi {
         let _ = handle_path_move_nodes_cancel(session, &json!({}));
+    }
+    if has_multi_tx {
+        let _ = handle_path_transform_nodes_cancel(session, &json!({}));
     }
     Ok(())
 }
@@ -155,11 +162,36 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
         cancel_transient_edit_sessions(session)?;
     } else if matches!(
         id,
-        "engine.history.undo" | "engine.history.redo" | "painter.stroke.begin" | "painter.retouch.begin"
+        "engine.history.undo"
+            | "engine.history.redo"
+            | "painter.history.jump"
+            | "painter.stroke.begin"
+            | "painter.retouch.begin"
     ) {
         cancel_transient_edit_sessions(session)?;
-        if session.slot::<PainterState>()?.active_transform.is_some() {
+        let (has_transform, has_inline_text, has_pen, is_history_nav) = {
+            let ws = session.slot::<PainterState>()?;
+            (
+                ws.active_transform.is_some(),
+                ws.active_inline_text.is_some(),
+                ws.active_pen.is_some(),
+                matches!(id, "engine.history.undo" | "engine.history.redo" | "painter.history.jump"),
+            )
+        };
+        if has_transform {
             handle_transform_cancel(session, &json!({}))?;
+        }
+        if is_history_nav {
+            if has_inline_text {
+                let _ = handle_inline_text_cancel(session, &json!({}));
+            }
+            if has_pen {
+                let _ = handle_pen_cancel(session, &json!({}));
+            }
+            if let Ok(ws) = session.slot_mut::<PainterState>() {
+                ws.active_transform_batch_preview = None;
+                ws.color_picker_preview = None;
+            }
         }
     }
 
@@ -183,6 +215,7 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
                 | "painter.doc.export"
                 | "engine.history.undo"
                 | "engine.history.redo"
+                | "painter.history.jump"
         );
     if !changes_document {
         return Ok(());
@@ -192,13 +225,78 @@ pub(crate) fn finish_previous_move(session: &mut Session, command: &CommandSpec)
         && id != "painter.layer.moveEnd"
         && id != "painter.layer.moveCancel"
     {
-        if id == "engine.history.undo" || id == "engine.history.redo" || (mv.last_ix == 0 && mv.last_iy == 0) {
+        if matches!(id, "engine.history.undo" | "engine.history.redo" | "painter.history.jump")
+            || (mv.last_ix == 0 && mv.last_iy == 0)
+        {
             handle_layer_move_cancel(session, &json!({}))?;
         } else {
             handle_layer_move_end(session, &json!({}))?;
         }
     }
     Ok(())
+}
+
+fn collect_valid_nodes_rec(layers: &[crate::doc::LayerNode], out: &mut Vec<(u64, usize, usize)>) {
+    for layer in layers {
+        match &layer.kind {
+            LayerKind::Vector(v) => {
+                for (si, sub) in v.path.subpaths.iter().enumerate() {
+                    out.push((layer.id, si, sub.knots.len()));
+                }
+            }
+            LayerKind::Blend(b) => {
+                if let Some(spine) = b.spec.spine.as_ref() {
+                    for (si, sub) in spine.subpaths.iter().enumerate() {
+                        out.push((layer.id, si, sub.knots.len()));
+                    }
+                }
+            }
+            LayerKind::Group { children, .. } => collect_valid_nodes_rec(children, out),
+            _ => {}
+        }
+    }
+}
+
+/// Sanitizes non-undoable [`PainterState`] references immediately after `Session::undo()` or
+/// `Session::redo()` restores document snapshots, preventing stale dirty rects and dangling
+/// path/node/crop references.
+pub(crate) fn sanitize_after_history(session: &mut Session) {
+    let valid_doc_ids: Vec<u64> = session
+        .slot::<PainterDocumentSlot>()
+        .ok()
+        .map(|s| s.documents.iter().map(|d| d.id).collect())
+        .unwrap_or_default();
+    let valid_nodes: Vec<(u64, usize, usize)> = session
+        .slot::<PainterDocumentSlot>()
+        .ok()
+        .and_then(|s| s.active_doc())
+        .map(|doc| {
+            let mut out = Vec::new();
+            collect_valid_nodes_rec(&doc.layers, &mut out);
+            out
+        })
+        .unwrap_or_default();
+
+    let Ok(ws) = session.slot_mut::<PainterState>() else {
+        return;
+    };
+    ws.last_dirty_doc_id = 0;
+    ws.last_dirty_revision = 0;
+    ws.last_dirty_rect = None;
+    ws.hovered_path_segment = None;
+    ws.color_picker_preview = None;
+    ws.active_transform_batch_preview = None;
+    if ws.crop_rect_doc_id.is_some_and(|id| !valid_doc_ids.contains(&id)) {
+        ws.crop_rect = None;
+        ws.crop_rect_doc_id = None;
+    }
+    let node_valid = |n: &crate::tools::SelectedPathNode| {
+        valid_nodes.iter().any(|&(lid, si, len)| lid == n.layer_id && si == n.subpath_idx && n.knot_idx < len)
+    };
+    ws.selected_path_nodes.retain(node_valid);
+    if ws.selected_path_node.as_ref().is_some_and(|n| !node_valid(n)) {
+        ws.selected_path_node = ws.selected_path_nodes.first().copied();
+    }
 }
 
 #[cfg(test)]
@@ -282,6 +380,55 @@ mod tests {
         assert!(s.slot::<PainterState>()?.active_transform.is_some());
         s.execute(CommandInvocation::new("painter.doc.newFromClipboard", json!({})))?;
         assert!(s.slot::<PainterState>()?.active_transform.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn undo_redo_and_history_jump_sanitize_state_and_keep_revisions_unique() -> Result<()> {
+        let mut s = setup_session()?;
+        let shape_out = s.execute(CommandInvocation::new(
+            "painter.shape.create",
+            json!({ "kind": "rectangle", "x0": 10.0, "y0": 10.0, "x1": 60.0, "y1": 60.0 }),
+        ))?;
+        let shape_id = shape_out.data["layer_id"].as_u64().unwrap_or(0);
+        s.execute(CommandInvocation::new(
+            "painter.path.selectNode",
+            json!({ "layer_id": shape_id, "subpath_idx": 0, "knot_idx": 0 }),
+        ))?;
+        assert!(s.slot::<PainterState>()?.selected_path_node.is_some());
+
+        // Branch A edit
+        s.execute(CommandInvocation::new("painter.transform.each", json!({ "rotation_deg": 90.0 })))?;
+        let rev_a = s.slot::<crate::doc::PainterDocumentSlot>()?.active_doc().map_or(0, |d| d.revision);
+        assert!(s.slot::<PainterState>()?.last_dirty_rect.is_some());
+
+        // Undo clears stale dirty rect and restores previous revision
+        s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+        assert!(s.slot::<PainterState>()?.last_dirty_rect.is_none());
+
+        // Branch B edit MUST get a brand-new monotonic revision != rev_a (zero GPU/cache collision)
+        s.execute(CommandInvocation::new("painter.transform.each", json!({ "flip_h": true })))?;
+        let rev_b = s.slot::<crate::doc::PainterDocumentSlot>()?.active_doc().map_or(0, |d| d.revision);
+        assert_ne!(rev_a, rev_b, "Undo -> new edit must never collide with undone doc.revision");
+
+        // Undo past shape creation prunes dangling selected_path_nodes
+        s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+        s.execute(CommandInvocation::new("engine.history.undo", json!({})))?;
+        assert!(s.slot::<PainterState>()?.selected_path_node.is_none());
+        assert!(s.slot::<PainterState>()?.selected_path_nodes.is_empty());
+
+        // History jump while Transform & Pen are active cancels them cleanly before jumping
+        s.execute(CommandInvocation::new("painter.transform.begin", json!({ "mode": "free_transform" })))?;
+        assert!(s.slot::<PainterState>()?.active_transform.is_some());
+        s.execute(CommandInvocation::new("painter.history.jump", json!({ "index": 1 })))?;
+        assert!(s.slot::<PainterState>()?.active_transform.is_none());
+        assert!(s.slot::<PainterState>()?.last_dirty_rect.is_none());
+
+        // Empty inline text commit does not push a bogus history entry
+        let hist_before = s.history_entries().len();
+        s.execute(CommandInvocation::new("painter.text.inline.begin", json!({ "x": 20.0, "y": 20.0 })))?;
+        s.execute(CommandInvocation::new("painter.text.inline.commit", json!({ "body": "   " })))?;
+        assert_eq!(s.history_entries().len(), hist_before);
         Ok(())
     }
 }

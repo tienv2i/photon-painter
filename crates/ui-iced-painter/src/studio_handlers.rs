@@ -70,6 +70,8 @@ impl PainterApp {
                     self.tab_context_menu = None;
                     self.layer_context_menu = None;
                     self.add_layer_menu = None;
+                    self.selection_context_menu = None;
+                    self.vector_shape_context_menu = None;
                     self.brush_picker_anchor = None;
                     self.snapshot.open_menu_id = None;
                     self.snapshot.hovered_submenu_id = None;
@@ -80,6 +82,8 @@ impl PainterApp {
                     self.snapshot.layer_context_menu = None;
                     self.snapshot.layer_context_items.clear();
                     self.snapshot.add_layer_menu = None;
+                    self.snapshot.selection_context_menu = None;
+                    self.snapshot.apply_vector_shape_context(None);
                     self.snapshot.brush_picker_anchor = None;
                 }
                 self.sync_toolbar_popover_state();
@@ -119,9 +123,13 @@ impl PainterApp {
         self.tab_context_menu = None;
         self.layer_context_menu = None;
         self.add_layer_menu = None;
+        self.selection_context_menu = None;
+        self.vector_shape_context_menu = None;
         self.hovered_submenu_id = None;
         self.snapshot.hovered_submenu_id = None;
         self.snapshot.add_layer_menu = None;
+        self.snapshot.selection_context_menu = None;
+        self.snapshot.apply_vector_shape_context(None);
         self.snapshot.apply_tab_context(None);
         self.snapshot.apply_layer_context(None);
     }
@@ -268,7 +276,11 @@ impl PainterApp {
         self.tab_context_menu = None;
         self.layer_context_menu = None;
         self.add_layer_menu = None;
+        self.selection_context_menu = None;
+        self.vector_shape_context_menu = None;
         self.snapshot.add_layer_menu = None;
+        self.snapshot.selection_context_menu = None;
+        self.snapshot.apply_vector_shape_context(None);
     }
 
     pub(crate) fn handle_studio_event(&mut self, ev: StudioEvent) -> Task<PainterMsg> {
@@ -281,6 +293,8 @@ impl PainterApp {
                 self.tab_context_menu = None;
                 self.layer_context_menu = None;
                 self.add_layer_menu = None;
+                self.selection_context_menu = None;
+                self.vector_shape_context_menu = None;
                 self.hovered_submenu_id = None;
                 self.open_menu_id = if self.open_menu_id.as_deref() == Some(&id) { None } else { Some(id) };
                 self.snapshot.tab_context_menu = None;
@@ -288,6 +302,8 @@ impl PainterApp {
                 self.snapshot.layer_context_menu = None;
                 self.snapshot.layer_context_items.clear();
                 self.snapshot.add_layer_menu = None;
+                self.snapshot.selection_context_menu = None;
+                self.snapshot.apply_vector_shape_context(None);
                 self.snapshot.open_menu_id = self.open_menu_id.clone();
                 self.snapshot.hovered_submenu_id = None;
                 Task::none()
@@ -298,6 +314,8 @@ impl PainterApp {
                     self.tab_context_menu = None;
                     self.layer_context_menu = None;
                     self.add_layer_menu = None;
+                    self.selection_context_menu = None;
+                    self.vector_shape_context_menu = None;
                     self.open_menu_id = Some(id.clone());
                     self.hovered_submenu_id = None;
                     self.snapshot.tab_context_menu = None;
@@ -305,6 +323,8 @@ impl PainterApp {
                     self.snapshot.layer_context_menu = None;
                     self.snapshot.layer_context_items.clear();
                     self.snapshot.add_layer_menu = None;
+                    self.snapshot.selection_context_menu = None;
+                    self.snapshot.apply_vector_shape_context(None);
                     self.snapshot.open_menu_id = Some(id);
                     self.snapshot.hovered_submenu_id = None;
                 }
@@ -315,11 +335,15 @@ impl PainterApp {
                 self.hovered_submenu_id = None;
                 self.layer_context_menu = None;
                 self.add_layer_menu = None;
+                self.selection_context_menu = None;
+                self.vector_shape_context_menu = None;
                 self.snapshot.open_menu_id = None;
                 self.snapshot.hovered_submenu_id = None;
                 self.snapshot.layer_context_menu = None;
                 self.snapshot.layer_context_items.clear();
                 self.snapshot.add_layer_menu = None;
+                self.snapshot.selection_context_menu = None;
+                self.snapshot.apply_vector_shape_context(None);
                 Task::none()
             }
             StudioEvent::HoverSubmenu(sub) => {
@@ -906,8 +930,12 @@ impl PainterApp {
                 self.hovered_submenu_id = None;
                 self.tab_context_menu = None;
                 self.layer_context_menu = None;
+                self.selection_context_menu = None;
+                self.vector_shape_context_menu = None;
                 self.snapshot.open_menu_id = None;
                 self.snapshot.hovered_submenu_id = None;
+                self.snapshot.selection_context_menu = None;
+                self.snapshot.apply_vector_shape_context(None);
                 self.snapshot.apply_tab_context(None);
                 self.snapshot.apply_layer_context(None);
                 if was_open {
@@ -1170,6 +1198,7 @@ impl PainterApp {
         self.last_pen_click = None;
         self.transform_drag = None;
         self.transform_interactive_cpu = false;
+        self.multi_node_transform_drag = None;
         self.dragging_guide = None;
         self.dragging_symmetry_center = false;
         self.drag_box = None;

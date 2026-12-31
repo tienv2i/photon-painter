@@ -594,3 +594,38 @@ fn selection_tools_roundtrip_every_mask_byte() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn select_to_shape_creates_vector_layer_from_selection_and_undoes() -> Result<()> {
+    let mut s = boot();
+    s.execute(CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })))?;
+    // Without active selection, command must fail cleanly.
+    assert!(s.execute(CommandInvocation::new("painter.select.toShape", json!({}))).is_err());
+
+    s.execute(CommandInvocation::new("painter.select.rect", json!({ "x0": 10, "y0": 12, "x1": 30, "y1": 32 })))?;
+    let layers_before = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| d.layers.len());
+    let out = s.execute(CommandInvocation::new("painter.select.toShape", json!({ "name": "Mask Shape" })))?;
+    let new_id = out.data.get("layer_id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    assert!(new_id > 0);
+    assert_eq!(out.data.get("subpaths").and_then(serde_json::Value::as_u64), Some(1));
+
+    let doc = s.slot::<PainterDocumentSlot>()?.active_doc().ok_or_else(unreachable_err)?;
+    assert_eq!(doc.layers.len(), layers_before + 1);
+    let layer = doc.layer(new_id).ok_or_else(unreachable_err)?;
+    assert_eq!(layer.name, "Mask Shape");
+    let crate::doc::LayerKind::Vector(v) = &layer.kind else {
+        return Err(photon_painter_engine_core::EngineError::Failed(format!(
+            "expected vector layer, got {:?}",
+            layer.kind
+        )));
+    };
+    assert_eq!(v.path.subpaths.len(), 1);
+    // Collinear simplification collapses a rectangular selection to 4 corners.
+    assert_eq!(v.path.subpaths[0].knots.len(), 4);
+    assert!(v.path.subpaths[0].closed);
+
+    s.undo()?;
+    let layers_after_undo = s.slot::<PainterDocumentSlot>()?.active_doc().map_or(0, |d| d.layers.len());
+    assert_eq!(layers_after_undo, layers_before);
+    Ok(())
+}

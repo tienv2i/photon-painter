@@ -362,21 +362,105 @@ fn build_transform_slot(ws: &PainterState, tr: &dyn Fn(&str) -> String) -> ToolS
     ToolSlotSpec { active: ws.active_transform.is_some(), active_item: items[idx].clone(), group_items: items }
 }
 
+fn single_tool_slot(item: ToolItemSpec, active: bool) -> ToolSlotSpec {
+    ToolSlotSpec { active, active_item: item.clone(), group_items: vec![item] }
+}
+
+fn build_selection_tool_slots(ws: &PainterState, tr: &dyn Fn(&str) -> String) -> Vec<ToolSlotSpec> {
+    use photon_painter_engine::WandToolMode;
+    let marquee_sc = "Shift+M";
+    let wand_sc = "Shift+W";
+    vec![
+        single_tool_slot(
+            tool_item("marquee_rect", Some("rect"), IconId::Marquee, tr("painter.tool.marquee"), marquee_sc),
+            ws.active_tool == PainterTool::MarqueeRect && ws.marquee_mode == MarqueeMode::Rect,
+        ),
+        single_tool_slot(
+            tool_item(
+                "marquee_rect",
+                Some("ellipse"),
+                IconId::MarqueeEllipse,
+                tr("painter.tool.marquee_ellipse"),
+                marquee_sc,
+            ),
+            ws.active_tool == PainterTool::MarqueeRect && ws.marquee_mode == MarqueeMode::Ellipse,
+        ),
+        single_tool_slot(
+            tool_item("lasso", Some("freehand"), IconId::Lasso, tr("painter.tool.lasso"), "L"),
+            ws.active_tool == PainterTool::Lasso && ws.lasso_mode == LassoMode::Freehand,
+        ),
+        single_tool_slot(
+            tool_item("lasso", Some("polygonal"), IconId::LassoPoly, tr("painter.tool.lasso_poly"), "L"),
+            ws.active_tool == PainterTool::Lasso && ws.lasso_mode == LassoMode::Polygonal,
+        ),
+        single_tool_slot(
+            tool_item("lasso", Some("magnetic"), IconId::LassoMagnetic, tr("painter.tool.lasso_magnetic"), "L"),
+            ws.active_tool == PainterTool::Lasso && ws.lasso_mode == LassoMode::Magnetic,
+        ),
+        single_tool_slot(
+            tool_item(
+                "quick_select",
+                Some("quick_select"),
+                IconId::QuickSelect,
+                tr("painter.tool.quick_select"),
+                wand_sc,
+            ),
+            ws.active_tool == PainterTool::QuickSelect && ws.wand_mode == WandToolMode::QuickSelect,
+        ),
+        single_tool_slot(
+            tool_item("quick_select", Some("magic_wand"), IconId::Wand, tr("painter.tool.magic_wand"), wand_sc),
+            ws.active_tool == PainterTool::QuickSelect && ws.wand_mode == WandToolMode::MagicWand,
+        ),
+        single_tool_slot(
+            tool_item(
+                "quick_select",
+                Some("similar_color"),
+                IconId::Eyedropper,
+                tr("painter.tool.similar_color"),
+                wand_sc,
+            ),
+            ws.active_tool == PainterTool::QuickSelect && ws.wand_mode == WandToolMode::SimilarColor,
+        ),
+        single_tool_slot(
+            tool_item(
+                "quick_select",
+                Some("object_selection"),
+                IconId::ObjectSelection,
+                tr("painter.tool.object_selection"),
+                wand_sc,
+            ),
+            ws.active_tool == PainterTool::QuickSelect && ws.wand_mode == WandToolMode::ObjectSelection,
+        ),
+        single_tool_slot(
+            tool_item("selection_brush", None, IconId::SelectionBrush, tr("painter.tool.selection_brush"), ""),
+            ws.active_tool == PainterTool::SelectionBrush,
+        ),
+    ]
+}
+
 pub(crate) fn build_tool_rail(ws: &PainterState, retouch: &RetouchState, tr: &dyn Fn(&str) -> String) -> ToolRailSpec {
     let transform_active = ws.active_transform.is_some();
     let sections = TOOL_SECTIONS
         .iter()
         .map(|sec| {
-            let mut slots = Vec::with_capacity(sec.len() + 1);
-            for &t in *sec {
-                if t == PainterTool::Move {
-                    slots.push(build_transform_slot(ws, tr));
+            let mut slots = if sec.first() == Some(&PainterTool::MarqueeRect) {
+                build_selection_tool_slots(ws, tr)
+            } else {
+                let mut v = Vec::with_capacity(sec.len() + 1);
+                for &t in *sec {
+                    if t == PainterTool::Move {
+                        v.push(build_transform_slot(ws, tr));
+                    }
+                    v.push(build_tool_slot(t, ws, retouch, tr));
                 }
-                let mut slot = build_tool_slot(t, ws, retouch, tr);
-                if transform_active {
-                    slot.active = false;
+                v
+            };
+            if transform_active {
+                for slot in &mut slots {
+                    if slot.active_item.id != "move.free_transform" {
+                        slot.active = false;
+                    }
                 }
-                slots.push(slot);
             }
             ToolSectionSpec { slots }
         })

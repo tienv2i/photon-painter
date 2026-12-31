@@ -546,6 +546,8 @@ pub struct ClipboardBuffer {
     pub content_hash: u64,
     /// `true` when imported from the OS system clipboard rather than copied inside `photon-cz`.
     pub from_system: bool,
+    /// Optional vector layer payload preserved on internal copy/cut of a Vector layer.
+    pub vector_layer: Option<Box<(String, crate::shapes::VectorLayerData)>>,
 }
 
 impl ClipboardBuffer {
@@ -553,7 +555,7 @@ impl ClipboardBuffer {
     #[must_use]
     pub fn new(width: u32, height: u32, offset_x: i32, offset_y: i32, rgba: Vec<u8>, from_system: bool) -> Self {
         let content_hash = hash_rgba8_payload(width, height, &rgba);
-        Self { width, height, offset_x, offset_y, rgba: Arc::new(rgba), content_hash, from_system }
+        Self { width, height, offset_x, offset_y, rgba: Arc::new(rgba), content_hash, from_system, vector_layer: None }
     }
 }
 
@@ -646,6 +648,7 @@ pub struct PreExtractMoveSnapshot {
     pub edit_target: crate::mask::LayerEditTarget,
     pub dirty: bool,
     pub revision: u64,
+    pub pixel_revision: u64,
 }
 
 /// Live in-progress layer drag state committed as one atomic Undo step on release.
@@ -658,6 +661,7 @@ pub struct ActiveMoveSession {
     pub original_edit_target: crate::mask::LayerEditTarget,
     pub start_bbox: Option<PixelRect>,
     pub start_revision: u64,
+    pub start_pixel_revision: u64,
     pub start_dirty: bool,
     pub last_bounds: Option<PixelRect>,
     pub total_dx: f64,
@@ -1224,6 +1228,8 @@ pub struct ActiveLiveCornerSession {
     pub single_corner: bool,
     pub pre_data: VectorLayerData,
     pub last_radius: f64,
+    pub start_pixel_revision: u64,
+    pub start_dirty: bool,
 }
 
 /// Interactive sub-mode for the `PathSelect` (`A`) tool.

@@ -195,6 +195,8 @@ struct PainterApp {
     tab_context_menu: Option<(u64, Point)>,
     layer_context_menu: Option<(u64, Point)>,
     add_layer_menu: Option<Point>,
+    selection_context_menu: Option<Point>,
+    vector_shape_context_menu: Option<(Point, [f64; 2])>,
     brush_picker_anchor: Option<Point>,
     active_toolbar_popover: Option<(String, Point, f32)>,
     brush_popover_filter: String,
@@ -287,6 +289,7 @@ struct PainterApp {
     last_crop_click: Option<(Instant, [f64; 2])>,
     option_text_drafts: std::collections::HashMap<String, String>,
     size_dialog: Option<components::size_dialog::SizeDialogState>,
+    save_dialog_is_export: bool,
     pointer_bits: Arc<AtomicU64>,
     window_pointer: Option<Point>,
     last_pointer: Option<Point>,
@@ -432,6 +435,8 @@ impl PainterApp {
             tab_context_menu: None,
             layer_context_menu: None,
             add_layer_menu: None,
+            selection_context_menu: None,
+            vector_shape_context_menu: None,
             brush_picker_anchor: None,
             active_toolbar_popover: None,
             brush_popover_filter: String::new(),
@@ -523,6 +528,7 @@ impl PainterApp {
             width_drag: None,
             crop_draft: None,
             crop_drag: None,
+            save_dialog_is_export: false,
             crop_preserve_pixels: false,
             last_crop_click: None,
             option_text_drafts: std::collections::HashMap::new(),
@@ -1423,11 +1429,13 @@ impl PainterApp {
                         Task::none()
                     }
                     (SystemDialogKind::SaveFile, Some(path)) => {
+                        let mark_saved = pending_save || !self.save_dialog_is_export;
+                        self.save_dialog_is_export = false;
                         self.exec(
                             "file.export",
                             CommandInvocation::new(
                                 "painter.doc.export",
-                                serde_json::json!({ "path": path, "quality": 92, "mark_saved": pending_save }),
+                                serde_json::json!({ "path": path, "quality": 92, "mark_saved": mark_saved }),
                             ),
                         );
                         if pending_save {
@@ -1443,11 +1451,17 @@ impl PainterApp {
                         Task::none()
                     }
                     (SystemDialogKind::SaveFile, None) if pending_save => {
+                        self.save_dialog_is_export = false;
                         self.pending_exit_window = None;
                         self.exec(
                             "file.unsaved_cancel",
                             CommandInvocation::new("painter.doc.unsavedCancel", serde_json::json!({})),
                         );
+                        Task::none()
+                    }
+                    (SystemDialogKind::SaveFile, None) => {
+                        self.save_dialog_is_export = false;
+                        self.refresh_snapshot();
                         Task::none()
                     }
                     _ => {
@@ -3382,15 +3396,25 @@ mod tests {
         app.exec("t.new", CommandInvocation::new("painter.doc.new", json!({ "width": 200, "height": 100 })));
         app.exec("t.brush", CommandInvocation::new("painter.tool.select", json!({ "tool": "brush" })));
 
-        // 0. Unified Krita standard: M -> Mirror, Shift+M -> Marquee, 4 -> Rotate -15°, Alt+Shift+. -> Rotate +15°.
+        // 0. Unified Krita standard: M -> Mirror, Shift+M -> Marquee, 4/6 -> Rotate ±15°, 5 -> Reset Rotation.
         assert!(app.snapshot.krita_canvas_mode);
-        let rot_alt_shift = crate::shortcuts::shortcut_command(
-            &keyboard::Key::Character(".".into()),
-            keyboard::Modifiers::ALT | keyboard::Modifiers::SHIFT,
+        let key6_krita = crate::shortcuts::shortcut_command(
+            &keyboard::Key::Character("6".into()),
+            keyboard::Modifiers::empty(),
             true,
             false,
         );
-        assert_eq!(rot_alt_shift.as_ref().map(|c| c.id.as_str()), Some("painter.view.rotate"));
+        assert_eq!(key6_krita.as_ref().map(|c| c.id.as_str()), Some("painter.view.rotate"));
+        assert!(
+            crate::shortcuts::shortcut_command(
+                &keyboard::Key::Character(".".into()),
+                keyboard::Modifiers::ALT | keyboard::Modifiers::SHIFT,
+                true,
+                false,
+            )
+            .is_none(),
+            "redundant Alt+Shift+. rotate shortcut must be removed"
+        );
         let m_krita = crate::shortcuts::shortcut_command(
             &keyboard::Key::Character("m".into()),
             keyboard::Modifiers::empty(),
@@ -3576,9 +3600,9 @@ mod tests {
                 .cloned()
         };
 
-        // 1. All 5 grouped tool slots expose >= 2 flyout items.
-        assert_eq!(find_slot(&app.snapshot, "marquee_rect").map(|s| s.group_items.len()), Some(2));
-        assert_eq!(find_slot(&app.snapshot, "lasso").map(|s| s.group_items.len()), Some(3));
+        // 1. Grouped tool slots expose >= 2 flyout items; selection tools are split into individual slots.
+        assert_eq!(app.snapshot.tool_rail.sections[4].slots.len(), 10);
+        assert!(app.snapshot.tool_rail.sections[4].slots.iter().all(|s| s.group_items.len() == 1));
         assert_eq!(find_slot(&app.snapshot, "blur").map(|s| s.group_items.len()), Some(3));
         assert_eq!(find_slot(&app.snapshot, "dodge").map(|s| s.group_items.len()), Some(3));
         assert_eq!(find_slot(&app.snapshot, "brush").map(|s| s.group_items.len()), Some(2));
@@ -3605,7 +3629,7 @@ mod tests {
         assert_eq!(app.snapshot.active_tool, PainterTool::Blur);
         assert_eq!(app.snapshot.options_bar.active_tool_icon, photon_painter_engine::IconId::Smudge);
 
-        let _ = app.handle_studio_event(StudioEvent::ToggleToolFlyout(Some("marquee_rect".to_string())));
+        let _ = app.handle_studio_event(StudioEvent::ToggleToolFlyout(Some("shape".to_string())));
         assert!(app.snapshot.open_tool_flyout_id.is_some());
         let _ =
             app.handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty());
@@ -6041,8 +6065,10 @@ mod tests {
                 let new_clip = shortcuts::shortcut_command_with_scheme(&key_n, ctrl_alt, has_doc, !has_doc, scheme);
                 assert_eq!(new_clip.as_ref().map(|c| c.id.as_str()), Some("painter.doc.newFromClipboard"));
             }
-            let new_layer = shortcuts::shortcut_command_with_scheme(&key_n, ctrl_shift, true, false, scheme);
-            assert_eq!(new_layer.as_ref().map(|c| c.id.as_str()), Some("painter.layer.add"));
+            assert!(
+                shortcuts::shortcut_command_with_scheme(&key_n, ctrl_shift, true, false, scheme).is_none(),
+                "redundant Ctrl+Shift+N must be removed in favor of Krita Insert"
+            );
             let copy_merged = shortcuts::shortcut_command_with_scheme(&key_c, ctrl_shift, true, false, scheme);
             assert_eq!(copy_merged.as_ref().map(|c| c.id.as_str()), Some("painter.edit.copyMerged"));
             let paste_in_place = shortcuts::shortcut_command_with_scheme(&key_v, ctrl_shift, true, false, scheme);
@@ -7543,7 +7569,7 @@ mod tests {
         );
         let hist_before = session.lock().ok().map_or(0, |g| g.history_entries().len());
 
-        for tool in ["brush", "fill_bucket", "gradient", "move", "marquee_rect", "lasso", "quick_select"] {
+        for tool in ["brush", "fill_bucket", "gradient", "move"] {
             app.exec("tool.sel", CommandInvocation::new("painter.tool.select", json!({ "tool": tool })));
             let _ = app.handle_stage_pointer(StagePointerEvent {
                 kind: StagePointerKind::Pressed(mouse::Button::Right),
@@ -7553,6 +7579,7 @@ mod tests {
             });
             assert!(app.brush_picker_anchor.is_some(), "right-click should open Pop-up Palette on {tool}");
             assert!(app.snapshot.brush_picker_anchor.is_some(), "snapshot anchor should open on {tool}");
+            assert!(app.selection_context_menu.is_none(), "selection menu must stay closed on {tool}");
             assert!(!app.painting && !app.moving_layer && app.drag_box.is_none(), "no mutation on {tool}");
             assert_eq!(
                 session.lock().ok().map_or(0, |g| g.history_entries().len()),
@@ -7570,7 +7597,137 @@ mod tests {
             assert!(app.snapshot.brush_picker_anchor.is_none());
         }
 
-        // Outside click closes Pop-up Palette cleanly.
+        // Selection tools open the Selection Actions context menu on right-click.
+        for tool in ["marquee_rect", "lasso", "quick_select", "selection_brush"] {
+            app.exec("tool.sel", CommandInvocation::new("painter.tool.select", json!({ "tool": tool })));
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Pressed(mouse::Button::Right),
+                doc_pos: [32.0, 32.0],
+                stage_pos: Point::new(400.0, 300.0),
+                stage_size: Size::new(800.0, 600.0),
+            });
+            assert!(app.selection_context_menu.is_some(), "right-click should open Selection Actions on {tool}");
+            assert!(app.snapshot.selection_context_menu.is_some(), "snapshot selection menu should open on {tool}");
+            assert!(app.brush_picker_anchor.is_none(), "Pop-up Palette must stay closed on {tool}");
+            assert_eq!(
+                session.lock().ok().map_or(0, |g| g.history_entries().len()),
+                hist_before,
+                "right-click must not mutate history on {tool}"
+            );
+            assert!(
+                app.snapshot.active_doc.as_ref().is_some_and(|d| d.has_selection),
+                "right-click must preserve selection on {tool}"
+            );
+            assert!(
+                matches!(
+                    app.snapshot.selection_context_items.first(),
+                    Some(photon_painter_ui_kit::MenuNode::Header { label }) if label == "Selection Actions"
+                ),
+                "selection menu must start with Selection Actions header"
+            );
+            let ids: Vec<&str> = app
+                .snapshot
+                .selection_context_items
+                .iter()
+                .filter_map(|n| match n {
+                    photon_painter_ui_kit::MenuNode::Action { id, .. }
+                    | photon_painter_ui_kit::MenuNode::Submenu { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                ids,
+                vec![
+                    "sel.ctx.select_all",
+                    "sel.ctx.deselect",
+                    "sel.ctx.reselect",
+                    "sel.ctx.invert",
+                    "sel.ctx.cut_to_new_layer",
+                    "sel.ctx.copy_to_new_layer",
+                    "sel.ctx.edit_selection",
+                    "sel.ctx.convert_to_raster",
+                    "sel.ctx.convert_to_shape",
+                    "sel.ctx.transform",
+                    "sel.ctx.trim_to_selection",
+                    "sel.ctx.display_selection",
+                    "sel.ctx.show_global_mask",
+                ]
+            );
+            let _ = app
+                .handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty());
+            assert!(app.selection_context_menu.is_none(), "Escape should close Selection Actions on {tool}");
+            assert!(app.snapshot.selection_context_menu.is_none());
+        }
+
+        // Outside click closes Selection Actions menu cleanly.
+        let _ = app.handle_stage_pointer(StagePointerEvent {
+            kind: StagePointerKind::Pressed(mouse::Button::Right),
+            doc_pos: [32.0, 32.0],
+            stage_pos: Point::new(400.0, 300.0),
+            stage_size: Size::new(800.0, 600.0),
+        });
+        assert!(app.selection_context_menu.is_some());
+        let _ = app.handle_studio_event(StudioEvent::CloseTabContextMenu);
+        assert!(app.selection_context_menu.is_none());
+        assert!(app.snapshot.selection_context_menu.is_none());
+
+        // Edit Shapes (`direct_select`) and Select Shapes (`path_select`) open Vector Shape Actions on right-click.
+        for tool in ["direct_select", "path_select"] {
+            app.exec("tool.sel", CommandInvocation::new("painter.tool.select", json!({ "tool": tool })));
+            let _ = app.handle_stage_pointer(StagePointerEvent {
+                kind: StagePointerKind::Pressed(mouse::Button::Right),
+                doc_pos: [44.0, 55.0],
+                stage_pos: Point::new(410.0, 310.0),
+                stage_size: Size::new(800.0, 600.0),
+            });
+            assert!(app.vector_shape_context_menu.is_some(), "right-click should open Vector Shape Actions on {tool}");
+            assert!(
+                app.snapshot.vector_shape_context_menu.is_some(),
+                "snapshot vector shape menu should open on {tool}"
+            );
+            assert!(app.selection_context_menu.is_none(), "selection menu must stay closed on {tool}");
+            assert!(app.brush_picker_anchor.is_none(), "Pop-up Palette must stay closed on {tool}");
+            assert!(
+                matches!(
+                    app.snapshot.vector_shape_context_items.first(),
+                    Some(photon_painter_ui_kit::MenuNode::Header { label }) if label == "Vector Shape Actions"
+                ),
+                "vector shape menu must start with Vector Shape Actions header"
+            );
+            let ids: Vec<&str> = app
+                .snapshot
+                .vector_shape_context_items
+                .iter()
+                .filter_map(|n| match n {
+                    photon_painter_ui_kit::MenuNode::Action { id, .. }
+                    | photon_painter_ui_kit::MenuNode::Submenu { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                ids,
+                vec![
+                    "shape.ctx.transform",
+                    "shape.ctx.cut",
+                    "shape.ctx.copy",
+                    "shape.ctx.paste",
+                    "shape.ctx.paste_at_cursor",
+                    "shape.ctx.bring_to_front",
+                    "shape.ctx.raise",
+                    "shape.ctx.lower",
+                    "shape.ctx.send_to_back",
+                    "shape.ctx.convert_to_vector_selection",
+                    "shape.ctx.text",
+                ]
+            );
+            let _ = app
+                .handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty());
+            assert!(app.vector_shape_context_menu.is_none(), "Escape should close Vector Shape Actions on {tool}");
+            assert!(app.snapshot.vector_shape_context_menu.is_none());
+        }
+
+        // Outside click closes Pop-up Palette cleanly on Brush tool.
+        app.exec("tool.brush", CommandInvocation::new("painter.tool.select", json!({ "tool": "brush" })));
         let _ = app.handle_stage_pointer(StagePointerEvent {
             kind: StagePointerKind::Pressed(mouse::Button::Right),
             doc_pos: [32.0, 32.0],
@@ -7598,6 +7755,162 @@ mod tests {
                 "expected Settings (w={expected_w}) centered at x={expected_x}, got x={}",
                 pos[0]
             );
+        }
+    }
+
+    #[test]
+    fn cancel_transform_move_and_multi_node_transform_keeps_bounds_and_pixels_in_sync() {
+        let session = std::sync::Arc::new(std::sync::Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(std::sync::Arc::clone(&session), 0, [1200.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 400, "height": 400 })));
+        app.exec(
+            "shape.create",
+            CommandInvocation::new(
+                "painter.shape.create",
+                json!({
+                    "kind": "rectangle",
+                    "x0": 100.0,
+                    "y0": 100.0,
+                    "x1": 200.0,
+                    "y1": 200.0,
+                    "fill_enabled": true,
+                    "fill_color": "#e04040",
+                    "stroke_enabled": false
+                }),
+            ),
+        );
+        if let Ok(mut g) = session.lock()
+            && let Ok(slot) = g.slot_mut::<photon_painter_engine::painter::PainterDocumentSlot>()
+            && let Some(doc) = slot.active_doc_mut()
+        {
+            doc.mark_saved();
+        }
+        app.exec("tool.path", CommandInvocation::new("painter.tool.select", json!({ "tool": "path_select" })));
+        let orig_box = app.snapshot.move_show_transform_box_uv;
+        assert!(orig_box.is_some(), "PathSelect must show transform bounding box");
+        let orig_pixel_rev = session
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.slot::<photon_painter_engine::painter::PainterDocumentSlot>()
+                    .ok()
+                    .and_then(|s| s.active_doc().map(|d| d.pixel_revision()))
+            })
+            .unwrap_or(0);
+
+        // 1. Free Transform begin -> update -> Escape cancel: clears overlay & preview, restores clean state + bbox.
+        app.exec("tf.begin", CommandInvocation::new("painter.transform.begin", json!({})));
+        assert!(app.snapshot.transform_overlay.is_some());
+        app.exec(
+            "tf.update",
+            CommandInvocation::new(
+                "painter.transform.update",
+                json!({ "scale_x": 180.0, "rotation_deg": 35.0, "preview": true }),
+            ),
+        );
+        let _ =
+            app.handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty());
+        assert!(app.snapshot.transform_overlay.is_none());
+        assert!(app.gpu_cache.as_ref().is_none_or(|c| c.transform_preview.is_none()));
+        assert_eq!(app.snapshot.move_show_transform_box_uv, orig_box);
+        assert!(
+            session.lock().ok().is_some_and(|g| g
+                .slot::<photon_painter_engine::painter::PainterDocumentSlot>()
+                .ok()
+                .and_then(|s| s.active_doc().map(|d| !d.dirty && d.pixel_revision() == orig_pixel_rev))
+                .unwrap_or(false)),
+            "cancelling Transform must restore clean dirty flag and pixel_revision"
+        );
+
+        // 2. Move drag (CPU vector) -> Cancel: restores both pixel_revision and GPU cache in sync with bounding box.
+        app.exec("mv.begin", CommandInvocation::new("painter.layer.moveBegin", json!({})));
+        app.exec("mv.step", CommandInvocation::new("painter.layer.moveStep", json!({ "dx": 90.0, "dy": 70.0 })));
+        app.exec("mv.cancel", CommandInvocation::new("painter.layer.moveCancel", json!({})));
+        assert_eq!(app.snapshot.move_show_transform_box_uv, orig_box);
+        assert_eq!(
+            app.gpu_cache.as_ref().map(|c| c.pixel_revision),
+            Some(orig_pixel_rev),
+            "GPU cache pixel_revision must match restored document after moveCancel"
+        );
+
+        // 2b. Live corner drag (CPU step) -> Cancel: restores sharp shape, clean dirty flag, and GPU cache pixel_revision.
+        app.exec("corner.begin", CommandInvocation::new("painter.shape.cornerDragBegin", json!({ "corner_idx": 0 })));
+        app.exec(
+            "corner.step",
+            CommandInvocation::new("painter.shape.cornerDragStep", json!({ "x": 135.0, "y": 135.0, "preview": false })),
+        );
+        app.exec("corner.cancel", CommandInvocation::new("painter.shape.cornerDragCancel", json!({})));
+        assert_eq!(
+            app.gpu_cache.as_ref().map(|c| c.pixel_revision),
+            Some(orig_pixel_rev),
+            "GPU cache must re-sync after cornerDragCancel"
+        );
+        assert!(
+            session.lock().ok().is_some_and(|g| g
+                .slot::<photon_painter_engine::painter::PainterDocumentSlot>()
+                .ok()
+                .and_then(|s| s.active_doc().map(|d| !d.dirty))
+                .unwrap_or(false)),
+            "cancelling live corner drag must keep a clean document clean"
+        );
+
+        // 3. DirectSelect multi-node transform drag -> Escape cancels cleanly and restores node bounding box.
+        app.exec("tool.direct", CommandInvocation::new("painter.tool.select", json!({ "tool": "direct_select" })));
+        app.exec("path.selall", CommandInvocation::new("painter.path.selectAll", json!({})));
+        let orig_multi_bounds = app.snapshot.multi_node_transform_overlay.as_ref().map(|o| o.src_bounds);
+        assert!(orig_multi_bounds.is_some());
+        app.exec("path.tf.begin", CommandInvocation::new("painter.path.transformNodesBegin", json!({})));
+        if let Some(ov) = app.snapshot.multi_node_transform_overlay.as_ref() {
+            app.multi_node_transform_drag = Some(crate::input::TransformDragState::from_overlay(
+                ov,
+                photon_painter_ui_kit::TransformHandle::Right,
+                ov.handles_doc[3],
+            ));
+        }
+        app.exec(
+            "path.tf.step",
+            CommandInvocation::new("painter.path.transformNodesStep", json!({ "scale_x": 160.0 })),
+        );
+        let _ =
+            app.handle_key_shortcut(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty());
+        assert!(app.multi_node_transform_drag.is_none());
+        assert_eq!(
+            app.snapshot.multi_node_transform_overlay.as_ref().map(|o| o.src_bounds),
+            orig_multi_bounds,
+            "Escape during multi-node transform drag must restore original node bounding box"
+        );
+    }
+
+    #[test]
+    fn menu_bar_and_customizable_shortcuts_have_zero_duplicates_and_match_krita() {
+        let session = std::sync::Arc::new(std::sync::Mutex::new(photon_painter_engine::Session::painter()));
+        let (mut app, _) = PainterApp::boot(std::sync::Arc::clone(&session), 0, [1280.0, 800.0]);
+        app.exec("doc.new", CommandInvocation::new("painter.doc.new", json!({ "width": 64, "height": 64 })));
+
+        fn collect_shortcuts(nodes: &[photon_painter_ui_kit::MenuNode], out: &mut Vec<(String, String)>) {
+            for node in nodes {
+                match node {
+                    photon_painter_ui_kit::MenuNode::Action { id, shortcut, .. } if !shortcut.is_empty() => {
+                        out.push((id.clone(), shortcut.clone()));
+                    }
+                    photon_painter_ui_kit::MenuNode::Submenu { children, .. } => collect_shortcuts(children, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut pairs = Vec::new();
+        for menu in &app.snapshot.menu_bar.menus {
+            collect_shortcuts(&menu.items, &mut pairs);
+        }
+        let mut seen = std::collections::BTreeMap::<String, String>::new();
+        for (id, sc) in &pairs {
+            let key = sc.to_ascii_lowercase();
+            assert!(
+                !seen.contains_key(&key),
+                "duplicate menu shortcut `{sc}` on `{id}` (already used by `{}`)",
+                seen.get(&key).map_or("", String::as_str)
+            );
+            seen.insert(key, id.clone());
         }
     }
 }

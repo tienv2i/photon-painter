@@ -459,6 +459,10 @@ pub struct VectorLayerData {
     pub brush_stroke: Option<LiveBrushStroke>,
     #[serde(default)]
     pub live_shape: Option<Box<LiveShapeSpec>>,
+    /// Accumulated 2×2 linear transform `[a, b, c, d]` (`kurbo::Affine` linear part) applied to
+    /// this vector shape, enabling non-destructive `Reset Transformations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cumulative_linear: Option<[f64; 4]>,
     #[serde(default)]
     pub cache: TiledSurface,
 }
@@ -475,6 +479,7 @@ impl VectorLayerData {
             stroke_gradient: None,
             brush_stroke: None,
             live_shape: None,
+            cumulative_linear: None,
             cache: TiledSurface::empty(),
         }
     }
@@ -493,6 +498,7 @@ impl VectorLayerData {
             stroke_gradient: None,
             brush_stroke: None,
             live_shape: None,
+            cumulative_linear: None,
             cache: TiledSurface::empty(),
         };
         data.rebuild_cache(doc_bounds);
@@ -514,10 +520,77 @@ impl VectorLayerData {
             stroke_gradient: None,
             brush_stroke: None,
             live_shape: live_shape.map(Box::new),
+            cumulative_linear: None,
             cache: TiledSurface::empty(),
         };
         data.rebuild_cache(doc_bounds);
         data
+    }
+
+    /// Composes the 2×2 linear component of `affine` into `cumulative_linear`, clearing it when
+    /// the combined linear transform returns to identity.
+    pub fn record_linear_transform(&mut self, affine: kurbo::Affine) {
+        let [a, b, c, d, _, _] = affine.as_coeffs();
+        let step = kurbo::Affine::new([a, b, c, d, 0.0, 0.0]);
+        let prev = match self.cumulative_linear {
+            Some([pa, pb, pc, pd]) => kurbo::Affine::new([pa, pb, pc, pd, 0.0, 0.0]),
+            None => kurbo::Affine::IDENTITY,
+        };
+        let next = step * prev;
+        let [na, nb, nc, nd, _, _] = next.as_coeffs();
+        let is_id = (na - 1.0).abs() < 1e-6 && nb.abs() < 1e-6 && nc.abs() < 1e-6 && (nd - 1.0).abs() < 1e-6;
+        self.cumulative_linear = if is_id { None } else { Some([na, nb, nc, nd]) };
+    }
+
+    /// Translates all path knots and any live-shape bounds by `(dx, dy)`.
+    pub fn translate_in_place(&mut self, dx: f64, dy: f64) {
+        for sub in &mut self.path.subpaths {
+            for knot in &mut sub.knots {
+                knot.anchor[0] += dx;
+                knot.anchor[1] += dy;
+                knot.in_ctrl[0] += dx;
+                knot.in_ctrl[1] += dy;
+                knot.out_ctrl[0] += dx;
+                knot.out_ctrl[1] += dy;
+            }
+        }
+        if let Some(live) = &mut self.live_shape {
+            live.translate(dx, dy);
+        }
+    }
+
+    /// Resets any accumulated linear transform (rotation, mirror, scale, skew) around the shape's
+    /// current bounding-box center. Returns `true` if the geometry was modified.
+    pub fn reset_transform(&mut self, doc_bounds: PixelRect) -> bool {
+        let Some([a, b, c, d]) = self.cumulative_linear else {
+            return false;
+        };
+        let linear = kurbo::Affine::new([a, b, c, d, 0.0, 0.0]);
+        if linear.determinant().abs() < 1e-9 {
+            self.cumulative_linear = None;
+            return false;
+        }
+        let Some([x0, y0, x1, y1]) = crate::transform::compute_vector_bounds(self) else {
+            self.cumulative_linear = None;
+            return false;
+        };
+        let cx = (x0 + x1) * 0.5;
+        let cy = (y0 + y1) * 0.5;
+        let inv = kurbo::Affine::translate((cx, cy)) * linear.inverse() * kurbo::Affine::translate((-cx, -cy));
+        for sub in &mut self.path.subpaths {
+            for knot in &mut sub.knots {
+                knot.anchor = crate::transform::apply_affine(inv, knot.anchor);
+                knot.in_ctrl = crate::transform::apply_affine(inv, knot.in_ctrl);
+                knot.out_ctrl = crate::transform::apply_affine(inv, knot.out_ctrl);
+            }
+        }
+        crate::live_corners::transform_live_shape_with_matrix(
+            &mut self.live_shape,
+            crate::transform::TransformMatrix::Affine(inv),
+        );
+        self.cumulative_linear = None;
+        self.rebuild_cache(doc_bounds);
+        true
     }
 
     /// Tight bounding box of this vector path (padded for stroke + AA), intersected with `doc_bounds`.

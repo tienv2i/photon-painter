@@ -290,9 +290,17 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     ),
                     act("file.save", "painter.menu.file.save", "Ctrl+S", "painter.doc.save", json!({}), has_doc),
                     act(
+                        "file.save_as",
+                        "painter.menu.file.save_as",
+                        "Ctrl+Shift+S",
+                        "painter.dialog.saveAs",
+                        json!({}),
+                        has_doc,
+                    ),
+                    act(
                         "file.export",
                         "painter.menu.file.export",
-                        "Ctrl+Shift+S",
+                        "Ctrl+Alt+S",
                         "painter.dialog.export",
                         json!({}),
                         has_doc,
@@ -308,7 +316,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     act(
                         "edit.fill",
                         "painter.menu.edit.fill",
-                        "Shift+F5",
+                        "",
                         "painter.dialog.edit.fill",
                         json!({}),
                         flags.can_fill_selection,
@@ -331,7 +339,14 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     ),
                     MenuNode::Separator,
                     act("edit.undo", "painter.menu.edit.undo", "Ctrl+Z", "engine.history.undo", json!({}), can_undo),
-                    act("edit.redo", "painter.menu.edit.redo", "Ctrl+Y", "engine.history.redo", json!({}), can_redo),
+                    act(
+                        "edit.redo",
+                        "painter.menu.edit.redo",
+                        "Ctrl+Shift+Z",
+                        "engine.history.redo",
+                        json!({}),
+                        can_redo,
+                    ),
                     act(
                         "edit.purge_history",
                         "painter.menu.edit.purge_history",
@@ -461,7 +476,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                         has_doc && flags.has_selection,
                     ),
                     MenuNode::Separator,
-                    act("edit.prefs", "painter.menu.edit.prefs", "Ctrl+K", "settings.open", json!({}), true),
+                    act("edit.prefs", "painter.menu.edit.prefs", "Ctrl+Shift+,", "settings.open", json!({}), true),
                 ],
             },
             TopMenuSpec {
@@ -542,7 +557,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                 id: "layer".to_string(),
                 label: tr("painter.menu.layer"),
                 items: vec![
-                    act("layer.new", "painter.menu.layer.new", "Ctrl+Shift+N", "painter.layer.add", json!({}), has_doc),
+                    act("layer.new", "painter.menu.layer.new", "Insert", "painter.layer.add", json!({}), has_doc),
                     MenuNode::Submenu {
                         id: "layer.new_fill_adj".to_string(),
                         label: tr("painter.menu.layer.new_group_menu"),
@@ -592,7 +607,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "layer.via_copy",
                                 "painter.menu.layer.via_copy",
-                                "Ctrl+J",
+                                "Ctrl+Alt+J",
                                 "painter.layer.viaCopy",
                                 json!({}),
                                 has_doc && flags.has_selection,
@@ -763,7 +778,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "layer.arrange.top",
                                 "painter.menu.layer.arrange.top",
-                                "",
+                                "Ctrl+Shift+]",
                                 "painter.layer.reorder",
                                 json!({ "direction": "top" }),
                                 has_doc,
@@ -771,7 +786,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "layer.arrange.up",
                                 "painter.menu.layer.arrange.up",
-                                "",
+                                "Ctrl+Alt+]",
                                 "painter.layer.reorder",
                                 json!({ "direction": "up" }),
                                 has_doc,
@@ -779,7 +794,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "layer.arrange.down",
                                 "painter.menu.layer.arrange.down",
-                                "",
+                                "Ctrl+Alt+[",
                                 "painter.layer.reorder",
                                 json!({ "direction": "down" }),
                                 has_doc,
@@ -787,7 +802,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "layer.arrange.bottom",
                                 "painter.menu.layer.arrange.bottom",
-                                "",
+                                "Ctrl+Shift+[",
                                 "painter.layer.reorder",
                                 json!({ "direction": "bottom" }),
                                 has_doc,
@@ -1090,7 +1105,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     act(
                         "select.deselect",
                         "painter.cmd.deselect",
-                        "Ctrl+D",
+                        "Ctrl+Shift+A",
                         "painter.select.deselect",
                         json!({}),
                         has_doc && flags.has_selection,
@@ -1138,7 +1153,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "select.modify.feather",
                                 "painter.menu.select.modify.feather",
-                                "Shift+F6",
+                                "",
                                 "painter.dialog.select.feather",
                                 json!({}),
                                 has_doc && flags.has_selection,
@@ -1324,7 +1339,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "filter.adj.black_and_white",
                                 "painter.menu.image.adj.black_and_white",
-                                "Ctrl+Alt+Shift+B",
+                                "",
                                 "painter.dialog.blackAndWhite",
                                 json!({}),
                                 has_doc,
@@ -1365,7 +1380,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "filter.adj.auto_tone",
                                 "painter.menu.image.auto_tone",
-                                "Ctrl+Shift+L",
+                                "",
                                 "painter.adjust.autoTone",
                                 json!({}),
                                 has_doc,
@@ -1373,7 +1388,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "filter.adj.auto_contrast",
                                 "painter.menu.image.auto_contrast",
-                                "Ctrl+Alt+Shift+L",
+                                "",
                                 "painter.adjust.autoContrast",
                                 json!({}),
                                 has_doc,
@@ -1381,7 +1396,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                             act(
                                 "filter.adj.auto_color",
                                 "painter.menu.image.auto_color",
-                                "Ctrl+Shift+B",
+                                "",
                                 "painter.adjust.autoColor",
                                 json!({}),
                                 has_doc,
@@ -1417,7 +1432,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     act(
                         "filter.liquify",
                         "painter.menu.filter.liquify",
-                        "Shift+Ctrl+X",
+                        "",
                         "painter.filter.liquify.open",
                         json!({}),
                         has_doc,
@@ -1613,7 +1628,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     act(
                         "view.fit",
                         "painter.menu.view.fit",
-                        "Ctrl+0",
+                        "2",
                         "painter.view.zoomReset",
                         json!({ "fit": true }),
                         has_doc,
@@ -1621,7 +1636,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     act(
                         "view.actual",
                         "painter.menu.view.actual",
-                        "Ctrl+1",
+                        "1",
                         "painter.view.zoomReset",
                         json!({ "fit": false }),
                         has_doc,
@@ -1630,7 +1645,7 @@ pub fn build_painter_menu_bar(i18n: &I18nCatalog, locale: Locale, flags: MenuEna
                     act(
                         "view.rotate_reset",
                         "painter.menu.view.rotate_reset",
-                        "",
+                        "5",
                         "painter.view.rotate.reset",
                         json!({}),
                         has_doc,

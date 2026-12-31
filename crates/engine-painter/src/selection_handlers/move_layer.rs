@@ -393,6 +393,7 @@ pub fn handle_layer_move_begin(session: &mut Session, args: &Value) -> Result<Va
                 edit_target: doc.edit_target,
                 dirty: doc.dirty,
                 revision: doc.revision,
+                pixel_revision: doc.pixel_revision,
             };
             let _ = crate::layer_ops_handlers::extract_raster_selection_to_new_layer(
                 doc,
@@ -404,6 +405,7 @@ pub fn handle_layer_move_begin(session: &mut Session, args: &Value) -> Result<Va
         };
         let orig_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
         let orig_rev = doc.revision;
+        let orig_pixel_rev = doc.pixel_revision;
         let orig_dirty = doc.dirty;
         let original_edit_target = doc.edit_target;
         let mut layers = collect_move_bases(doc)?;
@@ -431,6 +433,7 @@ pub fn handle_layer_move_begin(session: &mut Session, args: &Value) -> Result<Va
             original_edit_target,
             start_bbox,
             start_revision: orig_rev,
+            start_pixel_revision: orig_pixel_rev,
             start_dirty: orig_dirty,
             last_bounds: start_bbox,
             total_dx: 0.0,
@@ -627,6 +630,9 @@ pub fn handle_layer_move_cancel(session: &mut Session, _args: &Value) -> Result<
     let Some(mv) = ws.active_move.take() else {
         return Ok(json!({ "cancelled": false }));
     };
+    ws.last_dirty_doc_id = 0;
+    ws.last_dirty_revision = 0;
+    ws.last_dirty_rect = None;
     if let Ok(slot) = session.slot_mut::<PainterDocumentSlot>()
         && let Some(doc) = slot.documents.iter_mut().find(|d| d.id == mv.doc_id)
     {
@@ -638,6 +644,7 @@ pub fn handle_layer_move_cancel(session: &mut Session, _args: &Value) -> Result<
             doc.set_edit_target(snap.edit_target);
             doc.dirty = snap.dirty;
             doc.revision = snap.revision;
+            doc.pixel_revision = snap.pixel_revision;
             return Ok(json!({ "cancelled": true }));
         }
         let primary = mv.layers.first().and_then(|base| base.duplicated_from).unwrap_or(mv.layer_id);
@@ -655,6 +662,7 @@ pub fn handle_layer_move_cancel(session: &mut Session, _args: &Value) -> Result<
         doc.move_layer_selection = mv.original_selection;
         doc.set_edit_target(mv.original_edit_target);
         doc.revision = mv.start_revision;
+        doc.pixel_revision = mv.start_pixel_revision;
         doc.dirty = mv.start_dirty;
         return Ok(json!({ "cancelled": true }));
     }

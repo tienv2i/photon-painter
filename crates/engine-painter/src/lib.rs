@@ -331,6 +331,7 @@ pub fn register(install: &mut Install) {
     install.add_table(("painter", commands::build_painter_commands));
     install.add_init(init_painter_ui);
     install.add_before_command(move_lifecycle::finish_previous_move);
+    install.add_after_history(move_lifecycle::sanitize_after_history);
 }
 
 fn init_painter_ui(session: &mut Session) -> Result<()> {

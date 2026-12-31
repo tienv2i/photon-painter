@@ -116,10 +116,17 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             selection_handlers::handle_edit_cut,
             true,
         ),
-        cmd(
+        cmd_schema(
             "painter.edit.paste",
             "Paste",
-            "Paste clipboard pixels as a new raster layer above active layer",
+            "Paste clipboard pixels or vector shape as a new layer above active layer (optionally centered at cursor x/y)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "x": { "type": "number", "description": "Optional target center X in document pixels (Paste at Cursor)" },
+                    "y": { "type": "number", "description": "Optional target center Y in document pixels (Paste at Cursor)" }
+                }
+            }),
             has_active_doc,
             selection_handlers::handle_edit_paste,
             true,
@@ -328,6 +335,20 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             }),
             has_active_doc,
             crate::alpha_channel_handlers::handle_select_from_layer,
+            true,
+        ),
+        cmd_schema(
+            "painter.select.toShape",
+            "Convert Selection to Shape",
+            "Convert active raster selection contour into a new Vector Shape layer",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" }
+                }
+            }),
+            crate::selection_stroke_fill::has_selection,
+            crate::vector_handlers::handle_select_to_shape,
             true,
         ),
         cmd(

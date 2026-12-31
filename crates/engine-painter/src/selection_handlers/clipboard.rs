@@ -54,8 +54,15 @@ fn copy_active_region(session: &Session, require_raster: bool) -> Result<(u64, u
     let layer_id = doc.active_layer_id.ok_or_else(|| EngineError::Failed("no active layer".to_string()))?;
     let layer = doc.layer(layer_id).ok_or_else(|| EngineError::Failed("active layer not found".to_string()))?;
     let domain = copy_domain(doc);
+    let mut vector_layer = None;
     let rgba = match &layer.kind {
         LayerKind::Raster(surf) => surf.copy_rect_rgba8(domain, doc.selection.as_ref()),
+        LayerKind::Vector(vec_data) if doc.selection.is_none() => {
+            vector_layer = Some(Box::new((layer.name.clone(), vec_data.clone())));
+            let mut single = layer.clone();
+            single.visible = true;
+            flatten_slice_region(doc.size, &[single], domain)
+        }
         _ if require_raster => {
             return Err(EngineError::Failed(format!("layer `{}` is not a raster layer", layer.name)));
         }
@@ -67,7 +74,8 @@ fn copy_active_region(session: &Session, require_raster: bool) -> Result<(u64, u
             buf
         }
     };
-    let clip = ClipboardBuffer::new(domain.width(), domain.height(), domain.x0, domain.y0, rgba, false);
+    let mut clip = ClipboardBuffer::new(domain.width(), domain.height(), domain.x0, domain.y0, rgba, false);
+    clip.vector_layer = vector_layer;
     Ok((doc.id, layer_id, domain, clip))
 }
 
@@ -96,18 +104,39 @@ pub fn handle_edit_copy_merged(session: &mut Session, _args: &Value) -> Result<V
 pub fn handle_edit_cut(session: &mut Session, _args: &Value) -> Result<Value> {
     let (doc_id, layer_id, domain, clip) = copy_active_region(session, true)?;
     let (w, h) = (clip.width, clip.height);
+    let is_vector_cut = clip.vector_layer.is_some();
     session.slot_mut::<PainterState>()?.clipboard = Some(clip);
 
     let (dirty, revision) = {
         let slot = session.slot_mut::<PainterDocumentSlot>()?;
         let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-        let sel = doc.selection.clone();
-        let surf = doc.raster_surface_mut(layer_id).map_err(EngineError::Failed)?;
-        let d = surf.clear_masked(domain, sel.as_ref());
-        if !d.is_empty() {
+        if is_vector_cut {
+            let locked = doc.layer(layer_id).is_some_and(|l| l.locked);
+            if locked {
+                return Err(EngineError::Failed("active layer is locked".to_string()));
+            }
+            let doc_bounds = PixelRect::from_size(doc.size);
+            if doc.layers.len() > 1 {
+                let _ = doc.remove_layer(layer_id);
+            } else if let Some(layer) = doc.layer_mut(layer_id)
+                && let LayerKind::Vector(vec_data) = &mut layer.kind
+            {
+                vec_data.path.subpaths.clear();
+                vec_data.live_shape = None;
+                vec_data.cumulative_linear = None;
+                vec_data.rebuild_cache(doc_bounds);
+            }
             doc.touch();
+            (doc_bounds, doc.revision)
+        } else {
+            let sel = doc.selection.clone();
+            let surf = doc.raster_surface_mut(layer_id).map_err(EngineError::Failed)?;
+            let d = surf.clear_masked(domain, sel.as_ref());
+            if !d.is_empty() {
+                doc.touch();
+            }
+            (d, doc.revision)
         }
-        (d, doc.revision)
     };
     let ws = session.slot_mut::<PainterState>()?;
     ws.last_dirty_doc_id = doc_id;
@@ -168,18 +197,87 @@ fn compute_paste_offset(doc: &PainterDocument, clip: &ClipboardBuffer, in_place:
     (ox, oy, false)
 }
 
-fn paste_impl(session: &mut Session, in_place: bool) -> Result<Value> {
+fn parse_optional_cursor(args: &Value) -> Result<Option<[f64; 2]>> {
+    match (args.get("x"), args.get("y")) {
+        (None, None) => Ok(None),
+        (Some(xv), Some(yv)) => {
+            let x = xv
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| invalid("painter.edit.paste", "`x` must be a finite number"))?;
+            let y = yv
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| invalid("painter.edit.paste", "`y` must be a finite number"))?;
+            Ok(Some([x, y]))
+        }
+        _ => Err(invalid("painter.edit.paste", "both `x` and `y` must be provided together")),
+    }
+}
+
+fn paste_impl(session: &mut Session, in_place: bool, cursor: Option<[f64; 2]>) -> Result<Value> {
     let clip = session
         .slot::<PainterState>()?
         .clipboard
         .clone()
         .ok_or_else(|| EngineError::Failed("clipboard is empty".to_string()))?;
+    if let Some(boxed) = clip.vector_layer.as_ref()
+        && !clip.from_system
+    {
+        let (src_name, mut vec_data) = boxed.as_ref().clone();
+        let slot = session.slot_mut::<PainterDocumentSlot>()?;
+        let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
+        let doc_bounds = PixelRect::from_size(doc.size);
+        let mut ox = 0.0_f64;
+        let mut oy = 0.0_f64;
+        if let Some([x0, y0, x1, y1]) = crate::transform::compute_vector_bounds(&vec_data) {
+            let cx = (x0 + x1) * 0.5;
+            let cy = (y0 + y1) * 0.5;
+            if let Some([tx, ty]) = cursor {
+                vec_data.translate_in_place(tx - cx, ty - cy);
+                ox = tx - (x1 - x0) * 0.5;
+                oy = ty - (y1 - y0) * 0.5;
+            } else if !in_place {
+                let target_cx = f64::from(doc.size.width) * 0.5;
+                let target_cy = f64::from(doc.size.height) * 0.5;
+                vec_data.translate_in_place(target_cx - cx, target_cy - cy);
+                ox = target_cx - (x1 - x0) * 0.5;
+                oy = target_cy - (y1 - y0) * 0.5;
+            } else {
+                ox = x0;
+                oy = y0;
+            }
+        }
+        vec_data.rebuild_cache(doc_bounds);
+        let id = doc.alloc_layer_id();
+        let name = if src_name.is_empty() { format!("Pasted Shape {id}") } else { format!("{src_name} Copy") };
+        let layer = LayerNode::new(id, name, LayerKind::Vector(vec_data));
+        insert_layer_above_active(doc, layer);
+        doc.touch();
+        let layer_count = doc.layers.len();
+        return Ok(json!({
+            "layer_id": id,
+            "kind": "vector",
+            "x": ox.round() as i32,
+            "y": oy.round() as i32,
+            "layer_count": layer_count
+        }));
+    }
     if clip.width == 0 || clip.height == 0 || clip.rgba.len() != (clip.width as usize) * (clip.height as usize) * 4 {
         return Err(EngineError::Failed("clipboard image is empty".to_string()));
     }
     let slot = session.slot_mut::<PainterDocumentSlot>()?;
     let doc = slot.active_doc_mut().ok_or_else(|| EngineError::Failed("no active document".to_string()))?;
-    let (ox, oy, clear_sel) = compute_paste_offset(doc, &clip, in_place);
+    let (ox, oy, clear_sel) = if let Some([tx, ty]) = cursor {
+        let (ox, oy) = if let Some((px0, py0, px1, py1)) = tight_opaque_bounds(&clip.rgba, clip.width, clip.height) {
+            ((tx - (px0 + px1) as f64 * 0.5).round() as i32, (ty - (py0 + py1) as f64 * 0.5).round() as i32)
+        } else {
+            ((tx - f64::from(clip.width) * 0.5).round() as i32, (ty - f64::from(clip.height) * 0.5).round() as i32)
+        };
+        (ox, oy, false)
+    } else {
+        compute_paste_offset(doc, &clip, in_place)
+    };
     let converted = convert_rgba_for_color_mode(&clip.rgba, doc.color_mode);
     // Preserve full out-of-bounds pixels (Photoshop non-destructive paste: never clip to canvas).
     let surf = TiledSurface::from_rgba8_offset(ox, oy, clip.width, clip.height, &converted);
@@ -207,12 +305,13 @@ fn paste_impl(session: &mut Session, in_place: bool) -> Result<Value> {
     }))
 }
 
-pub fn handle_edit_paste(session: &mut Session, _args: &Value) -> Result<Value> {
-    paste_impl(session, false)
+pub fn handle_edit_paste(session: &mut Session, args: &Value) -> Result<Value> {
+    let cursor = parse_optional_cursor(args)?;
+    paste_impl(session, false, cursor)
 }
 
 pub fn handle_edit_paste_in_place(session: &mut Session, _args: &Value) -> Result<Value> {
-    paste_impl(session, true)
+    paste_impl(session, true, None)
 }
 
 fn assign_layer_ids_recursive(doc: &mut crate::doc::PainterDocument, layer: &mut LayerNode) {

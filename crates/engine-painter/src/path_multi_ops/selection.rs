@@ -65,7 +65,7 @@ fn select_whole_subpaths_in_rect(
             ws.selected_path_nodes.clear();
             ws.selected_path_node = None;
             if let Some(doc) = session.slot_mut::<PainterDocumentSlot>()?.active_doc_mut() {
-                doc.move_layer_selection.clear();
+                doc.set_layer_selection(Vec::new(), None);
             }
         }
         return Ok(json!({ "selected": 0, "hit": 0, "layers": 0 }));
@@ -223,7 +223,7 @@ pub fn handle_path_deselect_nodes(session: &mut Session, args: &Value) -> Result
     ws.selected_path_nodes.clear();
     ws.selected_path_node = None;
     if clear_layers && let Some(doc) = session.slot_mut::<PainterDocumentSlot>()?.active_doc_mut() {
-        doc.move_layer_selection.clear();
+        doc.set_layer_selection(Vec::new(), None);
     }
     Ok(json!({ "selected": 0 }))
 }

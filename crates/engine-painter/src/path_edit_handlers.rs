@@ -135,6 +135,7 @@ pub(crate) fn active_vector_layer(session: &Session) -> Result<(u64, u64, Vector
                 stroke_gradient: None,
                 brush_stroke: None,
                 live_shape: None,
+                cumulative_linear: None,
                 cache: crate::surface::TiledSurface::empty(),
             },
         )),
@@ -271,7 +272,7 @@ pub fn handle_path_select_node(session: &mut Session, args: &Value) -> Result<Va
                 } else {
                     doc.set_layer_selection(vec![target_lid], Some(target_lid));
                 }
-            } else if doc.active_layer_id != Some(target_lid) {
+            } else if doc.active_layer_id != Some(target_lid) || !doc.move_layer_ids().contains(&target_lid) {
                 doc.set_layer_selection(vec![target_lid], Some(target_lid));
             }
         }
@@ -362,6 +363,7 @@ pub fn handle_path_select_node(session: &mut Session, args: &Value) -> Result<Va
 
 pub fn handle_path_move_node_begin(session: &mut Session, args: &Value) -> Result<Value> {
     let _ = handle_path_move_node_cancel(session, &json!({}));
+    session.prepare_history_baseline();
     let (doc_id, layer_id, vec_data) = active_vector_layer(session)?;
 
     let (si, ki, handle, start_pos) = if let (Some(si), Some(ki)) =
@@ -674,9 +676,13 @@ pub fn handle_path_commit_node_edit(session: &mut Session, args: &Value) -> Resu
 }
 
 pub fn handle_path_move_node_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some(sess) = session.slot_mut::<PainterState>()?.active_path_edit.take() else {
+    let ws = session.slot_mut::<PainterState>()?;
+    let Some(sess) = ws.active_path_edit.take() else {
         return Ok(json!({ "cancelled": false }));
     };
+    ws.last_dirty_doc_id = 0;
+    ws.last_dirty_revision = 0;
+    ws.last_dirty_rect = None;
     if let Ok(docs) = session.slot_mut::<PainterDocumentSlot>()
         && let Some(doc) = docs.active_doc_mut().filter(|d| d.id == sess.doc_id)
     {

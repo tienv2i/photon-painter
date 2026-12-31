@@ -181,6 +181,7 @@ pub fn handle_path_hit_test(session: &mut Session, args: &Value) -> Result<Value
     if include_live_corners
         && is_path_select
         && let Some(active_id) = doc.active_layer_id
+        && doc.move_layer_ids().contains(&active_id)
         && let Some(layer) = doc.layer(active_id)
         && !layer.locked
         && let LayerKind::Vector(data) = &layer.kind
@@ -246,6 +247,7 @@ pub fn handle_path_hit_test(session: &mut Session, args: &Value) -> Result<Value
                     stroke_gradient: None,
                     brush_stroke: None,
                     live_shape: None,
+                    cumulative_linear: None,
                     cache: crate::surface::TiledSurface::empty(),
                 };
                 if let Some(hit) = hit_test_single_vector(active_id, &spine_vec, x, y, tol, false) {

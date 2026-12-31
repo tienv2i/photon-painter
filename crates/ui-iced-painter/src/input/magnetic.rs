@@ -47,7 +47,14 @@ impl PainterApp {
             keyboard::Key::Named(keyboard::key::Named::Enter) if self.magnetic_lasso.is_active() => {
                 self.magnetic_commit()
             }
-            keyboard::Key::Named(keyboard::key::Named::Backspace) if self.magnetic_lasso.is_active() => {
+            keyboard::Key::Named(keyboard::key::Named::Backspace | keyboard::key::Named::Delete)
+                if self.magnetic_lasso.is_active() && !mods.command() && !mods.alt() =>
+            {
+                self.magnetic_lasso.pop_anchor();
+            }
+            keyboard::Key::Character("z" | "Z")
+                if self.magnetic_lasso.is_active() && mods.shift() && !mods.command() && !mods.alt() =>
+            {
                 self.magnetic_lasso.pop_anchor();
             }
             keyboard::Key::Character(ch @ ("[" | "]")) if !mods.command() && !mods.alt() => {

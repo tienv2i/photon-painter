@@ -46,7 +46,7 @@ pub(crate) fn line_coverage(mask: &SelectionMask, size: PixelSize, width: f32, l
 
 type Coord = [i32; 2];
 
-pub(super) fn extract_contour_loops(mask: &SelectionMask, size: PixelSize) -> Vec<Vec<StrokePoint>> {
+pub(crate) fn extract_contour_loops(mask: &SelectionMask, size: PixelSize) -> Vec<Vec<StrokePoint>> {
     let edges: Vec<_> = mask
         .outline_runs(size, usize::MAX)
         .unwrap_or_default()

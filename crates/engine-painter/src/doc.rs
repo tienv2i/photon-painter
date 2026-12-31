@@ -411,6 +411,8 @@ pub struct PainterDocument {
     pub dirty: bool,
     pub revision: u64,
     #[serde(skip)]
+    pub prev_revision: u64,
+    #[serde(skip)]
     pub(crate) pixel_revision: u64,
     #[serde(skip)]
     pub(crate) saved_pixel_revision: Option<u64>,
@@ -619,6 +621,7 @@ impl PainterDocument {
             last_selection: None,
             dirty: false,
             revision: 1,
+            prev_revision: 0,
             pixel_revision: 0,
             saved_pixel_revision: Some(0),
             autosave_path: None,
@@ -710,6 +713,7 @@ impl PainterDocument {
             last_selection: None,
             dirty: false,
             revision: 1,
+            prev_revision: 0,
             pixel_revision: 0,
             saved_pixel_revision: Some(0),
             autosave_path: None,
@@ -903,7 +907,11 @@ impl PainterDocument {
     }
 
     pub fn touch_selection(&mut self) {
-        self.revision = self.revision.saturating_add(1);
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_DOC_REVISION: AtomicU64 = AtomicU64::new(2);
+
+        self.prev_revision = self.revision;
+        self.revision = NEXT_DOC_REVISION.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Appends a new empty raster layer on top of the stack and selects it.

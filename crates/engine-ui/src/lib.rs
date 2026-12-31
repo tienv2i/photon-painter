@@ -308,6 +308,22 @@ pub enum IconId {
     TextItalic = 138,
     TextUnderline = 139,
     TextStrike = 140,
+    SelectAll = 142,
+    SelectDeselect = 143,
+    SelectReselect = 144,
+    SelectInvert = 145,
+    Scissors = 146,
+    CopyLayer = 147,
+    EditSelection = 148,
+    ConvertToRaster = 149,
+    ConvertToShape = 150,
+    DisplaySelection = 151,
+    Paste = 152,
+    PasteAtCursor = 153,
+    BringToFront = 154,
+    RaiseLayer = 155,
+    LowerLayer = 156,
+    SendToBack = 157,
 }
 
 impl IconId {

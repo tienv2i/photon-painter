@@ -152,6 +152,7 @@ pub fn handle_path_set_transform_box(session: &mut Session, args: &Value) -> Res
 /// Begins an interactive multi-node transform drag on the currently selected path nodes (`>= 2`).
 pub fn handle_path_transform_nodes_begin(session: &mut Session, args: &Value) -> Result<Value> {
     let _ = handle_path_transform_nodes_cancel(session, &json!({}));
+    session.prepare_history_baseline();
     let (doc_id, layer_id, data) = active_vector_layer(session)?;
     let nodes = parse_nodes(args);
     let nodes = if nodes.is_empty() { selected_nodes(session, layer_id) } else { nodes };
@@ -232,9 +233,13 @@ pub fn handle_path_transform_nodes_end(session: &mut Session, _args: &Value) -> 
 
 /// Cancels an active multi-node transform and restores the pre-drag vector layer.
 pub fn handle_path_transform_nodes_cancel(session: &mut Session, _args: &Value) -> Result<Value> {
-    let Some(sess) = session.slot_mut::<PainterState>()?.active_multi_node_transform.take() else {
+    let ws = session.slot_mut::<PainterState>()?;
+    let Some(sess) = ws.active_multi_node_transform.take() else {
         return Ok(json!({ "cancelled": false }));
     };
+    ws.last_dirty_doc_id = 0;
+    ws.last_dirty_revision = 0;
+    ws.last_dirty_rect = None;
     if let Ok(docs) = session.slot_mut::<PainterDocumentSlot>()
         && let Some(doc) = docs.active_doc_mut().filter(|d| d.id == sess.doc_id)
         && let Some(layer) = doc.layer_mut(sess.layer_id)

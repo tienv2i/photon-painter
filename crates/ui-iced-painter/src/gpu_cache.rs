@@ -195,7 +195,7 @@ pub(crate) struct CachedGpuDocument {
     pub(crate) quick_mask_active: bool,
     pub(crate) quick_mask_tiles: Option<Arc<SparseMaskOverlay>>,
     selection_tint: Option<tint::CachedSelectionTint>,
-    pixel_revision: u64,
+    pub(crate) pixel_revision: u64,
     pub(crate) channel_mask: ChannelMask,
     pub(crate) alpha_display_sig: u64,
     pub(crate) mip_levels: Option<Vec<MipLevel>>,
@@ -356,6 +356,7 @@ pub(crate) fn sync_snapshot_with_cache(
     let cache_hit = gpu_cache.as_ref().is_some_and(|c| {
         c.doc_id == doc.id
             && c.revision == doc.revision
+            && c.pixel_revision == doc.pixel_revision()
             && c.preview_key == preview_key
             && c.channel_mask == doc.channel_mask
             && c.alpha_display_sig == alpha_sig
@@ -392,7 +393,7 @@ pub(crate) fn sync_snapshot_with_cache(
                 && c.alpha_display_sig == alpha_sig
         });
         let preview_patch = preview_damage.filter(|_| same_dims);
-        let single_rev_step = gpu_cache.as_ref().is_some_and(|c| c.revision.saturating_add(1) == doc.revision);
+        let single_rev_step = gpu_cache.as_ref().is_some_and(|c| c.revision == doc.prev_revision);
         let can_patch = same_dims && single_rev_step && ws_dirty.is_some();
         if let (Some(rect), Some(c)) = (preview_patch, gpu_cache.as_mut()) {
             // The clone is transient: canvas tiles follow it, thumbnails stay on the
@@ -760,7 +761,7 @@ pub(crate) fn sync_stroke_canvas_only(
         (gpu_cache.as_ref(), ws_dirty),
         (Some(c), Some(_))
             if c.doc_id == doc.id
-                && c.revision.saturating_add(1) == doc.revision
+                && c.revision == doc.prev_revision
                 && c.doc_width == doc.size.width
                 && c.doc_height == doc.size.height
                 && c.flat_rgba.len() == expected_len
